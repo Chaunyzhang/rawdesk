@@ -23,6 +23,11 @@ export type ActivityRead = {
   snapshotId: string;
   connectionGeneration: number | (() => number);
   cursor?: string;
+  limit?: number;
+  kinds?: readonly string[];
+  excludeKinds?: readonly string[];
+  includeRoleSnapshots?: boolean;
+  maxBytes?: number;
   // Session release belongs to the session handoff owner. Process exit alone
   // is insufficient to report a safe release of a recoverable session.
   readVersion?: (round: RoundRef) => object | undefined;
@@ -198,9 +203,16 @@ function eventBoundary(read: ActivityRead, committedThrough: number): {
   throw Object.assign(new Error('params.cursor'), { code: 'INVALID_ARGUMENT', location: 'params.cursor', retry: 'correctInput' });
 }
 
-function scopeFilter(scope: ActivityScope): SnapshotPosition['filter'] {
-  return { ...(scope.roleId !== undefined && { roleId: scope.roleId }),
-    ...(scope.assignmentId !== undefined && { assignmentId: scope.assignmentId }) };
+function scopeFilter(scope: ActivityScope, read?: ActivityRead): SnapshotPosition['filter'] {
+  return {
+    ...(scope.roleId !== undefined && { roleId: scope.roleId }),
+    ...(scope.assignmentId !== undefined && { assignmentId: scope.assignmentId }),
+    ...(read?.limit !== undefined && { limit: read.limit }),
+    ...(read?.kinds !== undefined && { kinds: [...read.kinds] }),
+    ...(read?.excludeKinds !== undefined && { excludeKinds: [...read.excludeKinds] }),
+    ...(read?.includeRoleSnapshots !== undefined && { includeRoleSnapshots: read.includeRoleSnapshots }),
+    ...(read?.maxBytes !== undefined && { maxBytes: read.maxBytes }),
+  };
 }
 
 function rolesAt(db: DatabaseSync, read: ActivityRead, reader: Reader) {
@@ -208,6 +220,49 @@ function rolesAt(db: DatabaseSync, read: ActivityRead, reader: Reader) {
     .filter(facts => Boolean(facts.definition || facts.worker))
     .map(facts => projectRole(db, reader, facts, read))
     .sort((a, b) => a.role.roleId < b.role.roleId ? -1 : a.role.roleId > b.role.roleId ? 1 : 0);
+}
+
+function summarizeDataField(value: unknown, maxString: number): unknown {
+  if (typeof value === 'string') return value.length > maxString ? `${value.slice(0, maxString)}...` : value;
+  if (typeof value === 'number' || typeof value === 'boolean' || value === null) return value;
+  if (Array.isArray(value)) return `[Array(${value.length})]`;
+  if (value && typeof value === 'object') return '[Object]';
+  return value;
+}
+
+function compactRecord(data: Record<string, unknown>, maxEntries: number, maxString: number, originalBytes: number): Record<string, unknown> {
+  const compact: Record<string, unknown> = { _truncated: true, originalBytes };
+  let count = 0;
+  for (const [key, value] of Object.entries(data)) {
+    if (key === '_truncated' || key === 'originalBytes') continue;
+    if (count >= maxEntries) break;
+    compact[key] = summarizeDataField(value, maxString);
+    count += 1;
+  }
+  return compact;
+}
+
+function compactEventForBudget(
+  event: ActivityEvent & { ordinal: number },
+  measure: (candidate: ActivityEvent & { ordinal: number }) => number,
+  maxBytes: number,
+): ActivityEvent & { ordinal: number } {
+  const originalBytes = Buffer.byteLength(JSON.stringify(event.data));
+  for (const [entries, maxString] of [[12, 160], [4, 40], [0, 0]] as const) {
+    const candidate = { ...event, data: entries > 0 ? compactRecord(event.data, entries, maxString, originalBytes) : { _truncated: true, originalBytes } };
+    if (measure(candidate) <= maxBytes) return candidate;
+  }
+  return { ...event, data: { _truncated: true, originalBytes } };
+}
+
+function compactRoleForBudget(role: RoleActivity): RoleActivity {
+  const originalBytes = Buffer.byteLength(JSON.stringify(role));
+  const compact: Record<string, unknown> = { role: role.role, _truncated: true, originalBytes };
+  for (const [key, value] of Object.entries(role as unknown as Record<string, unknown>)) {
+    if (key === 'role' || key === '_truncated' || key === 'originalBytes') continue;
+    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') compact[key] = value;
+  }
+  return compact as unknown as RoleActivity;
 }
 
 export function readRoleActivity(db: DatabaseSync, viewer: Viewer, read: ActivityRead): RoleActivitySnapshot {
@@ -219,28 +274,158 @@ export function readRoleActivity(db: DatabaseSync, viewer: Viewer, read: Activit
     const { committedThrough, collection, organizationVersion } = reader;
     const boundary = eventBoundary(read, committedThrough);
     const snapshotId = boundary.snapshotId ?? read.snapshotId;
-    const events: (ActivityEvent & { ordinal: number })[] = [];
-    for (const event of reader.events(0, boundary.sequence, boundary.ordinal, boundary.id)) {
-      const projected = read.projectEvent ? read.projectEvent(event, reader, cursor === undefined) : event;
-      if (!projected) continue;
-      events.push({ ...projected, ordinal: event.ordinal });
-      if (events.length > pageSize) break;
-    }
-    const more = events.length > pageSize;
-    if (more) events.pop();
-    const filter = scopeFilter(scope);
-    return {
+    const limit = read.limit !== undefined ? Math.max(1, Math.min(pageSize, Math.trunc(read.limit))) : pageSize;
+    const maxBytes = read.maxBytes !== undefined ? Math.max(512, Math.trunc(read.maxBytes)) : undefined;
+    const kindsSet = read.kinds !== undefined ? new Set(read.kinds) : undefined;
+    const excludeKindsSet = read.excludeKinds !== undefined && read.excludeKinds.length > 0 ? new Set(read.excludeKinds) : undefined;
+    const wantRoleSnapshots = cursor === undefined
+      && !excludeKindsSet?.has('activity.roleSnapshot')
+      && (read.includeRoleSnapshots ?? (kindsSet ? kindsSet.has('activity.roleSnapshot') : true));
+    const storedKinds = kindsSet
+      ? [...kindsSet].filter(k => k !== 'activity.roleSnapshot' && !excludeKindsSet?.has(k))
+      : undefined;
+    const storedExclude = excludeKindsSet
+      ? [...excludeKindsSet].filter(k => k !== 'activity.roleSnapshot')
+      : undefined;
+    const eventFilter = storedKinds !== undefined || storedExclude?.length
+      ? { ...(storedKinds !== undefined && { kinds: storedKinds }), ...(storedExclude?.length && { excludeKinds: storedExclude }) }
+      : undefined;
+    const filter = scopeFilter(scope, read);
+    const baseOrdinal = cursor === undefined ? reader.roleBaseOrdinal(boundary.watermark) : undefined;
+    const buildSnapshot = (
+      roles: RoleActivity[],
+      timelineEvents: (ActivityEvent & { ordinal: number })[],
+      more: boolean,
+      rolesTruncated: boolean,
+      cursorEvent?: ActivityEvent & { ordinal: number },
+    ): RoleActivitySnapshot => ({
       ...(cursor === undefined && organizationVersion !== undefined && { organizationVersion }),
       ...(cursor === undefined && collection && { originalsThrough: collection.throughSequence }),
       ...(cursor === undefined && { committedThrough: boundary.watermark }),
       ...(cursor === undefined && { resumeAfter: { commitSequence: boundary.watermark, atCommitEnd: true } }),
-      ...(cursor === undefined && { baseOrdinal: reader.roleBaseOrdinal(boundary.watermark) }),
-      position: { target: scope.world, filter, snapshotId, connectionGeneration, watermark: boundary.watermark,
-        complete: cursor === undefined && !more,
-        ...(more && { nextCursor: cursorFor(scope, boundary.watermark, events.at(-1)!, snapshotId) }) },
-      roles: cursor === undefined ? rolesAt(db, read, reader) : [],
-      events: events.reverse(),
-    };
+      ...(baseOrdinal !== undefined && { baseOrdinal }),
+      position: {
+        target: scope.world,
+        filter,
+        snapshotId,
+        connectionGeneration,
+        watermark: boundary.watermark,
+        complete: cursor === undefined && !more && !rolesTruncated,
+        ...(more && cursorEvent && { nextCursor: cursorFor(scope, boundary.watermark, cursorEvent, snapshotId) }),
+      },
+      roles,
+      events: timelineEvents,
+    });
+
+    function* matchedEvents() {
+      for (const event of reader.events(0, boundary.sequence, boundary.ordinal, boundary.id, eventFilter)) {
+        const projected = read.projectEvent ? read.projectEvent(event, reader, cursor === undefined) : event;
+        if (!projected) continue;
+        if ((kindsSet && !kindsSet.has(projected.kind)) || excludeKindsSet?.has(projected.kind)) continue;
+        yield { ...projected, ordinal: event.ordinal };
+      }
+    }
+
+    if (maxBytes === undefined) {
+      let roles = wantRoleSnapshots ? rolesAt(db, read, reader) : [];
+      let rolesTruncated = false;
+      if (wantRoleSnapshots && kindsSet?.size === 1 && kindsSet.has('activity.roleSnapshot') && read.limit !== undefined && roles.length > limit) {
+        roles = roles.slice(0, limit);
+        rolesTruncated = true;
+      }
+      const events: (ActivityEvent & { ordinal: number })[] = [];
+      let more = false;
+      for (const event of matchedEvents()) {
+        if (events.length >= limit) { more = true; break; }
+        events.push(event);
+      }
+      const oldest = events.at(-1);
+      return buildSnapshot(roles, events.reverse(), more, rolesTruncated, oldest);
+    }
+
+    let iter: ReturnType<typeof matchedEvents> | undefined;
+    try {
+      iter = matchedEvents();
+      const firstStep = iter.next();
+      const firstEvent = firstStep.done ? undefined : firstStep.value;
+
+      let roles: RoleActivity[] = [];
+      let rolesTruncated = false;
+      if (wantRoleSnapshots) {
+        let candidateSource = rolesAt(db, read, reader);
+        if (kindsSet?.size === 1 && kindsSet.has('activity.roleSnapshot') && read.limit !== undefined && candidateSource.length > limit) {
+          candidateSource = candidateSource.slice(0, limit);
+          rolesTruncated = true;
+        }
+        if (candidateSource.length > 0) {
+          const firstReserve = firstEvent
+            ? Math.min(Math.floor(maxBytes / 2), Buffer.byteLength(JSON.stringify(firstEvent)) + 64)
+            : 0;
+          const rolesBudget = maxBytes - firstReserve;
+          const fitsRoles = (candidateRoles: RoleActivity[]) => {
+            const snap = activitySnapshot(buildSnapshot(candidateRoles, [], Boolean(firstEvent), true, firstEvent));
+            return Buffer.byteLength(JSON.stringify(snap)) <= rolesBudget;
+          };
+          for (const role of candidateSource) {
+            if (fitsRoles([...roles, role])) {
+              roles.push(role);
+            } else {
+              if (roles.length === 0) {
+                const compacted = compactRoleForBudget(role);
+                if (fitsRoles([compacted])) roles.push(compacted);
+              }
+              rolesTruncated = true;
+              break;
+            }
+          }
+        }
+      }
+
+      const events: (ActivityEvent & { ordinal: number })[] = [];
+      let more = false;
+      let runningEventsBytes = 0;
+      const appendEvent = (rawEvent: ActivityEvent & { ordinal: number }): boolean => {
+        if (events.length >= limit) {
+          more = true;
+          return false;
+        }
+        const extraComma = (events.length > 0 ? 1 : 0) + (roles.length > 0 ? 1 : 0);
+        const measureWith = (evBytes: number, cursorEv: ActivityEvent & { ordinal: number }) => {
+          const shell = activitySnapshot(buildSnapshot(roles, [], true, rolesTruncated, cursorEv));
+          return Buffer.byteLength(JSON.stringify(shell)) + runningEventsBytes + evBytes + extraComma;
+        };
+        let ev = rawEvent;
+        let evBytes = Buffer.byteLength(JSON.stringify(ev));
+        if (measureWith(evBytes, ev) > maxBytes) {
+          if (events.length > 0) {
+            more = true;
+            return false;
+          }
+          ev = compactEventForBudget(ev, candidate => measureWith(Buffer.byteLength(JSON.stringify(candidate)), candidate), maxBytes);
+          evBytes = Buffer.byteLength(JSON.stringify(ev));
+        }
+        events.push(ev);
+        runningEventsBytes += evBytes + (events.length > 1 ? 1 : 0);
+        return true;
+      };
+
+      if (firstEvent && appendEvent(firstEvent)) {
+        for (const event of iter) {
+          if (!appendEvent(event)) break;
+        }
+      }
+
+      const chronological = events.reverse();
+      let result = buildSnapshot(roles, chronological, more, rolesTruncated, chronological[0]);
+      while (chronological.length > 1 && Buffer.byteLength(JSON.stringify(activitySnapshot(result))) > maxBytes) {
+        chronological.shift();
+        more = true;
+        result = buildSnapshot(roles, chronological, more, rolesTruncated, chronological[0]);
+      }
+      return result;
+    } finally {
+      iter?.return?.();
+    }
   } finally { db.exec('ROLLBACK'); }
 }
 

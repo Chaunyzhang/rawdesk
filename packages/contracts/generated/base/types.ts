@@ -855,7 +855,32 @@ export type CommitEndPosition = {
 
 export type QueryActivityParams = {
     cursor?: string;
-    roleId?: string;
+    /**
+     * Exclude events matching these kinds (pass [] on MCP to include high-frequency budget and
+     * delivery details).
+     */
+    excludeKinds?: string[];
+    /**
+     * Include activity.roleSnapshot entries on the first page (MCP defaults to false unless
+     * kinds includes activity.roleSnapshot). When multiple role snapshots are truncated by
+     * maxBytes or limit (complete=false without nextCursor), query a single role via roleId or
+     * call occupancy.status.
+     */
+    includeRoleSnapshots?: boolean;
+    /**
+     * Include only events matching these kinds.
+     */
+    kinds?: [string, ...string[]];
+    /**
+     * Maximum timeline entries per page (MCP defaults to 20).
+     */
+    limit?: number;
+    /**
+     * Maximum response JSON size in bytes before entry-boundary truncation (MCP defaults to
+     * 16000).
+     */
+    maxBytes?: number;
+    roleId?:   string;
 }
 
 export type SubscribeActivityParams = {
