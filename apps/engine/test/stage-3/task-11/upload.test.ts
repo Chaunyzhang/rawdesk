@@ -74,7 +74,7 @@ function offices(root: string, sites: Map<string, ReturnType<typeof office>>) {
           case 'artifacts.chunk.finish': progress = await receiver.finish(payload as ChunkTransferRef, signal); break;
           default: throw localFailure('PROTOCOL_UNSUPPORTED');
         }
-        if (wire.method !== 'artifacts.chunk.write') await engine.incoming({ ...input, progress });
+        if (progress.ready || wire.method !== 'artifacts.chunk.write') await engine.incoming({ ...input, progress });
         return progress;
       },
     });
