@@ -31,7 +31,7 @@ function totals(raw: unknown): Totals {
 
 // Persist this checkpoint together with the reports derived from the frame before
 // acknowledging its sequence. The meter belongs to the thread, across turns/models.
-export type MeterCheckpoint = { threadId: string; total?: Totals; zeroBaseline?: true };
+export type MeterCheckpoint = { threadId: string; total?: Totals };
 export class CodexMeter {
   constructor(public checkpoint: MeterCheckpoint, private freshThread: boolean) {}
 
@@ -40,7 +40,6 @@ export class CodexMeter {
         params.turnId !== binding.target.vendorRoundId) throw Error('Codex meter target mismatch');
     const total = totals(fields(params.tokenUsage).total);
     const before = this.checkpoint.total;
-    const zeroBaseline = this.checkpoint.zeroBaseline === true;
     if (before && (Object.keys(before) as (keyof Totals)[]).some(k => total[k] === undefined || total[k]! < before[k]!)) return;
     const input = total.inputTokens - (before?.inputTokens ?? 0);
     const cacheRead = total.cachedInputTokens - (before?.cachedInputTokens ?? 0);
@@ -49,7 +48,7 @@ export class CodexMeter {
     const cacheCreation = total.cacheWriteInputTokens === undefined || (before && before.cacheWriteInputTokens === undefined)
       ? undefined : total.cacheWriteInputTokens - (before?.cacheWriteInputTokens ?? 0);
     this.checkpoint = { threadId: this.checkpoint.threadId, total };
-    if ((!before && !this.freshThread && !zeroBaseline) || (!input && !output && !cacheCreation)) return;
+    if ((!before && !this.freshThread) || (!input && !output && !cacheCreation)) return;
     // A model may be learned later from turn_context. Never price a requested
     // model as though it had been observed.
     return { consumptionId: binding.consumptionId, model: binding.model ?? 'unknown',

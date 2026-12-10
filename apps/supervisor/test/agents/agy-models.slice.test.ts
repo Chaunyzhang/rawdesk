@@ -225,13 +225,34 @@ it.skipIf(process.platform === 'win32')('probes agy once per version and login, 
     expect((await otherCold.read(seatTree.launchId))?.phase).toBe('sessionReady');
     expect(starts()).toHaveLength(4);
 
-    // Aborting a queued probe rejects with its abort reason and leaves the managed holder intact.
+    // Aborting a queued probe enters waitForHolder, rejects with its abort reason, and leaves the managed holder intact.
     const aborted = new AbortController();
     const abortReason = Error('scan stopped');
-    const abortedProbe = startAgentInventory(root, root, execution, aborted.signal, discover).list();
-    const abortExpectation = expect(abortedProbe).rejects.toBe(abortReason);
-    aborted.abort(abortReason);
-    await abortExpectation;
+    const wait = ColdStarts.prototype as unknown as { waitForHolder(directory: string, signal?: AbortSignal): Promise<void> };
+    const originalWait = wait.waitForHolder;
+    let probeWait: Promise<void> | undefined;
+    const parked = Promise.withResolvers<void>();
+    const waitSpy = vi.spyOn(wait, 'waitForHolder').mockImplementation(function (this: ColdStarts, directory, signal) {
+      const result = originalWait.call(this, directory, signal);
+      if (signal === aborted.signal) {
+        probeWait = result;
+        void probeWait.catch(() => {});
+        parked.resolve();
+      }
+      return result;
+    });
+    try {
+      const abortedProbe = startAgentInventory(root, root, execution, aborted.signal, discover).list();
+      const abortOutcome = abortedProbe.then(() => undefined, error => error);
+      await waitForCount(launchesDir, 3);
+      await parked.promise;
+      aborted.abort(abortReason);
+      await expect(probeWait).rejects.toBe(abortReason);
+      expect(await abortOutcome).toBe(abortReason);
+    } finally {
+      waitSpy.mockRestore();
+    }
+    expect(readdirSync(launchesDir).filter(name => name.endsWith('.json'))).toHaveLength(2);
     expect((await otherCold.read(seatTree.launchId))?.phase).toBe('sessionReady');
 
     await otherCold.advance(seatTree.launchId, { phase: 'ready', sourceRef: 'ready' }, proof);
