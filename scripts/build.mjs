@@ -46,7 +46,6 @@ const updaterScratch = join(root, 'apps/supervisor/target/test/stage-3/task-6/up
 const keyAgentFixture = join(root, 'packages/system-integrations/target/test/task-s1owner');
 const wireFixture = join(root, 'packages/contracts/target/test/task-6');
 const fixtures = {
-  'pressure-proof': join(root, 'apps/tree-proxy/target', process.platform === 'win32' ? 'pressure-proof.exe' : 'pressure-proof'),
   'task6-wire-proof': join(wireFixture, process.platform === 'win32' ? 'task6-wire-proof.exe' : 'task6-wire-proof'),
   'confirmation-proof': join(keyAgentFixture, 'confirmation-proof'),
   'key-agent-build': join(keyAgentFixture, '.build/debug'),
@@ -105,20 +104,6 @@ function updaterSwift(command, ...args) {
 
 // Tests build these fixtures before they run. Product builds never need them.
 export function buildTestFixtures() {
-  // Cargo chooses the test executable's name. Keep a stable path for Vitest
-  // so running the proof never invokes the compiler.
-  const proxy = 'apps/tree-proxy';
-  const target = join(root, proxy, 'target');
-  const output = execFileSync('cargo', ['test', '--release', '--no-run', '--lib', '--locked',
-    '--manifest-path', join(proxy, 'Cargo.toml'), '--message-format=json'], {
-    cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'],
-  });
-  const harness = output.trim().split('\n').map(line => JSON.parse(line))
-    .find(message => message.profile?.test && message.target.name === 'rawdesk_tree_proxy')?.executable;
-  if (!harness) throw Error('Cargo did not emit the tree-proxy proof executable');
-  mkdirSync(target, { recursive: true });
-  publishFixtureExecutable(harness, fixtures['pressure-proof']);
-
   const wireOutput = execFileSync('cargo', ['build', '--locked', '--manifest-path',
     'packages/contracts/test/task-6/wire-peer/Cargo.toml', '--message-format=json'], {
     cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'],

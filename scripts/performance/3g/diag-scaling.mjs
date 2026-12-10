@@ -133,9 +133,6 @@ export async function runDiagScaling(options = {}) {
     for (const name of tempTierNames) {
       inspectCandidates.push({ tier: name, root: tempDbDir });
     }
-    if (dbDir && existsSync(join(dbDir, '100k-5', 'meta.json'))) {
-      inspectCandidates.push({ tier: '100k-5', root: dbDir });
-    }
 
     for (const { tier, root } of inspectCandidates) {
       const res = spawnSync(nodePath, [
