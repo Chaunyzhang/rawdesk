@@ -6,7 +6,7 @@
   "status": "enforced",
   "owner": "F08",
   "b": {
-    "path": "apps/engine/test/stage-3/task-i9/groups.test.ts",
+    "path": "apps/engine/test/organization/groups.test.ts",
     "name": "reads the current group and message times with the caller’s blind visibility"
   },
   "assertion": "已有，重开读到群成员版本，用该版本能成功修改成员。",

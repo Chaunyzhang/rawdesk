@@ -6,7 +6,7 @@
   "status": "enforced",
   "owner": "F08",
   "b": {
-    "path": "apps/engine/test/stage-3/task-i16/subscription.test.ts",
+    "path": "apps/engine/test/reads/subscription.test.ts",
     "name": "advances through empty snapshots and emits a first-delta timestamp only alongside a changed draft"
   },
   "assertion": "已有，轮活动提交能唤醒原水位订阅，读回该岗的变更。",

@@ -6,7 +6,7 @@
   "status": "enforced",
   "owner": "F04",
   "b": {
-    "path": "apps/engine/test/stage-3/task-i7/agents.test.ts",
+    "path": "apps/engine/test/agents/discovered-agents.test.ts",
     "name": "reads a discovered Agent, registers and binds it, and prepares a real round from the cached profile"
   },
   "assertion": "已有，用已发现档案绑定 RAW，第一封信开轮取得对应 Agent。",

@@ -6,8 +6,8 @@
   "status": "enforced",
   "owner": "i18",
   "b": {
-    "path": "apps/engine/test/stage-3/task-i18/relay.test.ts",
-    "name": "#18 keeps the Leader and temporary Worker reports with their owners and wakes only on explicit mail"
+    "path": "apps/engine/test/mailbox/relay.test.ts",
+    "name": "keeps the Leader and temporary Worker reports with their owners and wakes only on explicit mail"
   },
   "assertion": "按信件号、发件岗位、收件人和正文核对两封显式传话。Worker 和 Leader 的轮末汇报各归自己的老板会话，双方没有因汇报而待唤醒。",
   "proof": {

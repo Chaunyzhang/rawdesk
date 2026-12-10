@@ -6,8 +6,8 @@
   "status": "enforced",
   "owner": "F08",
   "b": {
-    "path": "apps/engine/test/stage-3/task-3f-08/field.test.ts",
-    "name": "U16 streams same-round incremental drafts before terminal, survives fast multi-segment commits of identical text and retains spoken content after interrupt"
+    "path": "apps/engine/test/reads/speech-drafts-and-mcp.test.ts",
+    "name": "streams same-round incremental drafts before terminal, survives fast multi-segment commits of identical text and retains spoken content after interrupt"
   },
   "assertion": "新增，对同轮两段增量逐次核草稿，首段先于终态，打断后保留已说内容。",
   "d": "厂商与读侧（apps/supervisor/test/slice-i16/{claude,codex,agy}.slice.test.ts、apps/engine/test/slice-3f-08/views.slice.test.ts），三家流式输出、中途打断及重新订阅。",
