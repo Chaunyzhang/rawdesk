@@ -67,8 +67,13 @@ it.each([
     expect(f.row('owner-inbox.item', notice)).toBeUndefined();
     expect(f.row('execution.lostRound', id)).toEqual({ reason, hostLost: false, invalidFormat: fault === 'non-JSON' || fault === 'invalid report' });
   } else {
-    expect(f.row('owner-inbox.systemDetails', notice)).toMatchObject({ reason });
-    expect(f.row('owner-inbox.item', notice)).toMatchObject({ status: 'open', sourceId: id, sourceRole: editor, body: 'editor 这一轮没能发出去，已放回队列。' });
+    const reminder = JSON.stringify(['execution.unsent', editor.roleId]);
+    expect(f.row('owner-inbox.item', notice)).toBeUndefined();
+    expect(f.row('owner-inbox.systemDetails', reminder)).toMatchObject({ reason });
+    expect(f.row('owner-inbox.item', reminder)).toMatchObject({
+      kind: 'execution.unsent', status: 'open', sourceId: id, sourceRole: editor,
+      body: 'editor 连续 1 次没能把消息发给 Agent，即将重试。',
+    });
   }
   expect(f.row('budget.reservation', id)).toMatchObject({ state: consumed ? 'settled' : 'released', ...(consumed && { netMicros: 20 }) });
   expect(f.row('occupancy.attempt', id)).toMatchObject({ state: consumed ? 'needsReconciliation' : 'released' });

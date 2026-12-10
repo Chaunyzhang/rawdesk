@@ -250,6 +250,26 @@ it('binds the original submitted batch and enables interrupt only after receivin
     messageIds: [mail.messageId, colleague.messageId] }, { kind: 'driver.cancelReady', target: { ...t, vendorRoundId: 'actual' } }]);
 });
 
+it('appends owner images after the round text on turn start and on steer', async () => {
+  const { driver, io, grant } = rig('t');
+  const shown = { ...mail, attachments: [{ name: 'a.png', mediaType: 'image/png', byteLength: 3, path: '/copy/a.png', shownAsImage: true }] };
+  const media = { inputs: [shown], images: [{ mediaType: 'image/png', path: '/copy/a.png' }] };
+  const image = { type: 'localImage', path: '/copy/a.png' };
+  const t = target('t', 'placeholder');
+  delete t.vendorRoundId;
+  const submit = frame(t, { kind: 'submit', inputs: [mail] });
+  grant(submit);
+  vi.mocked(io.request).mockResolvedValue({ result: { turn: { id: 'actual' } }, evidence });
+  await driver.execute(submit, media);
+  expect(io.request).toHaveBeenLastCalledWith('turn/start', { threadId: 't', input: [{ type: 'text',
+    text: JSON.stringify({ self: role, inputs: [{ ...shown, priority: '老板，优先' }] }), text_elements: [] }, image] }, header.requestId);
+  const steer = frame(target('t', 'actual'), { kind: 'intervene', inputs: [mail] });
+  grant(steer);
+  await driver.execute(steer, media);
+  expect(io.request).toHaveBeenLastCalledWith('turn/steer', { threadId: 't', expectedTurnId: 'actual', input: [{ type: 'text',
+    text: '以下为轮中来信。\n' + JSON.stringify([{ ...shown, priority: '老板，优先' }]), text_elements: [] }, image] }, header.requestId);
+});
+
 it('attributes the version marker to the observed successful read of the selected skill', () => {
   const [f] = stream('skill-read');
   const t = target('thread-skill', 'turn-read');
