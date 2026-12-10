@@ -37,6 +37,7 @@ export type TemplateRoleDef = {
   terminal: boolean;
   permissionTags?: string[];
   soul?: string;
+  upfrontTools?: string[];
   prompt: string;
 };
 

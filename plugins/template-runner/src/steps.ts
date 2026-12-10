@@ -355,6 +355,7 @@ export function toAddRoleSteps(
     ...(roleDef.soul !== undefined && { soul: roleDef.soul }),
     ...(roleDef.permissionTags !== undefined && { permissionTags: [...roleDef.permissionTags] }),
     terminal: roleDef.terminal,
+    ...(roleDef.upfrontTools !== undefined && { upfrontTools: [...roleDef.upfrontTools] }),
     ...(defaultHelperRoleId !== undefined && { defaultHelperRole: { id: defaultHelperRoleId } }),
   };
 

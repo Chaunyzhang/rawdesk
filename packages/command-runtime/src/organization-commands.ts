@@ -109,6 +109,7 @@ const fieldLabels: Record<string, string> = {
   'settings.configurations': '模型配置',
   'settings.selectedConfiguration': '选用的模型配置',
   'settings.skills': '技能',
+  'settings.upfrontTools': '预载工具清单',
 };
 
 function changeSummary(revisions: readonly OrganizationRevision[], prior: OrganizationObject | undefined) {

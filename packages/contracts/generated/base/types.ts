@@ -225,6 +225,7 @@ export type ObjectSettings = {
     skills?:                SkillRef[];
     soul?:                  string;
     terminal?:              boolean;
+    upfrontTools?:          string[];
 }
 
 export type NamedConfiguration = {

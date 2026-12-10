@@ -12,9 +12,9 @@ import type { BroadcastChannel } from 'node:worker_threads';
 import type { AccountCommandPorts } from '@rawdesk/command-runtime/account-commands';
 import { resolveProfileCapacity, validCapacitySpec, type RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { CommandHandler } from '@rawdesk/command-runtime/execute';
-import type { TransactionPort } from '@rawdesk/command-runtime/ports';
+import type { TransactionPort, TransactionReader } from '@rawdesk/command-runtime/ports';
 import { sameInstance } from '@rawdesk/command-runtime/session-caller';
-import { canonicalJson, readExecutionScope } from '@rawdesk/contracts/base';
+import { canonicalJson, readExecutionScope, type RoleAddress } from '@rawdesk/contracts/base';
 import { readAccountBinding, readRegisteredAccount, registerAccount, sameAgent, seatExecutionScope, type AccountIdentityEvidence } from '@rawdesk/occupancy/accounts';
 import { calibrationFor } from '@rawdesk/occupancy/handoff-input';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
@@ -31,20 +31,22 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
   // The scheduler's clock: summary waiting deadlines count from it, and recover() advances on its readings.
   now?(): number;
   liveControls: Map<string, LiveControl>; idle: Map<string, IdleRound>;
-  committed: Pick<BroadcastChannel, 'postMessage'>; schedule(): void; toolDescriptions(): string;
+  committed: Pick<BroadcastChannel, 'postMessage'>; schedule(): void; toolDescriptions(role?: RoleAddress, tx?: TransactionReader): string;
 }) {
   const root = options.endpoint.instanceRoot;
   const observed = new AsyncLocalStorage<PeerLink>();
   function carrySettings(profile: { accountRef: string; accountConfigVersion: string; driverVersion: string; model: string },
-    driverId: string, capacity: ExecutionConfig['contextCapacity'], targetModel = profile.model, calibrationModel = targetModel) {
+    driverId: string, capacity: ExecutionConfig['contextCapacity'], targetModel = profile.model, calibrationModel = targetModel,
+    role?: RoleAddress, tx?: TransactionReader) {
     if (!capacity || capacity.model !== targetModel || !validCapacitySpec(capacity)) return {};
+    const serializedTools = toolDescriptions(role, tx);
     const digestParts = targetModel === profile.model
-      ? [profile.accountRef, profile.accountConfigVersion, driverId, profile.driverVersion, profile.model, capacity]
-      : [profile.accountRef, profile.accountConfigVersion, driverId, profile.driverVersion, profile.model, targetModel, capacity];
+      ? [profile.accountRef, profile.accountConfigVersion, driverId, profile.driverVersion, profile.model, capacity, serializedTools]
+      : [profile.accountRef, profile.accountConfigVersion, driverId, profile.driverVersion, profile.model, targetModel, capacity, serializedTools];
     const configurationDigest = createHash('sha256').update(canonicalJson(digestParts)).digest('hex');
     // Calibrated estimates for this driver and model, when measured. Without an entry the handoff counts UTF-8 bytes.
     const calibration = calibrationFor(driverId, calibrationModel);
-    return { carry: { ...capacity, configurationDigest, toolDescriptions: toolDescriptions(), ...(calibration && { calibration }) } };
+    return { carry: { ...capacity, configurationDigest, toolDescriptions: serializedTools, ...(calibration && { calibration }) } };
   }
   const release = supervisorPlacementRelease(options, async seat => {
     const target = commit('occupancy.releaseAccount', tx => {
@@ -95,7 +97,7 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
         const resolved = { ...profile, driverVersion: link.driverVersion ?? profile.driverVersion };
         const officialDefault = selection.model === null || resolved.model === 'official-default';
         const targetModel = officialDefault ? link.contextCapacity?.model : resolved.model;
-        return { ...resolved, ...carrySettings(resolved, profile.driverId, link.contextCapacity, targetModel) };
+        return { ...resolved, ...carrySettings(resolved, profile.driverId, link.contextCapacity, targetModel, targetModel, target.role, tx) };
       }
       if (workspace && workspace.ownerDeviceId !== execution.deviceId) return placementFailure(target.commandId, 'PEER_IDENTITY_MISMATCH', 'params.workspace');
       if (account && !sameInstance(account.registration.execution, execution)) return placementFailure(target.commandId, 'PEER_IDENTITY_MISMATCH', 'params.selection.accountRef');
@@ -107,7 +109,7 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
       const { targetModel, canonicalModel, capacity } = resolveProfileCapacity(profile, table);
       return { ...(workspace && { workspace }), accountRef, accountConfigVersion, driverId, driverVersion, model, execution: options.instance,
         accountWindowIds: windowsForAccount(tx, db, account.accountRef, profile.windows, account.registration.authMode).map(w => w.windowId),
-        ...carrySettings(profile, driverId, capacity, targetModel, canonicalModel) };
+        ...carrySettings(profile, driverId, capacity, targetModel, canonicalModel, target.role, tx) };
     },
     canReadArtifact: (tx, target, assignment) => target.role.worldId === tx.world.worldId &&
       (target.scope.scope === 'world' || (assignment.scope === 'node' && target.scope.scopeId === assignment.scopeId)),

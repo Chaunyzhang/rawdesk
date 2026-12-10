@@ -137,8 +137,10 @@ export function peerRpcWriter({ commit, state, tools, sessions }: {
         throw localFailure('ACCESS_DENIED', id);
       const session = sessions.authenticate(token, link.execution);
       if (!session || !equal(session.tree, origin.tree) || !equal(session.role, round.role) ||
-          session.sessionId !== round.sessionId || session.occupancyGeneration !== round.occupancyGeneration)
+          session.sessionId !== round.sessionId || session.occupancyGeneration !== round.occupancyGeneration) {
+        tools.forgetSession(token);
         throw localFailure('ACCESS_DENIED', id);
+      }
       const prior = tx.readRow(key)?.value as RpcReceipt | undefined;
       if (prior) {
         if (prior.parameterDigest !== frame.parameterDigest || !equal(prior.origin, frame.origin)) throw localFailure('WRITE_CONFLICT', id);

@@ -210,8 +210,108 @@ function inline(input: Schema, file: string, get: Get, prune?: (schema: Schema) 
   return hoistRepeated(expanded, definitions, refHints);
 }
 
-// Loaded with the session instead of behind the vendor's tool search: the calls a role makes to hand work on.
-export const upfrontTools = new Set(['assignments.delegate', 'assignments.deliver', 'conversation.send']);
+export interface DiscoveryToolDef {
+  name: 'tools_search' | 'tools_describe' | 'tools_call';
+  description: string;
+  inputSchema: Record<string, unknown>;
+  validate(input: unknown, commandId: string): void;
+}
+
+export function oneLineSummary(description: string): string {
+  const line = description.split(/\r?\n/, 1)[0]?.trim() ?? '';
+  const sentenceEnd = (from: number) => {
+    const zh = line.indexOf('。', from);
+    const tail = line.slice(from);
+    const enMatch = /\.(?=\s|$)/.exec(tail);
+    const en = enMatch ? from + enMatch.index : -1;
+    if (zh >= 0 && (en < 0 || zh < en)) return zh + 1;
+    return en >= 0 ? en + 1 : -1;
+  };
+  let end = sentenceEnd(0);
+  if (end > 0 && end < 25 && line.startsWith('target')) {
+    const nextEnd = sentenceEnd(end);
+    if (nextEnd > 0) end = nextEnd;
+  }
+  const summary = end > 0 ? line.slice(0, end).trim() : line;
+  return summary.length > 220 ? summary.slice(0, 217) + '...' : summary;
+}
+
+function makeDiscoveryTool(
+  name: DiscoveryToolDef['name'],
+  description: string,
+  inputSchema: Schema,
+): DiscoveryToolDef {
+  const id = name + '.json';
+  const validate = createValidators(id, [{ ...inputSchema, $id: id }]);
+  const check = validate('#');
+  return {
+    name,
+    description,
+    inputSchema,
+    validate(input: unknown, commandId: string) {
+      if (!check(input)) {
+        const trouble = diagnose(validate, '#', inputSchema, input, check.errors!);
+        throw invalid(trouble.path || '/', commandId, trouble.hint);
+      }
+    },
+  };
+}
+
+let cachedDiscoveryTools: readonly DiscoveryToolDef[] | undefined;
+
+export function createDiscoveryTools(): readonly DiscoveryToolDef[] {
+  if (cachedDiscoveryTools) return cachedDiscoveryTools;
+  cachedDiscoveryTools = [
+    makeDiscoveryTool(
+      'tools_search',
+      '按关键词搜索全部可用工具（内建工具与已安装插件工具），返回工具名和一句话说明。查到后用 tools_describe 看完整参数，再用 tools_call 调用。',
+      {
+        type: 'object',
+        additionalProperties: false,
+        required: ['query'],
+        properties: {
+          commandId: headerFields.commandId,
+          query: { type: 'string', minLength: 1 },
+          limit: { type: 'integer', minimum: 1, maximum: 50 },
+        },
+      },
+    ),
+    makeDiscoveryTool(
+      'tools_describe',
+      '按工具名列表获取完整说明和参数 inputSchema（覆盖全部内建工具与已安装插件工具）。',
+      {
+        type: 'object',
+        additionalProperties: false,
+        required: ['names'],
+        properties: {
+          commandId: headerFields.commandId,
+          names: {
+            type: 'array',
+            items: { type: 'string', minLength: 1 },
+            minItems: 1,
+            maxItems: 20,
+            uniqueItems: true,
+          },
+        },
+      },
+    ),
+    makeDiscoveryTool(
+      'tools_call',
+      '按工具名调用任意已发现的内建或插件工具；arguments 按 tools_describe 给出的 inputSchema 传入，校验、权限、默认补 target、上限和出错提示与直接调用一致。',
+      {
+        type: 'object',
+        additionalProperties: false,
+        required: ['name'],
+        properties: {
+          commandId: headerFields.commandId,
+          name: { type: 'string', minLength: 1 },
+          arguments: { type: 'object', additionalProperties: true },
+        },
+      },
+    ),
+  ];
+  return cachedDiscoveryTools;
+}
 
 // The session token already proves the caller, so an omitted target means the caller's own world, instance or role.
 // Role-addressed methods default to the caller only where a role acts for itself; reading another role keeps target required.
