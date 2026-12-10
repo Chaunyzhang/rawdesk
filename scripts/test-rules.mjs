@@ -32,7 +32,7 @@ const SWIFT_BIN_RE = /(?:^|[/\\])swift(?:\.exe)?$/;
 const CARGO_BIN_RE = /(?:^|[/\\])cargo(?:\.exe)?$/;
 
 const TITLE_ID_CS_RE = /\b(?:F-?\d{1,3}[a-z]?|[HKUG]\d{2,4}[a-z]?|R-(?:i\d+|ichain|s\d+|overall)[a-z0-9-]*-\d+)\b|Task-[a-z][a-z0-9-]*/;
-const TITLE_ID_CI_RE = /(?:\breview\b[^#\n]*#\d+|评审\s*#?\d+|(?:^|[(\[（]|(?:issue|fixes|reproduces)\s+)#\d+\b|\btask[-_ ](?=[a-z0-9-]*\d)[a-z0-9-]+\b|协调\s*\d+|\bslice[-_ ](?:i\d+|\d+[a-z0-9-]*)\b|\bstage[-_ ]\d+[a-z0-9-]*\b)/i;
+const TITLE_ID_CI_RE = /(?:\breview\b[^#\n]*#\d+|评审\s*#?\d+|(?:^|[(\[（]|(?:issue|fixes|reproduces)\s+)#\d+\b|\btask[-_](?=[a-z0-9-]*\d)[a-z0-9-]+\b|协调\s*\d+|\bslice[-_](?:i\d+|\d+[a-z0-9-]*)\b|\bstage[-_]\d+[a-z0-9-]*\b)/i;
 
 const EXPR_END_KEYWORDS = new Set(['this', 'super', 'true', 'false', 'null', 'undefined', 'NaN', 'Infinity']);
 const OP_KEYWORDS = new Set([
