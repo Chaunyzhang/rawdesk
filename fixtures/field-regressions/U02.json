@@ -6,8 +6,8 @@
   "status": "enforced",
   "owner": "F09",
   "b": {
-    "path": "packages/system-integrations/test/stage-3/task-3f-09/field.test.ts",
-    "name": "U02 omits desktop inputs in an open-source checkout"
+    "path": "packages/system-integrations/test/install/packaging-and-install.test.ts",
+    "name": "omits desktop inputs in an open-source checkout"
   },
   "assertion": "新增，开源单仓输入产生的打包计划不含未安装的桌面清单路径。",
   "d": "安装（packages/system-integrations/test/slice-3f-09/install.slice.test.ts），实际无桌面组件的包能生成并被安装器接受。",

@@ -10,13 +10,13 @@ export const commonTests = [
   'apps/engine/test/rounds/provider-requests.test.ts',
   'apps/engine/test/organization/plugin-contracts-and-boundaries.test.ts',
   'apps/engine/test/mailbox/intervene.test.ts',
-  'packages/command-runtime/test/stage-2/task-32/accounts.test.ts',
+  'packages/command-runtime/test/budget/accounts.test.ts',
   'packages/domains/privacy/test/task-10/injection.test.ts',
   'packages/driver-agy/test/stage-2/task-10/acp.test.ts',
   'packages/driver-claude/test/control/control.test.ts',
   'packages/driver-codex/test/stage-2/task-9/codex.test.ts',
   'packages/search-views/test/stage-2/task-29/role-activity.test.ts',
-  'packages/sqlite-store/test/task-2/fault-replay.test.ts',
+  'packages/sqlite-store/test/transactions/fault-replay.test.ts',
 ];
 
 export const commonChecks = [
