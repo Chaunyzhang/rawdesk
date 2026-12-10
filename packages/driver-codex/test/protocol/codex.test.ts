@@ -72,6 +72,8 @@ it('differences raw thread totals across turns, restores the checkpoint, and lea
   expect(read(resumed, samples[8]!, 10)).toEqual({ input: 26218, output: 44, cacheCreation: 0, cacheRead: 0 });
   expect(read(resumed, samples[9]!, 11)).toEqual({ input: 316, output: 13, cacheCreation: 0, cacheRead: 25984 });
   expect(report(new CodexMeter({ threadId: thread }, false), samples[7]!, 8)).toEqual([]);
+  expect(read(new CodexMeter({ threadId: thread, zeroBaseline: true }, false), samples[0]!, 1))
+    .toEqual({ input: 14924, cacheRead: 0, cacheCreation: 0, output: 37 });
   const [earlyStop] = stream('early-stop');
   const [early] = rig('early-thread').driver.observe(earlyStop!, evidence);
   expect(early).toMatchObject({ kind: 'driver.terminal', state: 'interrupted' });

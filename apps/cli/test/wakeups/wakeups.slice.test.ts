@@ -103,12 +103,12 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
       writers: new Map(), transfers: new Map(), stopping: () => false, supervisor, resolvingSeats: new Set(),
       development: undefined, onError, retire() {}, writerCall: async () => { throw Error('Unexpected writer handoff'); },
       tools: { forgetHost() {}, adopt() {}, closeToolReports() {} } };
-    const { releaseSeatTree, treeControl } = hostTrees(services);
+    const { releaseSeatTree, treeControl, holder } = hostTrees(services);
     const messages = new Map(Object.entries({ ...launchMessages(services),
       ...reportMessages({ ...services, closeToolReports: services.tools.closeToolReports }) }));
     const serveHost = hostSessions({ ...services, releaseSeatTree, messages });
     const serve = hostDispatch({ ...services, key, releaseSeatTree, serveHost, handlers: new Map(Object.entries({
-      ...dispatchControls(services), treeControl,
+      ...dispatchControls(services), treeControl, holder,
     })) });
     dispatch = createServer(socket => {
       sockets.add(socket);

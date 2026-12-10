@@ -59,8 +59,12 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     const meter = source.codexMeter;
     if (isDeepStrictEqual(source.tree, initial.meterSource.tree) && isDeepStrictEqual(source.seat?.role, binding.round.role) &&
         (!source.admission || source.admission.permit.binding.accountRef === binding.accountRef) &&
-        source.vendorSessionId === thread && source.vendorConnectionGeneration + 1 === initial.resume.generation && meter?.threadId === thread) {
-      await store.update(next => { next.codexMeter = meter; });
+        source.vendorSessionId === thread && source.vendorConnectionGeneration + 1 === initial.resume.generation && (!meter || meter.threadId === thread)) {
+      const carried = meter ?? (source.vendorConnectionGeneration === 1 ? { threadId: thread } : undefined);
+      if (carried) await store.update(next => {
+        next.codexMeter = !carried.total && (carried.zeroBaseline || source.vendorConnectionGeneration === 1)
+          ? { threadId: thread, zeroBaseline: true } : carried;
+      });
     }
   }
   const address: HostSession = { tree, driverLaunchId: hosts.driverLaunchId, vendorInstanceId: randomUUID() };
