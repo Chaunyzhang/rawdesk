@@ -127,23 +127,25 @@ it('rejects an unregistered account on start and replace before and after H-39 s
   result(p.command('occupancy.selectAgent', editor, { scope, occupancyGeneration: 0, agent: { driverId: 'selected', execution: host }, loginRef: accountRef }, { version: 0 }));
   expect(p.command('occupancy.start', editor, { occupancyGeneration: 0, selection: unregistered })).toMatchObject({ error: { code: 'NOT_FOUND' } });
   const active = result(p.command('occupancy.start', editor, { occupancyGeneration: 0 }));
-  expect(p.command('occupancy.replace', editor, { occupancyGeneration: 1, selection: unregistered, mode: 'clear' }))
+  expect(p.command('occupancy.replace', editor, { occupancyGeneration: 1, selection: unregistered, carryContext: true }))
     .toMatchObject({ error: { code: 'NOT_FOUND' } });
   expect(p.worker.pending()).toEqual([]);
   expect(p.read('occupancy.current', editor.roleId)).toMatchObject({ sessionId: active.sessionId, occupancyGeneration: 1, accountRef });
   expect(p.commit('test.binding', tx => readAccountBinding(tx, editor, scope))).toMatchObject({ selection: { accountRef }, occupancyGeneration: 1 });
 });
 
-it.each(['start', 'clear', 'carry'] as const)('keeps the published session for the first non-hot-reload prepareRoleSession (%s)', async mode => {
+it.each(['start', 'reset', 'carry'] as const)('keeps the published session for the first non-hot-reload prepareRoleSession (%s)', async step => {
   const f = fixture();
   onTestFinished(() => f.db.close());
   const p = proof(f.db);
   const accountRef = p.registered('target', 'target-root');
   const selection = { accountRef, model: 'target-selected' };
-  if (mode !== 'start') f.write(tx => tx.apply(assignOccupant(tx, editor, { ...scope, ...account, sessionId: 'old',
-    settingsVersion: 'old', relationVersion: 0 }, 0)));
-  const active = mode === 'start' ? result(p.command('occupancy.start', editor, { occupancyGeneration: 0, selection })) :
-    (await p.worker.resume(idOf(p.command('occupancy.replace', editor, { occupancyGeneration: 1, selection, mode }))))!;
+  if (step !== 'start') f.write(tx => tx.apply(assignOccupant(tx, editor, { ...scope, ...account,
+    ...(step === 'reset' && { accountRef, driverId: 'target', model: 'target-selected' }),
+    sessionId: 'old', settingsVersion: 'old', relationVersion: 0 }, 0)));
+  const active = step === 'start' ? result(p.command('occupancy.start', editor, { occupancyGeneration: 0, selection })) :
+    step === 'reset' ? (await p.worker.resume(idOf(p.command('occupancy.reset', editor, { occupancyGeneration: 1 }))))! :
+    (await p.worker.resume(idOf(p.command('occupancy.replace', editor, { occupancyGeneration: 1, selection, carryContext: true }))))!;
   f.write(tx => {
     const input = settingsFor(tx, editor, { scope });
     const session = prepareRoleSession(f.db, tx, editor, input, { ...account, accountRef }, { hotReload: false });
@@ -219,14 +221,14 @@ it('resumes the original handoff from disk after release loses its reply, and pu
     });
     const a = p.registered('source', 'source-login'), b = p.registered('target', 'other-login');
     const first = result(p.command('occupancy.start', editor, { occupancyGeneration: 0, selection: { accountRef: a, model: 'source-primary' } }));
-    const replace = { occupancyGeneration: 1, selection: { accountRef: b }, mode: 'carry' };
+    const replace = { occupancyGeneration: 1, selection: { accountRef: b }, carryContext: true };
     expect(p.command('occupancy.replace', editor, { ...replace, selection: { accountRef: b, model: 'source-primary' } }))
       .toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
     expect(p.worker.pending()).toEqual([]);
     const accepted = p.command('occupancy.replace', editor, replace, { id: 'switch' });
     const id = idOf(accepted);
-    expect(p.command('occupancy.replace', editor, { ...replace, mode: 'clear' })).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
-    expect(p.command('occupancy.selectAgent', editor, { scope, occupancyGeneration: 1, agent: { driverId: 'target', execution: host }, loginRef: b, mode: 'carry' }, { version: 1 })).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
+    expect(p.command('occupancy.replace', editor, { ...replace, carryContext: true })).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
+    expect(p.command('occupancy.selectAgent', editor, { scope, occupancyGeneration: 1, agent: { driverId: 'target', execution: host }, loginRef: b, carryContext: true }, { version: 1 })).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
     await expect(p.worker.resume(id)).rejects.toThrow('acknowledgement lost');
     expect(p.read('occupancy.current', editor.roleId)).toMatchObject({ sessionId: first.sessionId, occupancyGeneration: 1 });
     expect(p.commit('test.read', tx => readAccountBinding(tx, editor, scope))).toMatchObject({ selection: { accountRef: a }, version: 1 });
@@ -288,7 +290,7 @@ it('hands over unconfirmed sends to the incoming session, releases its approvals
   });
   const nextAccount = p.registered('next', 'new-root');
   const switched = p.command('occupancy.selectAgent', editor, { scope, agent: { driverId: 'next', execution: host }, loginRef: nextAccount, model: null,
-    occupancyGeneration: 1, mode: 'clear' }, { version: 0 });
+    occupancyGeneration: 1, carryContext: true }, { version: 0 });
   const id = idOf(switched);
   expect(f.row(missing.domain, missing.id)?.status).toBe('open');
   expect(f.write(tx => takeHarnessMail(f.db, tx, f.round, link, 'inRound'))).toBeUndefined();
@@ -322,7 +324,7 @@ it('hands over unconfirmed sends to the incoming session, releases its approvals
     expect(admitted?.messageIds).toEqual(['uncertain', 'unsent']);
     expect(admitted?.notice?.prompt).toContain('- uncertain');
     const first = claimHandoffInput(tx, round)!;
-    expect(first.input.mode).toBe('clear');
+    expect(first.input.mode).toBe('carry');
     expect(first.changes.rows).toEqual([]);
   });
   f.report({ kind: 'driver.terminal', target: f.target, header: header('late-end'), sourceRef: 'provider/end', state: 'completed',
@@ -441,7 +443,7 @@ it('retains each letter’s best evidence when the vendor acknowledges only part
   const receipt = (id: string) => f.row('conversations.roundDelivery', roundDeliveryRef(id, editor).id);
   expect(receipt('accepted')).toMatchObject({ state: 'vendorAccepted', evidenceRef: 'vendor/accept' });
   const replacement = p.registered('fixture', 'replacement');
-  await p.worker.resume(idOf(p.command('occupancy.replace', editor, { occupancyGeneration: 1, selection: { accountRef: replacement }, mode: 'clear' })));
+  await p.worker.resume(idOf(p.command('occupancy.replace', editor, { occupancyGeneration: 1, selection: { accountRef: replacement }, carryContext: true })));
   // Both go to the incoming session with a note (boss 2026-12-09); the batch keeps each letter's evidence.
   expect(receipt('accepted')).toEqual(expect.objectContaining({ state: 'nextRound' }));
   expect(receipt('unconfirmed')).toEqual(expect.objectContaining({ state: 'nextRound' }));
@@ -475,7 +477,7 @@ it('returns deliveries on the original assignment through replacement, pause, ac
       windows: [{ windowId: 'w', reservedBps: 1 }], basis: { kind: 'estimated', sourceRef: 'estimate', observedAtMs: 1000 } });
     expect(blocked).toMatchObject({ admitted: false, accountState: { accountRef: parentAccount, state: 'exhausted' } });
   });
-  const parent = p.command('occupancy.replace', ceo, { occupancyGeneration: 1, selection: { accountRef: parentAccount }, mode: 'clear' });
+  const parent = p.command('occupancy.replace', ceo, { occupancyGeneration: 1, selection: { accountRef: parentAccount }, carryContext: true });
   expect(p.read('occupancy.dispatch', ceo.roleId)).toMatchObject({ paused: true, version: 1 });
   expect(work('occupancy.pause', ceo, {}, 1).status).toBe('applied');
   expect(p.read('occupancy.current', editor.roleId)).toMatchObject({ occupancyGeneration: 1 });
@@ -533,7 +535,7 @@ it('records verified resource exit on replacement and excludes previous generati
   const { openRoleActivityRead } = await import('@rawdesk/sqlite-store/role-activity-read');
   f.write(tx => observeBackgroundTool(tx, { kind: 'tool', target: f.target, requestId: 'background', state: 'live', sourceRef: 'raw/start' }));
   const replacement = p.registered('fixture', 'replacement');
-  await p.worker.resume(idOf(p.command('occupancy.replace', editor, { occupancyGeneration: 1, selection: { accountRef: replacement }, mode: 'clear' })));
+  await p.worker.resume(idOf(p.command('occupancy.replace', editor, { occupancyGeneration: 1, selection: { accountRef: replacement }, carryContext: true })));
   expect(sessionResources(f.db, f.round.sessionId)).toEqual([]);
   const reader = openRoleActivityRead(f.db, { world, roleId: editor.roleId }, { trustedOwner: true, author: { ...world, kind: 'owner', subjectId: 'owner' } });
   expect(reader.readRole(editor.roleId).resources).toEqual([]);

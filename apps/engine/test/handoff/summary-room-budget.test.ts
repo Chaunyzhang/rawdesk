@@ -53,7 +53,7 @@ function proof(target: { capacity?: CarryTarget; encoder?: HandoffEncoder }) {
   f.write(tx => tx.apply(assignOccupant(tx, editor, { ...scope, ...account, sessionId: 'old', settingsVersion: 'old', relationVersion: 0 }, 0)));
   const replace = async (commandId: string) => String((await replaceRaw(commandId) as { actionId: string }).actionId);
   const replaceRaw = (commandId: string) => placement.handlers.get('occupancy.replace')!({ method: 'occupancy.replace',
-    commandId, protocolMajor: 1, target: editor, params: { occupancyGeneration: 1, selection: { accountRef: next }, mode: 'summary' } } as WireCommandEnvelope,
+    commandId, protocolMajor: 1, target: editor, params: { occupancyGeneration: 1, selection: { accountRef: next }, carryContext: false } } as WireCommandEnvelope,
     owner);
   const row = (domain: string, id: string) => f.write(tx => tx.readRow({ domain, id })?.value);
   const stored = (commandId: string) => JSON.parse(String(f.db.prepare('SELECT receipt_json FROM command_receipts WHERE command_id=?').get(commandId)!.receipt_json)) as Receipt;

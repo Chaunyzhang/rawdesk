@@ -129,7 +129,8 @@ export function setup() {
   function localConfig() {
     writeFileSync(join(hostRoot, 'execution.json'), JSON.stringify({ accounts: { local: {
       driverId: 'claude', executable: 'fixture', configDir: 'local', model: 'local-model',
-      driverVersion: 'local', currency: 'USD', estimatedMicros: 1, estimateSource: 'fixture', windows: [] } } }));
+      driverVersion: 'local', currency: 'USD', estimatedMicros: 1, estimateSource: 'fixture', windows: [],
+      contextCapacity: { model: 'local-model', contextTokens: 16000, outputReserveTokens: 256, estimateMarginTokens: 256 } } } }));
     commit('bindLocal', tx => {
       const a = registerAccount(tx, { execution: host, driverId: 'claude', authMode: 'subscription', configRef: 'local' });
       tx.apply(a.changes);

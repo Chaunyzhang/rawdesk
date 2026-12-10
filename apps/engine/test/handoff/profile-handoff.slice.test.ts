@@ -82,7 +82,7 @@ it('runs Claude model-switch carry and summary via real profile discovery', ctx 
 
   // Claude -> Claude model switch (carry): sonnet -> opus.
   const carryRes = await nodes.cli(['occupancy', 'replace'], role, {
-    occupancyGeneration: 1, selection: { accountRef: claudeAcc, driverId: 'claude', model: 'opus' }, mode: 'carry',
+    occupancyGeneration: 1, selection: { accountRef: claudeAcc, driverId: 'claude', model: 'opus' }, carryContext: true,
   });
   expect(carryRes).toMatchObject({ status: 'applied', result: { occupancyGeneration: 2 } });
   const afterCarry = await nodes.round(role, 'remember 青葡');
@@ -96,7 +96,7 @@ it('runs Claude model-switch carry and summary via real profile discovery', ctx 
 
   // Claude -> Claude model switch (summary): opus -> official-default (model: null -> claude-opus-5-5).
   const sumRes = await nodes.cli(['occupancy', 'replace'], role, {
-    occupancyGeneration: 2, selection: { accountRef: claudeAcc, driverId: 'claude', model: null }, mode: 'summary',
+    occupancyGeneration: 2, selection: { accountRef: claudeAcc, driverId: 'claude', model: null }, carryContext: false,
   });
   expect(sumRes).toMatchObject({ status: 'received', result: { state: 'pendingHandoff' } });
   await nodes.until(() => expect(nodes.row('occupancy.current', role.roleId)).toMatchObject({ occupancyGeneration: 3 }), 'summary occupancyGeneration 3');
@@ -111,7 +111,7 @@ it('rejects summary for unknown discovered capacity before acceptance without pa
   const { codexAcc, role } = await setupDiscoveredRole(nodes, true);
 
   await expect(nodes.cli(['occupancy', 'replace'], role, {
-    occupancyGeneration: 1, selection: { accountRef: codexAcc!, driverId: 'codex' }, mode: 'summary',
+    occupancyGeneration: 1, selection: { accountRef: codexAcc!, driverId: 'codex' }, carryContext: false,
   }, { commandId: randomUUID() })).rejects.toThrow(/PROTOCOL_UNSUPPORTED[\s\S]*handoff\.summary\.capacityUnknown/);
   expect(nodes.row('occupancy.summary', role.roleId)).toBeUndefined();
   expect((await nodes.status(role)).summaryHandoff).toBeUndefined();

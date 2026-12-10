@@ -36,7 +36,7 @@ it.concurrent('finishes the same summary attempt after the executor drops mid-wr
   await nodes.round(role, 'remember 青柠');
   nodes.mode('codex', 'hold');
   const commandId = randomUUID();
-  const params = { occupancyGeneration: 1, selection: { accountRef: account, driverId: 'codex', model: 'remote-model' }, mode: 'summary' };
+  const params = { occupancyGeneration: 1, selection: { accountRef: account, driverId: 'codex', model: 'remote-model' }, carryContext: false };
   const id = (await nodes.cli(['occupancy', 'replace'], role, params, { commandId })).actionId as string;
   await nodes.until(async () => expect((await nodes.status(role)).summaryHandoff).toEqual({ handoffId: id, phase: 'writing' }));
   const writing = nodes.row('occupancy.current', role.roleId).attemptId as string;

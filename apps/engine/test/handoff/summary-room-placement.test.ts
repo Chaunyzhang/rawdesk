@@ -58,20 +58,20 @@ const estimated = (version: string) => ({ kind: 'estimate', version, risk: 'targ
 it.each([['empty', [], 'utf8-bytes-v1'], ['calibrated', filled, 'claude-test-v1']] as const)(
   'measures a default local replacement by the %s table, carry and summary', async (_name, entries, version) => {
     table.entries = [...entries];
-    // carry: only the generation, the selection and the mode.
+    // carry: only the generation, the selection and carryContext.
     const carried = await local();
     const id = actionId(await carried.run('occupancy.replace', editor,
-      { occupancyGeneration: 1, selection: { accountRef: carried.accountRef }, mode: 'carry' }));
+      { occupancyGeneration: 1, selection: { accountRef: carried.accountRef }, carryContext: true }));
     const first = carried.row('occupancy.handoffInput', id).input;
     expect(first).toMatchObject({ mode: 'carry', measurement: estimated(version) });
     if (entries.length) expect(first.budget).toMatchObject({ openingTokens: 200, contextTokens: 20000 });
     else expect(first.budget).not.toHaveProperty('openingTokens');
     expect(carried.row('occupancy.current', editor.roleId)).toMatchObject({ occupancyGeneration: 2, execution: host, model: 'local-model' });
 
-    // summary: the same default call; the saved capacity carries the unit and the calibration it was measured with.
+    // summary: the same default call with carryContext: false; the saved capacity carries the unit and the calibration it was measured with.
     const summarized = await local();
     actionId(await summarized.run('occupancy.replace', editor,
-      { occupancyGeneration: 1, selection: { accountRef: summarized.accountRef }, mode: 'summary' }));
+      { occupancyGeneration: 1, selection: { accountRef: summarized.accountRef }, carryContext: false }));
     const saved = summarized.row('occupancy.summary', editor.roleId);
     expect(saved.capacity.unit).toBe(version);
     if (entries.length) expect(saved.capacity.target.calibration).toEqual({ version, asciiScaled: 3000, nonAsciiScaled: 15000, openingTokens: 200 });
@@ -83,7 +83,7 @@ it.each([['empty', [], 'utf8-bytes-v1'], ['calibrated', filled, 'codex-test-v1']
     table.entries = [...entries];
     const carried = await remote();
     const id = actionId(await carried.run('occupancy.replace', editor,
-      { occupancyGeneration: 1, selection: { accountRef: carried.selection.accountRef }, mode: 'carry' }));
+      { occupancyGeneration: 1, selection: { accountRef: carried.selection.accountRef }, carryContext: true }));
     // The seat's own model is the one probed over the link.
     expect(carried.connects.at(-1)).toBe('remote-model');
     expect(carried.row('occupancy.handoffInput', id).input).toMatchObject({ mode: 'carry', measurement: estimated(version) });
@@ -92,7 +92,7 @@ it.each([['empty', [], 'utf8-bytes-v1'], ['calibrated', filled, 'codex-test-v1']
     const summarized = await remote();
     const binding = summarized.row('occupancy.agentBinding', JSON.stringify([editor.roleId, scope.scope, scope.scopeId]));
     actionId(await summarized.run('occupancy.selectAgent', editor, { agent: { execution, driverId: 'codex' }, scope, occupancyGeneration: 1,
-      mode: 'summary' }, undefined, binding?.version ?? 0));
+      carryContext: false }, undefined, binding?.version ?? 0));
     const saved = summarized.row('occupancy.summary', editor.roleId);
     expect(saved.capacity.unit).toBe(version);
     if (entries.length) expect(saved.capacity.target.calibration).toMatchObject({ version });

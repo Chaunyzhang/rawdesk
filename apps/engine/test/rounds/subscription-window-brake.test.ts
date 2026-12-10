@@ -458,14 +458,14 @@ it('enforces brake on summary handoffs discovered after round 1, syncs recheckAc
   e.idle.set(e.raw.roleId, { tree: r1.dispatch.frame.tree, generation: 1, proxyHeader: r1.dispatch.challenge.header,
     configuration: r1.wake.configuration, systemPrompt: r1.wake.systemPrompt, through: 0, cliSecret: 'sec', occupancyGeneration: 1 } as IdleRound);
 
-  // Owner sets 50% limit after Round 1, then triggers mode: 'summary'. Despite seat.accountWindowIds === [],
+  // Owner sets 50% limit after Round 1, then triggers carryContext: false (summary). Despite seat.accountWindowIds === [],
   // summary preparation MUST merge five_hour, block summary admission, and leave occupancy.current untouched until limit rises.
   e.setWindowLimit(e.accountA, 'five_hour', 5000, 'sum-limit-50');
   const bVer = e.db.prepare("SELECT version FROM current_rows WHERE domain='occupancy.agentBinding' AND id=?")
     .get(JSON.stringify([e.raw.roleId, 'world', null])) as { version: number };
   expect(await placement.handlers.get('occupancy.selectAgent')!({
     protocolMajor: 1, commandId: 'sum-1', method: 'occupancy.selectAgent', target: e.raw, expectedVersion: bVer.version,
-    params: { agent: { execution: host, driverId: 'claude' }, loginRef: e.accountB, scope: e.worldScope, occupancyGeneration: 1, mode: 'summary' },
+    params: { agent: { execution: host, driverId: 'claude' }, loginRef: e.accountB, scope: e.worldScope, occupancyGeneration: 1, carryContext: false },
   }, owner)).toMatchObject({ status: 'received', result: { state: 'pendingHandoff' } });
 
   expect(prepareRound({ options: e.options, world: e.worldAddr, db: e.db, commit: e.commit, idle: e.idle, prepareWake: prepareMailWake }, e.raw)).toBeUndefined();

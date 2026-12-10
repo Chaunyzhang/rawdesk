@@ -132,9 +132,12 @@ const descriptions: Record<string, string> = {
     'W={ownerDeviceId:"设备ID",rootId:"已登记的根",relativePath:"."}。设置世界的办公室用 changes.office=W。' +
     '在节点上设置 changes.relations，例如 [{relationId:"role-a-to-b",kind:"link",from:{kind:"role",id:"role-a"},to:{kind:"role",id:"role-b"},responsibility:"交接需求"}]。' +
     '关系只是具名链接，不决定谁能管谁或谁收信。传该对象的完整关系列表。要恢复历史版本，传 subject 和 restoreVersion。',
+  'occupancy.replace': '在岗换账号或实例。target 填岗位地址，params 填 occupancyGeneration、selection 和布尔开关 carryContext（true 带前任原文材料交接；false 先请原 Agent 在原会话写交接摘要，只把摘要交给新 Agent）。carryContext 为 false 时立即返回交接号 actionId，用 occupancy.status 查进度和结果；要清空上下文请用 occupancy_reset。',
+  'occupancy.reset': '清空当前岗位的会话上下文，为在岗 Agent 新开会话并保留岗位信箱与记忆。target 填岗位地址，params 填 occupancyGeneration。',
   'occupancy.selectAgent': '给岗位选 Agent。用 agents.list（view=agents）取 catalog 里的 driverId 和 execution，用 agents.bindings（view=agents）取岗位的 scope、bindingVersion 和 occupancyGeneration。' +
-    'target 填岗位地址，expectedVersion 填 bindingVersion，params 填 agent、scope、occupancyGeneration 和可选的 model。在岗换人须选 mode：carry（带原文材料）、summary（先请原 Agent 在原会话写交接摘要，只把摘要交给新 Agent）或 clear（清上下文）。' +
-    'summary 立即返回 actionId 即交接号，用 occupancy.status 带 params.handoffId 查进度和结果；写不成时会给出原因，可改选 carry 或 clear。',
+    'target 填岗位地址，expectedVersion 填 bindingVersion，params 填 agent、scope、occupancyGeneration 和可选的 model、reasoningEffort。' +
+    '在岗只换同一登录同一执行机上的模型或思考力度时，不传 carryContext，直接沿用原会话生效；在岗换 Agent 或跨账号/跨执行机交接须传布尔值 carryContext：true（带前任原文材料交接）或 false（先请原 Agent 在原会话写交接摘要，只把摘要交给新 Agent）。' +
+    'carryContext 为 false 时立即返回 actionId 即交接号，用 occupancy.status 带 params.handoffId 查进度和结果；写不成时会给出原因（不会自动改走带原文或清空），可改传 carryContext: true，或换完后另调 occupancy_reset 清空上下文。',
   'occupancy.close': '收回你派出的临时岗：它交了货、不再需要时调用。target 填它的岗位地址（assignments_delegate 回执里的 result.worker，或 organization_spawn_worker 回执里的 result.role），' +
     'params 填 {}，不用填 expectedVersion，引擎按它现在的状态收回。收回后它退出所在的群，再给它发信会被退回；对话和做过的事都留档。' +
     '结束常驻岗位当前的工位才用 params {"kind":"placement","occupancyGeneration":当前代数}，并填 expectedVersion。',

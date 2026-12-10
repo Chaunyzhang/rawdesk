@@ -240,7 +240,7 @@ it('supports no-arg seat reads, rejects invalid scopes without writes, handles w
     });
     expect(execute(writer, {
       protocolMajor: 1, commandId: 'bind-edspawn-node', method: 'occupancy.selectAgent', target: editorSpawn, expectedVersion: 0,
-      params: { scope: nodeA, occupancyGeneration: 0, mode: 'carry', agent: { driverId: 'codex', execution: source }, loginRef: accNodeRef, model: 'm-node' },
+      params: { scope: nodeA, occupancyGeneration: 0, agent: { driverId: 'codex', execution: source }, loginRef: accNodeRef, model: 'm-node' },
     }, caller, selectAccounts['occupancy.selectAgent']).status).toBe('applied');
     writer.commit({ protocolMajor: 1, method: 'test.seedOcc', commandId: 'seed-sp-occ', target: world, params: {} }, caller, tx => {
       tx.apply(assignOccupant(tx, editorSpawn, {

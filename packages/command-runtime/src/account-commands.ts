@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { ErrorCode, ExecutionScope, FailedReceipt, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { readExecutionScope } from '@rawdesk/contracts/base';
 import { getValidator as getBaseValidator } from '@rawdesk/contracts/base/validate';
-import type { AccountBinding, AccountRegistration, AgentRef, AgentSelectionReceipt, HarnessSelection, Mode, RegisteredAccount } from '@rawdesk/contracts/harness';
+import type { AccountBinding, AccountRegistration, AgentRef, AgentSelectionReceipt, HarnessSelection, RegisteredAccount } from '@rawdesk/contracts/harness';
 import { getValidator } from '@rawdesk/contracts/harness/validate';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import {
@@ -36,7 +36,7 @@ export interface AccountCommandPorts {
     originalOccupant: Readonly<Record<string, unknown>>;
     previousSelection?: HarnessSelection;
     binding: AccountBinding;
-    mode: Mode;
+    carryContext: boolean;
   }): { handoffId: string; changes: DomainChanges } | FailedReceipt;
 }
 
@@ -89,7 +89,7 @@ export function accountHandlers(ports: AccountCommandPorts) {
     },
   };
   function decideBinding(tx: TransactionReader, request: HarnessRequest<'occupancy.selectAgent'>, caller: AuthenticatedCaller, selection: HarnessSelection) {
-    const { target, commandId, expectedVersion, params: { occupancyGeneration, mode } } = request;
+    const { target, commandId, expectedVersion, params: { occupancyGeneration, carryContext } } = request;
     const scope = readExecutionScope(tx.world.worldId, request.params.scope);
     if (!canAppointRole(tx, target)) return failure(commandId, 'NOT_FOUND', 'target.roleId');
     if (scope.scope === 'node') {
@@ -129,7 +129,7 @@ export function accountHandlers(ports: AccountCommandPorts) {
           { accountRef: binding.selection.accountRef, execution: registered.registration.execution },
         )
       : undefined;
-    if (mode === undefined && lifetime?.action === 'keep' && registered) {
+    if (carryContext === undefined && lifetime?.action === 'keep' && registered) {
       const attempt = typeof current.attemptId === 'string'
         ? tx.readRow({ domain: 'occupancy.attempt', id: current.attemptId })?.value
         : undefined;
@@ -167,9 +167,9 @@ export function accountHandlers(ports: AccountCommandPorts) {
         status: 'applied' as const,
       };
     }
-    if (!mode) return failure(commandId, 'INVALID_ARGUMENT', 'params.mode');
+    if (typeof carryContext !== 'boolean') return failure(commandId, 'INVALID_ARGUMENT', 'params.carryContext');
     if (!ports.handoff) return failure(commandId, 'PROTOCOL_UNSUPPORTED', 'occupancy.handoff');
-    const handoff = ports.handoff(tx, { request, caller, binding, mode, originalOccupant: current,
+    const handoff = ports.handoff(tx, { request, caller, binding, carryContext, originalOccupant: current,
       ...(previousSelection && { previousSelection }) });
     if ('error' in handoff) return handoff;
     return { changes: handoff.changes, result: { ...binding, handoffId: handoff.handoffId }, status: 'received' as const, actionId: handoff.handoffId };

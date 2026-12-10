@@ -71,21 +71,16 @@ export type HarnessSelection = {
 }
 
 export type ReplaceOccupancyParams = {
-    deviceId?: string;
     /**
-     * carry hands over the original material, summary has the outgoing Agent write a summary in
-     * its own session, clear starts from settings only.
+     * When true, carry the previous original material into the successor's prompt; when false,
+     * have the outgoing Agent write a handoff summary in its own session and hand over only
+     * that summary.
      */
-    mode:                Mode;
+    carryContext:        boolean;
+    deviceId?:           string;
     occupancyGeneration: number;
     selection:           HarnessSelection;
 }
-
-/**
- * carry hands over the original material, summary has the outgoing Agent write a summary in
- * its own session, clear starts from settings only.
- */
-export type Mode = "carry" | "summary" | "clear";
 
 export type ResetOccupancyParams = {
     occupancyGeneration: number;
@@ -659,9 +654,9 @@ export type PlacedStartOccupancyParams = {
 }
 
 export type PlacedReplaceOccupancyParams = {
+    carryContext:        boolean;
     deviceId:            string;
     instanceId:          string;
-    mode:                Mode;
     occupancyGeneration: number;
     selection:           HarnessSelection;
     workspace?:          WorkspaceRef;
@@ -813,8 +808,8 @@ export type OutcomeState = "replied" | "notReceived";
 
 export type SelectAgentParams = {
     agent:               AgentRef;
+    carryContext?:       boolean;
     loginRef?:           string;
-    mode?:               Mode;
     model?:              null | string;
     occupancyGeneration: number;
     /**

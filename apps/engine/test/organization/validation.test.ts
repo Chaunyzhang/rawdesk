@@ -40,7 +40,7 @@ const examples: Example[] = [
   ['workspaces.transfer', instance, { source: { location, version: 1 }, destination: location, files: [] }, '/params/targetRef', 'main'],
   ['organization.spawnWorker', role, { baseRoleId: 'worker', displayName: 'Worker' }, '/params/displayName', 42],
   ['occupancy.start', role, { occupancyGeneration: 0 }, '/params/occupancyGeneration', false],
-  ['occupancy.replace', role, { occupancyGeneration: 1, selection: { accountRef: 'agent' }, mode: 'carry' }, '/params/selection/accountRef', false],
+  ['occupancy.replace', role, { occupancyGeneration: 1, selection: { accountRef: 'agent' }, carryContext: true }, '/params/selection/accountRef', false],
   ['organization.update', world, { subject, restoreVersion: 1 }, '/params/restoreVersion', 0, 2],
   ['organization.reviseSettings', world, { subject, restoreVersion: 1 }, '/params/restoreVersion', false, 2],
   ['assignments.setGraph', role, { assignmentId: 'a', edges: [{ prerequisiteId: 'p', dependentId: 'q', onStatus: 'done', dispatch }] },

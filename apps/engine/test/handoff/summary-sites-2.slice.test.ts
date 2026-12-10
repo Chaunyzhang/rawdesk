@@ -14,7 +14,7 @@ it.concurrent('fails a summary whose remote target changed model after registrat
   await nodes.round(role, 'remember 青柠');
   nodes.mode('codex', 'hold');
   const commandId = randomUUID();
-  const params = { occupancyGeneration: 1, selection: { accountRef: account, driverId: 'codex', model: 'remote-model' }, mode: 'summary' };
+  const params = { occupancyGeneration: 1, selection: { accountRef: account, driverId: 'codex', model: 'remote-model' }, carryContext: false };
   const received = await nodes.cli(['occupancy', 'replace'], role, params, { commandId });
   expect(received).toMatchObject({ status: 'received' });
   const handoffId = received.actionId as string;

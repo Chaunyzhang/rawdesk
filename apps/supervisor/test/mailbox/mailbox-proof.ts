@@ -550,7 +550,10 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       if (scenario === 'accounts') {
         const configDir = join(root, 'codex-api');
         mkdirSync(configDir);
-        accounts['codex-api'] = { ...profile, driverId: 'codex', authMode: 'apiKey', configDir, estimatedMicros: 17 };
+        accounts['codex-api'] = {
+          ...profile, driverId: 'codex', authMode: 'apiKey', configDir, estimatedMicros: 17,
+          contextCapacity: { model: 'fixture-model', contextTokens: 1000000, outputReserveTokens: 100, estimateMarginTokens: 100 },
+        };
       }
       writeFileSync(join(root, 'execution.json'), JSON.stringify({ accounts }));
     }

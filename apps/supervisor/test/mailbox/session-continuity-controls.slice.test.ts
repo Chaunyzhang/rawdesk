@@ -102,13 +102,14 @@ macTest('keeps RAW session on world with unchanged prompt and bills initiating n
     expect(argValue(l3b.argv, '--model')).toBe('claude-opus-live');
     expect(argValue(l3b.argv, '--effort')).toBe('high');
 
-    // Account swap with mode: 'clear' opens a new session with sessionReason='accountChanged' and new --session-id.
+    // Account swap with carryContext: true opens a new session with sessionReason='accountChanged' and new --session-id.
     expect(await f.cmd('occupancy.selectAgent', raw, {
       agent: { execution: f.local, driverId: 'claude' },
       loginRef: f.accounts['claude-alt'],
       scope: worldScope,
       occupancyGeneration: 1,
-      mode: 'clear',
+      model: 'fixture-model',
+      carryContext: true,
     }, bindingVer())).toMatchObject({ status: 'applied', result: { state: 'active', occupancyGeneration: 2 } });
     expect(rawOccupant()).toMatchObject({ occupancyGeneration: 2, sessionReason: 'accountChanged' });
     expect(rawOccupant().sessionId).not.toBe(sid1);

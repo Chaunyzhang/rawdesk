@@ -335,7 +335,7 @@ it('resumes the original vendor session with updated settings across prompt, sou
   expect(await e.placement.get('occupancy.selectAgent')!({
     protocolMajor: 1, commandId: 'sum-cold', method: 'occupancy.selectAgent', target: lead, expectedVersion: Number(bVerLead.version),
     params: { agent: { execution: host, driverId: 'codex' }, loginRef: e.secondaryRef, scope: nodeScope,
-      occupancyGeneration: 1, mode: 'summary' },
+      occupancyGeneration: 1, carryContext: false },
   }, owner)).toMatchObject({ status: 'received', result: { state: 'pendingHandoff' } });
   const sumWake = prepareRound({ options: e.options, world: e.worldAddr, db: e.db, commit: e.commit, idle: e.idle, prepareWake: prepareMailWake }, lead)!;
   expect(sumWake.request.resume).toEqual({ vendorSessionId: 'codex-thread-1', generation: 6, sourceTree: r5.dispatch.frame.tree });
@@ -443,18 +443,23 @@ it('keeps sessionId across workspace, accountConfigVersion, and driverVersion ch
   };
   expect(execOcc.sessionReason).toBe('executionChanged');
 
-  // 4. Switching accountRef via occupancy.selectAgent handoff (clear / carry / summary) opens new occupancyGeneration & sessionId.
-  for (const mode of ['clear', 'carry', 'summary'] as const) {
+  // 4. Switching accountRef via occupancy.selectAgent handoff (carryContext true / false) and resetting via occupancy.reset open new occupancyGeneration & sessionId.
+  for (const step of ['reset', 'carry', 'summary'] as const) {
     const cur = e.db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.current' AND id=?").get(raw.roleId)!;
     const occ = JSON.parse(String(cur.value_json)) as { occupancyGeneration: number; sessionId: string };
     const bVer = e.db.prepare("SELECT version FROM current_rows WHERE domain='occupancy.agentBinding' AND id=?").get(JSON.stringify([raw.roleId, 'world', null]))!;
-    const accountRef = mode === 'carry' ? e.primaryRef : e.secondaryRef;
-    const receipt = await e.placement.get('occupancy.selectAgent')!({
-      protocolMajor: 1, commandId: 'handoff-' + mode, method: 'occupancy.selectAgent', target: raw, expectedVersion: Number(bVer.version),
-      params: { agent: { execution: host, driverId: 'claude' }, loginRef: accountRef, scope: rawScope,
-        occupancyGeneration: occ.occupancyGeneration, mode },
-    }, owner);
-    if (mode === 'summary') {
+    const accountRef = step === 'carry' ? e.primaryRef : e.secondaryRef;
+    const receipt = step === 'reset'
+      ? await e.placement.get('occupancy.reset')!({
+          protocolMajor: 1, commandId: 'handoff-' + step, method: 'occupancy.reset', target: raw,
+          params: { occupancyGeneration: occ.occupancyGeneration },
+        }, owner)
+      : await e.placement.get('occupancy.selectAgent')!({
+          protocolMajor: 1, commandId: 'handoff-' + step, method: 'occupancy.selectAgent', target: raw, expectedVersion: Number(bVer.version),
+          params: { agent: { execution: host, driverId: 'claude' }, loginRef: accountRef, scope: rawScope,
+            occupancyGeneration: occ.occupancyGeneration, carryContext: step === 'carry' },
+        }, owner);
+    if (step === 'summary') {
       // summary handoff prepares in the old session with resume when idle is empty, then transitions on completion.
       e.idle.clear();
       const sumWake = prepareRound({ options: e.options, world: e.worldAddr, db: e.db, commit: e.commit, idle: e.idle, prepareWake: prepareMailWake }, raw)!;
@@ -473,8 +478,8 @@ it('keeps sessionId across workspace, accountConfigVersion, and driverVersion ch
     const nextOcc = JSON.parse(String(nextCur.value_json)) as { occupancyGeneration: number; sessionId: string };
     expect(nextOcc.occupancyGeneration).toBe(occ.occupancyGeneration + 1);
     expect(nextOcc.sessionId).not.toBe(occ.sessionId);
-    e.post(raw, rawScope, 'after-' + mode, repo);
-    const nextRound = e.runRound(raw, 'claude-vs-' + mode, 1)!;
+    e.post(raw, rawScope, 'after-' + step, repo);
+    const nextRound = e.runRound(raw, 'claude-vs-' + step, 1)!;
     expect(nextRound.round.sessionId).toBe(nextOcc.sessionId);
     expect(nextRound.wake.request.resume).toBeUndefined();
   }
@@ -532,7 +537,7 @@ it('records local Resume refused (sessionMissing), returns mail to queue without
   expect(await e.placement.get('occupancy.selectAgent')!({
     protocolMajor: 1, commandId: 'sum-refused', method: 'occupancy.selectAgent', target: raw, expectedVersion: Number(bVer.version),
     params: { agent: { execution: host, driverId: 'claude' }, loginRef: e.secondaryRef, scope: rawScope,
-      occupancyGeneration: 1, mode: 'summary' },
+      occupancyGeneration: 1, carryContext: false },
   }, owner)).toMatchObject({ status: 'received', result: { state: 'pendingHandoff' } });
   expect(prepareRound({ options: e.options, world: e.worldAddr, db: e.db, commit: e.commit, idle: new Map(), prepareWake: prepareMailWake }, raw)).toBeUndefined();
   expect(JSON.parse(String(e.db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.summary' AND id=?").get(raw.roleId)!.value_json)))

@@ -39,6 +39,8 @@ function publicFixture(f: Fixture) {
     drivers.set(accountRef, driverId);
     return accountRef;
   };
+  const scopeFor = (target: RoleAddress) =>
+    target.roleId === 'raw' ? { scope: 'world' as const, worldId: target.worldId } : f.scope;
   const select = (accountRef: string) => ({ accountRef, model: 'fixture-model' });
   const bind = async (target: RoleAddress, account: string) => {
     let driverId = drivers.get(account);
@@ -47,11 +49,11 @@ function publicFixture(f: Fixture) {
       driverId = list.registered.find((r: any) => r.accountRef === account)?.registration.driverId;
     }
     return f.cmd('occupancy.selectAgent', target,
-      { scope: f.scope, occupancyGeneration: 0, agent: { execution: f.local, driverId },
+      { scope: scopeFor(target), occupancyGeneration: 0, agent: { execution: f.local, driverId },
         loginRef: account, model: 'fixture-model' }, 0);
   };
   const mail = (target: RoleAddress, id: string) => f.cmd('conversation.send', f.world,
-    { ...f.scope, workspace: f.workspace, recipients: [target], mentions: [target], conversationId: target.roleId, messageId: id, body: id });
+    { ...scopeFor(target), workspace: f.workspace, recipients: [target], mentions: [target], conversationId: target.roleId, messageId: id, body: id });
   async function done(target: RoleAddress, mailId: string, conversationId = target.roleId) {
     let trackedAttemptId: string | undefined;
     return f.waitUntil('done ' + mailId, async () => {
@@ -109,9 +111,9 @@ export async function provePlacement(f: Fixture) {
   expect(await f.roleCall(oldToken, 'assignments.claim', pm, { assignmentId: first }, 1)).toMatchObject({ status: 'applied' });
   expect(await f.roleCall(oldToken, 'assignments.putTodo', pm, { assignmentId: first, todoId: 'next',
     title: 'Design review', status: 'open', acceptance: 'retain-source-marker', nextStep: 'verify' }, 0)).toMatchObject({ status: 'applied' });
-  const unsupported = manage('occupancy.replace', { occupancyGeneration: 1, mode: 'carry', selection: { accountRef: accounts.codex, model: null } });
+  const unsupported = manage('occupancy.replace', { occupancyGeneration: 1, carryContext: true, selection: { accountRef: accounts.codex, model: null } });
   await expect(unsupported).rejects.toMatchObject({ error: { code: 'PROTOCOL_UNSUPPORTED' } });
-  expect(await manage('occupancy.replace', { occupancyGeneration: 1, mode: 'carry', selection: select(accounts.codex) }))
+  expect(await manage('occupancy.replace', { occupancyGeneration: 1, carryContext: true, selection: select(accounts.codex) }))
     .toMatchObject({ status: 'applied', result: { occupancyGeneration: 2 } });
   expect(await placement(pm)).toMatchObject({ occupancyGeneration: 2 });
   await expect(f.roleCall(oldToken, 'assignments.claim', pm, { assignmentId: first }, 2)).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
@@ -142,10 +144,11 @@ export async function provePlacement(f: Fixture) {
     expect(read.approval.state).toBe('pending');
     return read.approval;
   });
-  expect(await manage('occupancy.replace', { occupancyGeneration: 2, mode: 'clear', selection: select(accounts.agy) }))
+  expect(await manage('occupancy.replace', { occupancyGeneration: 2, carryContext: true, selection: select(accounts.agy) }))
     .toMatchObject({ status: 'applied', result: { occupancyGeneration: 3 } });
   const card = await f.query('approvals.read', f.world, { approvalId: oldCard.approvalId });
   expect(card.approval.state).toBe('requestClosed');
+  expect(await manage('occupancy.reset', { occupancyGeneration: 3 })).toMatchObject({ status: 'applied', result: { occupancyGeneration: 4 } });
   await mail(pm, 'after-clear');
   await done(pm, 'after-clear');
   const received = JSON.stringify(lines('session-settings').at(-1).params);
@@ -159,9 +162,9 @@ export async function provePlacement(f: Fixture) {
   expect(token(parent)).not.toBe(formerManager);
   expect(await f.roleCall(token(parent), 'assignments.returnForRework', parent, { assignmentId: second,
     messageId: 'revision', body: 'adjust' }, deliveredSecond.version)).toMatchObject({ status: 'applied' });
-  expect(await manage('occupancy.reset', { occupancyGeneration: 3 })).toMatchObject({ result: { occupancyGeneration: 4 } });
+  expect(await manage('occupancy.reset', { occupancyGeneration: 4 })).toMatchObject({ result: { occupancyGeneration: 5 } });
   const version = (await f.activity(pm.roleId)).organizationVersion;
-  expect(await manage('occupancy.close', { occupancyGeneration: 4, kind: 'placement' }, Number(version))).toMatchObject({ result: { state: 'closed' } });
+  expect(await manage('occupancy.close', { occupancyGeneration: 5, kind: 'placement' }, Number(version))).toMatchObject({ result: { state: 'closed' } });
   expect(await f.activity(pm.roleId)).not.toHaveProperty('sessionId');
 }
 
@@ -285,7 +288,7 @@ export async function proveAccountAdmission(f: Fixture, release: (host: Host) =>
   expect((await status(a)).session.vendorSessionId).toBe(activeSession.vendorSessionId);
   expect(publicFixture(f).token(a)).toBe(activeToken);
   expect((await status(a)).account.state).toBe('available');
-  const switched = await f.cmd('occupancy.selectAgent', a, { scope: f.scope, mode: 'clear', occupancyGeneration: 1,
+  const switched = await f.cmd('occupancy.selectAgent', a, { scope: f.scope, carryContext: true, occupancyGeneration: 1,
     agent: { execution: f.local, driverId: 'codex' }, loginRef: other, model: 'fixture-model' }, 1);
   expect(switched).toMatchObject({ status: 'applied', result: { occupancyGeneration: 2 } });
   const id = randomUUID(); await mail(a, id);
@@ -295,7 +298,7 @@ export async function proveAccountAdmission(f: Fixture, release: (host: Host) =>
   expect(switchedLedger.consumption.accountRef).toBe(other);
   const api = (await f.cmd('occupancy.registerAccount', f.world, { driverId: 'codex', authMode: 'apiKey',
     execution: f.local, configRef: 'codex-api' })).result.accountRef;
-  const switchedToKey = await f.cmd('occupancy.selectAgent', a, { scope: f.scope, mode: 'clear', occupancyGeneration: 2,
+  const switchedToKey = await f.cmd('occupancy.selectAgent', a, { scope: f.scope, carryContext: true, occupancyGeneration: 2,
     agent: { execution: f.local, driverId: 'codex' }, loginRef: api, model: 'fixture-model' }, 2);
   expect(switchedToKey).toMatchObject({ result: { occupancyGeneration: 3 } });
   await mail(a, 'explicit-api');

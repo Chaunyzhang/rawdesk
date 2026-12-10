@@ -7,7 +7,7 @@ import { expect, it } from 'vitest';
 
 const macTest = it.runIf(process.platform === 'darwin');
 
-macTest('keeps session across workspace switch with resume and opens new sessions on clear/carry handoffs', async () => {
+macTest('keeps session across workspace switch with resume and opens new sessions on carryContext switch and occupancy.reset', async () => {
   await withRealStack(['claude', 'claude-alt'], async f => {
     expect(await f.cmd('organization.apply', f.world, {
       requestId: 'exclusion-org', steps: companyLikeApplySteps({ rules: '初始规则' }),
@@ -51,13 +51,13 @@ macTest('keeps session across workspace switch with resume and opens new session
     expect(argValue(lRepo.argv, '--resume')).toBe(vr1.vendorSessionId);
     expect(argValue(lRepo.argv, '--session-id')).toBeUndefined();
 
-    // 2. Account switches via clear & carry handoffs open new occupancyGeneration & sessionId.
+    // 2. Account switch via carryContext: true, occupancy.reset, and carry handoff open new occupancyGeneration & sessionId.
     expect(await f.cmd('occupancy.selectAgent', coord, {
       agent: { execution: f.local, driverId: 'claude' }, loginRef: f.accounts['claude-alt'], scope: nodeScope,
-      occupancyGeneration: 1, mode: 'clear',
+      occupancyGeneration: 1, carryContext: true,
     }, bindingVer())).toMatchObject({ status: 'applied' });
-    await send('w3-clear', f.office);
-    const r3 = await f.waitUntil('claude after clear handoff', async () => {
+    await send('w3-switched', f.office);
+    const r3 = await f.waitUntil('claude after carryContext handoff', async () => {
       const r = await roundsOf(); expect(r).toHaveLength(3);
       const x = r.find(k => k.round.occupancyGeneration === 2); expect(x?.terminalSourceId).toBeTruthy(); return x!;
     });
@@ -65,14 +65,24 @@ macTest('keeps session across workspace switch with resume and opens new session
     expect(argValue(f.launches('claude-alt')[0]!.argv, '--session-id')).toBeTruthy();
     expect(argValue(f.launches('claude-alt')[0]!.argv, '--resume')).toBeUndefined();
 
+    expect(await f.cmd('occupancy.reset', coord, { occupancyGeneration: 2 })).toMatchObject({ status: 'applied' });
+    await send('w3b-reset', f.office);
+    const rReset = await f.waitUntil('claude-alt after occupancy.reset', async () => {
+      const r = await roundsOf(); expect(r).toHaveLength(4);
+      const x = r.find(k => k.round.occupancyGeneration === 3); expect(x?.terminalSourceId).toBeTruthy(); return x!;
+    });
+    expect(rReset.round.sessionId).not.toBe(r3.round.sessionId);
+    expect(argValue(f.launches('claude-alt').at(-1)!.argv, '--session-id')).toBeTruthy();
+    expect(argValue(f.launches('claude-alt').at(-1)!.argv, '--resume')).toBeUndefined();
+
     expect(await f.cmd('occupancy.selectAgent', coord, {
       agent: { execution: f.local, driverId: 'claude' }, loginRef: f.accounts.claude, scope: nodeScope,
-      occupancyGeneration: 2, mode: 'carry',
+      occupancyGeneration: 3, carryContext: true,
     }, bindingVer())).toMatchObject({ status: 'applied' });
     await send('w4-carry', f.office);
     const r4 = await f.waitUntil('claude after carry handoff', async () => {
-      const r = await roundsOf(); expect(r).toHaveLength(4);
-      const x = r.find(k => k.round.occupancyGeneration === 3); expect(x?.terminalSourceId).toBeTruthy(); return x!;
+      const r = await roundsOf(); expect(r).toHaveLength(5);
+      const x = r.find(k => k.round.occupancyGeneration === 4); expect(x?.terminalSourceId).toBeTruthy(); return x!;
     });
     expect(r4.round.sessionId).not.toBe(r3.round.sessionId);
     expect(argValue(f.launches('claude').at(-1)!.argv, '--session-id')).toBeTruthy();

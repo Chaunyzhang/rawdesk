@@ -37,7 +37,7 @@ it.each(['win32', 'darwin', 'linux'] as const)('selects the native work customiz
   expect(agentEnvironment('claude', root, user, root, platform)).toEqual({ CLAUDE_CONFIG_DIR: root });
 });
 
-it.each(['clear', 'carry'] as const)('publishes an occupied Agent change using the existing %s handoff', async mode => {
+it('publishes an occupied Agent change using the carryContext handoff', async () => {
   const f = fixture();
   try {
     const commit = worldCommit(f.writer, world, owner);
@@ -63,7 +63,7 @@ it.each(['clear', 'carry'] as const)('publishes an occupied Agent change using t
       agent: { execution: host, driverId: 'codex' }, model: 'new-model', occupancyGeneration: 1 } };
     expect(await select({ ...request, commandId: 'no-mode' }, owner)).toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
     expect(f.db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='occupancy.account'").get()!.n).toBe(1);
-    const command = { ...request, params: { ...request.params, mode } };
+    const command = { ...request, params: { ...request.params, carryContext: true } };
     const receipt = await select(command, owner);
     expect(receipt).toMatchObject({ status: 'applied', result: { state: 'active', role: ceo, occupancyGeneration: 2 } });
     expect(await select(command, owner)).toEqual(receipt);
@@ -393,7 +393,7 @@ it('selects the unique remote login, probes carry capacity, and rejects ambiguou
   expect(await f.run('occupancy.start', editor, { ...f.params, occupancyGeneration: 0 })).toMatchObject({ status: 'applied' });
   f.link.contextCapacity = { model: 'carry-model', contextTokens: 20000, outputReserveTokens: 1000, estimateMarginTokens: 1000 };
   const binding = f.row('occupancy.agentBinding', JSON.stringify([editor.roleId, 'node', 'a']));
-  const carried = await select(editor, { model: 'carry-model', occupancyGeneration: 1, mode: 'carry' }, binding.version);
+  const carried = await select(editor, { model: 'carry-model', occupancyGeneration: 1, carryContext: true }, binding.version);
   expect(f.connects.at(-1)).toBe('carry-model');
   expect(carried, JSON.stringify(carried)).toMatchObject({ status: 'applied', result: { state: 'active', occupancyGeneration: 2 } });
   const another = f.commit('registerAlt', tx => {

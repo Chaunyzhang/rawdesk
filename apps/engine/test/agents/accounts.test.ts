@@ -268,11 +268,11 @@ it('keeps an exhausted account and delegates only an explicit live switch with t
     expect(f.resolve()).toMatchObject({ source: 'explicit', binding: { version: 1, selection: { accountRef: a } } });
     expect(handoffs).toHaveLength(0);
 
-    const operation = { occupancyGeneration: 1, mode: 'carry' } as const;
+    const operation = { occupancyGeneration: 1, carryContext: true } as const;
     const receipt = f.bind('switch', { accountRef: b }, 1, operation);
     expect(receipt).toMatchObject({ status: 'received', result: { state: 'pendingHandoff', handoffId: 'handoff' } });
     expect(f.bind('switch', { accountRef: b }, 1, operation)).toEqual(receipt);
-    expect(handoffs).toEqual([expect.objectContaining({ mode: 'carry', originalOccupant: expect.objectContaining({ accountRef: a }),
+    expect(handoffs).toEqual([expect.objectContaining({ carryContext: true, originalOccupant: expect.objectContaining({ accountRef: a }),
       previousSelection: expect.objectContaining({ accountRef: a }), binding: expect.objectContaining({ version: 2, selection: expect.objectContaining({ accountRef: b }) }) })]);
     expect(f.write(tx => readAccountBinding(tx, role, scope))?.selection.accountRef).toBe(a);
   }, { ports: { handoff: (_tx, intent) => {
@@ -330,7 +330,7 @@ it('binds a closed placement with the public empty generation and rejects a stal
       return placementStatus(tx, { role, paused: false, commitSequence: tx.commitSequence, occupancyGeneration: 1 });
     });
     expect(closedStatus.occupancyGeneration).toBeUndefined();
-    expect(f.bind('stale-carry', { accountRef: a }, 0, { occupancyGeneration: 1, mode: 'carry' }))
+    expect(f.bind('stale-carry', { accountRef: a }, 0, { occupancyGeneration: 1, carryContext: true }))
       .toMatchObject({ error: { code: 'WRITE_CONFLICT', location: 'params.occupancyGeneration' } });
     expect(f.bind('bind-empty', { accountRef: a }, 0, { occupancyGeneration: closedStatus.occupancyGeneration ?? 0 }))
       .toMatchObject({ status: 'applied', result: { state: 'selected', occupancyGeneration: 0 } });

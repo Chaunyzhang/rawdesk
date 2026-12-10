@@ -393,7 +393,7 @@ describe('in-session Agent configuration switches and RAW world lock', () => {
     const pmStartSummary = await f.placement.handlers.get('occupancy.selectAgent')!({
       protocolMajor: 1, commandId: 'pm-summary-start', method: 'occupancy.selectAgent', target: pmRole,
       expectedVersion: f.bindingVersion(pmRole.roleId, nodeAScope),
-      params: { agent: { execution: host, driverId: 'claude' }, loginRef: f.altRef, scope: nodeAScope, occupancyGeneration: 1, mode: 'summary' },
+      params: { agent: { execution: host, driverId: 'claude' }, loginRef: f.altRef, scope: nodeAScope, occupancyGeneration: 1, carryContext: false },
     }, owner);
     expect(pmStartSummary).toMatchObject({ status: 'received', result: { state: 'pendingHandoff', occupancyGeneration: 1 } });
     expect(f.db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.summary' AND id=?").get(pmRole.roleId)).toBeDefined();
@@ -409,7 +409,7 @@ describe('in-session Agent configuration switches and RAW world lock', () => {
     expect(f.bindingVersion(pmRole.roleId, nodeAScope)).toBe(pmBindingVerDuringSummary);
     expect(f.occupant(pmRole.roleId)).toEqual(pmSeatDuringSummary);
 
-    // pendingHandoff placement state ALSO rejects omitted-mode occupancy.selectAgent with WRITE_CONFLICT (not params.mode).
+    // pendingHandoff placement state ALSO rejects omitted-carryContext occupancy.selectAgent with WRITE_CONFLICT (not params.carryContext).
     f.commit('seed-pending-handoff', tx => {
       put(tx, { domain: 'occupancy.placement', id: pmRole.roleId }, { state: 'pendingHandoff' });
     });
@@ -446,17 +446,23 @@ describe('in-session Agent configuration switches and RAW world lock', () => {
     const s2 = f.occupant(raw.roleId).sessionId as string;
     expect(s2).not.toBe(s1);
 
-    // 6. Switching to another account (altRef) OR another Agent/driver (codex) without mode is refused at params.mode; WITH mode='clear' opens new session.
+    // 6. Switching to another account (altRef) OR another Agent/driver (codex) without carryContext is refused at params.carryContext; old mode:'clear' is rejected by contract validation; WITH carryContext:true opens new session.
     expect(await f.placement.handlers.get('occupancy.selectAgent')!({
       protocolMajor: 1, commandId: 'swap-acct-nomode', method: 'occupancy.selectAgent', target: raw,
       expectedVersion: f.bindingVersion(raw.roleId, worldScope),
       params: { agent: { execution: host, driverId: 'claude' }, loginRef: f.altRef, scope: worldScope, occupancyGeneration: 2 },
-    }, owner)).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.mode' } });
+    }, owner)).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.carryContext' } });
 
     expect(await f.placement.handlers.get('occupancy.selectAgent')!({
-      protocolMajor: 1, commandId: 'swap-acct-clear', method: 'occupancy.selectAgent', target: raw,
+      protocolMajor: 1, commandId: 'swap-acct-legacy-clear', method: 'occupancy.selectAgent', target: raw,
       expectedVersion: f.bindingVersion(raw.roleId, worldScope),
       params: { agent: { execution: host, driverId: 'claude' }, loginRef: f.altRef, scope: worldScope, occupancyGeneration: 2, mode: 'clear' },
+    }, owner)).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params' } });
+
+    expect(await f.placement.handlers.get('occupancy.selectAgent')!({
+      protocolMajor: 1, commandId: 'swap-acct-carry', method: 'occupancy.selectAgent', target: raw,
+      expectedVersion: f.bindingVersion(raw.roleId, worldScope),
+      params: { agent: { execution: host, driverId: 'claude' }, loginRef: f.altRef, scope: worldScope, occupancyGeneration: 2, carryContext: true },
     }, owner)).toMatchObject({ status: 'applied', result: { state: 'active', occupancyGeneration: 3 } });
     const s3 = f.occupant(raw.roleId).sessionId as string;
     expect(s3).not.toBe(s2);
@@ -466,12 +472,12 @@ describe('in-session Agent configuration switches and RAW world lock', () => {
       protocolMajor: 1, commandId: 'swap-driver-nomode', method: 'occupancy.selectAgent', target: raw,
       expectedVersion: f.bindingVersion(raw.roleId, worldScope),
       params: { agent: { execution: host, driverId: 'codex' }, loginRef: f.codexRef, scope: worldScope, occupancyGeneration: 3 },
-    }, owner)).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.mode' } });
+    }, owner)).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.carryContext' } });
 
     expect(await f.placement.handlers.get('occupancy.selectAgent')!({
-      protocolMajor: 1, commandId: 'swap-driver-clear', method: 'occupancy.selectAgent', target: raw,
+      protocolMajor: 1, commandId: 'swap-driver-carry', method: 'occupancy.selectAgent', target: raw,
       expectedVersion: f.bindingVersion(raw.roleId, worldScope),
-      params: { agent: { execution: host, driverId: 'codex' }, loginRef: f.codexRef, scope: worldScope, occupancyGeneration: 3, mode: 'clear' },
+      params: { agent: { execution: host, driverId: 'codex' }, loginRef: f.codexRef, scope: worldScope, occupancyGeneration: 3, carryContext: true },
     }, owner)).toMatchObject({ status: 'applied', result: { state: 'active', occupancyGeneration: 4 } });
     expect(f.occupant(raw.roleId)).toMatchObject({ occupancyGeneration: 4, accountRef: f.codexRef, sessionReason: 'accountChanged' });
     expect(f.occupant(raw.roleId).sessionId).not.toBe(s3);
@@ -695,7 +701,7 @@ describe('in-session Agent configuration switches and RAW world lock', () => {
     expect(await f.placement.handlers.get('occupancy.selectAgent')!({
       protocolMajor: 1, commandId: 'raw-place-remote', method: 'occupancy.selectAgent', target: raw,
       expectedVersion: f.bindingVersion(raw.roleId, worldScope),
-      params: { agent: { execution: peerHost, driverId: 'codex' }, loginRef: f.remoteRef, scope: worldScope, occupancyGeneration: 1, mode: 'clear' },
+      params: { agent: { execution: peerHost, driverId: 'codex' }, loginRef: f.remoteRef, scope: worldScope, occupancyGeneration: 1, carryContext: true },
     }, owner)).toMatchObject({ status: 'applied', result: { state: 'active', occupancyGeneration: 2 } });
     f.post(raw, nodeBScope, 'raw-remote-nodeB');
     await drivePeerRound({
@@ -726,7 +732,7 @@ describe('in-session Agent configuration switches and RAW world lock', () => {
     expect(await f.placement.handlers.get('occupancy.selectAgent')!({
       protocolMajor: 1, commandId: 'raw-back-local', method: 'occupancy.selectAgent', target: raw,
       expectedVersion: f.bindingVersion(raw.roleId, worldScope),
-      params: { agent: { execution: host, driverId: 'claude' }, loginRef: f.primaryRef, scope: worldScope, occupancyGeneration: 2, mode: 'clear' },
+      params: { agent: { execution: host, driverId: 'claude' }, loginRef: f.primaryRef, scope: worldScope, occupancyGeneration: 2, carryContext: true },
     }, owner)).toMatchObject({ status: 'applied' });
     f.post(raw, nodeAScope, 'raw-node-3-over-limit');
     expect(f.beginRound(raw, 'raw-vs-1', 3)).toBeUndefined();

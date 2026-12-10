@@ -205,7 +205,8 @@ it('clears seat deferral when queued open later receives a rejected peerReceipt 
         if (change) tx.apply(change);
       }
     });
-    applied(await f.run('occupancy.replace', editor, { ...f.params, occupancyGeneration: 1, mode: 'clear' }));
+    f.link.contextCapacity = { model: 'remote-model', contextTokens: 20000, outputReserveTokens: 1000, estimateMarginTokens: 1000 };
+    applied(await f.run('occupancy.replace', editor, { ...f.params, occupancyGeneration: 1, carryContext: true }));
     s.schedule();
     await vi.advanceTimersByTimeAsync(0);
     expect(f.frames).toHaveLength(4);
@@ -341,7 +342,8 @@ it('does not back off the new generation seat or leak old awaitingPeerReceipts o
     const gen1Attempt = f.frames[0]!.launch.permit.binding.round.attemptId;
 
     // Replace the seat while gen-1 peer.open is still in flight, then queue gen-2 mail immediately.
-    applied(await f.run('occupancy.replace', editor, { ...f.params, occupancyGeneration: 1, mode: 'clear' }));
+    f.link.contextCapacity = { model: 'remote-model', contextTokens: 20000, outputReserveTokens: 1000, estimateMarginTokens: 1000 };
+    applied(await f.run('occupancy.replace', editor, { ...f.params, occupancyGeneration: 1, carryContext: true }));
     expect(f.post(editor, 'gen2-immediate').status).toBe('received');
 
     releaseFirstOpen();
@@ -378,7 +380,8 @@ it('records awaitingPeerReceipts only when remoteReceipt observation is authenti
     const attempt1 = launch1.permit.binding.round.attemptId;
 
     // Retire gen 1 so subsequent checks invoke remoteReceipt via reconcileRetiredLaunch without auto-consuming.
-    applied(await f.run('occupancy.replace', editor, { ...f.params, occupancyGeneration: 1, mode: 'clear' }));
+    f.link.contextCapacity = { model: 'remote-model', contextTokens: 20000, outputReserveTokens: 1000, estimateMarginTokens: 1000 };
+    applied(await f.run('occupancy.replace', editor, { ...f.params, occupancyGeneration: 1, carryContext: true }));
     expect(consumeAwaitingPeerReceipt(f.deps.db, attempt1)).toBe(false);
 
     // 1. execution.peerAdmission.link already exists from the initial open, yet lookup returns unknown: must NOT mark awaitingReceipt.
@@ -455,7 +458,8 @@ it('keeps newer byRole attempt tracking when an older generation reconcileRetire
     const attempt1 = f.frames[0]!.launch.permit.binding.round.attemptId;
 
     // 2. Replace seat to gen-2 so attempt1 becomes retired while remaining starting/unreceipted.
-    applied(await f.run('occupancy.replace', editor, { ...f.params, occupancyGeneration: 1, mode: 'clear' }));
+    f.link.contextCapacity = { model: 'remote-model', contextTokens: 20000, outputReserveTokens: 1000, estimateMarginTokens: 1000 };
+    applied(await f.run('occupancy.replace', editor, { ...f.params, occupancyGeneration: 1, carryContext: true }));
 
     // Hold gen-1 reconcileRetired lookup until gen-2 remoteReceipt has written byRole(gen=2).
     const baseLookup = f.deps.peer!.lookup.bind(f.deps.peer);
@@ -479,7 +483,7 @@ it('keeps newer byRole attempt tracking when an older generation reconcileRetire
     holdGen2Wake = true;
     interceptReconcile = true;
     onGen2AfterWake = async () => {
-      applied(await f.run('occupancy.replace', editor, { ...f.params, occupancyGeneration: 2, mode: 'clear' }));
+      applied(await f.run('occupancy.replace', editor, { ...f.params, occupancyGeneration: 2, carryContext: true }));
       expect(f.post(editor, 'm3-gen3').status).toBe('received');
       await lookupEntered;
       releaseGen1Lookup();

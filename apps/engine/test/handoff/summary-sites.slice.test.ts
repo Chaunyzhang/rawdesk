@@ -9,7 +9,7 @@ liveSuite();
 
 type Role = Awaited<ReturnType<Live['spawn']>>;
 async function summarize(nodes: Live, role: Role, accountRef: string, placement?: object, commandId = randomUUID()) {
-  const params = { occupancyGeneration: 1, selection: { accountRef, driverId: 'codex', model: 'remote-model' }, mode: 'summary', ...placement };
+  const params = { occupancyGeneration: 1, selection: { accountRef, driverId: 'codex', model: 'remote-model' }, carryContext: false, ...placement };
   const received = await nodes.cli(['occupancy', 'replace'], role, params, { commandId });
   expect(received).toMatchObject({ status: 'received' });
   return { id: received.actionId as string, replay: () => nodes.cli(['occupancy', 'replace'], role, params, { commandId }) };
