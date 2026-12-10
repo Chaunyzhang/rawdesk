@@ -29,7 +29,7 @@ it.runIf(process.platform === 'darwin')('runs the native first-install command s
     }
     writeFileSync(join(tools, 'fixture.json'), JSON.stringify({ repo, receipt, scratch, instance }));
     await testUpdater('testFirstInstallCompatibilityThroughToolchain', { ...env, RAWDESK_TEST_OPEN_SOURCE_PACKAGE: staged,
-      RAWDESK_TEST_FIRST_INSTALL_PATH: tools + ':' + path, RAWDESK_TEST_FIRST_INSTALL_ROOT: instance }, 15_000);
+      RAWDESK_TEST_FIRST_INSTALL_PATH: tools + ':' + path, RAWDESK_TEST_FIRST_INSTALL_ROOT: instance });
     expect(readFileSync(receipt, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line))).toEqual([
       ['pnpm', 'install', '--frozen-lockfile'],
       ['cargo', 'build', '--release', '--locked', '--manifest-path', 'apps/tree-proxy/Cargo.toml'],
