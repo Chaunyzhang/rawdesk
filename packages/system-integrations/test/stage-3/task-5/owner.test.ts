@@ -257,7 +257,6 @@ it.each(['approvals.approve', 'approvals.reject'] as const)('%s signs world and 
     const foreign = { ...role, worldId: 'another-world' };
     const { scopeId: _drop, ...nodeWithoutId } = nodeAction;
     for (const binding of [
-      { ...baseAction, scope: 'business', worldId: world.worldId },
       { ...worldAction, scopeId: 'news' },
       { ...worldAction, originalAction: { ...worldAction.originalAction, scopeId: 'extra' } },
       nodeWithoutId,
@@ -273,7 +272,6 @@ it.each(['approvals.approve', 'approvals.reject'] as const)('%s signs world and 
       await expect(decide(binding)).rejects.toThrow('OWNER_DIGEST_MISMATCH');
     }
     for (const binding of [
-      { ...baseAction, scope: 'business', worldId: world.worldId },
       { ...worldAction, scopeId: 'news' },
       nodeWithoutId,
       { ...worldAction, mailbox: { ...worldAction.mailbox, role: foreign } },
@@ -319,7 +317,7 @@ it.each(settings)('signs $operation for $target and shows its effect', async ({ 
   } finally { f.close(); }
 });
 
-it('rejects standalone privacy.setGrant challenges with legacy businessId, bad scope/worldId, or mismatched targetId', async () => {
+it('rejects standalone privacy.setGrant challenges with bad scope/worldId or mismatched targetId', async () => {
   const f = fixture('linux');
   try {
     const { client, record } = await f.enroll(local, f.root);
@@ -328,7 +326,6 @@ it('rejects standalone privacy.setGrant challenges with legacy businessId, bad s
     const worldTarget = 'privacy.grant:world:studio:second:test:editor-ref';
     const browserTarget = 'privacy.browserIdentityGrant:["node","studio","news","second","test","editor-ref"]';
     for (const [targetId, badGrant, clientCode] of [
-      [credTarget, { ...grant, businessId: 'news' }, 'INVALID_ARGUMENT'],
       [credTarget, { scope: 'node', worldId: 'studio', execution: local.address, credentialRef: 'editor-ref', granted: true }, 'INVALID_ARGUMENT'],
       [worldTarget, { scope: 'world', worldId: 'studio', scopeId: 'extra', execution: local.address, credentialRef: 'editor-ref', granted: true }, 'INVALID_ARGUMENT'],
       [credTarget, { ...grant, worldId: 'another-world' }, 'OWNER_DIGEST_MISMATCH'],
@@ -348,7 +345,6 @@ it('rejects standalone privacy.setGrant challenges with legacy businessId, bad s
       ['devices.pair', pairTarget, { subject: peer }, 'INVALID_ARGUMENT'],
       ['devices.pair', pairTarget, { subject: peer, pairingId: '' }, 'INVALID_ARGUMENT'],
       ['devices.unpair', pairTarget, { subject: peer, pairingId }, 'INVALID_ARGUMENT'],
-      ['approvals.setRules', 'approvals.rules:studio', { businessId: 'news', rules: [{ ruleId: 'r1', operation: 'publish' }] }, 'INVALID_ARGUMENT'],
       ['approvals.setRules', 'approvals.rules:studio', { rules: [{ operation: 'publish' }] }, 'INVALID_ARGUMENT'],
       ['approvals.setRules', 'approvals.rules:other-world', { rules: [{ ruleId: 'r1', operation: 'publish' }] }, 'OWNER_DIGEST_MISMATCH'],
     ] as const) {

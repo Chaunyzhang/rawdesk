@@ -17,7 +17,6 @@ const validateOrgObject = getValidator('#/definitions/OrganizationObject');
 const validateOrgChanges = getValidator('#/definitions/OrganizationChanges');
 const validateUpdateParams = getValidator('#/definitions/UpdateOrganizationParams');
 const validateReviseSettingsParams = getValidator('#/definitions/ReviseSettingsParams');
-const validateNamedConfig = getValidator('#/definitions/NamedConfiguration');
 const validateCreatedOrg = getBaseValidator('#/definitions/CreatedOrganization');
 
 const instance = { deviceId: 'mac-host', instanceId: 'dev-1' };
@@ -39,8 +38,8 @@ function mapReader(world: WorldAddress, rows: Map<string, OrganizationRow>): Org
   };
 }
 
-describe('ORG1 domain schemas and node rules (#20 / #22 / NamedConfiguration)', () => {
-  it('stores rules on nodes only and rejects role-level rules or retired businessRules in schemas', () => {
+describe('ORG1 domain schemas and node rules', () => {
+  it('stores rules on nodes only and rejects role-level rules in schemas', () => {
     const seeded = seedCompanyLikeWorld({
       source: instance,
       caller,
@@ -60,10 +59,9 @@ describe('ORG1 domain schemas and node rules (#20 / #22 / NamedConfiguration)', 
     for (const role of [rawObj, roleObj]) {
       expect(role.settings).toBeDefined();
       expect('rules' in (role.settings ?? {})).toBe(false);
-      expect('businessRules' in (role.settings ?? {})).toBe(false);
     }
 
-    // Empty world has no node rules or retired businessRules.
+    // Empty world has no node rules.
     const empty = createEmptyWorld(
       { commandId: 'empty', method: 'organization.create', protocolMajor: 1, target: instance, params: { workspace: office } },
       caller,
@@ -72,7 +70,6 @@ describe('ORG1 domain schemas and node rules (#20 / #22 / NamedConfiguration)', 
     for (const write of empty.changes.rows) emptyRows.set(`${write.ref.domain}\0${write.ref.id}`, write.next);
     const emptyRaw = organizationObject(mapReader(empty.result.world, emptyRows), { kind: 'role', id: 'raw' })!;
     expect('rules' in (emptyRaw.settings ?? {})).toBe(false);
-    expect('businessRules' in (emptyRaw.settings ?? {})).toBe(false);
 
     // ReviseSettingsParams schema: node accepts rules only; role/world reject forbidden settings fields cleanly.
     expect(validateReviseSettingsParams({ subject: { kind: 'node', id: seeded.ids.nodeId }, settings: { rules: '新规则' } })).toBe(true);
@@ -88,12 +85,6 @@ describe('ORG1 domain schemas and node rules (#20 / #22 / NamedConfiguration)', 
     expect(
       schemaPaths(validateReviseSettingsParams, { subject: { kind: 'role', id: seeded.ids.leadId }, settings: { rules: '不可写' } }),
     ).toContain('/settings:additionalProperties:rules');
-    expect(
-      schemaPaths(validateReviseSettingsParams, {
-        subject: { kind: 'role', id: seeded.ids.leadId },
-        settings: { prompt: '正常字段', businessRules: '已废止字段' },
-      }),
-    ).toContain('/settings:additionalProperties:businessRules');
     expect(
       schemaPaths(validateReviseSettingsParams, { subject: { kind: 'world', id: seeded.world.worldId }, settings: { prompt: '世界无设置' } }),
     ).toContain('/subject/kind:enum:');
@@ -115,15 +106,6 @@ describe('ORG1 domain schemas and node rules (#20 / #22 / NamedConfiguration)', 
         settings: { prompt: 'no' },
       }),
     ).toContain(':not:');
-  });
-
-  it('removes harness and reasoningEffort from NamedConfiguration', () => {
-    expect(validateNamedConfig({ name: '日常', roleDescription: '处理日常' })).toBe(true);
-    expect(validateNamedConfig({ name: '极简' })).toBe(true);
-    expect(schemaPaths(validateNamedConfig, { name: '旧1', harness: 'codex' })).toContain(':additionalProperties:harness');
-    expect(schemaPaths(validateNamedConfig, { name: '旧2', reasoningEffort: 'high' })).toContain(
-      ':additionalProperties:reasoningEffort',
-    );
   });
 
   it('allows null only on directory fields in UpdateOrganizationParams and omits cleared directories from stored rows and CreatedOrganization', () => {

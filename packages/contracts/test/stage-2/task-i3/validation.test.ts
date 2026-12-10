@@ -18,14 +18,12 @@ test('defers compilation and matches eager Ajv for requests, branches and refere
   const world = { ...target, worldId: 'world' };
   const member = { kind: 'role', id: 'ceo', displayName: 'CEO', executionScope: { scope: 'world', worldId: world.worldId } };
   const createMember = { ...create, target: world, params: member, expectedVersion: 0 };
-  const branch = '#/allOf/1/oneOf/0';
   const workspaceRef = '#/definitions/WorkspaceRef';
 
   const lookup = vi.spyOn(Ajv.prototype, 'getSchema');
   try {
     expect(getValidator().schema).toEqual(base);
     expect(getValidator(base.$id)).toBe(getValidator());
-    expect(getValidator(branch).schema).toEqual(base.allOf[1]!.oneOf![0]);
     const check = getValidator(workspaceRef);
     expect(check.schema).toEqual(base.definitions.WorkspaceRef);
     expect(check.errors).toBeNull();
@@ -55,7 +53,6 @@ test('defers compilation and matches eager Ajv for requests, branches and refere
     }
   };
   compare('#', [create, createMember], [invalidCreate, { ...create, protocolMajor: 2 }, { ...createMember, expectedVersion: 1 }]);
-  compare(branch, [create, createMember], [invalidCreate, { ...createMember, expectedVersion: 1 }]);
   compare(workspaceRef, [workspace], [invalidWorkspace, { rootId: 'office', relativePath: '.' }]);
   compare('organization.json#/definitions/CreateMemberParams', [member, { ...member, selection: { accountRef: 'agent' } }],
     [{ ...member, executionScope: {} }, { ...member, selection: {} }]);

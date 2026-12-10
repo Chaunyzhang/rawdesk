@@ -33,13 +33,12 @@ async function probe(driverId: string, executable: string, configDir?: (home: st
   mkdirSync(home);
   const dir = configDir?.(home) ?? join(root, 'config');
   mkdirSync(dir, { recursive: true });
-  const started = performance.now();
   const result = await run(process.execPath, [host, '--models', JSON.stringify({ driverId, executable, configDir: dir })],
     { cwd: root, env: environment(home), timeout: 20000 })
     .then(({ stdout }) => ({ output: JSON.parse(stdout) }), error => ({ error: error as { code?: number } }));
   const log = lines(join(root, driverId + '-log.ndjson'));
   for (const entry of log) if (entry.pid) pids.push(entry.pid);
-  return { ...result, log, root, home, dir, ms: performance.now() - started };
+  return { ...result, log, root, home, dir };
 }
 
 afterEach(() => {
@@ -92,15 +91,18 @@ it('fails within its deadline when Claude never answers, leaving no CLI behind',
   const root = mkdtempSync(join(tmpdir(), 'rawdesk-i23-hang-'));
   roots.push(root);
   writeFileSync(join(root, 'claude-hang'), '');
-  const config = { driverId: 'claude', executable: claude, configDir: join(root, 'config') };
+  const config = { driverId: 'claude', executable: claude, configDir: join(root, 'config'), timeoutMs: 100 };
   mkdirSync(config.configDir);
   const outcome = await run(process.execPath, [host, '--models', JSON.stringify(config)],
-    { cwd: root, env: environment(root), timeout: 20000 }).then(() => 'answered', () => 'failed');
-  expect(outcome).toBe('failed');
+    { cwd: root, env: environment(root), timeout: 2000 }).then(
+    () => ({ ok: true as const }),
+    (error: NodeJS.ErrnoException & { killed?: boolean; stderr?: string }) => ({ ok: false as const, killed: Boolean(error.killed), stderr: error.stderr ?? '' }),
+  );
+  expect(outcome).toMatchObject({ ok: false, killed: false, stderr: expect.stringContaining('Claude model list timed out') });
   const [start] = lines(join(root, 'claude-log.ndjson'));
   pids.push(start.pid);
   expect(alive(start.pid)).toBe(false);
-}, 20000);
+}, 5000);
 
 it('has no model query for agy, which reports its list when a session opens', async () => {
   const result = await probe('agy', codex());

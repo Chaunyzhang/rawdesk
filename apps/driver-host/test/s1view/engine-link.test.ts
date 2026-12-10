@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 import type { DriverCapabilities } from '@rawdesk/contracts/driver';
 import type { RoundReport } from '@rawdesk/driver-claude/events';
 import { CheckpointFile, enqueue } from '../../src/checkpoint.js';
@@ -31,24 +31,29 @@ it('replays unacknowledged reports across reconnect with all fields preserved', 
     const link = new EngineLink(store, 'host', async () => ({ ...site, engineLaunchId: build }), () => true);
     const capabilities: DriverCapabilities = { permissionReply: false, formReply: false, interrupt: false, intervene: false,
       stopSubagent: false, accountProbe: false, accountIdentityAnchor: false };
-    async function attach(id: string, deliver: EngineConnection['deliver']) {
+    async function attach(id: string, deliver: EngineConnection['deliver'], drained?: () => void) {
       build = id;
-      await link.handshake({ local: site, peer: site, engineLaunchId: id, generation: 1, deliver }, { kind: 'driver.handshake',
-        challenge: 'challenge', tree, header: { sender: site, receiver: site, connectionGeneration: 1,
+      await link.handshake({ local: site, peer: site, engineLaunchId: id, generation: 1, deliver, ...(drained && { drained }) },
+        { kind: 'driver.handshake', challenge: 'challenge', tree, header: { sender: site, receiver: site, connectionGeneration: 1,
           engineLaunchId: id, protocolMajor: 1, requestId: 'checkpoint' } }, capabilities);
     }
     type Wire = Parameters<EngineConnection['deliver']>[0];
     const lost: Wire[] = [];
+    const firstLost = Promise.withResolvers<void>();
     await attach('new', async frame => {
       if (frame.kind === 'driver.checkpoint') return {};
       lost.push(frame);
+      firstLost.resolve();
       throw new Error('lost ACK');
     });
-    await vi.waitFor(() => expect(lost).toHaveLength(1));
+    await firstLost.promise;
+    expect(lost).toHaveLength(1);
     expect(lost[0]).toMatchObject({ activity: { kind: 'toolResult', toolCallId: 'tool' }, header: { requestId: queued[0]!.id } });
     const replayed: Wire[] = [];
-    await attach('next', async frame => { if (frame.kind !== 'driver.checkpoint') replayed.push(frame); });
-    await vi.waitFor(() => expect(store.snapshot().reports).toEqual([]));
+    const drained = Promise.withResolvers<void>();
+    await attach('next', async frame => { if (frame.kind !== 'driver.checkpoint') replayed.push(frame); }, () => drained.resolve());
+    await drained.promise;
+    expect(store.snapshot().reports).toEqual([]);
     const wireFacts = (frames: Wire[]) => frames.map(({ header, ...fact }) => fact);
     expect(wireFacts(replayed)).toEqual([rich[0], rich[1], rich[3], rich[4], rich[5]]);
     expect(replayed[0]!.header.requestId).toBe(lost[0]!.header.requestId);

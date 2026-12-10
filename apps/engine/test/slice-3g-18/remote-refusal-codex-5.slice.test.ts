@@ -1,0 +1,6 @@
+import { it } from 'vitest';
+import { live, liveSuite } from './live.js';
+import { refusalRestartCase } from './refusal-case.js';
+
+liveSuite();
+it('reuses a refused codex handle across a world host restart', ctx => live(ctx, nodes => refusalRestartCase(nodes, 'codex')), 30_000);

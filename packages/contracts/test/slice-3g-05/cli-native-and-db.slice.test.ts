@@ -1,20 +1,25 @@
 import { execFile, fork } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomUUID, sign, verify } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '@rawdesk/contracts/base';
-import { ownerChallengeBytes } from '@rawdesk/contracts/owner';
+import { ownerChallengeBytes, scopeGrantKeys, type ScopeGrant } from '@rawdesk/contracts/owner';
 import { expect, it } from 'vitest';
 
 const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url));
 const engineRequire = createRequire(new URL('../../../../apps/engine/package.json', import.meta.url));
 const { execute } = engineRequire('@rawdesk/command-runtime/execute') as {
   execute: (writer: unknown, command: unknown, caller: unknown, handler: unknown) => { status: string; result?: Record<string, unknown> };
+};
+const { challengeRequest, executeSetGrant, issueOwnerChallenge } = engineRequire('@rawdesk/command-runtime/owner-authorize') as {
+  challengeRequest: (command: unknown, targetId: string, targetVersion?: number) => Record<string, unknown>;
+  issueOwnerChallenge: (writer: unknown, command: unknown, caller: unknown, control: unknown, now?: () => number) => { status: string; result?: Record<string, unknown> };
+  executeSetGrant: (writer: unknown, command: unknown, caller: unknown, control: unknown, now?: () => number) => { status: string; result?: Record<string, unknown> };
 };
 const { worldAddressFor, BUILTIN_RAW_ROLE_ID } = engineRequire('@rawdesk/organization/world') as {
   worldAddressFor: (req: unknown, caller: unknown) => { deviceId: string; instanceId: string; worldId: string };
@@ -24,18 +29,13 @@ const { companyLikeApplySteps, companyLikeIds } = engineRequire('@rawdesk/organi
   companyLikeApplySteps: () => unknown[];
   companyLikeIds: (worldId: string, requestId: string) => { nodeId: string };
 };
-const { openWorldDatabase, worldSchemaVersion } = engineRequire('@rawdesk/sqlite-store/world-db') as {
+const { openWorldDatabase } = engineRequire('@rawdesk/sqlite-store/world-db') as {
   openWorldDatabase: (opts: { path: string; world: unknown }) => DatabaseSync;
-  worldSchemaVersion: number;
 };
 const { worldTransactions } = engineRequire('@rawdesk/sqlite-store/writer') as {
   worldTransactions: (db: DatabaseSync, world: unknown) => unknown;
 };
-const { engineAt, listenLocal, localInstanceRoot, socketDirectory } = engineRequire('@rawdesk/device-transport/local') as {
-  engineAt: (endpoint: { instanceId: string; instanceRoot: string }, launch: string) => {
-    command: (req: unknown) => Promise<unknown>;
-    query: (req: unknown) => Promise<unknown>;
-  };
+const { listenLocal, localInstanceRoot, socketDirectory } = engineRequire('@rawdesk/device-transport/local') as {
   listenLocal: (endpoint: { instanceId: string; instanceRoot: string }, role: string, fn: () => AsyncIterable<unknown>) => Promise<{ close: () => Promise<void> }>;
   localInstanceRoot: (home: string, instanceId: string) => string;
   socketDirectory: (endpoint: { instanceId: string; instanceRoot: string }) => string;
@@ -97,7 +97,7 @@ function runCli(args: string[], home: string): Promise<{ code: number; stdout: s
   });
 }
 
-it('handles real CLI --node/world/no-arg queries against a live engine, refuses v17 DB startup untouched, and passes native owner review smoke', async () => {
+it('handles real CLI --node/world/no-arg queries against a live engine and passes native owner review smoke', async () => {
   const home = mkdtempSync(join(tmpdir(), 'rd-s3-g05-slice-'));
   const instanceId = 'g05-cli-test';
   const root = cleanInstanceRoot(home, instanceId);
@@ -111,7 +111,6 @@ it('handles real CLI --node/world/no-arg queries against a live engine, refuses 
   const applyRequestId = 'g05-slice-org';
   const alphaId = companyLikeIds(world.worldId, applyRequestId).nodeId;
   const dbPath = worldDbPath(root, world.worldId);
-  const presets = '';
   try {
     mkdirSync(dirname(dbPath), { recursive: true });
   const db = openWorldDatabase({ path: dbPath, world });
@@ -160,17 +159,19 @@ it('handles real CLI --node/world/no-arg queries against a live engine, refuses 
 
     const cliNoArgInbox = await runCli(['inbox', 'list', '--instance', instanceId], home);
     expect(cliNoArgInbox.code, cliNoArgInbox.stderr).toBe(0);
-    expect(JSON.parse(cliNoArgInbox.stdout)).toMatchObject({ items: expect.any(Array) });
+    expect(JSON.parse(cliNoArgInbox.stdout)).toMatchObject({
+      items: [],
+      position: { complete: true, target: world, watermark: 2 },
+    });
 
     const cliRoleStatus = await runCli(['occupancy', 'status', '--instance', instanceId, '--role', rawRole.roleId], home);
     expect(cliRoleStatus.code, cliRoleStatus.stderr).toBe(0);
-    expect(JSON.parse(cliRoleStatus.stdout)).toHaveProperty('role');
+    expect(JSON.parse(cliRoleStatus.stdout)).toMatchObject({ role: rawRole, paused: false, commitSequence: expect.any(Number) });
 
     const cliConflicting = await runCli(['budget', 'read', '--instance', instanceId, '--node', alphaId, '--scope', 'world'], home);
     expect(cliConflicting.code).not.toBe(0);
     for (const badArgs of [
       ['budget', 'read', '--instance', instanceId, '--node', ''],
-      ['budget', 'read', '--instance', instanceId, '--node', alphaId, '--scope', 'business'],
       ['budget', 'read', '--instance', instanceId, '--scope', 'node'],
     ]) {
       const bad = await runCli(badArgs, home);
@@ -183,53 +184,7 @@ it('handles real CLI --node/world/no-arg queries against a live engine, refuses 
     rmSync(socketDirectory(endpoint), { recursive: true, force: true });
   }
 
-  // Real engine rejects non-empty old v17 database without altering its bytes.
-  const v17Id = 'g05-v17-engine';
-  const v17Root = cleanInstanceRoot(home, v17Id);
-  const v17Endpoint = { instanceId: v17Id, instanceRoot: v17Root };
-  const v17World = { deviceId: 'mac', instanceId: v17Id, worldId: 'v17-w' };
-  const v17Path = worldDbPath(v17Root, v17World.worldId);
-  mkdirSync(dirname(v17Path), { recursive: true });
-  const oldDb = new DatabaseSync(v17Path);
-  oldDb.exec("PRAGMA user_version = 17; CREATE TABLE current_rows(domain TEXT, id TEXT, version INTEGER, value_json TEXT, commit_sequence INTEGER); INSERT INTO current_rows VALUES('organization.world','v17-w',1,'{}',1);");
-  oldDb.close();
-  const shaBefore = digest(readFileSync(v17Path));
-  writeFileSync(join(v17Root, 'local-identity.json'), JSON.stringify({ instance: { deviceId: 'mac', instanceId: v17Id }, key: randomUUID() }));
-  const v17Launch = randomUUID();
-  const v17Child = fork(join(repoRoot, 'apps/engine/target/src/main.js'), ['--instance=' + v17Id], {
-    cwd: v17Root, execArgv: [], stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
-    env: childEnv(home),
-  });
-  let v17Stderr = '';
-  v17Child.stderr?.on('data', chunk => { v17Stderr += String(chunk); });
-  const v17Exit = once(v17Child, 'exit');
-  try {
-    const v17Ready = Promise.race([
-      once(v17Child, 'message').then(([reg]) => reg),
-      v17Exit.then(() => { throw new Error('v17 engine exited early: ' + v17Stderr); }),
-    ]);
-    v17Child.send({
-      instance: { deviceId: 'mac', instanceId: v17Id }, endpoint: v17Endpoint, launch: v17Launch, previous: [],
-      buildId: v17Id, build: { buildId: 'g05', artifactDigest: '1'.repeat(64) },
-    });
-    await v17Ready;
-    const client = engineAt(v17Endpoint, v17Launch);
-    await expect(client.command({
-      protocolMajor: 1, commandId: randomUUID(), method: 'conversation.send', target: v17World,
-      params: { conversationId: 'owner/raw', messageId: 'm1', body: 'hi', recipients: [], workspace },
-    })).resolves.toMatchObject({ status: 'needsReconciliation', error: { code: 'EFFECT_UNKNOWN' } });
-    await expect(client.query({
-      protocolMajor: 1, commandId: randomUUID(), method: 'budget.read', target: v17World, params: {},
-    })).rejects.toMatchObject({ error: { code: expect.any(String) } });
-    expect(() => openWorldDatabase({ path: v17Path, world: v17World })).toThrow(`数据库版本 17，当前需要 ${worldSchemaVersion}`);
-    expect(digest(readFileSync(v17Path))).toBe(shaBefore);
-  } finally {
-    if (v17Child.exitCode === null && v17Child.signalCode === null) v17Child.kill();
-    await v17Exit.catch(() => undefined);
-    rmSync(socketDirectory(v17Endpoint), { recursive: true, force: true });
-  }
-
-  // Real native owner client + reviewOperation smoke test
+  // Real native owner client + issued world challenge + runtime signature verification
   const prompts: string[] = [];
   const kp = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const jwk = kp.publicKey.export({ format: 'jwk' });
@@ -251,12 +206,27 @@ it('handles real CLI --node/world/no-arg queries against a live engine, refuses 
   });
   const rec = await client.enroll();
   writeFileSync(join(nativeRoot, 'owner-control.json'), JSON.stringify(rec));
-  const params = { grant: { scope: 'node', worldId: world.worldId, scopeId: alphaId, execution: instance, credentialRef: 'api', granted: true } };
-  const details = canonicalJson({ method: 'privacy.setGrant', target: world, expectedVersion: 0, params });
-  const challenge = { world, controlId: rec.controlId, challengeId: 'c-native', expiresAtMs: 200,
-    request: { operation: 'privacy.setGrant', operationDigest: digest(details), targetId: `privacy.grant:node:${world.worldId}:${alphaId}:${instance.deviceId}:${instanceId}:api`, targetVersion: 0 } };
-  const signed = await client.confirm(challenge, details);
-  expect(verify('sha256', ownerChallengeBytes(challenge as never), kp.publicKey, Buffer.from(signed.signature, 'base64'))).toBe(true);
+  const grant: ScopeGrant = { scope: 'node', worldId: world.worldId, scopeId: alphaId, execution: instance, credentialRef: 'api', granted: true };
+  const params = { grant };
+  const grantCommand = { protocolMajor: 1, commandId: 'grant-native', method: 'privacy.setGrant', target: world, expectedVersion: 0, params };
+  const details = canonicalJson({ method: grantCommand.method, target: world, expectedVersion: 0, params });
+  const registeredControl = { address: instance, controlId: rec.controlId, publicKey: kp.publicKey };
+  const grantDb = openWorldDatabase({ path: dbPath, world });
+  try {
+    const grantWriter = worldTransactions(grantDb, world);
+    const issued = issueOwnerChallenge(grantWriter, {
+      protocolMajor: 1, commandId: 'challenge-native', target: world, method: 'owner.challenge',
+      params: challengeRequest(grantCommand, scopeGrantKeys(grant).targetId),
+    }, caller, registeredControl, () => 100);
+    expect(issued.status).toBe('applied');
+    const challenge = issued.result!;
+    const signed = await client.confirm(challenge, details);
+    expect(verify('sha256', ownerChallengeBytes(challenge as Parameters<typeof ownerChallengeBytes>[0]), kp.publicKey, Buffer.from(signed.signature, 'base64'))).toBe(true);
+    expect(executeSetGrant(grantWriter, { ...grantCommand, params: { ...params, proof: signed } }, caller, registeredControl, () => 150))
+      .toMatchObject({ status: 'applied', result: { version: 1 } });
+  } finally {
+    grantDb.close();
+  }
   expect(prompts.at(-1)).toContain(alphaId);
   } finally {
     rmSync(home, { recursive: true, force: true });

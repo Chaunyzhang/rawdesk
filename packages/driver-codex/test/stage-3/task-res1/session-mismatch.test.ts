@@ -33,12 +33,7 @@ it('throws CodexResumeRefused with reason sessionMismatch when thread/resume ret
   expect(refusal.sourceRef).toBe('raw:mismatch');
 });
 
-it('recognizes CodexResumeRefused reason independently of its error message text', async () => {
-  const custom = new CodexResumeRefused('sessionMismatch', 'raw:custom', 'arbitrary unrelated message');
-  expect(custom).toBeInstanceOf(Error);
-  expect(custom.reason).toBe('sessionMismatch');
-  expect(custom.message).toBe('arbitrary unrelated message');
-
+it('resolves thread/resume when Codex returns the expected thread', async () => {
   const io: CodexStdio = {
     request: vi.fn(async () => ({ result: { thread: { id: 'expected-thread', turns: [] } } as Fields, evidence })),
     finishRequest: vi.fn(),

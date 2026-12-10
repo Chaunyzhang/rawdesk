@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -35,7 +35,7 @@ afterEach(async () => {
   }
 });
 
-describe('Slice-3H-03 CLI subcommands, relative path install, corrupted .uninstalled.json, and packaging', () => {
+describe('CLI subcommands, relative install paths, corrupted uninstall records, and plugin packaging', () => {
   it('boots engine in-process with missing plugins/ dir and reports corrupted .uninstalled.json over plugins.list', async () => {
     const home = makeTmp('rd-3h03-inproc-');
     const instanceId = 'inst-' + basename(home);
@@ -123,7 +123,7 @@ describe('Slice-3H-03 CLI subcommands, relative path install, corrupted .uninsta
     expect(await runCli(['plugins', 'list', '--instance', instance.instanceId, '--include-uninstalled'])).toEqual({
       ok: true, method: 'plugins.list',
     });
-    // Ruling #10: relative path converted to absolute before sending to engine.
+    // Convert relative path arguments to absolute before sending to engine.
     const relFrom = fixturesRoot;
     expect(await runCli(['plugins', 'install', './flat-peer', '--instance', instance.instanceId], {}, relFrom)).toMatchObject({
       status: 'applied',
@@ -145,7 +145,7 @@ describe('Slice-3H-03 CLI subcommands, relative path install, corrupted .uninsta
       '--input', '{"templateId":"template-company","name":"研发"}',
     ])).toMatchObject({ status: 'applied' });
 
-    // Ruling #2: --target branch (cli/main.ts:137) precedes plugins subcommand (:158) and rejects cli: null with INVALID_ARGUMENT.
+    // Passing --target directly to plugins install must reject unknown parameters cleanly with INVALID_ARGUMENT.
     let targetRejected: { stderr?: string } | undefined;
     try {
       await runCli([
@@ -193,7 +193,14 @@ describe('Slice-3H-03 CLI subcommands, relative path install, corrupted .uninsta
     mkdirSync(join(linkDir, 'node_modules/@rawdesk'), { recursive: true });
     symlinkSync('../../packages/demo', join(linkDir, 'node_modules/@rawdesk/demo'));
     symlinkSync('../../plugins/template-runner', join(linkDir, 'node_modules/@rawdesk/template-runner'));
-    expect(() => pkgTarget.materializeLinks(linkDir)).not.toThrow();
+    pkgTarget.materializeLinks(linkDir);
+    const demoStat = lstatSync(join(linkDir, 'node_modules/@rawdesk/demo'));
+    expect(demoStat.isSymbolicLink()).toBe(false);
+    expect(demoStat.isDirectory()).toBe(true);
+    expect(readFileSync(join(linkDir, 'node_modules/@rawdesk/demo/package.json'), 'utf8')).toBe('{"name":"@rawdesk/demo"}\n');
+    expect(existsSync(join(linkDir, 'packages/demo'))).toBe(false);
+    expect(existsSync(join(linkDir, 'node_modules/@rawdesk/template-runner'))).toBe(false);
+    expect(existsSync(join(linkDir, 'plugins/template-runner/target/src'))).toBe(true);
 
     // 2. Real stageRuntime stages compiled plugin entry + metadata and excludes src/ & test/.
     const stageOut = makeTmp('rd-3h03-stage-');

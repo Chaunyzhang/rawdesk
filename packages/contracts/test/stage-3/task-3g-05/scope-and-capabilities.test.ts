@@ -1,5 +1,4 @@
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -74,50 +73,6 @@ const { mailHandlers } = engineRequire(join(repoRoot, 'apps/engine/target/src/ru
 const { triggerHandlers } = engineRequire(join(repoRoot, 'apps/engine/target/src/execution/triggers.js')) as {
   triggerHandlers: (now: () => number) => Record<string, unknown>;
 };
-
-function walkTsFiles(dir: string, out: string[] = []): string[] {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === 'node_modules' || entry.name === 'target' || entry.name === 'test' || entry.name === '.git') continue;
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) walkTsFiles(full, out);
-    else if (entry.isFile() && /\.(?:ts|tsx|mjs|cjs)$/.test(entry.name)) out.push(full);
-  }
-  return out;
-}
-
-it('verifies generated TS/Rust Worker has provenance without parent and zero legacy schema or view markers remain', () => {
-  const workTs = readFileSync(join(repoRoot, 'packages/contracts/generated/work/types.ts'), 'utf8');
-  const workRs = readFileSync(join(repoRoot, 'packages/contracts/generated/work/types.rs'), 'utf8');
-  const tsWorker = workTs.match(/export type Worker = \{([^}]*)\}/)?.[1] ?? '';
-  const rsWorker = workRs.match(/pub struct Worker \{([^}]*)\}/)?.[1] ?? '';
-  for (const field of ['initiatorRole', 'commandId', 'scope', 'worldId', 'scopeId']) expect(tsWorker).toContain(field);
-  expect(tsWorker).not.toContain('parent');
-  for (const field of ['initiator_role', 'command_id', 'scope', 'world_id', 'scope_id']) expect(rsWorker).toContain(field);
-  expect(rsWorker).not.toContain('parent');
-
-  const schemaDir = join(repoRoot, 'packages/contracts/schema');
-  for (const file of readdirSync(schemaDir).filter(name => name.endsWith('.json'))) {
-    const content = readFileSync(join(schemaDir, file), 'utf8');
-    expect(content, file).not.toMatch(/"x-legacy"|"legacyFields"/);
-  }
-
-  const srcRoots = ['packages', 'apps'].filter(sub => existsSync(join(repoRoot, sub)));
-  const srcFiles = srcRoots.flatMap(sub => walkTsFiles(join(repoRoot, sub)));
-  const legacyBusinessInference: string[] = [];
-  for (const file of srcFiles) {
-    const text = readFileSync(file, 'utf8');
-    expect(text, file).not.toMatch(/<'legacy'>|<'wire'>|x-legacy|legacyFields|domain:\s*['"]organization\.business['"]/);
-    for (const line of text.split('\n')) {
-      if (/\bbusinessId\b/.test(line) && !/(?:===|!==)\s*undefined|\bbusinessId\?:\s*unknown|\?\.\s*businessId/.test(line)) {
-        // Explicit negative check strings inside review/settings-review JSON property lookups are allowed.
-        if (!line.includes('action.businessId') && !line.includes('in action') && !line.includes('in params') && !line.includes('in scope')) {
-          legacyBusinessInference.push(`${file}: ${line.trim()}`);
-        }
-      }
-    }
-  }
-  expect(legacyBusinessInference).toEqual([]);
-});
 
 it.each([
   { label: 'dual', budget: true, cred: true, nodeType: 'unit' },

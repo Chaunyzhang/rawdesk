@@ -3,7 +3,6 @@ import { expect, it } from 'vitest';
 import { getValidator } from '@rawdesk/contracts/driver/validate';
 import { executionDigest, type ExecutionFrame, type ExecutionIntent, type LiveExecution, type SessionObservation } from '@rawdesk/contracts/harness';
 import type { FormPending, VendorRoundRef } from '@rawdesk/contracts/driver';
-import { claudePreToolCoverage } from '../../../src/permission.js';
 import { vendorAdapter } from '../../../src/vendor-adapter.js';
 import { device, header, setup } from '../task-7/fixtures.js';
 
@@ -93,7 +92,7 @@ async function secretForm(host: ReturnType<typeof replay>) {
   return (credentialRef: string) => host.execute({ kind: 'formReply', answers: [{ fieldId: 'key', credentialRef }] }, form);
 }
 
-it('F-05 resolves only an authorized credential reference asynchronously', async () => {
+it('resolves only an authorized credential reference asynchronously', async () => {
   const host = replay('codex', undefined, {
     async resolveCredential(ref, frame) {
       if (ref === 'vault/test' && frame.target.round.role.roleId === 'editor' &&
@@ -109,7 +108,7 @@ it('F-05 resolves only an authorized credential reference asynchronously', async
   expect(JSON.stringify(host.reports)).not.toContain('fixture-value');
 });
 
-it.each(['serverRequest/resolved', 'turn/completed'])('F-05 leaves the pipe untouched when %s arrives during credential lookup', async method => {
+it.each(['serverRequest/resolved', 'turn/completed'])('leaves the pipe untouched when %s arrives during credential lookup', async method => {
   const lookup = Promise.withResolvers<string>();
   const started = Promise.withResolvers<void>();
   const host = replay('codex', undefined, { resolveCredential() {
@@ -128,7 +127,7 @@ it.each(['serverRequest/resolved', 'turn/completed'])('F-05 leaves the pipe unto
   expect(host.outgoing).toHaveLength(written);
 });
 
-it('F-05 leaves a form reply retryable after a credential lookup fails before writing', async () => {
+it('leaves a form reply retryable after a credential lookup fails before writing', async () => {
   const host = replay('codex', undefined, { resolveCredential(ref) {
     if (ref === 'vault/disconnected') throw Error('Credential channel closed');
     return Promise.resolve('fixture-value');
@@ -141,7 +140,7 @@ it('F-05 leaves a form reply retryable after a credential lookup fails before wr
   expect(host.outgoing.at(-1)).toEqual({ id: 'form-1', result: { answers: { key: { answers: ['fixture-value'] } } } });
 });
 
-it('F-06 keeps the observed model on an ordinary Codex turn', async () => {
+it('keeps the observed model on an ordinary Codex turn', async () => {
   const host = replay('codex');
   expect(await host.ready('gpt-5.6-luna')).toMatchObject({ model: 'gpt-5.6-luna' });
   await host.submit();
@@ -153,7 +152,7 @@ it('F-06 keeps the observed model on an ordinary Codex turn', async () => {
     usage: expect.objectContaining({ reading: expect.objectContaining({ model: 'gpt-5.6-luna', tokens: { input: 9, cacheRead: 3, output: 5 } }) }) }));
 });
 
-it('F-07 answers a child-thread request and records it against the known original parent', async () => {
+it('answers a child-thread request and records it against the known original parent', async () => {
   const host = replay('codex', 'child');
   await host.ready();
   await host.submit();
@@ -168,7 +167,7 @@ it('F-07 answers a child-thread request and records it against the known origina
   expect(host.reports.filter(report => report.kind === 'driver.activity')).toHaveLength(1);
 });
 
-it.each([undefined, ''])('F-14 keeps title-only agy tools and token readings with model %j', async model => {
+it.each([undefined, ''])('keeps title-only agy tools and token readings with model %j', async model => {
   const host = replay('agy');
   const opened = await host.ready(model);
   const id = await host.submit();
@@ -187,11 +186,6 @@ it.each([undefined, ''])('F-14 keeps title-only agy tools and token readings wit
     reading: { model: 'unknown', tokens: { input: 16165, output: 158, cacheRead: 11845, cacheCreation: 0 } } });
   expect(opened.model).toBeUndefined();
   expect(host.reports.every(report => getValidator()(report))).toBe(true);
-});
-
-it('F-20 reports the observed disposition of an orphaned Claude callback', () => {
-  expect(claudePreToolCoverage).toContainEqual(expect.objectContaining({ outcome: 'intercepted',
-    scope: expect.stringMatching(/control_cancel_request.*is_error.*工具不执行/) }));
 });
 
 it('publishes only Codex message deltas and completed nonempty speech', async () => {

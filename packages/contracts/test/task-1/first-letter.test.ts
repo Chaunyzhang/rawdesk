@@ -73,14 +73,13 @@ it('validates an owner-only reply and locates an invalid field in the original s
   }));
 });
 
-it('reads legacy causes and requires an ID and a known kind for typed causes', () => {
+it('requires an ID and a known kind for typed causes', () => {
   const { params, commandId } = sendLetter(world, recipient, workspace);
   const message: Message = { ...params, scope: 'world', worldId: world.worldId, commandId, commitSequence: 1, memberVersion: 1,
     sender: { ...world, kind: 'owner', subjectId: 'owner' } };
   for (const [definition, fields] of [['SendMessageParams', params], ['Message', message]] as const) {
     const valid = getValidator('#/definitions/' + definition);
     expect(valid(fields)).toBe(true);
-    expect(valid({ ...fields, causeId: 'old' })).toBe(true);
     expect(valid({ ...fields, causeKind: 'assignment' })).toBe(false);
     expect(valid({ ...fields, causeKind: 'unknown', causeId: 'id' })).toBe(false);
     for (const causeKind of ['message', 'assignment', 'correction', 'action'])
@@ -105,11 +104,11 @@ it('distinguishes system and role authors with the same subject, and preserves b
   expect(author({ ...sameSubject, kind: 'other' })).toBe(false);
 
   type Views = import('@rawdesk/contracts/approval/operations').OperationTypes;
-  const legacy: Views['approvals.request']['params'] = { operation: 'Read', actionId: 'action',
+  const action: Views['approvals.request']['params'] = { operation: 'Read', actionId: 'action',
     target: { kind: 'object', objectId: 'file', version: '1' }, parameters: {} };
   const draft: Views['approvals.request']['params'] = { operation: 'Read', target: { kind: 'object', objectId: 'file' }, report: 'ready' };
   const { getValidator: approval } = await import('@rawdesk/contracts/approval/validate');
-  for (const params of [legacy, draft]) expect(approval('#/definitions/ApprovalRequestInput')(params)).toBe(true);
+  for (const params of [action, draft]) expect(approval('#/definitions/ApprovalRequestInput')(params)).toBe(true);
   const approvalResult: Views['approvals.request']['result'] = { approvalId: 'approved', actionId: 'action', itemId: 'item', state: 'pending' };
   expect('approvalId' in approvalResult && approvalResult.approvalId).toBe('approved');
   const registered: Views['approvals.request']['result'] = { attemptId: 'round', reportId: 'report' };
