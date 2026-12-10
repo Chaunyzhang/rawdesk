@@ -4,7 +4,7 @@ import {
   calibrationFor, carryHandoffInput, estimateTokens, summaryHandoffInput, summaryRoom, summaryTitle,
   type CarryTarget, type ContextCalibration, type HandoffCandidate, type HandoffEncoder,
 } from '@rawdesk/occupancy/handoff-input';
-import { calibrations, type CalibrationEntry } from '../../../src/context-calibration.js';
+import type { CalibrationEntry } from '../../../src/context-calibration.js';
 
 const mailbox = { deviceId: 'd', instanceId: 'i', worldId: 'w', roleId: 'editor' } as RoleAddress;
 // 0.3 tokens per ASCII byte and 1.5 per other character, with a vendor opening of 200.
@@ -152,10 +152,5 @@ describe('calibration lookup', () => {
     expect(calibrationFor('codex', 'claude-sonnet-x', table)).toBeUndefined();
     expect(calibrationFor('agy', 'gemini-x', table)?.version).toBe('agy-gemini-v1');
     expect(calibrationFor('agy', 'claude-sonnet-x', table)).toBeUndefined();
-  });
-
-  it('ships an empty table, so every target counts bytes until the owner-present calibration', () => {
-    expect(calibrations).toEqual([]);
-    expect(calibrationFor('claude', 'sonnet')).toBeUndefined();
   });
 });

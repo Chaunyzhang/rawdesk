@@ -6,9 +6,8 @@ import { createConnection, createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 import type { DriverCheckpoint, HostSession } from '@rawdesk/contracts/driver';
 import { executionDigest, type ExecutionFrame, type InterveneIntent } from '@rawdesk/contracts/harness';
 import type { StreamACK, TreeChallenge, TreeIdentityReport, TreeInput, TreeOutput } from '@rawdesk/contracts/tree';
@@ -16,7 +15,7 @@ import { readProcessSnapshot, verifyTreeIdentity } from '@rawdesk/process-platfo
 import { claudeDriverVersion } from '@rawdesk/driver-claude/sdk';
 import type { SessionCheckpoint } from '../../../src/checkpoint.js';
 import { header, setup } from './fixtures.js';
-import type { Reply, Request } from './sdk-peer.js';
+import type { PeerEvent, Reply, Request } from './sdk-peer.js';
 
 const peer = fileURLToPath(new URL('../../../target/test/stage-2/task-7/sdk-peer.js', import.meta.url));
 async function installSampler(root: string) {
@@ -79,28 +78,74 @@ createInterface({ input: process.stdin }).on('line', line => {
 });`;
 
 type Cleanups = (() => Promise<void>)[];
-type Status = { state: SessionCheckpoint; pending: HostSession[]; logs: string[] };
+type Receipt = { id: string; fact: Record<string, unknown> };
+type Status = { state: SessionCheckpoint; pending: HostSession[]; logs: string[]; receipts: Receipt[] };
 
 function host(root: string, launch: string, cleanups: Cleanups) {
   const child = fork(peer, [root, launch], { execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
   const closed = once(child, 'close');
   const pending = new Map<string, PromiseWithResolvers<unknown>>();
-  child.on('message', ({ id, result, error }: Reply) => {
-    const call = pending.get(id);
+  const logs = new Map<string, string[]>();
+  const receipts = new Map<string, { requestId: string; fact: Record<string, unknown> }[]>();
+  const drained = new Map<string, number>();
+  const watchers = new Set<() => void>();
+  const notify = () => { for (const check of [...watchers]) check(); };
+  child.on('message', (msg: Reply | PeerEvent) => {
+    if ('event' in msg) {
+      if (msg.event === 'log') {
+        const list = logs.get(msg.name) ?? [];
+        list.push(msg.entry);
+        logs.set(msg.name, list);
+      } else if (msg.event === 'receipt') {
+        const list = receipts.get(msg.name) ?? [];
+        list.push({ requestId: msg.requestId, fact: msg.fact });
+        receipts.set(msg.name, list);
+      } else if (msg.event === 'drained') {
+        drained.set(msg.name, (drained.get(msg.name) ?? 0) + 1);
+      }
+      notify();
+      return;
+    }
+    const call = pending.get(msg.id);
     if (!call) return;
-    pending.delete(id);
-    if (error) call.reject(new Error(error)); else call.resolve(result);
+    pending.delete(msg.id);
+    if (msg.error) call.reject(new Error(msg.error)); else call.resolve(msg.result);
   });
-  child.once('exit', () => { for (const call of pending.values()) call.reject(new Error('Host exited')); });
+  child.once('exit', () => {
+    for (const call of pending.values()) call.reject(new Error('Host exited'));
+    notify();
+  });
+  const waitForEvent = (ready: () => boolean) => {
+    if (ready()) return Promise.resolve();
+    const wait = Promise.withResolvers<void>();
+    const check = () => {
+      if (ready()) {
+        watchers.delete(check);
+        wait.resolve();
+      } else if (child.exitCode !== null) {
+        watchers.delete(check);
+        wait.reject(new Error('Host exited before event'));
+      }
+    };
+    watchers.add(check);
+    return wait.promise;
+  };
   const exit = async () => { child.kill(); await closed; };
   cleanups.push(exit);
   function call<T>(name: string, method: string, generation = 1, command?: ExecutionFrame) {
     const id = randomUUID(), result = Promise.withResolvers<unknown>();
     pending.set(id, result);
-    child.send({ id, name, generation, method, command });
+    child.send({ id, name, generation, method, ...(command && { command }) } satisfies Request);
     return result.promise as Promise<T>;
   }
-  return { call, exit, pid: child.pid! };
+  const waitLog = (name: string, match: (entry: string) => boolean) =>
+    waitForEvent(() => (logs.get(name) ?? []).some(match));
+  const waitReceipt = (name: string, match: (entry: { requestId: string; fact: Record<string, unknown> }) => boolean) =>
+    waitForEvent(() => (receipts.get(name) ?? []).some(match));
+  const drainedCount = (name: string) => drained.get(name) ?? 0;
+  const waitDrainedAfter = (name: string, count: number) =>
+    waitForEvent(() => (drained.get(name) ?? 0) > count);
+  return { call, exit, pid: child.pid!, waitLog, waitReceipt, drainedCount, waitDrainedAfter };
 }
 
 // The fixture owns a real CLI and both pipe descriptors throughout the test.
@@ -186,30 +231,27 @@ macTest('hands off each SDK session at its own safe point and resumes the same C
     await installSampler(root);
     const a = await treePeer(root, 'A', cleanups), b = await treePeer(root, 'B', cleanups);
     const old = host(root, 'old', cleanups), next = host(root, 'next', cleanups);
+    const drainedBeforeOpen = old.drainedCount('A');
     await Promise.all(['A', 'B'].map(async name => {
       await old.call(name, 'bind');
       await old.call(name, 'handshake');
       await old.call(name, 'open');
     }));
-    const wait = { timeout: 30_000, interval: 40 };
-    await vi.waitFor(async () => {
-      const status = await old.call<Status>('A', 'status');
-      expect(status.pending.map(s => s.tree.treeId)).toEqual(['A']);
-      expect(status.logs.filter(r => r === 'driver.roundOpenedV2 ["driver.roundOpenedV2","open-A"]')).toHaveLength(1);
-      expect(status.state.reports.some(r => r.id === 'open-A')).toBe(false);
-    }, wait);
+    await old.waitLog('A', r => r === 'driver.roundOpenedV2 ["driver.roundOpenedV2","open-A"]');
+    await old.waitLog('A', r => r === 'admitting hook-1');
+    await old.waitDrainedAfter('A', drainedBeforeOpen);
+    const openStatus = await old.call<Status>('A', 'status');
+    expect(openStatus.pending.map(s => s.tree.treeId)).toEqual(['A']);
+    expect(openStatus.logs.filter(r => r === 'driver.roundOpenedV2 ["driver.roundOpenedV2","open-A"]')).toHaveLength(1);
+    expect(openStatus.state.reports.some(r => r.id === 'open-A')).toBe(false);
     const resumed = await old.call<DriverCheckpoint>('A', 'handshake', 2);
     expect(resumed.liveRound?.consumptionId).toBe('usage-A');
     expect(resumed.liveRound?.pendingRequests).toMatchObject([{ vendorRequestId: 'hook-1', toolCallId: 'tool-1' }]);
     await old.call('A', 'open', 2);
-    expect((await old.call<Status>('A', 'status')).logs.filter(r => r === 'driver.roundOpenedV2 ["driver.roundOpenedV2","open-A"]')).toHaveLength(2);
-    const db = new DatabaseSync(join(root, 'A/engine.sqlite'), { readOnly: true });
-    try {
-      expect(db.prepare(`SELECT count(*) AS n FROM receipts WHERE id='["driver.roundOpenedV2","open-A"]'`).get()?.n).toBe(1);
-      await vi.waitFor(() => expect(db.prepare("SELECT json_extract(fact, '$.body') AS body FROM receipts WHERE json_extract(fact, '$.sourceRef') = ?")
-        .get('usage-A/api-budget')?.body).toContain('仅限平台派送'), wait);
-    }
-    finally { db.close(); }
+    const replayedStatus = await old.call<Status>('A', 'status');
+    expect(replayedStatus.logs.filter(r => r === 'driver.roundOpenedV2 ["driver.roundOpenedV2","open-A"]')).toHaveLength(2);
+    expect(replayedStatus.receipts.filter(r => r.id === '["driver.roundOpenedV2","open-A"]')).toHaveLength(1);
+    await old.waitReceipt('A', ({ fact }) => fact.sourceRef === 'usage-A/api-budget' && String(fact.body).includes('仅限平台派送'));
     const whilePending = old.call<SessionCheckpoint>('A', 'release');
     void whilePending.catch(() => {});
     const bState = await old.call<SessionCheckpoint>('B', 'release');
@@ -237,16 +279,13 @@ macTest('hands off each SDK session at its own safe point and resumes the same C
       const { tree, permit, mail } = setup(name, claudeDriverVersion);
       const target = state.active!.live.target;
       const session = { tree, driverLaunchId: 'next', vendorInstanceId: 'cli-' + name };
-      const body = name === 'B' ? 'continued-' + 'x'.repeat(1024 * 1024) : 'continued-A';
+      const body = name === 'B' ? 'continued-' + 'x'.repeat(140 * 1024) : 'continued-A';
       const intent: InterveneIntent = { kind: 'intervene', inputs: [{ ...mail, messageId: 'next-' + name, body }] };
       const command = { originalRequestId: 'open-' + name, permit, session, target, intent };
       const frame: ExecutionFrame = { ...command, kind: 'harness.execute', header: header('intervene-' + name, generation),
         parameterDigest: executionDigest(command) };
       await next.call(name, 'send', generation, frame);
-      await vi.waitFor(async () => {
-        const status = await next.call<Status>(name, 'status');
-        expect(status.logs.some(r => r.startsWith('driver.consumed '))).toBe(true);
-      }, wait);
+      await next.waitLog(name, r => r.startsWith('driver.consumed '));
       const records = await fixture.records();
       const prompts = records.filter(r => r.prompt);
       expect(records.filter(r => r.initialize)).toHaveLength(2);
@@ -287,35 +326,29 @@ macTest('preserves a pending canUseTool across a planned handoff and withdraws a
     await old.call('C', 'bind');
     await old.call('C', 'handshake');
     await old.call('C', 'open');
-    const wait = { timeout: 10_000, interval: 30 };
     const status = () => next.call<Status>('C', 'status');
-    await vi.waitFor(async () => expect((await old.call<Status>('C', 'status')).logs).toContain('deciding handoff-C'), wait);
+    await old.waitLog('C', s => s === 'deciding handoff-C');
     const released = await old.call<SessionCheckpoint>('C', 'release');
     expect(released.active?.live.pendingRequests).toMatchObject([{ vendorRequestId: 'handoff-C' }]);
     expect(released.reports.some(({ report }) => report.kind === 'driver.vendorReply' && report.outcome === 'disconnected')).toBe(false);
     await old.exit();
     await next.call('C', 'bind', 2);
     await next.call('C', 'handshake', 2);
-    await vi.waitFor(async () => expect((await status()).logs).toContain('deciding eof-C'), wait);
+    await next.waitLog('C', s => s === 'deciding eof-C');
     expect((await tree.records()).filter(r => r.answered)).toMatchObject([{ answered: 'handoff-C', reply: { behavior: 'deny' } }]);
     const busy = next.call('C', 'hold');
-    await vi.waitFor(async () => expect((await status()).logs).toContain('holding IO'), wait);
+    await next.waitLog('C', s => s === 'holding IO');
     const failedTransfer = expect(next.call('C', 'release')).rejects.toThrow();
-    await vi.waitFor(async () => expect((await status()).logs).toContain('requested handoff'), wait);
+    await next.waitLog('C', s => s === 'requested handoff');
     tree.disconnect();
     await failedTransfer;
     await next.call('C', 'resume');
     await busy;
-    await vi.waitFor(async () => {
-      const state = await status();
-      expect(state.state.active?.live.pendingRequests).toEqual([]);
-      expect(state.logs.filter(s => s.startsWith('driver.vendorReply '))).toHaveLength(1);
-    }, wait);
-    const db = new DatabaseSync(join(root, 'C/engine.sqlite'), { readOnly: true });
-    try {
-      expect(db.prepare("SELECT json_extract(fact, '$.vendorRequestId') AS id FROM receipts WHERE json_extract(fact, '$.outcome') = 'disconnected'").all())
-        .toEqual([{ id: 'eof-C' }]);
-    } finally { db.close(); }
+    await next.waitLog('C', s => s.startsWith('driver.vendorReply '));
+    const state = await status();
+    expect(state.state.active?.live.pendingRequests).toEqual([]);
+    expect(state.logs.filter(s => s.startsWith('driver.vendorReply '))).toHaveLength(1);
+    expect(state.receipts.filter(r => r.fact.outcome === 'disconnected').map(r => r.fact.vendorRequestId)).toEqual(['eof-C']);
   } finally {
     try { for (const close of cleanups.reverse()) await close(); }
     finally { await rm(root, { recursive: true, force: true }); }

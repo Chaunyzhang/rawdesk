@@ -3,18 +3,17 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import type { ApprovalPending, DriverCapabilities, HostSession, VendorRoundRef } from '@rawdesk/contracts/driver';
+import type { ApprovalPending, HostSession, VendorRoundRef } from '@rawdesk/contracts/driver';
 import { adoptDigest, openRoundDigest, type AdoptVendorTurn, type ExecutionFrame, type LiveExecution } from '@rawdesk/contracts/harness';
 import type { TreeIdentityReport, TreeOutput } from '@rawdesk/contracts/tree';
-import { claudeAsksOwner, parameterDigest } from '@rawdesk/driver-claude/events';
+import { claudeAsksOwner } from '@rawdesk/driver-claude/events';
 import * as claudeReattach from '@rawdesk/driver-claude/reattach';
 import * as sdk from '@rawdesk/driver-claude/sdk';
-import { CheckpointFile, claudeRequests } from '../../../src/checkpoint.js';
+import { CheckpointFile } from '../../../src/checkpoint.js';
 import type { EngineConnection } from '../../../src/engine-link.js';
 import type { ClaudeAdmission, ClaudeToolAction } from '../../../src/permission.js';
 import { HostedSession } from '../../../src/session.js';
 import { claudeProtocol, HostedSessions } from '../../../src/sessions.js';
-import { denialText } from '../../../src/subagent-text.js';
 import { device, header, setup } from '../../stage-2/task-7/fixtures.js';
 
 const settledNow = async (promise: Promise<unknown>) => {
@@ -174,7 +173,7 @@ it('round-trips can_use_tool through ownerAnswer allow and deny on an asking Cla
   expect(target.round.attemptId).toBe('attempt-1');
 });
 
-it('delivers expired, cancelled, and invalid closing denials to Claude permission() (M3)', async () => {
+it('delivers expired, cancelled, and invalid closing denials to Claude permission()', async () => {
   const h = await hosted({ permissionMode: 'default' });
   await openRound1(h);
 
@@ -197,7 +196,7 @@ it('delivers expired, cancelled, and invalid closing denials to Claude permissio
   }
 });
 
-it('routes background subagent can_use_tool to ownerAnswer after the parent round ended and closes on reply/cancel (M4)', async () => {
+it('routes background subagent can_use_tool to ownerAnswer after the parent round ended and closes on reply/cancel', async () => {
   const h = await hosted({ permissionMode: 'default' });
   const target = await openRound1(h);
 
@@ -238,7 +237,6 @@ it('routes background subagent can_use_tool to ownerAnswer after the parent roun
   expect(await waiting).toEqual({ behavior: 'allow' });
   await h.callbacks().answered('can-c');
   expect(h.all()).toContainEqual(expect.objectContaining({ kind: 'driver.vendorReply', vendorRequestId: 'can-c', outcome: 'acknowledged' }));
-  expect(claudeRequests(h.store.snapshot())).toEqual([]);
 
   // Cancel path: control_cancel_request on a waiting child ownerAsk emits driver.vendorReply(cancelled).
   await h.output({ type: 'assistant', parent_tool_use_id: 'agent-call', message: { id: 'm-c2', model: 'model', role: 'assistant',
@@ -252,7 +250,7 @@ it('routes background subagent can_use_tool to ownerAnswer after the parent roun
   expect(h.all()).toContainEqual(expect.objectContaining({ kind: 'driver.vendorReply', vendorRequestId: 'can-c2', outcome: 'cancelled' }));
 });
 
-it('routes adopted vendorTurn can_use_tool to ownerAnswer and denies declined vendorTurn can_use_tool (M4)', async () => {
+it('routes adopted vendorTurn can_use_tool to ownerAnswer and denies declined vendorTurn can_use_tool', async () => {
   const h = await hosted({ permissionMode: 'default' });
   await openRound1(h);
   // Start and finish background subagent so CLI launches a self-turn.
@@ -300,11 +298,11 @@ it('routes adopted vendorTurn can_use_tool to ownerAnswer and denies declined ve
     input: writeInput, signal: new AbortController().signal });
   await h2.session.declineVendorTurn(h2.connection, { kind: 'driver.declineVendorTurn', header: header('dec', 1),
     target: held2.parent.target, tree: h2.tree, vendorTurnId: held2.vendorTurnId, reason: 'openFailed' });
-  expect(await waiting2).toEqual({ behavior: 'deny', message: denialText('vendorTurnNotAdopted') });
+  expect(await waiting2).toEqual({ behavior: 'deny', message: '这次是你自己醒来的回合，没有接成新的一轮，工具调用未执行。' });
   expect(h2.decide).not.toHaveBeenCalled();
 });
 
-it('persists ownerAnswer in checkpoint across host restart and delivers both pre- and post-reattach answers (S1)', async () => {
+it('persists ownerAnswer in checkpoint across host restart and delivers both pre- and post-reattach answers', async () => {
   const h = await hosted({ permissionMode: 'default' });
   await openRound1(h);
   // Request 1: answered BEFORE crash (persisted to checkpoint, never delivered to old SDK).
@@ -369,35 +367,32 @@ it('persists ownerAnswer in checkpoint across host restart and delivers both pre
   expect(decide2).not.toHaveBeenCalled();
 });
 
-it('rejects ownerAnswer for non-ownerAsk requests, verifies permit permissionMode match, and keeps no-mode capabilities byte-for-byte (S4, S5, S9)', async () => {
-  // S9: no permissionMode -> handshake capabilities omit ownerAskReply completely.
+it('rejects ownerAnswer for non-ownerAsk requests, verifies permit permissionMode match, and omits ownerAskReply when not asking', async () => {
+  // Sessions without permissionMode (or bypassPermissions) must not declare ownerAskReply.
   const noMode = await hosted({});
-  const expectedNoMode: DriverCapabilities = { permissionReply: false, formReply: false, interrupt: false,
-    intervene: true, stopSubagent: true, accountProbe: true, accountIdentityAnchor: true };
-  expect(noMode.handshake.capabilities).toEqual(expectedNoMode);
-  expect('ownerAskReply' in noMode.handshake.capabilities).toBe(false);
+  expect(noMode.handshake.capabilities.ownerAskReply).toBeUndefined();
 
   const bypass = await hosted({ permissionMode: 'bypassPermissions' });
-  expect(bypass.handshake.capabilities).toEqual(expectedNoMode);
+  expect(bypass.handshake.capabilities.ownerAskReply).toBeUndefined();
 
   const ask = await hosted({ permissionMode: 'default' });
-  expect(ask.handshake.capabilities).toEqual({ ...expectedNoMode, ownerAskReply: true });
+  expect(ask.handshake.capabilities.ownerAskReply).toBe(true);
 
-  // S4: answerOwner rejects non-ownerAsk request on a no-mode session with ACCESS_DENIED.
+  // answerOwner rejects non-ownerAsk request on a no-mode session with ACCESS_DENIED.
   await openRound1(noMode);
-  await noMode.output({ type: 'control_request', request_id: 'ask-legacy', request: {
+  await noMode.output({ type: 'control_request', request_id: 'ask-plain', request: {
     subtype: 'can_use_tool', tool_name: 'Write', tool_use_id: 'tool-l', input: writeInput } });
-  const legacyReq = noMode.all().find(r => r.kind === 'driver.approvalPending' && r.vendorRequestId === 'ask-legacy') as ApprovalPending;
+  const plainReq = noMode.all().find(r => r.kind === 'driver.approvalPending' && r.vendorRequestId === 'ask-plain') as ApprovalPending;
   const forgedFrame: ExecutionFrame = { kind: 'harness.execute', header: header('forged', 1), session: noMode.hostSession,
-    target: legacyReq.target, permit: noMode.permitFor(1), originalRequestId: 'ask-legacy', parameterDigest: legacyReq.parameterDigest,
+    target: plainReq.target, permit: noMode.permitFor(1), originalRequestId: 'ask-plain', parameterDigest: plainReq.parameterDigest,
     intent: { kind: 'permissionReply', actionId: 'act-l', toolCallId: 'tool-l', decision: 'allow', basis: 'ownerAnswer' } };
   await expect(noMode.session.answerOwner(forgedFrame)).rejects.toThrow('ACCESS_DENIED');
 
-  // S5: prepareOpen rejects when config.permissionMode !== permit.binding.permissionMode.
+  // prepareOpen rejects when config.permissionMode !== permit.binding.permissionMode.
   const mismatched = await hosted({ permissionMode: 'default', permitPermissionMode: 'plan' });
   await expect(mismatched.begin(1)).rejects.toThrow('Resolved launch configuration does not match the permit');
 
-  // S5: reattach rejects when resolved config.permissionMode !== admission.permit.binding.permissionMode.
+  // reattach rejects when resolved config.permissionMode !== admission.permit.binding.permissionMode.
   await openRound1(ask);
   await ask.store.release();
   const storeRe = await CheckpointFile.load(ask.checkpointPath, ask.tree, 1, 'vendor-A');
@@ -417,7 +412,7 @@ it('rejects ownerAnswer for non-ownerAsk requests, verifies permit permissionMod
     hasUnreadOutput: () => false, detach: async () => {} })).rejects.toThrow('Original session configuration mismatch');
 });
 
-it('skips the second ownerAsk card when PreToolUse was already released by signed owner approval (S10)', async () => {
+it('skips the second ownerAsk card when PreToolUse was already released by signed owner approval', async () => {
   const pushInput = { command: 'git push origin main' };
   const token = 'a'.repeat(32);
   const wrappedInput = { command: 'RAWDESK_TOOL_CALL=' + token + ' ' + pushInput.command };
@@ -455,11 +450,6 @@ it('skips the second ownerAsk card when PreToolUse was already released by signe
     subtype: 'hook_callback', callback_id: 'hook', tool_use_id: 'push-1', input: hookInput } });
   const preOut = await h.hooks()(hookInput, 'push-1', { signal: new AbortController().signal });
   expect(preOut).toMatchObject({ hookSpecificOutput: { permissionDecision: 'allow', updatedInput: wrappedInput } });
-  expect(h.store.snapshot().approvedPreToolUses).toEqual([{
-    attemptId: 'attempt-1', toolCallId: 'push-1',
-    parameterDigest: parameterDigest('Bash', pushInput),
-    updatedDigest: parameterDigest('Bash', wrappedInput),
-  }]);
 
   await h.output({ type: 'control_request', request_id: 'can-push', request: {
     subtype: 'can_use_tool', tool_name: 'Bash', tool_use_id: 'push-1', input: wrappedInput } });

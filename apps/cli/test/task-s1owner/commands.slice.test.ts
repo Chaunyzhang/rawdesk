@@ -2,45 +2,30 @@ import { execFile, fork } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomUUID, verify } from 'node:crypto';
 import { once } from 'node:events';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { canonicalJson, macOSLayout } from '@rawdesk/contracts/base';
+import { canonicalJson, macOSLayout, type WorldAddress } from '@rawdesk/contracts/base';
 import type { SignedProof } from '@rawdesk/contracts/owner';
 import { engineAt, listenLocal, socketDirectory } from '@rawdesk/device-transport/local';
 import { expect, it, vi } from 'vitest';
 import { presentOwner } from '../../src/owner-output.js';
 
 const repo = fileURLToPath(new URL('../../../../', import.meta.url));
-const engineRequire = createRequire(join(repo, 'apps/engine/package.json'));
 
 // The simulated presence helper stands in for the macOS bin/rawdesk-owner program; Windows and
 // Linux confirm through the system owner service, covered by test/stage-3/fxb/owner-service.test.ts.
 it.runIf(process.platform === 'darwin')('runs owner commands through the CLI entry point with an agent environment and a separately confirmed registration', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'owner-cli-'));
   const instance = { deviceId: 'mac', instanceId: 'test' };
-  const target = { ...instance, worldId: 'sample' };
   const root = macOSLayout.instanceRoot(dir, instance.instanceId);
   const endpoint = { instanceId: instance.instanceId, instanceRoot: root };
   const launch = randomUUID();
   const listeners: Awaited<ReturnType<typeof listenLocal>>[] = [];
   let child: ReturnType<typeof fork> | undefined;
   let closed: Promise<unknown> | undefined;
-  let db: DatabaseSync | undefined;
   try {
-    const path = macOSLayout.worldDatabase(root, target.worldId);
-    mkdirSync(dirname(path), { recursive: true });
-    db = engineRequire('@rawdesk/sqlite-store/world-db').openWorldDatabase({ path, world: target }) as DatabaseSync;
-    const putOrgRow = db.prepare('INSERT INTO current_rows (domain, id, version, value_json, commit_sequence) VALUES (?, ?, 1, ?, 0)');
-    putOrgRow.run('organization.world', target.worldId, JSON.stringify({
-      world: target, organization: { archived: false, values: { executionScope: { scope: 'world', worldId: target.worldId }, relations: [] } },
-    }));
-    putOrgRow.run('organization.node', 'sales', JSON.stringify({
-      organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
-        values: { executionScope: { scope: 'node', worldId: target.worldId, scopeId: 'sales' } } },
-    }));
+    mkdirSync(root, { recursive: true });
     writeFileSync(join(root, 'local-identity.json'), JSON.stringify({ instance, key: randomUUID() }));
     const app = join(dir, 'apps/cli');
     mkdirSync(join(dir, 'bin'));
@@ -63,14 +48,30 @@ it.runIf(process.platform === 'darwin')('runs owner commands through the CLI ent
     child.stderr!.on('data', chunk => { stderr += chunk; });
     closed = once(child, 'close');
     const ready = Promise.race([once(child, 'message'), closed.then(() => { throw new Error(stderr); })]);
-    child.send({ instance, endpoint, launch, presets: '', previous: [], buildId: 'test',
+    child.send({ instance, endpoint, launch, previous: [], buildId: 'test',
       build: { buildId: 'test', artifactDigest: '1'.repeat(64) } });
     await ready;
+    const client = engineAt(endpoint, launch);
+    const created = await client.command({
+      protocolMajor: 1, commandId: randomUUID(), method: 'organization.create', target: instance,
+      params: { workspace: { ownerDeviceId: instance.deviceId, rootId: 'office', relativePath: '.' } },
+    });
+    expect(created).toMatchObject({ status: 'applied' });
+    const target = (created.result as { world: WorldAddress }).world;
+    const applied = await client.command({
+      protocolMajor: 1, commandId: randomUUID(), method: 'organization.apply', target,
+      params: { requestId: 'owner-org', steps: [
+        { op: 'org', key: 'org', displayName: 'Sample' },
+        { op: 'node', key: 'sales', org: { key: 'org' }, displayName: 'Sales', kind: 'unit', carriesBudget: true, carriesCredentials: true, executionScope: { key: 'sales' } },
+      ] },
+    });
+    expect(applied).toMatchObject({ status: 'applied' });
+    const salesId = (applied.result as { keys: Record<string, string> }).keys.sales!;
     let selected: string = launch;
     listeners.push(await listenLocal(endpoint, 'supervisor', async function* () { yield { ...instance, engineLaunchId: selected }; }));
     const run = (args: string[], json = true, agent = true) => new Promise<{ code: number; output: string }>((resolve, reject) => {
       execFile(process.execPath, [join(app, 'target/src/main.js'), '--instance=test', 'owner', ...args,
-        '--world', 'sample', ...(json ? ['--json'] : [])],
+        '--world', target.worldId, ...(json ? ['--json'] : [])],
       { env: { ...env, RAWDESK_INSTANCE: 'test', RAWDESK_INSTANCE_ROOT: root, ...(agent && { RAWDESK_SESSION_TOKEN: 'agent-session' }) } },
       (error, stdout, err) => {
         if (!stdout.trim()) return reject(new Error(err || String(error)));
@@ -82,11 +83,11 @@ it.runIf(process.platform === 'darwin')('runs owner commands through the CLI ent
       expect(reply.code, reply.output).toBe(code);
       return JSON.parse(reply.output);
     };
-    const grant = { scope: 'node', worldId: 'sample', scopeId: 'sales', execution: instance, credentialRef: 'sales-key', granted: true };
+    const grant = { scope: 'node', worldId: target.worldId, scopeId: salesId, execution: instance, credentialRef: 'sales-key', granted: true };
     const set = (name: string, params: object, version = 0) => [name, '--params', JSON.stringify(params), '--expected-version', String(version)];
     const grantArgs = set('set-grant', { grant });
     const list = async () => (await engineAt(endpoint, launch).query({ protocolMajor: 1, commandId: randomUUID(),
-      method: 'privacy.listGrants', target, params: { scope: 'node', worldId: 'sample', scopeId: 'sales' } })).grants;
+      method: 'privacy.listGrants', target, params: { scope: 'node', worldId: target.worldId, scopeId: salesId } })).grants;
     mode('cancel');
     expect(await result(grantArgs, 1)).toEqual({ status: 'cancelled' });
     expect(existsSync(join(root, 'owner-control.json'))).toBe(false);
@@ -111,7 +112,7 @@ it.runIf(process.platform === 'darwin')('runs owner commands through the CLI ent
     mode('approve');
     expect(await result(revoke)).toMatchObject({ status: 'applied', result: { version: 2 } });
     expect((await list())[0].grant.granted).toBe(false);
-    expect(await result(set('set-limit', { limit: { limit: 1250000, scope: { kind: 'world', scopeId: 'sample', currency: 'USD' } } })))
+    expect(await result(set('set-limit', { limit: { limit: 1250000, scope: { kind: 'world', scopeId: target.worldId, currency: 'USD' } } })))
       .toMatchObject({ status: 'applied' });
     expect(await run(set('set-rules', { rules: [] }), false)).toMatchObject({ code: 0, output: expect.stringMatching(/^applied /) });
 
@@ -147,7 +148,6 @@ it.runIf(process.platform === 'darwin')('runs owner commands through the CLI ent
     for (const listener of listeners) await listener.close();
     if (child && child.exitCode === null && child.signalCode === null) child.kill();
     await closed;
-    db?.close();
     if (existsSync(root)) rmSync(socketDirectory(endpoint), { recursive: true, force: true });
     rmSync(dir, { recursive: true, force: true });
   }

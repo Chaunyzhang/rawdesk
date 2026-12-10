@@ -141,17 +141,16 @@ it('checks each credential against its own frozen row version in the same attemp
     .toEqual([['absent', 1, 'notGranted'], ['allowed', 1, 'injected'], ['changed', 2, 'notGranted'], ['second-version', 2, 'injected']]);
 });
 
-it('projects only wire fields and real row versions, including revoked and legacy grants', () => {
+it('projects only wire fields and real row versions, including revoked grants', () => {
   const world = { deviceId: 'host', instanceId: 'prod', worldId: 'world' };
   const filter = { scope: 'node' as const, worldId: world.worldId, scopeId: 'a' };
   const grant = { ...filter, execution: { deviceId: 'mac', instanceId: 'prod' }, credentialRef: 'ref', granted: true };
-  const oldValue = { ...grant, decisionId: 'private-decision', authorizedAt: 281, version: 99,
-    execution: { ...grant.execution, internal: 'local-only' } };
+  const storedValue = { ...grant, decisionId: 'private-decision' };
   const row = (domain: string, value: Record<string, unknown>, version: number) => ({ ref: { domain }, row: { value, version } });
   const revoked = { ...grant, credentialRef: 'aaa', granted: false };
   const result = listGrants({ watermark: 512, rows: [
-    row('privacy.grant', oldValue, 1), row('privacy.grant', { ...oldValue, scopeId: 'b' }, 7),
-    row('other', oldValue, 8), row('privacy.grant', revoked, 4),
+    row('privacy.grant', storedValue, 1), row('privacy.grant', { ...storedValue, scopeId: 'b' }, 7),
+    row('other', storedValue, 8), row('privacy.grant', revoked, 4),
   ] }, world, filter, 7);
   expect(result).toEqual({ grants: [{ grant: revoked, version: 4 }, { grant, version: 1 }], position: {
     snapshotId: expect.any(String), target: world, filter, watermark: 512, connectionGeneration: 7, complete: true,

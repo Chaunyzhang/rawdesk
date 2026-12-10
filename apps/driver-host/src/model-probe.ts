@@ -7,11 +7,15 @@ import { claudePermissionModes, listClaudeModels } from '@rawdesk/driver-claude/
 import { codexLaunchArgs, codexPermissionModes } from '@rawdesk/driver-codex/capabilities';
 import { listCodexModels } from '@rawdesk/driver-codex/models';
 
-type Config = { driverId: string; executable: string; configDir: string };
-const timeoutMs = 8000;
+type Config = { driverId: string; executable: string; configDir: string; timeoutMs?: number };
+const defaultTimeoutMs = 8000;
+
+function resolveTimeoutMs(value: unknown) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : defaultTimeoutMs;
+}
 
 // No thread is started. Only initialize and model/list are sent.
-async function codexModels(config: Config, cwd: string) {
+async function codexModels(config: Config, cwd: string, timeoutMs: number) {
   const env = await officialEnvironment('codex', config.configDir, cwd);
   const child = spawn(config.executable, await codexLaunchArgs(config.configDir, []), { cwd, env, windowsHide: true,
     stdio: ['pipe', 'pipe', 'ignore'] });
@@ -52,13 +56,14 @@ async function codexModels(config: Config, cwd: string) {
 
 export async function queryInstalledModels(input: string) {
   const config: Config = JSON.parse(input);
+  const timeoutMs = resolveTimeoutMs(config.timeoutMs);
   const cwd = process.cwd();
   const observedAtMs = Date.now();
   let models;
   if (config.driverId === 'claude') {
     models = await listClaudeModels({ executable: config.executable, cwd, timeoutMs,
       environment: await officialEnvironment('claude', config.configDir, cwd) });
-  } else if (config.driverId === 'codex') models = await codexModels(config, cwd);
+  } else if (config.driverId === 'codex') models = await codexModels(config, cwd, timeoutMs);
   else throw Error('This Agent has no model query');
   // Claude and Codex fix their permission modes in the driver; neither reports them.
   const permissionModes = config.driverId === 'claude' ? claudePermissionModes :
