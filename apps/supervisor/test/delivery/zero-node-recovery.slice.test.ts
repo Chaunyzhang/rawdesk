@@ -32,6 +32,17 @@ it('reclaims pre-send reservation and delivers mail once when engine stops befor
     await h.cmd('occupancy.selectAgent', raw, {
       scope, occupancyGeneration: 0, agent: { driverId: 'codex', execution: h.instance }, model: 'fixture-model',
     }, 0);
+    await h.cmd('pricing.publish', world, {
+      table: {
+        version: 'fixture-recovery-price',
+        vendor: 'codex',
+        currency: 'USD',
+        sourceRef: 'fixture-prices',
+        tokensPerUnit: 1_000_000,
+        effectiveFromMs: 0,
+        models: [{ model: 'fixture-model', rates: { input: 2_000_000, output: 2_000_000, cacheRead: 1_000_000, cacheCreation: 0 } }],
+      },
+    });
 
     const cmdPre1 = randomUUID();
     await h.cmd('conversation.send', world, {
@@ -102,6 +113,17 @@ it('hands an interrupted in-flight round back to the role without double-chargin
     await h.cmd('occupancy.selectAgent', raw, {
       scope, occupancyGeneration: 0, agent: { driverId: 'codex', execution: h.instance }, model: 'fixture-model',
     }, 0);
+    await h.cmd('pricing.publish', world, {
+      table: {
+        version: 'fixture-recovery-price',
+        vendor: 'codex',
+        currency: 'USD',
+        sourceRef: 'fixture-prices',
+        tokensPerUnit: 1_000_000,
+        effectiveFromMs: 0,
+        models: [{ model: 'fixture-model', rates: { input: 2_000_000, output: 2_000_000, cacheRead: 1_000_000, cacheCreation: 0 } }],
+      },
+    });
 
     const cmdUnk2 = randomUUID();
     await h.cmd('conversation.send', world, {
@@ -145,7 +167,7 @@ it('hands an interrupted in-flight round back to the role without double-chargin
       expect(delivery.processed).toEqual([expect.objectContaining({ messageId: 'rec-unk-2', conversationId: 'desk/raw' })]);
       expect(delivery.corrections).toEqual([]);
       const budget = await h.query<{ world: { used: number; reserved: number } }>('budget.read', world, {});
-      expect(budget.world).toMatchObject({ used: 40, reserved: 0 });
+      expect(budget.world).toMatchObject({ used: 42, reserved: 0 });
       const recStatus = await h.query<{ state: string }>('occupancy.recoveryStatus', raw, {});
       expect(recStatus.state).toBe('available');
     });
@@ -171,7 +193,7 @@ it('hands an interrupted in-flight round back to the role without double-chargin
     expect(replayed).toEqual(abandoned);
 
     const budgetAfterReconcile = await h.query<{ world: { used: number; reserved: number } }>('budget.read', world, {});
-    expect(budgetAfterReconcile.world).toMatchObject({ used: 40, reserved: 0 });
+    expect(budgetAfterReconcile.world).toMatchObject({ used: 42, reserved: 0 });
 
     const cmdPost3 = randomUUID();
     await h.cmd('conversation.send', world, {
@@ -183,7 +205,7 @@ it('hands an interrupted in-flight round back to the role without double-chargin
       expect(delivery.messages).toEqual([]);
       expect(delivery.processed).toEqual([expect.objectContaining({ messageId: 'rec-post-3', conversationId: 'desk/raw' })]);
       const budget = await h.query<{ world: { used: number; reserved: number } }>('budget.read', world, {});
-      expect(budget.world).toMatchObject({ used: 60, reserved: 0 });
+      expect(budget.world).toMatchObject({ used: 62, reserved: 0 });
     });
 
     expect(rounds('rec-unk-2')).toHaveLength(2);

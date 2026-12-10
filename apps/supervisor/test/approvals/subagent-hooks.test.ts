@@ -17,6 +17,7 @@ const roundB = { ...seat, attemptId: 'B' };
 // One host on one seat, already serving round B. Each hook belongs to round A.
 function setup(gate: (method: string) => unknown = () => ({ kind: 'unlisted' }), serving: object = roundB) {
   const replies = new Map<string, { id?: string; method?: string; result?: unknown; error?: string }>();
+  const expiresAtMs = Date.now() + 60_000;
   // A host process: answers tool probes, hands other replies to the test.
   const peer = () => {
     const child = Object.assign(new EventEmitter(), { connected: true, disconnect() {},
@@ -36,7 +37,7 @@ function setup(gate: (method: string) => unknown = () => ({ kind: 'unlisted' }),
   async function hook(actionId: string, fields: Record<string, unknown> = {}, round: object = roundA) {
     await tools.permission(host as never, { method: 'permission', id: 'p-' + actionId, params: {
       tool: 'Read', input: { file_path: '/repo/a' }, cwd: tmpdir(), generation: 1, coverage: [],
-      binding: { actionId, parameterDigest: 'digest', expiresAtMs: Date.now() + 60_000,
+      binding: { actionId, parameterDigest: 'digest', expiresAtMs,
         request: { kind: 'vendor', target: { round, vendorSessionId: 'v', vendorConnectionGeneration: 1 }, vendorRequestId: 'r-' + actionId, toolCallId: 't-' + actionId } },
       ...fields } } as never);
     return replies.get('p-' + actionId)!;
@@ -173,8 +174,8 @@ it('keeps a call its round registered as its own once the host moves it to a bac
   expect(await f.tracked('own')).toBe(false);
   // The host asking again for the same call as the subagent's marks it too.
   const g = setup(undefined, roundA);
-  await g.hook('asked');
-  await g.hook('asked', { child: true });
+  expect(await g.hook('asked')).toEqual({ id: 'p-asked', result: { kind: 'unlisted' } });
+  expect(await g.hook('asked', { child: true })).toEqual({ id: 'p-asked', result: { kind: 'unlisted' } });
   g.report('driver.terminal');
   expect(await g.tracked('asked')).toBe(true);
 });
