@@ -42,7 +42,6 @@ export function readCurrentRow(db: DatabaseSync, domain: string, id: string) {
 
 export function queryDeliveryStatus(store: ReturnType<typeof proofWorld>, role: RoleAddress, lookup: Record<string, unknown>) {
   store.db.exec('BEGIN');
-  const stop = new AbortController();
   try {
     const stmt = store.db.prepare('SELECT version,value_json FROM current_rows WHERE domain=? AND id=?');
     const tx = {

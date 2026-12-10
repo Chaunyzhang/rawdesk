@@ -2,7 +2,7 @@ import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import type { Activation, BuildTarget, ExecutionState, SignedBuild, UpdateTicket, WriterIdentity } from '@rawdesk/contracts/update';
 import { nativeProgram } from '@rawdesk/process-platform/process-identity';
 import { RuntimeSupervisor } from '../src/runtime/rollback.js';
@@ -26,11 +26,7 @@ const prepared = { ticket, candidate, previousWriter, nextEngineLaunchId: 'launc
 const caller = { source: instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
 
 const cleanup: (() => Promise<void>)[] = [];
-beforeEach(() => { vi.useFakeTimers({ now: 1_000_000 }); });
-afterEach(async () => {
-  vi.useRealTimers();
-  for (const dispose of cleanup.splice(0)) await dispose();
-});
+afterEach(async () => { for (const dispose of cleanup.splice(0)) await dispose(); });
 
 async function setup(interrupt?: Cut, loseReply = false) {
   const temp = await mkdtemp(join(tmpdir(), 'handoff-'));
@@ -76,7 +72,7 @@ async function setup(interrupt?: Cut, loseReply = false) {
       async handoff(request) {
         expect(request.previousWriter).toEqual(read().writer);
         return { ...request, ticketId: 'ticket-' + request.nextEngineLaunchId, commitSequence: 9,
-          proxyWatermarks: [], expiresAtMs: (vi.getMockedSystemTime()?.getTime() ?? 1_000_000) + 10_000 };
+          proxyWatermarks: [], expiresAtMs: Date.now() + 10000 };
       },
       async acquire(ticket) {
         const writer = { world, build: ticket.nextBuild, engineLaunchId: ticket.nextEngineLaunchId,
@@ -269,14 +265,17 @@ it('waits for a late acquire while the issued ticket is still valid', async () =
     await release.promise;
     return acquire(ticket);
   };
-  const selecting = f.supervisor(20).select(prepared);
-  await entered.promise;
-  await vi.advanceTimersByTimeAsync(100);
-  release.resolve();
-  expect(await selecting).toMatchObject({ stage: 'healthy', writer: { build: candidate, writerEpoch: 2 } });
-  expect(await selectedDirectory(f.root)).toBe(versionDirectory(candidate));
-  expect(f.committed).toHaveLength(1);
-  expect(f.failures).toEqual([]);
+  vi.useFakeTimers();
+  try {
+    const selecting = f.supervisor(20).select(prepared);
+    await entered.promise;
+    await vi.advanceTimersByTimeAsync(100);
+    release.resolve();
+    expect(await selecting).toMatchObject({ stage: 'healthy', writer: { build: candidate, writerEpoch: 2 } });
+    expect(await selectedDirectory(f.root)).toBe(versionDirectory(candidate));
+    expect(f.committed).toHaveLength(1);
+    expect(f.failures).toEqual([]);
+  } finally { vi.useRealTimers(); }
 });
 
 it.each([true, false])('reconciles a stalled activation at ticket expiry (committed: %s)', async committed => {
@@ -296,25 +295,28 @@ it.each([true, false])('reconciles a stalled activation at ticket expiry (commit
       await vi.advanceTimersByTimeAsync(9000);
     }
   };
-  const runtime = f.supervisor();
-  let settled = false;
-  const selecting = runtime.select(prepared).finally(() => { settled = true; });
-  await entered.promise;
-  const queuedRollback = committed ? undefined : runtime.handle({ protocolMajor: 1, commandId: 'waiting-rollback',
-    method: 'runtime.rollback', target: instance, params: { updateId } }, caller);
-  await vi.advanceTimersByTimeAsync(999);
-  expect(settled).toBe(false);
-  await vi.advanceTimersByTimeAsync(1);
-  const status = await selecting;
-  expect(status).toMatchObject(committed
-    ? { stage: 'healthy', writer: { build: candidate, writerEpoch: 2 } }
-    : { stage: 'rolledBack', writer: { build: old, writerEpoch: 3 } });
-  if (queuedRollback) {
-    expect(await queuedRollback).toMatchObject({ status: 'applied', result: { stage: 'rolledBack', writer: { writerEpoch: 3 } } });
-  }
-  expect(await selectedDirectory(f.root)).toBe(versionDirectory(committed ? candidate : old));
-  expect(f.committed.map(entry => entry.writer.writerEpoch)).toEqual(committed ? [2] : [3]);
-  expect(f.failures).toHaveLength(committed ? 0 : 1);
+  vi.useFakeTimers();
+  try {
+    const runtime = f.supervisor();
+    let settled = false;
+    const selecting = runtime.select(prepared).finally(() => { settled = true; });
+    await entered.promise;
+    const queuedRollback = committed ? undefined : runtime.handle({ protocolMajor: 1, commandId: 'waiting-rollback',
+      method: 'runtime.rollback', target: instance, params: { updateId } }, caller);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    const status = await selecting;
+    expect(status).toMatchObject(committed
+      ? { stage: 'healthy', writer: { build: candidate, writerEpoch: 2 } }
+      : { stage: 'rolledBack', writer: { build: old, writerEpoch: 3 } });
+    if (queuedRollback) {
+      expect(await queuedRollback).toMatchObject({ status: 'applied', result: { stage: 'rolledBack', writer: { writerEpoch: 3 } } });
+    }
+    expect(await selectedDirectory(f.root)).toBe(versionDirectory(committed ? candidate : old));
+    expect(f.committed.map(entry => entry.writer.writerEpoch)).toEqual(committed ? [2] : [3]);
+    expect(f.failures).toHaveLength(committed ? 0 : 1);
+  } finally { vi.useRealTimers(); }
 });
 
 it.each(['handoff', 'acquire', 'activate'] as const)('retries a rollback %s timeout with a new healthy launch', async phase => {
@@ -341,20 +343,23 @@ it.each(['handoff', 'acquire', 'activate'] as const)('retries a rollback %s time
     return original.activate(s);
   };
   const healthyLaunchId = f.read().writer.engineLaunchId;
-  const rollback = runtime.handle({ protocolMajor: 1, commandId: 'rollback-retry',
-    method: 'runtime.rollback', target: instance, params: { updateId } }, caller);
-  await stalled.promise;
-  const stalledLaunchId = f.read().writer.engineLaunchId;
-  await vi.advanceTimersByTimeAsync(phase === 'handoff' ? 20 : 10000);
-  expect(await rollback).toMatchObject({ status: 'applied', result: { stage: 'rolledBack', writer: { build: old } } });
-  const finalWriter = f.read().writer;
-  expect(finalWriter.engineLaunchId).not.toBe(healthyLaunchId);
-  if (phase !== 'handoff') expect(finalWriter.engineLaunchId).not.toBe(stalledLaunchId);
-  expect(finalWriter).toMatchObject({ build: old, writerEpoch: phase === 'handoff' ? 3 : 4 });
-  expect(f.committed.map(entry => entry.writer.writerEpoch)).toEqual(phase === 'handoff' ? [2, 3] : [2, 4]);
-  expect(await selectedDirectory(f.root)).toBe(versionDirectory(old));
-  expect(await runtime.status(updateId)).toMatchObject({ stage: 'rolledBack', observation: { outcome: 'rolledBack' } });
-  expect(f.failures).toEqual([]);
+  vi.useFakeTimers();
+  try {
+    const rollback = runtime.handle({ protocolMajor: 1, commandId: 'rollback-retry',
+      method: 'runtime.rollback', target: instance, params: { updateId } }, caller);
+    await stalled.promise;
+    const stalledLaunchId = f.read().writer.engineLaunchId;
+    await vi.advanceTimersByTimeAsync(phase === 'handoff' ? 20 : 10000);
+    expect(await rollback).toMatchObject({ status: 'applied', result: { stage: 'rolledBack', writer: { build: old } } });
+    const finalWriter = f.read().writer;
+    expect(finalWriter.engineLaunchId).not.toBe(healthyLaunchId);
+    if (phase !== 'handoff') expect(finalWriter.engineLaunchId).not.toBe(stalledLaunchId);
+    expect(finalWriter).toMatchObject({ build: old, writerEpoch: phase === 'handoff' ? 3 : 4 });
+    expect(f.committed.map(entry => entry.writer.writerEpoch)).toEqual(phase === 'handoff' ? [2, 3] : [2, 4]);
+    expect(await selectedDirectory(f.root)).toBe(versionDirectory(old));
+    expect(await runtime.status(updateId)).toMatchObject({ stage: 'rolledBack', observation: { outcome: 'rolledBack' } });
+    expect(f.failures).toEqual([]);
+  } finally { vi.useRealTimers(); }
 });
 
 it('rebinds a rollback retry when the activated candidate restarts after handoff times out', async () => {
@@ -379,17 +384,20 @@ it('rebinds a rollback retry when the activated candidate restarts after handoff
     if (++preparedCount === 2) f.save({ ...f.read(), writer: restarted });
     return result;
   };
-  const rollback = runtime.handle({ protocolMajor: 1, commandId: 'rollback-restart',
-    method: 'runtime.rollback', target: instance, params: { updateId } }, caller);
-  await stalled.promise;
-  await vi.advanceTimersByTimeAsync(20);
-  expect(await rollback).toMatchObject({ status: 'applied',
-    result: { stage: 'rolledBack', writer: { build: old, writerEpoch: 3 } } });
-  expect(f.read().writer).toMatchObject({ build: old, writerEpoch: 3 });
-  expect(f.read().writer.engineLaunchId).not.toBe(restarted.engineLaunchId);
-  expect(f.rollbackEvents.at(-1)).toMatchObject({ writer: { writerEpoch: 3 }, updateId, commandId: 'rollback-restart' });
-  expect(f.committed.map(entry => entry.writer.writerEpoch)).toEqual([2, 3]);
-  expect(await selectedDirectory(f.root)).toBe(versionDirectory(old));
+  vi.useFakeTimers();
+  try {
+    const rollback = runtime.handle({ protocolMajor: 1, commandId: 'rollback-restart',
+      method: 'runtime.rollback', target: instance, params: { updateId } }, caller);
+    await stalled.promise;
+    await vi.advanceTimersByTimeAsync(20);
+    expect(await rollback).toMatchObject({ status: 'applied',
+      result: { stage: 'rolledBack', writer: { build: old, writerEpoch: 3 } } });
+    expect(f.read().writer).toMatchObject({ build: old, writerEpoch: 3 });
+    expect(f.read().writer.engineLaunchId).not.toBe(restarted.engineLaunchId);
+    expect(f.rollbackEvents.at(-1)).toMatchObject({ writer: { writerEpoch: 3 }, updateId, commandId: 'rollback-restart' });
+    expect(f.committed.map(entry => entry.writer.writerEpoch)).toEqual([2, 3]);
+    expect(await selectedDirectory(f.root)).toBe(versionDirectory(old));
+  } finally { vi.useRealTimers(); }
 });
 
 it('keeps the selection revoked and reuses the prepared launch after the writer acknowledgement is lost', async () => {
