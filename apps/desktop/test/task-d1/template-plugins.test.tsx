@@ -649,14 +649,24 @@ it('decides template listing via tools.list, avoids redundant 1.5s orgChart comm
   const updatedRelations = ((updateCmd?.params['changes'] as { relations?: { kind: string; from: { id: string }; to: { id: string } }[] })?.relations ?? []);
   expect(updatedRelations.some((e) => e.kind === 'manages' && e.from.id === 'ecom-leader' && e.to.id === 'ecom-worker')).toBe(true);
 
-  // 5. 模板卸掉后：rolePanelView.supervisorEditable 为 false，界面只读，且 engine({ kind: 'role.supervisor' }) 拒绝写入
+  // 5. 模板卸掉后：rolePanelView.supervisorEditable 为 false，界面只读且不把任意指向本岗位的链接猜成上级（不显示上级名），且 engine({ kind: 'role.supervisor' }) 拒绝写入
+  const ecomOrgObj = created.structure!.objects.find((o) => o.subject.kind === 'org' && o.subject.id === 'org-ecom');
+  const collabRelation = { relationId: 'rel-collab', kind: 'collaborates', from: { kind: 'role' as const, id: 'ecom-worker' }, to: { kind: 'role' as const, id: 'ecom-pm' }, orgId: 'org-ecom' };
+  if (ecomOrgObj) {
+    ecomOrgObj.values.relations = [...(ecomOrgObj.values.relations ?? []), collabRelation];
+  } else {
+    pmObj.values.relations = [...(pmObj.values.relations ?? []), collabRelation];
+  }
   const flatCharts = makeCompanyWorld({ withTwoOrgs: true, templateInstalled: false }).orgCharts;
   const { desk: flatDesk, orgCommands: flatCmds } = mountRealDesk({ created, orgCharts: flatCharts });
   await flush();
   const rp = rolePanelView(flatDesk.worldFor('ecom-pm'), 'ecom-pm');
   expect(rp.supervisorEditable).toBe(false);
+  expect('supervisorName' in rp).toBe(false);
   const rsHtml = renderToStaticMarkup(<RoleSettingsDialog section="basics" view={rp} />);
   expect(rsHtml).toContain('所属组织模板未安装，暂不可修改上级');
+  expect(rsHtml).not.toContain('跨境 Leader');
+  expect(rsHtml).not.toContain('跨境 Worker');
   flatCmds.length = 0;
   await flatDesk.engine({ kind: 'role.supervisor', roleId: 'ecom-pm', supervisorId: 'ecom-leader' });
   expect(flatCmds.filter((c) => c.method === 'organization.update')).toEqual([]);

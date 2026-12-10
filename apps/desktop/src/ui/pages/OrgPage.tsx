@@ -20,6 +20,7 @@ import { useRoleMenu } from './RoleMenu.js';
 import { useBusinessMenu, type MenuTarget } from './BusinessMenu.js';
 import {
   DEFAULT_NODE_KIND_LABEL,
+  helperRoleCandidates,
   useActions,
   type OrgChartGroup,
   type OrgRole,
@@ -178,9 +179,9 @@ function RoleTree({ node, view, templates }: { node: OrgTreeRole; view: OrgView;
  * 模板卸了（拿不到树）或不属于组织的独立节点就平铺，节点类别名用占位通用词（节点）。
  */
 function Chart({ view }: { view: OrgView }) {
-  const topTemplates: RoleTemplates = view.top.map((r) => ({ id: r.id, name: r.name }));
+  const topTemplates = helperRoleCandidates(view);
   const orgItems = view.orgs.map((g) => {
-    const orgTemplates: RoleTemplates = [...g.roles, ...view.top].map((r) => ({ id: r.id, name: r.name }));
+    const orgTemplates = helperRoleCandidates(view, g.id);
     if (g.mode === 'tree') {
       return (
         <TreeItem

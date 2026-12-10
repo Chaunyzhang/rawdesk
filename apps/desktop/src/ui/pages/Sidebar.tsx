@@ -3,6 +3,7 @@ import { useState, type MouseEvent } from 'react';
 import { Material } from '../shared/material/index.js';
 import {
   DEFAULT_NODE_KIND_LABEL,
+  helperRoleCandidates,
   useActions,
   type OrgGroup,
   type OrgNodeSummary,
@@ -235,9 +236,8 @@ export function Sidebar({ shape, current }: { shape: SidebarView; current: strin
   const [creatingOrg, setCreatingOrg] = useState(false);
   const at = current === 'chat' ? shape.current : '';
   const inside = shape.orgs.find((o) => o.id === shape.level);
-  // 派临时 Worker 的参照岗位候选只列发起岗位所在组织的岗位 + 世界直属岗位
-  const topTemplates: Templates = shape.top.map((r) => ({ id: r.id, name: r.name }));
-  const insideTemplates: Templates = inside ? [...inside.roles, ...shape.top].map((r) => ({ id: r.id, name: r.name })) : topTemplates;
+  const topTemplates = helperRoleCandidates(shape);
+  const insideTemplates = helperRoleCandidates(shape, inside?.id);
   const defaultOrgId = inside?.id ?? shape.orgs.find((o) => o.here)?.id ?? '';
   return (
     <Surface as="aside" variant="glass" className={styles['sidebar']} frame="sidebar">

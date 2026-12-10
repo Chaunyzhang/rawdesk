@@ -40,6 +40,14 @@ vi.mock('react', async (importOriginal) => {
         hooks.effects.push(run);
       }
     },
+    useLayoutEffect: (run: () => void, deps?: unknown[]) => {
+      const at = hooks.index++;
+      const prev = hooks.current[at] as { deps?: unknown[] } | undefined;
+      if (!prev || !deps || !prev.deps || deps.some((d, i) => d !== prev.deps![i])) {
+        hooks.current[at] = { deps };
+        hooks.effects.push(run);
+      }
+    },
     useContext: () => hooks.actions,
   };
 });
@@ -54,9 +62,20 @@ vi.mock('react-dom', async (importOriginal) => {
 
 const { AddRoleDialog, CreateOrgDialog } = await import('../../src/ui/pages/BusinessMenu.js');
 const { SpawnDialog } = await import('../../src/ui/pages/RoleMenu.js');
+const { Sidebar } = await import('../../src/ui/pages/Sidebar.js');
+const { OrgPage } = await import('../../src/ui/pages/OrgPage.js');
 const { SettingsDialog } = await import('../../src/ui/pages/SettingsDialog.js');
-const { sidebarView } = await import('../../src/ui/features/desk/view.js');
+const { helperRoleCandidates, orgView, sidebarView } = await import('../../src/ui/features/desk/view.js');
 const { position } = await import('../../src/ui/features/desk/fixtures.js');
+
+const fakeElement = {
+  getBoundingClientRect: () => ({ left: 0, right: 100, top: 0, bottom: 24, width: 100, height: 24 }),
+  offsetWidth: 100,
+  offsetHeight: 120,
+  focus: () => {},
+  querySelector: () => null,
+  contains: () => false,
+};
 
 type Props = {
   children?: ReactNode;
@@ -64,7 +83,9 @@ type Props = {
   onChange?: (e: { target: { value: string } }) => void;
   onSubmit?: (e: { preventDefault: () => void }) => void;
   'aria-label'?: string;
+  role?: string;
   type?: string;
+  ref?: { current: unknown };
 };
 
 function expand(node: ReactNode, path: string): ReactNode {
@@ -79,6 +100,9 @@ function expand(node: ReactNode, path: string): ReactNode {
     const out = (node.type as (p: unknown) => ReactNode)(node.props);
     [hooks.current, hooks.index] = [saved, savedIndex];
     return expand(out, id);
+  }
+  if (typeof node.type === 'string' && node.props.ref && typeof node.props.ref === 'object' && 'current' in node.props.ref && node.props.ref.current === null) {
+    node.props.ref.current = fakeElement;
   }
   const children = expand(node.props.children, `${path}/${typeof node.type === 'string' ? node.type : 'f'}`);
   return { ...node, props: { ...node.props, children } } as ReactElement<Props>;
@@ -107,10 +131,13 @@ function findAll(node: ReactNode, pred: (el: ReactElement<Props>) => boolean): R
 beforeEach(() => {
   hooks.slots.clear();
   hooks.effects = [];
+  (globalThis as { window?: unknown }).window = globalThis;
   (globalThis as { document?: unknown }).document = { body: {}, querySelector: () => null };
   (globalThis as { addEventListener?: unknown }).addEventListener = () => {};
   (globalThis as { removeEventListener?: unknown }).removeEventListener = () => {};
   (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame = () => 0;
+  (globalThis as { innerWidth?: number }).innerWidth = 1280;
+  (globalThis as { innerHeight?: number }).innerHeight = 800;
 });
 
 it('CreateOrgDialog lists templates, calls refreshTemplates, selects one, fills name, and dispatches org.create', () => {
@@ -349,19 +376,51 @@ it('SpawnDialog defaults to initiator settings.defaultHelperRoleId within own or
     org: { groups: [], workers: 0 },
   };
 
-  // 1. sidebarView 读到 PM 的 defaultHelperRoleId，且临时 Worker 顺着正式岗位也继承该值
+  // 1. sidebarView / orgView 读到 PM 的 defaultHelperRoleId，且临时 Worker 顺着正式岗位也继承该值
   const sb = sidebarView(world, 'org-ecom');
+  const ov = orgView(world);
   const ecomOrg = sb.orgs.find((o) => o.id === 'org-ecom')!;
   const pmRow = ecomOrg.roles.find((r) => r.id === 'ecom-pm')!;
   expect(pmRow.defaultHelperRoleId).toBe('ecom-worker');
   expect(ecomOrg.workers[0]?.defaultHelperRoleId).toBe('ecom-worker');
 
-  // 2. 候选列表只含本组织岗位 + 世界直属（RAW），不含“内容”组织的岗位
-  const candidates = [...ecomOrg.roles, ...sb.top].map((r) => ({ id: r.id, name: r.name }));
+  // 2. 共用候选函数 helperRoleCandidates 在侧栏、架构页视图下都只含本组织岗位 + 世界直属，世界直属只含世界直属
+  const candidates = helperRoleCandidates(sb, 'org-ecom');
   expect(candidates.map((c) => c.id)).toEqual(['ecom-leader', 'ecom-pm', 'ecom-worker', 'raw']);
+  expect(helperRoleCandidates(ov, 'org-ecom').map((c) => c.id)).toEqual(['ecom-leader', 'ecom-pm', 'ecom-worker', 'raw']);
+  expect(helperRoleCandidates(sb).map((c) => c.id)).toEqual(['raw']);
   expect(candidates.some((c) => c.id.startsWith('media-'))).toBe(false);
 
-  // 3. 打开 SpawnDialog：默认选中本组织的 ecom-worker（不是 candidates.at(-1) 的 raw，也不是另一组织的 media-worker）
+  // 3. 真实渲染侧栏与架构页，从 PM 菜单打开「派出临时 Worker…」，断言参照岗位下拉选项与默认底板
+  const openSpawnAndReadOptions = (renderPage: () => ReactElement, roleIndex = 0) => {
+    hooks.slots.clear();
+    let page = renderTree(renderPage());
+    const menuBtns = findAll(page, (el) => el.type === 'button' && el.props['aria-label'] === '跨境 PM的菜单');
+    menuBtns[roleIndex]!.props.onClick?.({ stopPropagation: () => {}, currentTarget: fakeElement });
+    page = renderTree(renderPage());
+    const spawnItem = findAll(page, (el) => el.type === 'button' && el.props.role === 'menuitem' && textOf(el).includes('派出临时 Worker'))[0]!;
+    spawnItem.props.onClick?.();
+    page = renderTree(renderPage());
+    const selectBtn = findAll(page, (el) => el.type === 'button' && (el.props['aria-label'] ?? '').startsWith('参照岗位：'))[0]!;
+    const defaultLabel = selectBtn.props['aria-label'];
+    selectBtn.props.onClick?.();
+    page = renderTree(renderPage());
+    const selectMenu = findAll(page, (el) => el.props.role === 'menu' && el.props['aria-label'] === '参照岗位')[0]!;
+    const optionLabels = findAll(selectMenu, (el) => el.type === 'button' && (el.props.role === 'menuitemradio' || el.props.role === 'menuitem')).map((el) => textOf(el));
+    return { defaultLabel, optionLabels };
+  };
+
+  const sidebarSpawn = openSpawnAndReadOptions(() => <Sidebar shape={sb} current="chat" />);
+  expect(sidebarSpawn.defaultLabel).toBe('参照岗位：跨境 Worker');
+  expect(sidebarSpawn.optionLabels).toEqual(['跨境 Leader', '跨境 PM', '跨境 Worker', 'RAW']);
+
+  // 架构页同时渲染侧栏和组织图，取最后一个（组织图内卡片上的 PM 菜单）
+  const orgPageSpawn = openSpawnAndReadOptions(() => <OrgPage sidebar={sb} org={{ groups: [], workers: 0 }} view={ov} />, 1);
+  expect(orgPageSpawn.defaultLabel).toBe('参照岗位：跨境 Worker');
+  expect(orgPageSpawn.optionLabels).toEqual(['跨境 Leader', '跨境 PM', '跨境 Worker', 'RAW']);
+
+  // 4. 提交 SpawnDialog：默认选中本组织的 ecom-worker（不是 candidates.at(-1) 的 raw，也不是另一组织的 media-worker）
+  hooks.slots.clear();
   const pmUi = () => (
     <SpawnDialog
       target={{ id: pmRow.id, name: pmRow.name, paused: false, ...(pmRow.defaultHelperRoleId ? { defaultHelperRoleId: pmRow.defaultHelperRoleId } : {}) }}
@@ -378,7 +437,7 @@ it('SpawnDialog defaults to initiator settings.defaultHelperRoleId within own or
     { kind: 'worker.spawn', parentRoleId: 'ecom-pm', displayName: '调研帮手', baseRoleId: 'ecom-worker' },
   ]);
 
-  // 4. 没有 defaultHelperRoleId 时不预选，直接提交应被 errors.pick 拦住
+  // 5. 没有 defaultHelperRoleId 时不预选，直接提交应被 errors.pick 拦住
   hooks.slots.clear();
   ops.length = 0;
   const leaderUi = () => (

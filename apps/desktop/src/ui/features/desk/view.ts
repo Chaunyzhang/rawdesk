@@ -146,6 +146,15 @@ export interface SidebarView {
   collapsed?: boolean;
 }
 
+/** 派临时 Worker 时的参照岗位候选：发起岗位在组织内时只列本组织正式岗位 + 世界直属岗位；世界直属岗位只列世界直属岗位 */
+export function helperRoleCandidates(
+  view: { top: readonly { id: string; name: string }[]; orgs: readonly { id: string; roles: readonly { id: string; name: string }[] }[] },
+  orgId?: string,
+): { id: string; name: string }[] {
+  const org = orgId ? view.orgs.find((o) => o.id === orgId) : undefined;
+  return [...(org?.roles ?? []), ...view.top].map((r) => ({ id: r.id, name: r.name }));
+}
+
 /**
  * 收件箱里给老板看的条目：只放 Agent 发的卡，排除组织变更与一切引擎系统消息（execution.*、runtime.*、budget.*）。
  * 老板 2026-12-06：“只有 Agent 发的卡片，那才是找老板的事。引擎自己发的消息分三类，都不进‘找老板的事’。”
@@ -1700,8 +1709,6 @@ export interface RolePanelView {
   supervisor: string;
   /** 模板已安装且声明了层级链接种类时可编辑；模板已卸或不在模板组织内时只读 */
   supervisorEditable: boolean;
-  /** 只读模式下展示的当前上级名称（若存在指向本岗位的边） */
-  supervisorName?: string;
   /** 能当它上级的：同一组织的岗位和世界直属岗位，不含自己和自己的下级 */
   supervisors: { id: string; name: string }[];
   /** 岗位自己的默认目录（refKey）；空 = 没设，跟节点的首选目录 */
@@ -1820,13 +1827,6 @@ export function rolePanelView(w: World, roleId: string): RolePanelView {
     }
   }
   const supervisorId = edges.find((e) => e.to.id === roleId)?.from.id ?? '';
-  const readOnlyBossId = supervisorEditable
-    ? supervisorId
-    : orgRecord
-      ? (objects
-          .flatMap((o) => o.values.relations ?? [])
-          .find((e) => e.from.kind === 'role' && e.to.kind === 'role' && e.to.id === roleId && (!e.orgId || e.orgId === orgRecord.id))?.from.id ?? '')
-      : '';
   const temporary = new Set(w.workers.workers.map((x) => x.worker.role.roleId));
   const own = object?.values.defaultRoot;
   const preferred = node?.values.roots?.preferredRoot;
@@ -1880,7 +1880,6 @@ export function rolePanelView(w: World, roleId: string): RolePanelView {
     folders: foldersOf(w),
     supervisor: supervisorId,
     supervisorEditable,
-    ...(readOnlyBossId ? { supervisorName: roleName(w, readOnlyBossId) } : {}),
     supervisors: objects
       .filter((o) => o.subject.kind === 'role' && !o.archived && !temporary.has(o.subject.id) && !below.has(o.subject.id))
       .filter((o) => {

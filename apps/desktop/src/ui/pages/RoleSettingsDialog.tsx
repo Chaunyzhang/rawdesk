@@ -81,7 +81,6 @@ function Placement({ view }: { view: RolePanelView }) {
         <Line
           name="上级"
           line={view.orgId ? '所属组织模板未安装，暂不可修改上级' : '仅模板组织内的岗位支持设置上级'}
-          end={<Text tone="secondary">{view.supervisorName ?? '无'}</Text>}
         />
       )}
     </Block>
