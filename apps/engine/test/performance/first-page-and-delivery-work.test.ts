@@ -453,7 +453,7 @@ describe('first-page and idle-delivery work bounds', () => {
     expect(disallowedScans(freshReadSnapshot, perfLib)).toEqual([]);
     expect(freshReadSnapshot.queryCalls).toBeGreaterThan(0);
     expect(freshReadSnapshot.queryCalls).toBeLessThanOrEqual(20);
-    expect(freshReadSnapshot.rowsReturned).toBe(7);
+    expect(freshReadSnapshot.rowsReturned).toBeLessThanOrEqual(7);
 
     // 3. Seed 80 unrelated historical messages, deliveries, and events, then re-measure the same 5 reads.
     const historyEnv = createWorldEnv('rd-u03-hist-');

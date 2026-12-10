@@ -14,18 +14,18 @@ import { peerDeliveryStatus } from '../execution/peer-mail-read.js';
 import { checkRoleReadiness, toReadinessIssue, type RoleReadinessIssue } from '../execution/role-readiness.js';
 import { mailScope } from '../execution/wake.js';
 import type {
-  CommandEnvelope, ExclusivePosition, Message, SubscribeConversationParams, WorldAddress, WireCommandEnvelope,
+  CommandEnvelope, ExclusivePosition, Message, RecordSourceRef, SubscribeConversationParams, WorldAddress, WireCommandEnvelope,
 } from '@rawdesk/contracts/base';
 import type { InboxItem } from '@rawdesk/contracts/owner';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { openRoleActivityRead } from '@rawdesk/sqlite-store/role-activity-read';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
-import { canReadMailSource as canReadEvidence } from '@rawdesk/sqlite-store/source-visibility';
+import { canReadMailSource as canReadEvidence, createSourceAccess } from '@rawdesk/sqlite-store/source-visibility';
 import { readGroupMailbox, subscribeGroupMailbox, validateChatExclusivePosition } from '@rawdesk/sqlite-store/group-read';
 import { sameWorld } from '@rawdesk/conversations/members';
 import { canReadBlindReply, canReadGroup, isTrustedOwner } from '@rawdesk/conversations/visibility';
 import { conversationGroups } from '@rawdesk/search-views/conversation-groups';
-import { inboxPage } from '@rawdesk/search-views/inbox-page';
+import { inboxPage, type PreparedInboxRow } from '@rawdesk/search-views/inbox-page';
 import { iterateChangedRounds, followsRounds, readRoundStates, type RoundUpdates } from './round-updates.js';
 
 export function conversationViewer(world: WorldAddress, caller: AuthenticatedCaller, trustedOwner: boolean) {
@@ -190,8 +190,91 @@ export function readWorldView(db: DatabaseSync, tx: Pick<TransactionReader, 'wor
     return update;
   }
   if (params.worldId !== undefined && params.worldId !== world.worldId) throw localFailure('INVALID_ARGUMENT', commandId);
-  if (['inbox.list', 'inbox.subscribe', 'system.messages', 'system.subscribe'].includes(method))
-    return inboxPage(db, world, request, inboxViews(tx, [], viewer, canRead), after);
+  if (['inbox.list', 'inbox.subscribe', 'system.messages', 'system.subscribe'].includes(method)) {
+    const access = createSourceAccess(db, world, viewer, { staticSnapshot: true });
+    const preloaded = new Map<string, { version: number; value: Record<string, unknown> } | null>();
+    const batchTx: Pick<TransactionReader, 'world' | 'readRow'> = {
+      world: tx.world,
+      readRow(ref) {
+        const key = `${ref.domain}\0${ref.id}`;
+        if (preloaded.has(key)) return preloaded.get(key) ?? undefined;
+        return tx.readRow(ref);
+      },
+    };
+    const views = inboxViews(batchTx, [], viewer, (reader, source) =>
+      reader === viewer ? access.canRead(source) : canReadEvidence(db, reader, source));
+    const holder = { deviceId: world.deviceId, instanceId: world.instanceId };
+    return inboxPage(db, world, request, {
+      ...views,
+      prepareBatch(batch: readonly PreparedInboxRow[], isSystem: boolean) {
+        preloaded.clear();
+        if (!batch.length) return;
+        const sourceRefs: RecordSourceRef[] = [];
+        for (const entry of batch) {
+          const { item } = entry;
+          const id = item.itemId;
+          preloaded.set(`owner-inbox.time\0${id}`, entry.time ? { version: 1, value: entry.time } : null);
+          preloaded.set(`owner-inbox.origin\0${id}`, entry.origin ? { version: 1, value: entry.origin } : null);
+          if (isSystem) {
+            preloaded.set(`owner-inbox.systemDetails\0${id}`, entry.systemDetails ? { version: 1, value: entry.systemDetails } : null);
+            preloaded.set(`organization.role\0${item.sourceRole.roleId}`, entry.roleRow ?? null);
+          }
+          if (item.recordId !== undefined) preloaded.set(`memory.original\0${item.recordId}`, entry.originalRow ?? null);
+          for (const resp of entry.responseOriginalRows) {
+            preloaded.set(`memory.original\0${resp.id}`, { version: resp.version, value: resp.value });
+          }
+          for (const resp of item.responses ?? []) {
+            if (resp.recordId !== undefined && !preloaded.has(`memory.original\0${resp.recordId}`)) {
+              preloaded.set(`memory.original\0${resp.recordId}`, null);
+            }
+          }
+          if (isSystem && !entry.systemDetails) {
+            const evScope = entry.eventData?.scope as { kind?: unknown; scopeId?: unknown } | undefined;
+            if (item.kind === 'budget.alert' && typeof evScope?.scopeId === 'string') {
+              if (evScope.kind === 'node') {
+                preloaded.set(`organization.node\0${evScope.scopeId}`, entry.nodeRow ?? null);
+              } else if (evScope.kind !== 'world') {
+                preloaded.set(`occupancy.account\0${evScope.scopeId}`, entry.accountRow ?? null);
+              }
+            } else if (item.kind === 'execution.ACCOUNT_LOGIN_REQUIRED'
+              || item.kind === 'execution.ACCOUNT_QUOTA_EXHAUSTED'
+              || item.kind === 'execution.VENDOR_ERROR') {
+              try {
+                const parsedId = JSON.parse(id) as unknown;
+                if (Array.isArray(parsedId) && parsedId[0] === item.kind && parsedId[1] === 'account' && typeof parsedId[2] === 'string') {
+                  preloaded.set(`occupancy.account\0${parsedId[2]}`, entry.accountRow ?? null);
+                }
+              } catch { /* Non-legacy itemId format needs no account lookup. */ }
+            }
+          }
+          const originHolder = (entry.origin as { holder?: RecordSourceRef['holder'] } | undefined)?.holder ?? holder;
+          sourceRefs.push({ holder: originHolder, sourceId: item.sourceId });
+          if (entry.originalRow) {
+            const orig = entry.originalRow.value as { holder?: RecordSourceRef['holder']; sourceId?: string };
+            if (orig.holder && typeof orig.sourceId === 'string') {
+              sourceRefs.push({
+                holder: orig.holder,
+                sourceId: orig.sourceId,
+                ...(item.recordId !== undefined && { recordId: item.recordId }),
+              });
+            }
+          }
+          for (const resp of item.responses ?? []) {
+            sourceRefs.push({ holder, sourceId: resp.mail.messageId });
+            sourceRefs.push({ holder, sourceId: resp.causeId });
+            if (resp.recordId !== undefined) {
+              const rOrig = preloaded.get(`memory.original\0${resp.recordId}`)?.value as
+                { holder?: RecordSourceRef['holder']; sourceId?: string } | undefined;
+              if (rOrig?.holder && typeof rOrig.sourceId === 'string') {
+                sourceRefs.push({ holder: rOrig.holder, sourceId: rOrig.sourceId, recordId: resp.recordId });
+              }
+            }
+          }
+        }
+        access.prefetchSourceBatch({ sourceRefs, includeMappedRows: false });
+      },
+    }, after);
+  }
   if (method === 'inbox.read') {
     const [row] = itemRows(0, String(params.itemId));
     const item = row && inboxViews(tx, [], viewer, canRead).card(row);

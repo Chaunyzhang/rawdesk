@@ -36,7 +36,7 @@ export function pluginErrorReceipt(commandId: string, reason: unknown): FailedRe
   }
   const err = reason as { error?: FailedReceipt['error']; hint?: unknown } | null;
   if (err?.error?.code && err.error.location) {
-    return { commandId, status: 'failed', error: err.error, ...(typeof err.hint === 'string' && { hint: err.hint }) };
+    return { commandId, status: 'failed', error: { ...err.error, correlationId: commandId }, ...(typeof err.hint === 'string' && { hint: err.hint }) };
   }
   return { commandId, status: 'failed', ...localFailure('INVALID_ARGUMENT', commandId) };
 }
