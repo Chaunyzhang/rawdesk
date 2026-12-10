@@ -21,7 +21,7 @@ import { ceo, world, fixture, global, host, office, owner } from '../stage-2/tas
 it.runIf(process.platform === 'darwin')('commits a live interrupt and its returning supervisor receipt through the same world writer', async () => {
   const root = mkdtempSync(join(tmpdir(), 'brake-'));
   const endpoint = { instanceId: basename(root), instanceRoot: root };
-  const options = { endpoint, launch: 'link', instance: host, previous: [], presets: '', buildId: 'b',
+  const options = { endpoint, launch: 'link', instance: host, previous: [], buildId: 'b',
     build: { buildId: 'b', artifactDigest: 'b'.repeat(64) } };
   const f = fixture();
   const { port1, port2 } = new MessageChannel();

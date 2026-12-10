@@ -24,7 +24,7 @@ function instanceFixture() {
   const instance = { deviceId: 'fixture', instanceId: basename(root) };
   const endpoint = { instanceId: instance.instanceId, instanceRoot: root };
   const options = { instance, endpoint, launch: 'first', buildId: 'test', previous: [],
-    build: { buildId: 'test', artifactDigest: '1'.repeat(64) }, presets: '' };
+    build: { buildId: 'test', artifactDigest: '1'.repeat(64) } };
   const create: CreateWorldRequest = { protocolMajor: 1, commandId: 'create-world', method: 'organization.create', target: instance,
     params: { workspace: { ownerDeviceId: instance.deviceId, rootId: 'office', relativePath: '.' } } };
   const world = worldAddressFor(create, { source: instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 });

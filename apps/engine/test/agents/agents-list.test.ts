@@ -25,7 +25,7 @@ async function list(params: Record<string, unknown>) {
   const f = fixture();
   try {
     const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId }, launch: 'e', buildId: 'b',
-      presets: '', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
+      build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
     const reader = snapshotReader(f.db);
     const signal = new AbortController().signal;
     const ctx = { signal, caller: owner, world: () => ({ changed: signal, read: async (q = {}) => reader(q) }) };

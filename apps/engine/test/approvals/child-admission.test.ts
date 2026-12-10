@@ -27,7 +27,7 @@ const reply = (f: ReturnType<typeof setup>, outcome: D.VendorReply['outcome']) =
 const terminal = (f: ReturnType<typeof setup>) => f.write(tx => reportWithApprovals(f.db, tx, f.budget, link, f.session.tree,
   { kind: 'driver.terminal', target: f.target, header: header('end-A'), state: 'completed', sourceRef: 'end-A' }));
 
-it('refuses a call that may no longer run before any rule or card (managed-tool-admission.ts)', async () => {
+it('refuses a call that may no longer run before any rule or card', async () => {
   const ledger = { admit: vi.fn(async () => ({ kind: 'unlisted' as const })), prior: vi.fn(), record: vi.fn() } as unknown as ManagedToolLedger;
   const rule = vi.fn();
   const observed = { operation: 'Read', target: { kind: 'object' as const, objectId: 'notes', version: 'v' }, parameters: {} };
@@ -41,7 +41,7 @@ it('refuses a call that may no longer run before any rule or card (managed-tool-
   expect(rule).toHaveBeenCalledTimes(1);
 });
 
-it('lets the approved subagent call run after its round ended, through the action lookup and the denial check (approval-commands.ts)', () => {
+it('lets the approved subagent call run after its round ended, through the action lookup and the denial check', () => {
   const f = setup();
   const tool = source(f);
   f.reply();

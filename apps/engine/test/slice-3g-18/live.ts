@@ -18,7 +18,7 @@ import { ownerChallengeBytes } from '@rawdesk/contracts/owner';
 import { connectLocal, connectSupervisor, localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { business, fixture, studio } from '../stage-2/task-4/fixture.js';
-import { waitCheckpointSettled } from './two-nodes.js';
+import { waitCheckpointSettled } from '../remote/two-nodes.js';
 
 // Two independent instance roots on one machine: a world host and an executor, each run by the official supervisor
 // and engine from its own home, paired over loopback. Owner commands go through the public CLI. The executor runs
@@ -27,7 +27,7 @@ const checkout = fileURLToPath(new URL('../../../../', import.meta.url));
 const load = (path: string) => import(pathToFileURL(join(checkout, path)).href);
 const run = promisify(execFile);
 const layout = platformLayout();
-const vendorScript = fileURLToPath(new URL('./memory-vendor.cjs', import.meta.url));
+const vendorScript = fileURLToPath(new URL('../remote/memory-vendor.cjs', import.meta.url));
 export const drivers = ['codex', 'claude', 'agy'] as const;
 export type Driver = typeof drivers[number];
 const capacity = { model: 'remote-model', contextTokens: 1000000, outputReserveTokens: 1000, estimateMarginTokens: 500 };
@@ -440,71 +440,89 @@ async function startLive(template: Template, register?: (session: LiveSession) =
   };
   const database = layout.worldDatabase(w.instanceRoot, world.worldId);
   const watchers: { dbDir?: FSWatcher | undefined; wal?: FSWatcher | undefined; clock?: FSWatcher | undefined } = {};
-  let walSyncTimer: ReturnType<typeof setTimeout> | undefined;
-  let walSyncDeadline = 0;
-  let walNotifiedBytes = -1;
-  const walPendingPublish = (): boolean => {
+  // Tests query current_rows over a separate read-only connection. Because fs.watch(wal) fires as soon as
+  // F_FULLFSYNC writes WAL frames—before SQLite advances mxFrame in -shm—wait until the wal-index header
+  // catches up so the reader sees the committed snapshot and does not miss a wakeup.
+  // SQLite format fields read:
+  // - -wal header (32 B): u32be pageSize @ 8, u32be salt1 @ 16, u32be salt2 @ 20
+  // - -wal last frame header (24 B, stride = pageSize + 24): u32be commitDbPages @ 4, u32be frame salts @ 8..15
+  // - -shm wal-index header: host-endian u32 mxFrame @ 16
+  const createWalPublishNotifier = (onPublished: () => void) => {
     const wal = database + '-wal';
     const shm = database + '-shm';
-    let walFd: number | undefined;
-    let shmFd: number | undefined;
-    try {
-      const walSize = statSync(wal).size;
-      if (walSize < 32) return false;
-      walFd = openSync(wal, 'r');
-      const hdr = Buffer.allocUnsafe(24);
-      if (readSync(walFd, hdr, 0, 24, 0) < 24) return false;
-      const pageSize = hdr.readUInt32BE(8);
-      if (!pageSize) return false;
-      const stride = pageSize + 24;
-      if ((walSize - 32) % stride !== 0) return true;
-      const frames = (walSize - 32) / stride;
-      if (frames <= 0) return false;
-      const salt1 = hdr.readUInt32BE(16), salt2 = hdr.readUInt32BE(20);
-      const fhdr = Buffer.allocUnsafe(16);
-      if (readSync(walFd, fhdr, 0, 16, 32 + (frames - 1) * stride) < 16) return false;
-      if (fhdr.readUInt32BE(8) !== salt1 || fhdr.readUInt32BE(12) !== salt2) return false;
-      if (fhdr.readUInt32BE(4) === 0) return false;
-      shmFd = openSync(shm, 'r');
-      const shdr = Buffer.allocUnsafe(20);
-      if (readSync(shmFd, shdr, 0, 20, 0) < 20) return false;
-      const mxFrame = endianness() === 'BE' ? shdr.readUInt32BE(16) : shdr.readUInt32LE(16);
-      return mxFrame < frames;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
-      throw err;
-    } finally {
-      if (walFd !== undefined) closeSync(walFd);
-      if (shmFd !== undefined) closeSync(shmFd);
-    }
-  };
-  const scheduleWalNotify = () => {
-    if (disposed) return;
-    if (!walPendingPublish()) {
-      walNotifiedBytes = existsSync(database + '-wal') ? statSync(database + '-wal').size : -1;
-      if (walSyncTimer) { clearTimeout(walSyncTimer); walSyncTimer = undefined; }
-      bumpHub();
-      return;
-    }
-    if (walSyncTimer) return;
-    walSyncDeadline = Date.now() + 250; // test-rules: allow SQLite F_FULLFSYNC 等待上限保护
-    const tick = () => {
-      walSyncTimer = undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let deadline = 0;
+    let notifiedBytes = -1;
+    const isPending = (): boolean => {
+      let walFd: number | undefined;
+      let shmFd: number | undefined;
+      try {
+        const walSize = statSync(wal).size;
+        if (walSize < 32) return false;
+        walFd = openSync(wal, 'r');
+        const hdr = Buffer.allocUnsafe(24);
+        if (readSync(walFd, hdr, 0, 24, 0) < 24) return false;
+        const pageSize = hdr.readUInt32BE(8);
+        if (!pageSize) return false;
+        const stride = pageSize + 24;
+        if ((walSize - 32) % stride !== 0) return true;
+        const frames = (walSize - 32) / stride;
+        if (frames <= 0) return false;
+        const salt1 = hdr.readUInt32BE(16), salt2 = hdr.readUInt32BE(20);
+        const fhdr = Buffer.allocUnsafe(16);
+        if (readSync(walFd, fhdr, 0, 16, 32 + (frames - 1) * stride) < 16) return false;
+        if (fhdr.readUInt32BE(8) !== salt1 || fhdr.readUInt32BE(12) !== salt2) return false;
+        if (fhdr.readUInt32BE(4) === 0) return false;
+        shmFd = openSync(shm, 'r');
+        const shdr = Buffer.allocUnsafe(20);
+        if (readSync(shmFd, shdr, 0, 20, 0) < 20) return false;
+        const mxFrame = endianness() === 'BE' ? shdr.readUInt32BE(16) : shdr.readUInt32LE(16);
+        return mxFrame < frames;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+        throw err;
+      } finally {
+        if (walFd !== undefined) closeSync(walFd);
+        if (shmFd !== undefined) closeSync(shmFd);
+      }
+    };
+    const publish = () => {
+      notifiedBytes = existsSync(wal) ? statSync(wal).size : -1;
+      onPublished();
+    };
+    const schedule = () => {
       if (disposed) return;
-      if (!walPendingPublish() || Date.now() >= walSyncDeadline) { // test-rules: allow 判断 SQLite wal-index 发布超时
-        walNotifiedBytes = existsSync(database + '-wal') ? statSync(database + '-wal').size : -1;
-        bumpHub();
+      if (!isPending()) {
+        if (timer) { clearTimeout(timer); timer = undefined; }
+        publish();
         return;
       }
-      walSyncTimer = setTimeout(tick, 4).unref(); // test-rules: allow 等待 SQLite F_FULLFSYNC 完成并写入 wal-index
+      if (timer) return;
+      deadline = Date.now() + 250;
+      const poll = () => {
+        timer = undefined;
+        if (disposed) return;
+        if (!isPending() || Date.now() >= deadline) {
+          publish();
+          return;
+        }
+        timer = setTimeout(poll, 4).unref(); // test-rules: allow 等待 SQLite F_FULLFSYNC 完成并写入 wal-index
+      };
+      poll();
     };
-    walSyncTimer = setTimeout(tick, 4).unref(); // test-rules: allow 等待 SQLite F_FULLFSYNC 完成并写入 wal-index
+    return {
+      isPending,
+      schedule,
+      stale: () => (existsSync(wal) ? statSync(wal).size : -1) !== notifiedBytes || isPending(),
+      dispose: () => { if (timer) { clearTimeout(timer); timer = undefined; } },
+    };
   };
+  const walNotifier = createWalPublishNotifier(bumpHub);
   const attachDbFiles = () => {
     const file = database + '-wal';
     if (disposed || watchers.wal || !existsSync(file)) return;
     const watcher = watch(file, { persistent: false }, eventType => {
-      scheduleWalNotify();
+      walNotifier.schedule();
       if (eventType === 'rename') {
         watcher.close();
         if (watchers.wal === watcher) watchers.wal = undefined;
@@ -522,7 +540,7 @@ async function startLive(template: Template, register?: (session: LiveSession) =
     if (!watchers.dbDir) {
       watchers.dbDir = watch(dirname(database), { persistent: false }, () => {
         attachDbFiles();
-        scheduleWalNotify();
+        walNotifier.schedule();
       });
       watchers.dbDir.on('error', () => {
         watchers.dbDir?.close();
@@ -618,8 +636,8 @@ async function startLive(template: Template, register?: (session: LiveSession) =
       if (pid && signal(pid, 0)) {
         const waitExit = childExits.get(pid)?.promise;
         let timer: ReturnType<typeof setTimeout> | undefined;
-        await Promise.race([waitExit ?? new Promise<void>(r => { timer = setTimeout(r, 3000).unref(); }), // test-rules: allow 外部引擎进程优雅退出超时兜底
-          new Promise<void>(r => { timer ??= setTimeout(r, 3000).unref(); })]); // test-rules: allow 外部引擎进程优雅退出超时兜底
+        const grace = new Promise<void>(r => { timer = setTimeout(r, 3000).unref(); }); // test-rules: allow 外部引擎进程优雅退出超时兜底
+        await Promise.race([waitExit ?? new Promise<void>(() => {}), grace]);
         clearTimeout(timer);
         if (signal(pid, 0)) {
           signal(pid, 'SIGKILL');
@@ -661,7 +679,7 @@ async function startLive(template: Template, register?: (session: LiveSession) =
   }
 
   async function sweep() {
-    if (walSyncTimer) { clearTimeout(walSyncTimer); walSyncTimer = undefined; }
+    walNotifier.dispose();
     watchers.dbDir?.close(); watchers.dbDir = undefined;
     watchers.wal?.close(); watchers.wal = undefined;
     watchers.clock?.close(); watchers.clock = undefined;
@@ -720,10 +738,8 @@ async function startLive(template: Template, register?: (session: LiveSession) =
     clock: clocks.get(w)!.clock, clockThreads: clocks.get(w)!.clockThreads,
     enginePidFile: join(w.instanceRoot, 'proof-engine.pid'), readInventory,
     waitEvent(beforeSeq, timeoutMs, signalArg, what) {
-      const walPath = database + '-wal';
-      const curWalBytes = existsSync(walPath) ? statSync(walPath).size : -1;
-      if (curWalBytes !== walNotifiedBytes || walPendingPublish()) {
-        scheduleWalNotify();
+      if (walNotifier.stale()) {
+        walNotifier.schedule();
       }
       if (eventSeq !== beforeSeq) return Promise.resolve();
       return new Promise<void>((resolve, reject) => {

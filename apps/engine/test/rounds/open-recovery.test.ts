@@ -1,7 +1,6 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { execute } from '@rawdesk/command-runtime/execute';
@@ -74,7 +73,6 @@ it.each([false, true])('restart after local dispatch before tree identity, permi
       expect(disposition('check')).toMatchObject({ result: { state: 'unknown' } });
       expect(disposition('abandon')).toMatchObject({ result: { state: 'abandoned' } });
     }
-    const presets = fileURLToPath(new URL('../../../../presets/', import.meta.url));
     const send = interventionMailHandler(mailHandlers(world)('conversation.send'));
     expect(execute(writer, { commandId: 'neighbor', protocolMajor: 1, method: 'conversation.send', target: world,
       params: { ...global, conversationId: 'desk/ceo', recipients: [ceo], messageId: 'neighbor-mail', body: 'another role', workspace: office } },

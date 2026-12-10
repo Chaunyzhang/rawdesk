@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ledgerId } from '@rawdesk/budget/limits';
 import { createBudgetPort, settleRound } from '@rawdesk/command-runtime/admit-round';
@@ -53,7 +52,6 @@ const office: WorkspaceRef = { ownerDeviceId: host.deviceId, rootId: 'office', r
 const studio: WorkspaceRef = { ownerDeviceId: host.deviceId, rootId: 'studio', relativePath: '.' };
 const repo: WorkspaceRef = { ownerDeviceId: host.deviceId, rootId: 'repo', relativePath: '.' };
 const shop: WorkspaceRef = { ownerDeviceId: host.deviceId, rootId: 'shop', relativePath: '.' };
-const presets = fileURLToPath(new URL('../../../../presets/', import.meta.url));
 const link = { local: host, peer: host, engineLaunchId: 'engine', connectionGeneration: 1 };
 
 const header = (requestId: string): D.FrameHeader => ({

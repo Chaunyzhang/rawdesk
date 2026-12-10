@@ -114,7 +114,7 @@ it.each(['revoked', 'pendingHandoff', 'disconnect', 'restart'])('closes the orig
     ? { state: 'unknown', sourceRef: JSON.stringify(['execution.invalidReport', id]) } : { state: 'unknown' });
   {
     const options = { launch: 'new-writer', instance: host, endpoint: { instanceRoot: tmpdir(), instanceId: host.instanceId },
-      presets: tmpdir(), previous: [], build: { buildId: 'build', artifactDigest: 'a'.repeat(64) }, buildId: 'build' };
+      previous: [], build: { buildId: 'build', artifactDigest: 'a'.repeat(64) }, buildId: 'build' };
     const create = roundControls({ ...deps, options, state: { active: true, closing: false, relinquished: false } });
     const control = create(original, tree, { local: host, peer: execution, engineLaunchId: 'new-writer', connectionGeneration: 1 },
       { execution } as NonNullable<Parameters<typeof create>[3]>);
