@@ -53,11 +53,102 @@ export function validateEnvelope(command: WireCommandEnvelope) {
   if (!envelope(command)) reject(command, fieldIssue(envelope.errors![0]!));
 }
 
+const roleTarget = baseValidator('#/definitions/RoleAddress');
+
+// Operations whose handlers actually compare command.expectedVersion.
+const versionedMethods = new Set([
+  'organization.create', 'organization.update', 'organization.archive', 'organization.reviseSettings',
+  'occupancy.selectAgent', 'occupancy.pause', 'occupancy.resume',
+  'assignments.claim', 'workspaces.releaseWorktree', 'conversation.setMembers',
+  'assignments.putTodo', 'assignments.setGraph', 'inbox.reply', 'inbox.withdraw',
+  'wakeups.update', 'wakeups.remove',
+  'occupancy.close',
+  'conversation.open', 'conversation.send', 'assignments.deliver', 'assignments.returnForRework',
+  'extensions.updateSkill', 'notifications.configure', 'wakeups.schedule', 'wakeups.subscribeSource', 'wakeups.setLoop',
+]);
+
+function isExpectedVersionBan(key: string, value: unknown) {
+  return key === 'not' && object(value) && Array.isArray(value.required) &&
+    value.required.length === 1 && value.required[0] === 'expectedVersion';
+}
+
+function hoistRepeated(root: Schema, defs: Fields, refHints: Map<string, string>): Schema {
+  let current = root;
+  const usedNames = new Set(Object.keys(defs));
+  let fallbackIndex = 0;
+
+  const replaceNode = (node: unknown, targetSig: string, ref: string): unknown => {
+    if (Array.isArray(node)) return node.map(item => replaceNode(item, targetSig, ref));
+    if (!object(node)) return node;
+    if (JSON.stringify(node) === targetSig) return { $ref: ref };
+    return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, replaceNode(v, targetSig, ref)]));
+  };
+
+  for (;;) {
+    const counts = new Map<string, number>();
+    const samples = new Map<string, Schema>();
+    const walk = (node: unknown) => {
+      if (Array.isArray(node)) { node.forEach(walk); return; }
+      if (!object(node) || typeof node.$ref === 'string') return;
+      const sig = JSON.stringify(node);
+      if (sig.length >= 40 && (node.type === 'object' || node.oneOf || node.anyOf || node.enum)) {
+        counts.set(sig, (counts.get(sig) ?? 0) + 1);
+        if (!samples.has(sig)) samples.set(sig, node as Schema);
+      }
+      for (const value of Object.values(node)) walk(value);
+    };
+    walk(current);
+    for (const def of Object.values(defs)) {
+      if (object(def)) for (const value of Object.values(def)) walk(value);
+    }
+
+    let best: { sig: string; baseName: string; gain: number } | undefined;
+    for (const [sig, count] of counts.entries()) {
+      if (count < 2) continue;
+      const baseName = refHints.get(sig) ?? ('def' + fallbackIndex);
+      const refBytes = 17 + baseName.length + 2; // {"$ref":"#/definitions/<name>"}
+      const defOverhead = baseName.length + 4;  // "<name>":...,
+      const gain = (count - 1) * (sig.length - refBytes) - defOverhead;
+      if (gain <= 0) continue;
+      if (!best || sig.length > best.sig.length || (sig.length === best.sig.length && gain > best.gain)) {
+        best = { sig, baseName, gain };
+      }
+    }
+    if (!best) break;
+
+    let name = best.baseName;
+    if (usedNames.has(name)) {
+      if (name.startsWith('def')) {
+        while (usedNames.has('def' + fallbackIndex)) fallbackIndex++;
+        name = 'def' + fallbackIndex++;
+      } else {
+        let suffix = 2;
+        while (usedNames.has(name + suffix)) suffix++;
+        name = name + suffix;
+      }
+    } else if (name.startsWith('def')) {
+      fallbackIndex++;
+    }
+    usedNames.add(name);
+
+    const ref = '#/definitions/' + name;
+    current = replaceNode(current, best.sig, ref) as Schema;
+    for (const key of Object.keys(defs)) {
+      const def = defs[key];
+      if (object(def)) defs[key] = Object.fromEntries(Object.entries(def).map(([k, v]) => [k, replaceNode(v, best!.sig, ref)]));
+    }
+    defs[name] = samples.get(best.sig)!;
+  }
+
+  return Object.keys(defs).length ? { ...current, definitions: defs } : current;
+}
+
 // Clients receive standalone input schemas. Resolve each reference relative to its
-// source document, retaining a local definition when an input is recursive.
+// source document, retaining local definitions for recursive or repeated subtrees.
 function inline(input: Schema, file: string, get: Get): Schema {
   const definitions: Fields = {};
   const recursive = new Map<string, string>();
+  const refHints = new Map<string, string>();
   const visiting = new Set<string>();
   function expand(schema: unknown, source: string): unknown {
     if (Array.isArray(schema)) return schema.map(item => expand(item, source));
@@ -81,13 +172,23 @@ function inline(input: Schema, file: string, get: Get): Schema {
       const expanded = expand(target, document!);
       visiting.delete(ref);
       const name = recursive.get(ref);
-      if (name === undefined) return expanded;
-      definitions[name] = expanded;
-      return { $ref: '#/definitions/' + name };
+      if (name !== undefined) {
+        definitions[name] = expanded;
+        return { $ref: '#/definitions/' + name };
+      }
+      const match = /#\/definitions\/([^/]+)$/.exec(ref);
+      if (match && object(expanded)) {
+        const stripped = stripPermissionMode(expanded);
+        const sig = JSON.stringify(stripped);
+        if (!refHints.has(sig)) refHints.set(sig, match[1]!);
+      }
+      return expanded;
     }
     return Object.fromEntries(Object.entries(schema).map(([key, val]) => [key, expand(val, source)]));
   }
-  return { ...expand(input, file) as Schema, ...(recursive.size && { definitions }) };
+  const expanded = stripPermissionMode(expand(input, file)) as Schema;
+  for (const key of Object.keys(definitions)) definitions[key] = stripPermissionMode(definitions[key]);
+  return hoistRepeated(expanded, definitions, refHints);
 }
 
 // Loaded with the session instead of behind the vendor's tool search: the calls a role makes to hand work on.
@@ -180,26 +281,47 @@ function roleInput(method: string, branch: Schema, get: Get, file: string): { sc
     branch = (branch.oneOf as Schema[]).find(option => option.properties!.target.$ref === '#/definitions/WorldAddress')!;
   }
   const { method: _method, ...fields } = branch.properties!;
+  const keepVersion = versionedMethods.has(method);
   // Retain method-level constraints as well as the target/params definitions.
   // Operation annotations (especially x-result) describe the catalog, not inputs.
-  const constraints = Object.fromEntries(Object.entries(branch).filter(([key]) =>
-    !['properties', 'required', 'description'].includes(key) && !key.startsWith('x-')));
+  const constraints = Object.fromEntries(Object.entries(branch).filter(([key, val]) =>
+    !['properties', 'required', 'description'].includes(key) &&
+    !key.startsWith('x-') &&
+    (keepVersion || !isExpectedVersionBan(key, val))));
   const target = targetDefault(method, (fields.target as Schema | undefined)?.$ref);
-  const schema = stripPermissionMode(inline({ ...constraints, type: 'object', additionalProperties: false,
+  const { target: _selfTarget, ...otherFields } = fields;
+  const visibleFields = target === 'role' ? otherFields : fields;
+  const input: Schema = {
+    ...constraints,
+    type: 'object',
+    additionalProperties: false,
     required: [...(target ? [] : ['target']), 'params', ...(branch.required ?? [])],
-    properties: { commandId: headerFields.commandId, expectedVersion: headerFields.expectedVersion, ...fields },
-  }, file, get)) as Schema;
+    properties: { ...(keepVersion && { expectedVersion: headerFields.expectedVersion }), ...visibleFields },
+  };
+  let schema = inline(input, file, get);
   if (method === 'inbox.reply') {
     const params = schema.properties!.params;
     params.oneOf = params.oneOf.filter((option: Schema) =>
       option.properties!.kind.enum.some((kind: string) => kind === 'answer' || kind === 'opinion'));
+    schema = hoistRepeated(
+      Object.fromEntries(Object.entries(schema).filter(([k]) => k !== 'definitions')) as Schema,
+      { ...(schema.definitions as Fields | undefined) },
+      new Map(),
+    );
   }
   return { schema, ...(target && { target }) };
 }
 
-function branchShape(schema: Schema, value: Fields): { tagged: boolean; known: number; missing: number } {
+function deref(get: Get, schema: Schema): Schema {
+  let current = schema;
+  while (typeof current.$ref === 'string') current = get(current.$ref).schema as Schema;
+  return current;
+}
+
+function branchShape(get: Get, schema: Schema, value: Fields): { tagged: boolean; known: number; missing: number } {
+  schema = deref(get, schema);
   const variants = (schema.oneOf ?? schema.anyOf) as Schema[] | undefined;
-  if (variants && !schema.properties) return variants.map(s => branchShape(s, value)).sort(compareShape)[0]!;
+  if (variants && !schema.properties) return variants.map(s => branchShape(get, s, value)).sort(compareShape)[0]!;
   const required: string[] = schema.required ?? [];
   const keys = new Set([...Object.keys(schema.properties ?? {}), ...required]);
   return { tagged: Boolean(schema.properties?.kind?.enum?.includes(value.kind) ||
@@ -212,15 +334,17 @@ function compareShape(a: ReturnType<typeof branchShape>, b: ReturnType<typeof br
   return Number(b.tagged) - Number(a.tagged) || b.known - a.known || a.missing - b.missing;
 }
 
-function describeShapes(schema: Schema): string[] {
+function describeShapes(get: Get, schema: Schema): string[] {
+  schema = deref(get, schema);
   const variants = (schema.oneOf ?? schema.anyOf) as Schema[] | undefined;
-  if (variants && !schema.properties) return variants.flatMap(describeShapes);
+  if (variants && !schema.properties) return variants.flatMap(s => describeShapes(get, s));
   return [(schema.required ?? Object.keys(schema.properties ?? {})).join(', ')];
 }
 
 // AJV determines acceptance. Only on rejection, inspect the failing subschema and
 // diagnose the variant identified by the caller's tag or supplied fields.
 function diagnose(get: Get, ref: string, schema: Schema, value: unknown, issues: Issue[]): ReturnType<typeof fieldIssue> {
+  schema = deref(get, schema);
   if (schema.type === 'object' && !object(value)) return { path: '', hint: 'must be object' };
   const last = issues.at(-1)!;
   if (!issues.some(e => ['oneOf', 'anyOf', 'not'].includes(e.keyword))) return fieldIssue(issues[0]!);
@@ -246,26 +370,26 @@ function diagnose(get: Get, ref: string, schema: Schema, value: unknown, issues:
   if (object(value)) {
     const variants = schema[last.keyword] as Schema[] | undefined;
     if (['oneOf', 'anyOf'].includes(last.keyword) && Array.isArray(variants)) {
-      const tags = variants.flatMap(s => s.properties?.kind?.enum ?? []);
+      const tags = variants.flatMap(s => deref(get, s).properties?.kind?.enum ?? []);
       if (tags.length && Object.hasOwn(value, 'kind') && !tags.includes(value.kind))
         return { path: '/kind', hint: 'Allowed kind values: ' + tags.join(', ') };
-      if (variants.every(s => Object.keys(s).length === 1 && s.required)) {
-        const groups = variants.map(s => s.required!.join(' + '));
+      if (variants.every(s => { const d = deref(get, s); return Object.keys(d).length === 1 && d.required; })) {
+        const groups = variants.map(s => deref(get, s).required!.join(' + '));
         return { path: '', hint: (last.keyword === 'oneOf' ? 'Provide exactly one of: ' : 'Provide at least one of: ') + groups.join(', ') };
       }
-      const ranked = variants.map((s, index) => ({ s, index, ...branchShape(s, value) })).sort(compareShape);
+      const ranked = variants.map((s, index) => ({ s, index, ...branchShape(get, s, value) })).sort(compareShape);
       const best = ranked[0]!;
       const closest = best.tagged || best.known > 0 ? ranked.filter(candidate => compareShape(candidate, best) === 0) : ranked;
       const errors = closest.map(({ s, index }) => inspect(s, '/' + last.keyword + '/' + index, value));
       const first = errors[0];
       if (first && errors.every(error => error?.path === first.path && error.hint === first.hint)) return first;
       // With no distinguishing field, report the alternatives instead of guessing a missing field.
-      const shapes = closest.flatMap(({ s }) => describeShapes(s)).filter(Boolean);
+      const shapes = closest.flatMap(({ s }) => describeShapes(get, s)).filter(Boolean);
       return { path: '', hint: 'Choose one input shape' + (shapes.length ? ': ' + shapes.join(' or ') : '') };
     }
     if (last.keyword === 'not' && schema.not) {
       const banned = (schema.not.anyOf ?? [schema.not]) as Schema[];
-      const keys = banned.find(s => s.required?.every((k: string) => Object.hasOwn(value, k)))?.required;
+      const keys = banned.map(s => deref(get, s)).find(s => s.required?.every((k: string) => Object.hasOwn(value, k)))?.required;
       if (keys?.length === 1) return { path: '/' + escape(keys[0]!), hint: 'Omit ' + keys[0] + ' for this input' };
     }
   }
@@ -300,7 +424,17 @@ function buildTool(branch: MethodBranch, get: Get, file: string, fallback: strin
   const validate = createValidators(id, [{ ...inputSchema, $id: id }]);
   const check = validate('#');
   return { inputSchema, description: descriptions[method] ?? fallback, ...(target && { target }), check(command: WireCommandEnvelope) {
-    const { protocolMajor: _major, method: _method, ...input } = command;
+    // Strip commandId/envelope metadata omitted from tool schemas; validate selfTarget target separately before stripping.
+    const { protocolMajor: _major, method: _method, commandId: _commandId, ...rest } = command;
+    let input: Record<string, unknown> = rest;
+    if (target === 'role') {
+      if (!roleTarget(command.target)) {
+        const issue = fieldIssue(roleTarget.errors![0]!);
+        reject(command, { path: '/target' + issue.path, hint: issue.hint });
+      }
+      const { target: _target, ...withoutTarget } = rest;
+      input = withoutTarget;
+    }
     if (!check(input)) reject(command, diagnose(validate, '#', inputSchema, input, check.errors!));
   } };
 }
