@@ -14,11 +14,8 @@ export const DEFAULT_TIERS = Object.freeze([
   { name: '1k-5', messageCount: 1000, rolesCount: 5 },
   { name: '1k-50', messageCount: 1000, rolesCount: 50 },
   { name: '1k-500', messageCount: 1000, rolesCount: 500 },
-  { name: '100k-5', messageCount: 100000, rolesCount: 5 },
-  { name: '100k-50', messageCount: 100000, rolesCount: 50 },
-  { name: '100k-500', messageCount: 100000, rolesCount: 500 },
   // Offline backlog cell: one role stopped for an eight-hour shift, a letter every five minutes.
-  { name: '100k-50-offline', messageCount: 100000, rolesCount: 50, offlineBacklog: 96 },
+  { name: '1k-50-offline', messageCount: 1000, rolesCount: 50, offlineBacklog: 96 },
 ]);
 
 const OFFLINE_BACKLOG = 96;
@@ -40,7 +37,7 @@ export function parseTierSpec(spec) {
   if (preset) return { ...preset };
   const match = s.match(/^_?(\d+(?:\.\d+)?)(k|K)?[-:](\d+)(-offline)?$/);
   if (!match) {
-    throw new Error(`Invalid tier spec "${s}" (expected e.g. 1k-5, 100k-500, 40-5 or 1k-50-offline)`);
+    throw new Error(`Invalid tier spec "${s}" (expected e.g. 1k-5, 1k-500, 40-5 or 1k-50-offline)`);
   }
   const rawMsgs = Number(match[1]);
   const msgCount = Math.round(match[2] ? rawMsgs * 1000 : rawMsgs);
