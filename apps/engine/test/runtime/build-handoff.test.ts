@@ -5,10 +5,40 @@ import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync
 import { findPackageJSON } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { it, vi } from 'vitest';
+import { afterAll, beforeAll, it, vi } from 'vitest';
+
+vi.mock('node:fs/promises', async original => {
+  const actual = await original<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const fd = await actual.open(...args);
+      fd.sync = async () => {};
+      return fd;
+    },
+  };
+});
+vi.mock('@rawdesk/process-platform/files', async original => {
+  const { rename } = await import('node:fs/promises');
+  return {
+    ...(await original<typeof import('@rawdesk/process-platform/files')>()),
+    replaceFile: (from: string, to: string) => rename(from, to),
+    syncDirectory: async () => {},
+  };
+});
+
+const rawDatabaseExec = DatabaseSync.prototype.exec;
+beforeAll(() => {
+  DatabaseSync.prototype.exec = function (sql: string) {
+    return rawDatabaseExec.call(this, sql.replaceAll('PRAGMA fullfsync=ON', 'PRAGMA fullfsync=OFF'));
+  };
+});
+afterAll(() => {
+  DatabaseSync.prototype.exec = rawDatabaseExec;
+});
 import { platformLayout, type Receipt } from '@rawdesk/contracts/base';
 import type { BuildManifest, BuildTarget, ManifestSignature, ProxyWatermark, UpdateTicket, VersionSelection, WriterIdentity } from '@rawdesk/contracts/update';
 import { admitRound, createBudgetPort } from '@rawdesk/command-runtime/admit-round';
@@ -112,7 +142,7 @@ it.each(rollbackCuts)('keeps mail across same-build restart and retries rollback
   const dataHome = join(temp, 'data');
   const instanceRoot = platformLayout().instanceRoot(temp, instance.instanceId, dataHome);
   mkdirSync(instanceRoot, { recursive: true });
-  const database = { path: join(instanceRoot, 'world.sqlite'), world };
+  const database = { path: join(instanceRoot, 'world.sqlite'), world, testSkipFullfsync: true as const };
   openWorldDatabase(database).close();
   const connections: DatabaseSync[] = [];
   const listeners: Awaited<ReturnType<typeof listenLocal>>[] = [];
@@ -197,10 +227,12 @@ it.each(rollbackCuts)('keeps mail across same-build restart and retries rollback
       const letter = { ...header, protocolMajor: 1 as const, method: 'conversation.send' as const, commandId: id,
         params: { workspace, recipients: [otherRole], messageId: id, conversationId: 'owner/leader', body: id } };
       const cli = fileURLToPath(new URL('../../../cli/target/src/main.js', import.meta.url));
-      const pending = promisify(execFile)(process.execPath, [cli, '--instance', instance.instanceId, 'conversation', 'send',
-        '--target', JSON.stringify(world), '--params', JSON.stringify(letter.params), '--command-id', id],
-      { env: { HOME: temp, USERPROFILE: temp, LOCALAPPDATA: dataHome, XDG_DATA_HOME: dataHome,
-        SystemRoot: process.env.SystemRoot, PATH: process.env.PATH } }).then(({ stdout }) => JSON.parse(stdout));
+      const pending = cut === 'before acquire'
+        ? promisify(execFile)(process.execPath, [cli, '--instance', instance.instanceId, 'conversation', 'send',
+            '--target', JSON.stringify(world), '--params', JSON.stringify(letter.params), '--command-id', id],
+          { env: { HOME: temp, USERPROFILE: temp, LOCALAPPDATA: dataHome, XDG_DATA_HOME: dataHome,
+            SystemRoot: process.env.SystemRoot, PATH: process.env.PATH } }).then(({ stdout }) => JSON.parse(stdout))
+        : connectLocal(local).then(c => c.command(letter));
       await Promise.race([transfer.waiting.promise, pending.then(() => assert.fail('Mail returned before acquisition'))]);
       return async (acquired: WriterIdentity, db: DatabaseSync, writer: TransactionPort) => {
         await serveMail(acquired.engineLaunchId, writer);

@@ -175,7 +175,7 @@ it('creates a loop only from the authentic terminal and leaves it pending until 
 
 it('polls a real local command, survives a rollback and restart, and redeems an overlapping event once', async () => {
   const root = mkdtempSync(join(tmpdir(), 'rawdesk source-'));
-  const options = { path: join(root, 'world.db'), world };
+  const options = { path: join(root, 'world.db'), world, testSkipFullfsync: true as const };
   const seeded = fixture();
   let db: ReturnType<typeof openWorldDatabase> | undefined;
   try {
@@ -446,7 +446,7 @@ it('filters each status selector and returns a single committed reader snapshot'
     f.report({ kind: 'driver.terminal', header: header('status-terminal'), target: f.target, sourceRef: 'vendor/status', state: 'completed' });
     f.write(tx => scanSchedules(f.db, tx, now, now, 'status-schedule'));
 
-    const options = { path: join(directory, 'status.db'), world };
+    const options = { path: join(directory, 'status.db'), world, testSkipFullfsync: true as const };
     await backup(f.db, options.path);
     db = openWorldDatabase(options);
     reader = startWorldReader(options);

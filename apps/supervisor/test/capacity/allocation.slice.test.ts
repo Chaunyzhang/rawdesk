@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFailed, vi } from 'vitest';
 import type { ProcessIdentity, RoundRef, TreeChallenge, TreeIdentityReport, TreeRef } from '@rawdesk/contracts/tree';
 import { readProcessSnapshot } from '@rawdesk/process-platform/darwin/process-identity';
 import { ColdStarts, type LocalInventory } from '../../src/cold-start.js';
@@ -41,13 +41,20 @@ function startRequest(local: LocalInventory, ref: TreeRef, requestId = ref.launc
   } };
 }
 
-async function waitOnDir<T>(dir: string, read: () => Promise<T | undefined>): Promise<T> {
+async function waitOnDir<T>(dir: string, read: () => Promise<T | undefined>, label = dir): Promise<T> {
   const initial = await read();
   if (initial !== undefined) return initial;
   return await new Promise<T>((resolve, reject) => {
     let checking = false;
     let queued = false;
+    let settled = false;
+    try {
+      onTestFailed(() => {
+        if (!settled) console.error('waitOnDir failed while waiting for:', label);
+      });
+    } catch {}
     const finish = (fn: () => void) => {
+      settled = true;
       watcher.close();
       fn();
     };
@@ -96,7 +103,7 @@ function nativeLaunches(root: string, identityTool: string, bootId: string,
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
     const marker = stopFiles.get(identity.pid);
     if (marker && !existsSync(marker)) {
-      await waitOnDir(root, async () => (existsSync(marker) || !processIsLive(await processes(), identity)) ? true : undefined);
+      await waitOnDir(root, async () => (existsSync(marker) || !processIsLive(await processes(), identity)) ? true : undefined, 'marker or dead process ' + identity.pid);
     }
     while (processIsLive(await processes(), identity)) {
       await new Promise<void>(resolve => { setTimeout(resolve, 25).unref(); }); // test-rules: allow 外部状态轮询：等待内核进程表确认已停进程退出
@@ -127,7 +134,7 @@ function nativeLaunches(root: string, identityTool: string, bootId: string,
                 if (proxy && !processIsLive(await processes(), proxy)) throw Error('Disposable process exited before writing ready file');
                 return undefined;
               }
-            });
+            }, 'proxy ready file ' + ref.launchId);
             if (ready.agent) { agents.set(ready.agent.pid, ready.agent); stopFiles.set(ready.agent.pid, readyFile + '.stopped'); }
           },
         },

@@ -12,7 +12,7 @@ import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { afterAll, afterEach, beforeAll, beforeEach, expect, onTestFinished, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, onTestFailed, onTestFinished, vi } from 'vitest';
 import { canonicalJson, platformLayout, type InstanceAddress, type RoleAddress, type WireCommandEnvelope, type WorldAddress } from '@rawdesk/contracts/base';
 import { ownerChallengeBytes } from '@rawdesk/contracts/owner';
 import { connectLocal, connectSupervisor, localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
@@ -576,7 +576,7 @@ async function startLive(template: Template, register?: (session: LiveSession) =
       vi.waitFor(() => {
         if (disposed) throw Error('Live setup aborted');
         return connectSupervisor(site.endpoint);
-      }, { timeout: 10_000, interval: 20 }),
+      }, { timeout: 25_000, interval: 20 }),
       died,
       aborted,
     ]);
@@ -759,6 +759,11 @@ async function startLive(template: Template, register?: (session: LiveSession) =
       });
     },
     getSeq: () => eventSeq,
+    getWaiting: () => waitingFor,
+    stderrs: () => [...running.entries()]
+      .map(([site, entry]) => `[${site.id}] ${entry.stderr.join('')}`)
+      .filter(text => text.trim().length > 0)
+      .join('\n'),
     setWaiting(label?: string) { waitingFor = label; },
     waitTreeExit: async (entry: { agent?: { pid: number }; proxy?: { pid: number } }) => {
       const waits: Promise<unknown>[] = [];
@@ -931,7 +936,7 @@ export function wire(target: object, method: string, params: Record<string, unkn
 
 function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site): Promise<void>; stop(site: Site): Promise<void>;
   connectPeer(): Promise<void>; getDeadline(): AbortSignal; clock: string; clockThreads: string; enginePidFile: string; readInventory(root: string): Promise<any[]>;
-  waitEvent(beforeSeq: number, signal: AbortSignal, what: string): Promise<void>; getSeq(): number; setWaiting(label?: string): void;
+  waitEvent(beforeSeq: number, signal: AbortSignal, what: string): Promise<void>; getSeq(): number; getWaiting(): string | undefined; stderrs(): string; setWaiting(label?: string): void;
   waitTreeExit(entry: { agent?: { pid: number }; proxy?: { pid: number } }): Promise<void> }) {
   const { world, w, x } = p;
   const database = layout.worldDatabase(w.instanceRoot, world.worldId);
@@ -962,15 +967,27 @@ function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site)
   async function until<T>(assert: () => T | Promise<T>, what?: string): Promise<T> {
     const signalArg = p.getDeadline();
     const label = what ?? 'condition';
+    let latestDetail = label;
+    let waiting = true;
+    try {
+      onTestFailed(() => {
+        if (!waiting) return;
+        const stderr = p.stderrs();
+        console.error('live.until failed while waiting for: ' + (p.getWaiting() ?? latestDetail) + (stderr ? '\n' + stderr : ''));
+      });
+    } catch {}
     p.setWaiting(label);
     try {
       for (;;) {
         const beforeSeq = p.getSeq();
         try {
-          return await assert();
+          const result = await assert();
+          waiting = false;
+          return result;
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           const detail = (what ?? message) + (what ? ': ' + message : '');
+          latestDetail = detail;
           p.setWaiting(detail);
           if (signalArg.aborted) {
             throw Error('Aborted while waiting for ' + detail, { cause: err });

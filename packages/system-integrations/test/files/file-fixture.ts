@@ -16,6 +16,7 @@ export const directory = (path: string) => {
 };
 const supervisor = createRequire(resolve('apps/supervisor/package.json'));
 export const platform: PlatformFiles = await import(pathToFileURL(supervisor.resolve('@rawdesk/process-platform/files')).href);
+const fastPlatform: PlatformFiles = { ...platform, syncDirectory: async () => {} };
 export let versionRoot: string;
 beforeAll(async () => {
   versionRoot = mkdtempSync(join(tmpdir(), 'rd-workspace-native-'));
@@ -35,7 +36,7 @@ export async function fixture(run: (f: { wide: string; data: string; keys: strin
   try {
     for (const dir of [data, keys, vault]) mkdirSync(dir);
     function openFiles(publish?: Publish, filesPlatform?: PlatformFiles) {
-      const f = createWorkspaceFiles({ instanceRoot: data, holder: local, platform: filesPlatform ?? platform, versionRoot, protectedRoots: [keys, vault],
+      const f = createWorkspaceFiles({ instanceRoot: data, holder: local, platform: filesPlatform ?? fastPlatform, versionRoot, protectedRoots: [keys, vault],
         async resolve(ref) {
           if (ref.ownerDeviceId !== local.deviceId || ref.rootId !== 'office' || ref.relativePath !== '.') throw Error('unregistered root');
           return { realPath: wide, identity: { workspace: ref, ...directory(wide) } };

@@ -43,7 +43,7 @@ function outcome<T extends Record<string, unknown>>(receipt: Receipt<T>) {
 }
 
 function fixture(directory: string, overrides?: AccountCommandPorts) {
-  const db = openWorldDatabase({ world, path: join(directory, 'world.sqlite') });
+  const db = openWorldDatabase({ world, path: join(directory, 'world.sqlite'), testSkipFullfsync: true });
   const writer = worldTransactions(db, world, checkSessionWrite);
   const handlers = accountHandlers({
     agentLogin(tx, _agent, _previous, loginRef) {

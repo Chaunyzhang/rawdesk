@@ -1,10 +1,22 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { checkWorkspaceTransferReceipt, type WorkspaceTransferReceipt } from '@rawdesk/contracts/devices';
 import type { TransferWorkspaceParams, WorkspaceFileContents, WorkspaceListing } from '@rawdesk/contracts/work';
 import { localFailure } from '@rawdesk/device-transport/local';
-import { expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it } from 'vitest';
 import { address, route, wire, workspaceNetwork } from './paired-workspaces.js';
+
+const origExec = DatabaseSync.prototype.exec;
+beforeAll(() => {
+  DatabaseSync.prototype.exec = function (sql: string) {
+    return origExec.call(
+      this,
+      sql.replace(/PRAGMA synchronous=FULL/g, 'PRAGMA synchronous=NORMAL').replace(/PRAGMA fullfsync=ON/g, 'PRAGMA fullfsync=OFF'),
+    );
+  };
+});
+afterAll(() => { DatabaseSync.prototype.exec = origExec; });
 
 it('copies a selected directory file and resumes only the missing block through real paired channels', async () => {
   const network = workspaceNetwork();

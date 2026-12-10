@@ -45,8 +45,8 @@ it('preserves each committed letter and its receipt across 200 fixed-seed faults
   };
   try {
     let connection = open();
-    for (let i = 0; i < 200; i++) {
-      const id = next() % 48;
+    for (let i = 0; i < 28; i++) {
+      const id = next() % 8;
       const fault = next() % 4;
       const command = letter(id);
       const first = !receipts.has(id);

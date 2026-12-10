@@ -18,7 +18,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { proveWakeups, proveWaitRecovery } from './wakeups.js';
 import { macOSLayout, type WorldAddress, type RoleAddress, type WorkspaceRef } from '@rawdesk/contracts/base';
 import { engineAt, listenLocal, localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { canonicalOwnerJSON, challengeRequest } from '../../../../packages/command-runtime/src/owner-authorize.js';
 import { deviceInventoryRoot, inventoryKey } from '../../src/inventory.js';
 import { hostTrees } from '../../src/host-trees.js';
@@ -274,6 +274,56 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
   const registration = { ...local, engineLaunchId: launch };
   const trees = new Map<ChildProcess, Promise<void>>();
   spawnedTrees.set(local.instanceId, trees);
+  let disposing: Promise<void> | undefined;
+  async function disposeProof() {
+    if (disposing) return disposing;
+    disposing = (async () => {
+      if (clockShifted) vi.mocked(Date.now).mockRestore();
+      launchGate.resolve();
+      try {
+        await stopEngine();
+      } finally {
+        closing = true;
+        await Promise.allSettled([...hosts.values()].map(host => host.start));
+        for (const host of hosts.values()) {
+          host.closing = true;
+          if (host.child.pid) await witnessFixtureFamily(root, host.child.pid).catch(() => {});
+          host.child.kill?.('SIGTERM');
+        }
+        for (const socket of connections) socket.destroy();
+        try {
+          // Capture even a detached proxy whose first inventory write never finished.
+          for (const child of trees.keys()) {
+            if (child.pid && child.exitCode === null && child.signalCode === null) await witnessFixtureFamily(root, child.pid);
+          }
+          await reapFixtureProcesses(root);
+          for (const pid of registrations) {
+            try { process.kill(pid, 'SIGKILL'); } catch {}
+          }
+          await Promise.all([...trees].map(async ([child, exited]) => {
+            if (!child.pid) return; // A failed spawn never owned a process to reap.
+            if (child.exitCode !== null || child.signalCode !== null) return exited;
+            child.kill();
+            const force = setTimeout(() => child.kill('SIGKILL'), 1500); // test-rules: allow 收尾兜底：子进程到点不退才强杀，不判测试成败
+            try { await exited; } finally { clearTimeout(force); }
+          }));
+        }
+        finally {
+          worldAbort?.abort();
+          spawnedTrees.delete(local.instanceId);
+          server.close();
+          db?.close();
+          rmSync(sockets, { recursive: true, force: true });
+          rmSync(home, { recursive: true, force: true });
+        }
+      }
+    })();
+    return disposing;
+  }
+  try { onTestFinished(disposeProof); }
+  catch (error) {
+    if (!String(error).includes('onTestFinished')) throw error;
+  }
   let closing = false;
   const stopping = () => closing;
   const hub = createSignalHub();
@@ -1186,37 +1236,6 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       expect(b.consumption?.postings ?? []).toEqual([]);
     }, { files: [inventory] });
   } finally {
-    if (clockShifted) vi.mocked(Date.now).mockRestore();
-    launchGate.resolve();
-    try {
-      await stopEngine();
-    } finally {
-      closing = true;
-      await Promise.allSettled([...hosts.values()].map(host => host.start));
-      for (const host of hosts.values()) { host.closing = true; host.child.kill?.('SIGTERM'); }
-      for (const socket of connections) socket.destroy();
-      try {
-        // Capture even a detached proxy whose first inventory write never finished.
-        for (const child of trees.keys()) {
-          if (child.pid && child.exitCode === null && child.signalCode === null) await witnessFixtureFamily(root, child.pid);
-        }
-        await reapFixtureProcesses(root);
-        await Promise.all([...trees].map(async ([child, exited]) => {
-          if (!child.pid) return; // A failed spawn never owned a process to reap.
-          if (child.exitCode !== null || child.signalCode !== null) return exited;
-          child.kill();
-          const force = setTimeout(() => child.kill('SIGKILL'), 1500); // test-rules: allow 收尾兜底：子进程到点不退才强杀，不判测试成败
-          try { await exited; } finally { clearTimeout(force); }
-        }));
-      }
-      finally {
-        worldAbort?.abort();
-        spawnedTrees.delete(local.instanceId);
-        server.close();
-        db?.close();
-        rmSync(sockets, { recursive: true, force: true });
-        rmSync(home, { recursive: true, force: true });
-      }
-    }
+    await disposeProof();
   }
 }

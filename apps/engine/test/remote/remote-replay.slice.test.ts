@@ -11,7 +11,7 @@ import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { duplexPair } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { createLanNode } from '@rawdesk/device-transport/lan';
 import { socketDirectory, localIpcPath } from '@rawdesk/device-transport/local';
 import { reconnectWorldPeer } from '@rawdesk/privacy/device-trust';
@@ -169,6 +169,40 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
     }
   }
   const watchers = new Set<FSWatcher>();
+  let disposing: Promise<void> | undefined;
+  async function dispose() {
+    if (disposing) return disposing;
+    disposing = (async () => {
+      for (const watcher of watchers) watcher.close();
+      watchers.clear();
+      const inventory = await readInventory(execRoot).catch(() => []);
+      if (launch) await call('release', { world, execution, seat: { ...launch.permit.binding.round, execution, trees: [launch.tree] } }).catch(() => {});
+      stop.abort();
+      const remaining = await readProcessSnapshot(execRoot).catch(() => undefined);
+      for (const entry of inventory) for (const original of [entry.agent, entry.proxy]) {
+        const current = original && remaining?.get(original.pid);
+        if (remaining && (!current || !sameProcess(current, original))) continue;
+        if (original) try { process.kill(original.pid, 'SIGKILL'); } catch {}
+      }
+      await left?.close().catch(() => {}); await right?.close().catch(() => {});
+      await host.close().catch(() => {}); await worker.close().catch(() => {});
+      await Promise.all([server, guardian].map(s => new Promise<void>(r => s.close(() => r()))));
+      fixture?.close(); db?.close(); committed.close();
+      for (const child of hostProcesses.keys()) if (child.exitCode === null && child.signalCode === null) {
+        expectedHostKills.add(child);
+        child.kill('SIGTERM');
+      }
+      const force = setTimeout(() => { // test-rules: allow 收尾兜底：子进程到点不退才强杀，不判测试成败
+        for (const child of hostProcesses.keys()) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      }, 1500);
+      force.unref();
+      try { await Promise.allSettled(hostProcesses.values()); } finally { clearTimeout(force); }
+      hostProcesses.clear(); hostExitListeners.clear();
+      for (const path of [root, sockets, hostSockets]) rmSync(path, { recursive: true, force: true });
+    })();
+    return disposing;
+  }
+  onTestFinished(dispose);
   try {
     const source = join(checkout, 'apps/supervisor/test/support');
     const { installApprovalPrograms } = await load('test/support/approval-programs.ts');
@@ -318,24 +352,6 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
     expect(fixture.row('execution.send', round.attemptId).identity.agent).toEqual(proc.agent);
     expect(readFileSync(join(cwd, 'vendor-inputs'), 'utf8').trim().split('\n')).toHaveLength(1);
   } finally {
-    for (const watcher of watchers) watcher.close();
-    watchers.clear();
-    const inventory = await readInventory(execRoot);
-    if (launch) await call('release', { world, execution, seat: { ...launch.permit.binding.round, execution, trees: [launch.tree] } }).catch(() => {});
-    stop.abort();
-    const remaining = await readProcessSnapshot(execRoot);
-    for (const entry of inventory) for (const original of [entry.agent, entry.proxy]) {
-      const current = original && remaining.get(original.pid);
-      if (current && sameProcess(current, original)) process.kill(original.pid, 'SIGKILL');
-    }
-    await left?.close(); await right?.close(); await host.close(); await worker.close();
-    await Promise.all([server, guardian].map(s => new Promise<void>(r => s.close(() => r()))));
-    fixture?.close(); db?.close(); committed.close();
-    for (const child of hostProcesses.keys()) if (child.exitCode === null && child.signalCode === null) {
-      expectedHostKills.add(child);
-      child.kill();
-    }
-    await Promise.all(hostProcesses.values()); hostProcesses.clear(); hostExitListeners.clear();
-    for (const path of [root, sockets, hostSockets]) rmSync(path, { recursive: true, force: true });
+    await dispose();
   }
 }, 25_000);

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, watch, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, onTestFailed } from 'vitest';
 import type { WorldAddress, RoleAddress } from '@rawdesk/contracts/base';
 import { proveWorldChain } from '../mailbox/mailbox-proof.js';
 
@@ -76,6 +76,12 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
           return live.state === 'consumed' ? '信 ' + input.messageId + ' 已消费，缺少删除事务（记忆原文、原轮输入或跨机依赖未解除）'
             : '缺少 ' + who.roleId + ' 对信 ' + input.messageId + ' 的消费确认（当前 ' + live.state + '）';
         }
+        let waitingFinish = true;
+        onTestFailed(async () => {
+          if (!waitingFinish) return;
+          const detail = await missing().catch(err => 'missing() 查询失败: ' + String(err));
+          console.error('world-chain failed:', detail);
+        });
         try {
           writeFileSync(join(cfg, 'finish-' + prompt), '');
           for (;;) {
@@ -89,6 +95,7 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
             if (update.value.entries.some((e: any) => e.kind === 'message' && e.value.messageId === input.messageId &&
               e.mailState === 'processed')) break;
           }
+          waitingFinish = false;
         } finally { await stream.return?.(); await chat.return?.(); }
         const status = await query('conversation.deliveryStatus', who, { commandId: received.commandId });
         expect(status.processed).toContainEqual({ messageId: input.messageId, conversationId: received.conversationId,

@@ -75,15 +75,22 @@ export function office(root: string, world: WorldAddress, other: PeerIdentity, t
   const work = workCommands({ options, world, db, writer, commit, peerArtifacts: artifacts, artifactStore,
     mutations: new Map(Object.entries({ ...assignments, 'conversation.send': peerSendHandler(mail.services) })),
     committed: before, schedule() {}, decisionsChanged() {}, liveControls: new Map() });
-  const built = new URL('../../target/src/main.js', import.meta.url);
-  const readers = createFinalReaders(existsSync(built) ? built : new URL('../../src/main.js', import.meta.url));
-  const queries = worldReaders(options, controls(options, new SharedArrayBuffer(256)), readers);
+  let readers: ReturnType<typeof createFinalReaders> | undefined;
+  let queries: ReturnType<typeof worldReaders> | undefined;
   const context = sessionReadContext(world, async q => snapshotReader(db)(q));
+  const getQueries = () => {
+    if (queries) return queries;
+    const built = new URL('../../target/src/main.js', import.meta.url);
+    readers = createFinalReaders(existsSync(built) ? built : new URL('../../src/main.js', import.meta.url));
+    queries = worldReaders(options, controls(options, new SharedArrayBuffer(256)), readers);
+    return queries;
+  };
   async function call(w: WireCommandEnvelope, caller: AuthenticatedCaller = owner): Promise<any> {
     const group = publicGroups.find(g => Object.hasOwn(g.operations, w.method));
     if (!group?.getValidator()(w)) throw localFailure('INVALID_ARGUMENT', w.commandId);
-    if (queries[w.method]) {
-      for await (const item of queries[w.method]!(w, { ...context, caller })) return item;
+    const query = work.handlers.has(w.method) ? undefined : getQueries()[w.method];
+    if (query) {
+      for await (const item of query(w, { ...context, caller })) return item;
       throw new Error('Missing query result');
     }
     const receipt: Receipt = await work.handlers.get(w.method)!(w, caller);
@@ -129,5 +136,5 @@ export function office(root: string, world: WorldAddress, other: PeerIdentity, t
   return { ...store, role, commit, trust, artifacts, mail, call, source, sourceRoot, session,
     reconnect(connectionGeneration: number) { commit('fixture.reconnect', tx => tx.apply(reconnectWorldPeer(tx, { peer: other, connectionGeneration }, { ...other.address, worldId: other.worldId! }))); },
     revoke(token: string) { commit('fixture.revoke', tx => tx.apply(revokeSessionTokens(tx, [token]))); },
-    async close() { state.closing = true; mail.close(); await mail.kick(); before.close(); await readers.closeFinalReaders(); await store.close(); } };
+    async close() { state.closing = true; mail.close(); await mail.kick(); before.close(); await readers?.closeFinalReaders(); await store.close(); } };
 }

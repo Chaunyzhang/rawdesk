@@ -9,7 +9,7 @@ import type { AuthenticatedCaller, TransactionPort } from '../src/ports.js';
 // The engine installs both packages. Keep the test's SQLite dependency on that side
 // of the package boundary, the same as the Task-10 owner proof.
 const engine = createRequire(resolve(dirname(findPackageJSON('./', import.meta.url)!), '../../apps/engine/package.json'));
-type Database = { world: WorldAddress; path: string };
+type Database = { world: WorldAddress; path: string; testSkipFullfsync?: boolean };
 type Options = Database & { caller: AuthenticatedCaller; live: LiveManagedAction; nowMs: number };
 type Command = Parameters<typeof consumeManagedAction>[1];
 type Reply = ReturnType<typeof consumeManagedAction>;

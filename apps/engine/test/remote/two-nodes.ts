@@ -8,7 +8,7 @@ import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { duplexPair } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { afterAll, expect, vi } from 'vitest';
+import { afterAll, expect, onTestFinished, vi } from 'vitest';
 import { createLanNode } from '@rawdesk/device-transport/lan';
 import { socketDirectory, localIpcPath } from '@rawdesk/device-transport/local';
 import type { RoleAddress } from '@rawdesk/contracts/base';
@@ -252,26 +252,40 @@ export async function twoNodes(
       if (idx >= 0) waiters.splice(idx, 1);
     });
   }
-  async function close() {
-    closing = true;
-    stop.abort();
-    for (const waiter of waiters.splice(0)) waiter.abort(Error('Closed while waiting for executor callback'));
-    const inventory = await readInventory(execRoot).catch(() => []);
-    const remaining = await readProcessSnapshot(execRoot);
-    for (const entry of inventory) for (const original of [entry.agent, entry.proxy]) {
-      const current = original && remaining.get(original.pid);
-      if (current && sameProcess(current, original)) process.kill(original.pid, 'SIGKILL');
-    }
-    for (const sock of vendorSockets) sock.destroy();
-    vendorSockets.clear();
-    await left?.close(); await right?.close(); await host.close(); await worker.close();
-    await Promise.all([server, guardian, vendorExitServer].map(s => new Promise<void>(r => s.close(() => r()))));
-    fixture?.close();
-    for (const child of hostProcesses.keys()) if (child.exitCode === null && child.signalCode === null) child.kill();
-    await Promise.all(hostProcesses.values()); hostProcesses.clear();
-    proxyProcesses?.clear();
-    for (const path of [root, sockets, hostSockets]) rmSync(path, { recursive: true, force: true });
+  let closingPromise: Promise<void> | undefined;
+  function close() {
+    if (closingPromise) return closingPromise;
+    closingPromise = (async () => {
+      closing = true;
+      stop.abort();
+      for (const waiter of waiters.splice(0)) waiter.abort(Error('Closed while waiting for executor callback'));
+      const inventory = await readInventory(execRoot).catch(() => []);
+      const remaining = await readProcessSnapshot(execRoot).catch(() => undefined);
+      for (const entry of inventory) for (const original of [entry.agent, entry.proxy]) {
+        const current = original && remaining?.get(original.pid);
+        if (original && (!remaining || (current && sameProcess(current, original)))) {
+          try { process.kill(original.pid, 'SIGKILL'); } catch {}
+        }
+      }
+      for (const sock of vendorSockets) sock.destroy();
+      vendorSockets.clear();
+      await left?.close().catch(() => {}); await right?.close().catch(() => {});
+      await host.close().catch(() => {}); await worker.close().catch(() => {});
+      await Promise.all([server, guardian, vendorExitServer].map(s => new Promise<void>(r => s.close(() => r()))));
+      fixture?.close();
+      for (const child of hostProcesses.keys()) if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+      const force = setTimeout(() => { // test-rules: allow 收尾兜底：子进程到点不退才强杀，不判测试成败
+        for (const child of hostProcesses.keys()) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      }, 1500);
+      force.unref();
+      try { await Promise.allSettled(hostProcesses.values()); } finally { clearTimeout(force); }
+      hostProcesses.clear();
+      proxyProcesses?.clear();
+      for (const path of [root, sockets, hostSockets]) rmSync(path, { recursive: true, force: true });
+    })();
+    return closingPromise;
   }
+  onTestFinished(close);
   try {
     for (const name of readdirSync(templateBin)) copyFileSync(join(templateBin, name), join(bin, name), constants.COPYFILE_FICLONE);
     const executable = join(bin, 'vendor');

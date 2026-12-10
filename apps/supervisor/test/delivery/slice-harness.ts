@@ -12,10 +12,11 @@ import type { RoleAddress, TargetAddress } from '@rawdesk/contracts/base';
 import { engineAt, listenLocal, localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
 import { resolveGitTools } from '@rawdesk/system-integrations/git/resolve';
 import { createWorktreeHolder } from '@rawdesk/system-integrations/git/worktree';
-import { expect } from 'vitest';
+import { expect, onTestFailed, onTestFinished } from 'vitest';
 import { hostSystemEnvironment } from '../../src/host-platform.js';
 import { readInventory } from '../../src/inventory.js';
 import { resolveWorkspace } from '../../src/start-tree.js';
+import { reapFixtureProcesses, recordFixtureProcess } from '../hosts/fixture-processes.js';
 import { mailboxPlatform } from '../mailbox/mailbox-platform.js';
 import { installApprovalPrograms } from '../support/approval-programs.js';
 
@@ -88,6 +89,9 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
 
   const platform = mailboxPlatform();
   const home = mkdtempSync(join(tmpdir(), `rd-g16-${options.tag ?? 'slice'}-`));
+  let disposed = false;
+  let disposeRef: (() => Promise<void>) | undefined;
+  onTestFinished(() => disposed ? undefined : disposeRef?.());
   const instance = { deviceId: 'local', instanceId: `g16-${options.tag ?? 's'}-${randomUUID().slice(0, 8)}` };
   const root = platform.layout.instanceRoot(home, instance.instanceId);
   const endpoint = { instanceId: instance.instanceId, instanceRoot: root };
@@ -259,8 +263,15 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
     instanceRoot: root, versionRoot: root, local: instance, sockets: socketPath,
     writers, hosts, writerCall, treePositions, stopping: () => tearingDown, serveHost,
   });
+  const hostPids = new Set<number>();
   const serve = hostDispatch({
     ...services, key, releaseSeatTree, serveHost,
+    recordHost: async (pid: number) => {
+      spawnedPids.add(pid);
+      hostPids.add(pid);
+      await recordFixtureProcess(root, pid);
+      return async () => {};
+    },
     handlers: new Map(Object.entries({ ...dispatchControls(services), treeControl, holder })),
   });
   async function listenDispatch(launchName: string) {
@@ -381,12 +392,23 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
     watchWorldsDir();
     watchOfficeFiles();
     let lastError: unknown;
+    let pendingUntil = true;
+    onTestFailed(() => {
+      if (pendingUntil && lastError !== undefined) {
+        console.error('slice-harness until failed:', lastError instanceof Error ? lastError.message : String(lastError));
+      }
+    });
     for (;;) {
       const seenRev = revision;
+      if (tearingDown) {
+        throw Error(`Slice supervisor stopped while waiting: ${lastError instanceof Error ? lastError.message : String(lastError)}`, { cause: lastError });
+      }
       try {
-        return await assert();
+        const result = await assert();
+        pendingUntil = false;
+        return result;
       } catch (err) {
-        lastError = err;
+        if (!tearingDown || lastError === undefined) lastError = err;
       }
       if (engineError) {
         throw Error(`${engineError.message}: ${lastError instanceof Error ? lastError.message : String(lastError)}`, { cause: lastError });
@@ -504,6 +526,12 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
       if (h.child.pid) spawnedPids.add(h.child.pid);
       await releaseSeatTree({ tree: h.tree, ...h.seat }).catch(() => {});
       try { h.child.kill?.(signal ?? 'SIGTERM'); } catch {}
+      if (h.child.pid) {
+        try { process.kill(h.child.pid, signal ?? 'SIGKILL'); } catch {}
+      }
+    }
+    for (const pid of hostPids) {
+      try { process.kill(pid, signal ?? 'SIGKILL'); } catch {}
     }
     hosts.clear();
   };
@@ -523,51 +551,65 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
     await startAfterStop();
   };
 
+  let disposing: Promise<void> | undefined;
   const dispose = async () => {
-    tearingDown = true;
-    bump();
-    officeWatcher.close();
-    for (const watcher of officeFileWatchers.values()) watcher.close();
-    officeFileWatchers.clear();
-    worldsDirWatcher?.close();
-    for (const ac of worldAborts) ac.abort();
-    worldAborts.clear();
-    const cleanup = async (action: () => unknown) => { try { await action(); } catch (e) { failures.push(e); } };
-    await cleanup(async () => {
-      if (engine?.exitCode === null && engine.signalCode === null) engine.kill();
-      await engineExited;
-    });
-    for (const socket of sockets) await cleanup(() => socket.destroy());
-    for (const srv of dispatches) {
-      await cleanup(() => srv.listening && new Promise<void>((res, rej) => srv.close(e => e ? rej(e) : res())));
-    }
-    await cleanup(() => discovery?.close());
-    for (const r of vendorRounds() as { pid?: number }[]) {
-      if (typeof r.pid === 'number') spawnedPids.add(r.pid);
-    }
-    await cleanup(async () => {
-      for (const inv of await readInventory(root).catch(() => [])) {
-        if (inv.proxy?.pid) spawnedPids.add(inv.proxy.pid);
-        if (inv.agent?.pid) spawnedPids.add(inv.agent.pid);
-      }
-      for (const h of [...hosts.values()]) {
-        if (h.child.pid) spawnedPids.add(h.child.pid);
-        await releaseSeatTreeFn?.({ tree: h.tree, ...h.seat }).catch(() => {});
-        try { h.child.kill?.('SIGKILL'); } catch {}
-      }
-    });
-    for (const pid of spawnedPids) {
-      await cleanup(() => {
-        try { process.kill(pid, 0); process.kill(pid, 'SIGKILL'); } catch (e) {
-          if ((e as NodeJS.ErrnoException).code !== 'ESRCH') throw e;
+    if (disposing) return disposing;
+    disposed = true;
+    disposing = (async () => {
+      tearingDown = true;
+      bump();
+      officeWatcher.close();
+      for (const watcher of officeFileWatchers.values()) watcher.close();
+      officeFileWatchers.clear();
+      worldsDirWatcher?.close();
+      for (const ac of worldAborts) ac.abort();
+      worldAborts.clear();
+      const cleanup = async (action: () => unknown) => { try { await action(); } catch (e) { failures.push(e); } };
+      await cleanup(async () => {
+        if (engine?.exitCode === null && engine.signalCode === null) {
+          engine.kill('SIGTERM');
+          const force = setTimeout(() => { try { engine?.kill('SIGKILL'); } catch {} }, 1500); // test-rules: allow 收尾兜底：子进程到点不退才强杀，不判测试成败
+          force.unref();
+          try { await engineExited; } finally { clearTimeout(force); }
+        } else {
+          await engineExited;
         }
       });
-    }
-    await cleanup(() => { if (socketRoot) rmSync(socketRoot, { recursive: true, force: true }); });
-    await cleanup(() => rmSync(home, { recursive: true, force: true }));
-    if (failures.length === 1) throw failures[0];
-    if (failures.length > 1) throw new AggregateError(failures, 'Slice harness failed');
+      for (const socket of sockets) await cleanup(() => socket.destroy());
+      for (const srv of dispatches) {
+        await cleanup(() => srv.listening && new Promise<void>((res, rej) => srv.close(e => e ? rej(e) : res())));
+      }
+      await cleanup(() => discovery?.close());
+      for (const r of vendorRounds() as { pid?: number }[]) {
+        if (typeof r.pid === 'number') spawnedPids.add(r.pid);
+      }
+      await cleanup(async () => {
+        for (const inv of await readInventory(root).catch(() => [])) {
+          if (inv.proxy?.pid) spawnedPids.add(inv.proxy.pid);
+          if (inv.agent?.pid) spawnedPids.add(inv.agent.pid);
+        }
+        for (const h of [...hosts.values()]) {
+          if (h.child.pid) spawnedPids.add(h.child.pid);
+          await releaseSeatTreeFn?.({ tree: h.tree, ...h.seat }).catch(() => {});
+          try { h.child.kill?.('SIGKILL'); } catch {}
+        }
+      });
+      await cleanup(() => reapFixtureProcesses(root));
+      for (const pid of new Set([...spawnedPids, ...hostPids])) {
+        await cleanup(() => {
+          try { process.kill(pid, 0); process.kill(pid, 'SIGKILL'); } catch (e) {
+            if ((e as NodeJS.ErrnoException).code !== 'ESRCH') throw e;
+          }
+        });
+      }
+      await cleanup(() => { if (socketRoot) rmSync(socketRoot, { recursive: true, force: true }); });
+      await cleanup(() => rmSync(home, { recursive: true, force: true }));
+      if (failures.length === 1) throw failures[0];
+      if (failures.length > 1) throw new AggregateError(failures, 'Slice harness failed');
+    })();
+    return disposing;
   };
+  disposeRef = dispose;
 
   return {
     get launch() { return currentLaunch; },

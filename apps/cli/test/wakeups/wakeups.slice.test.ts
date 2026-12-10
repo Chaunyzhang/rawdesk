@@ -11,7 +11,8 @@ import { macOSLayout, type ActivityEvent, type ConversationSnapshot, type WorldA
 import type { ScheduleRule, SourceDefinition, WaitParams, WakeOccurrence, WakeStatus, WakeStatusParams } from '@rawdesk/contracts/collaboration';
 import type { OccupancyStatus } from '@rawdesk/contracts/round';
 import { engineAt, listenLocal, socketDirectory } from '@rawdesk/device-transport/local';
-import { expect, it, vi } from 'vitest';
+import { readProcessSnapshot, sameProcess } from '@rawdesk/process-platform/process-identity';
+import { expect, it, onTestFinished, vi } from 'vitest';
 
 // @ts-expect-error The build script is plain ESM.
 import { testFixture } from '../../../../scripts/build.mjs';
@@ -41,9 +42,21 @@ vi.mock('node:child_process', async importOriginal => {
 it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through the real CLI and counts the rounds received by the vendor', async () => {
   // Load built holder modules at runtime so the CLI package needs no supervisor reference.
   const holderModule = (name: string) => import(join(repo, 'apps/supervisor/target/src', name + '.js'));
-  const [{ hostDispatch, dispatchControls }, { hostTrees }, { hostSessions }, { launchMessages, reportMessages }] =
-    await Promise.all(['host-dispatch', 'host-trees', 'host-session', 'host-messages'].map(holderModule));
+  const [{ hostDispatch, dispatchControls }, { hostTrees }, { hostSessions }, { launchMessages, reportMessages }, { readInventory }] =
+    await Promise.all(['host-dispatch', 'host-trees', 'host-session', 'host-messages', 'inventory'].map(holderModule));
   const home = mkdtempSync(join(tmpdir(), 'rd-cli-wake-'));
+  const hostPids = new Set<number>();
+  const recordHost = async (pid: number) => {
+    hostPids.add(pid);
+    return async () => { hostPids.delete(pid); };
+  };
+  let finishCleanup: (() => Promise<void>) | undefined = async () => {
+    for (const pid of hostPids) {
+      try { process.kill(pid, 'SIGKILL'); } catch {}
+    }
+    rmSync(home, { recursive: true, force: true });
+  };
+  onTestFinished(async () => { await finishCleanup?.(); });
   const instance = { deviceId: 'local', instanceId: 'task20-' + randomUUID().slice(0, 8) };
   const root = macOSLayout.instanceRoot(home, instance.instanceId);
   const endpoint = { instanceId: instance.instanceId, instanceRoot: root };
@@ -103,13 +116,76 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
       writers: new Map(), transfers: new Map(), stopping: () => false, supervisor, resolvingSeats: new Set(),
       development: undefined, onError, retire() {}, writerCall: async () => { throw Error('Unexpected writer handoff'); },
       tools: { forgetHost() {}, adopt() {}, closeToolReports() {} } };
-    const { releaseSeatTree, treeControl } = hostTrees(services);
+    const { releaseSeatTree, treeControl, holder } = hostTrees(services);
     const messages = new Map(Object.entries({ ...launchMessages(services),
       ...reportMessages({ ...services, closeToolReports: services.tools.closeToolReports }) }));
     const serveHost = hostSessions({ ...services, releaseSeatTree, messages });
-    const serve = hostDispatch({ ...services, key, releaseSeatTree, serveHost, handlers: new Map(Object.entries({
-      ...dispatchControls(services), treeControl,
+    const serve = hostDispatch({ ...services, key, releaseSeatTree, recordHost, serveHost, handlers: new Map(Object.entries({
+      ...dispatchControls(services), holder, treeControl,
     })) });
+    let disposing: Promise<void> | undefined;
+    const dispose = (recordErrors: boolean) => {
+      if (disposing) return disposing;
+      disposing = (async () => {
+        async function cleanup(action: () => unknown) {
+          try { await action(); } catch (error) { if (recordErrors) failures.push(error); }
+        }
+        await cleanup(async () => { dbWatcher?.close(); });
+        await cleanup(async () => { await stopActivityStream?.(); });
+        await cleanup(async () => {
+          if (engine?.exitCode === null && engine.signalCode === null) {
+            engine.kill('SIGTERM');
+            const force = setTimeout(() => { try { engine?.kill('SIGKILL'); } catch {} }, 1500); // test-rules: allow 收尾兜底：子进程到点不退才强杀，不判测试成败
+            force.unref();
+            try { await engineExited; } finally { clearTimeout(force); }
+          } else {
+            await engineExited;
+          }
+        });
+        for (const socket of sockets) await cleanup(() => socket.destroy());
+        const dispatchServer = dispatch;
+        await cleanup(() => dispatchServer?.listening && new Promise<void>((resolve, reject) => {
+          dispatchServer.close(error => error ? reject(error) : resolve());
+        }));
+        await cleanup(() => discovery?.close());
+        await cleanup(async () => {
+          const snapshotRoot = services.instanceRoot;
+          const canSnapshot = existsSync(join(snapshotRoot, 'bin', process.platform === 'darwin' ? 'process-identity' : 'rawdesk-tree-proxy'));
+          const snapshot = canSnapshot ? await readProcessSnapshot(snapshotRoot).catch(() => undefined) : undefined;
+          for (const entry of await readInventory(services.instanceRoot).catch(() => [])) {
+            for (const proc of [entry.proxy, entry.agent]) {
+              if (!proc) continue;
+              const live = snapshot?.get(proc.pid);
+              if (snapshot && (!live || !sameProcess(live, proc))) continue;
+              try { process.kill(proc.pid, 'SIGKILL'); } catch {}
+            }
+          }
+        });
+        for (const host of hosts.values()) {
+          await cleanup(() => {
+            const readyPath = socketRoot && join(socketRoot, host.tree.launchId, 'ready');
+            if (readyPath && existsSync(readyPath)) {
+              const { proxy } = JSON.parse(readFileSync(readyPath, 'utf8'));
+              try { process.kill(proxy.pid, 'SIGKILL'); } catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+              }
+            }
+          });
+          await cleanup(() => host.child.kill?.('SIGKILL'));
+        }
+        for (const pid of hostPids) {
+          await cleanup(() => {
+            try { process.kill(pid, 'SIGKILL'); } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+            }
+          });
+        }
+        await cleanup(() => { if (socketRoot) rmSync(socketRoot, { recursive: true, force: true }); });
+        await cleanup(() => rmSync(home, { recursive: true, force: true }));
+      })();
+      return disposing;
+    };
+    finishCleanup = () => dispose(false);
     dispatch = createServer(socket => {
       sockets.add(socket);
       socket.once('close', () => sockets.delete(socket));
@@ -378,35 +454,7 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
   } catch (error) {
     failures.push(error);
   } finally {
-    async function cleanup(action: () => unknown) {
-      try { await action(); } catch (error) { failures.push(error); }
-    }
-    await cleanup(async () => { dbWatcher?.close(); });
-    await cleanup(async () => { await stopActivityStream?.(); });
-    await cleanup(async () => {
-      if (engine?.exitCode === null && engine.signalCode === null) engine.kill();
-      await engineExited;
-    });
-    for (const socket of sockets) await cleanup(() => socket.destroy());
-    const dispatchServer = dispatch;
-    await cleanup(() => dispatchServer?.listening && new Promise<void>((resolve, reject) => {
-      dispatchServer.close(error => error ? reject(error) : resolve());
-    }));
-    await cleanup(() => discovery?.close());
-    for (const host of hosts.values()) {
-      await cleanup(() => {
-        const readyPath = socketRoot && join(socketRoot, host.tree.launchId, 'ready');
-        if (readyPath && existsSync(readyPath)) {
-          const { proxy } = JSON.parse(readFileSync(readyPath, 'utf8'));
-          try { process.kill(proxy.pid); } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
-          }
-        }
-      });
-      await cleanup(() => host.child.kill?.('SIGTERM'));
-    }
-    await cleanup(() => { if (socketRoot) rmSync(socketRoot, { recursive: true, force: true }); });
-    await cleanup(() => rmSync(home, { recursive: true, force: true }));
+    await finishCleanup?.();
   }
   if (failures.length === 1) throw failures[0];
   if (failures.length > 1) throw new AggregateError(failures, 'Wakeups fixture failed');

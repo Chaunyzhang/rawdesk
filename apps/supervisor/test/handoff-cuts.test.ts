@@ -1,8 +1,25 @@
-import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, expect, it, vi } from 'vitest';
+
+vi.mock('node:fs/promises', async original => {
+  const actual = await original<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const fd = await actual.open(...args);
+      fd.sync = async () => {};
+      return fd;
+    },
+  };
+});
+vi.mock('@rawdesk/process-platform/files', async original => ({
+  ...(await original<typeof import('@rawdesk/process-platform/files')>()),
+  replaceFile: (from: string, to: string) => rename(from, to),
+  syncDirectory: async () => {},
+}));
 import type { Activation, BuildTarget, ExecutionState, SignedBuild, UpdateTicket, WriterIdentity } from '@rawdesk/contracts/update';
 import { nativeProgram } from '@rawdesk/process-platform/process-identity';
 import { RuntimeSupervisor } from '../src/runtime/rollback.js';

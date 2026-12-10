@@ -163,7 +163,7 @@ it.each(['revocation', 'supervisor shutdown'] as const)(
         return source;
       },
     });
-    const db = openWorldDatabase({ path: join(host.endpoint.instanceRoot, 'world.sqlite'), world });
+    const db = openWorldDatabase({ path: join(host.endpoint.instanceRoot, 'world.sqlite'), world, testSkipFullfsync: true });
     try {
       const caller = { principal: 'owner' as const, source: host.address, sourceGeneration: 1, subjectId: 'owner' };
       const writer = worldTransactions(db, world);

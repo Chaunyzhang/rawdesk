@@ -11,7 +11,7 @@ import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { duplexPair } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { beforeAll, expect, it, vi } from 'vitest';
+import { beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import type { ActivitySnapshot, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { type PeerIdentity } from '@rawdesk/contracts/devices';
 import type { RemoteOpenRound } from '@rawdesk/contracts/devices/execution';
@@ -410,6 +410,47 @@ async function withRemoteHarness(scenario: Scenario, run: (h: {
     }
   }
 
+  let disposing: Promise<void> | undefined;
+  async function dispose() {
+    if (disposing) return disposing;
+    disposing = (async () => {
+      memory.available = 1024 ** 3;
+      pool.mockRestore();
+      const inventory = await readInventory(execRoot).catch(() => []);
+      for (const launch of launches) {
+        await call('release', { world, execution, seat: { ...launch.permit.binding.round, execution, trees: [launch.tree] } }).catch(() => {});
+      }
+      retire.mockRestore();
+      watchHost.mockRestore();
+      if (originalSecret === undefined) delete process.env[secretKey]; else process.env[secretKey] = originalSecret;
+      readDb?.close();
+      await left?.close().catch(() => {}); await right?.close().catch(() => {});
+      await execRoute.close().catch(() => {}); await hostRoute.close().catch(() => {});
+      await Promise.all([guardian, server].map(listener => new Promise<void>(resolve => listener.close(() => resolve()))));
+      fixture?.close();
+      const remaining = await readProcessSnapshot(execRoot).catch(() => undefined);
+      for (const entry of inventory) {
+        for (const proc of [entry.proxy, entry.agent]) {
+          if (!proc) continue;
+          const live = remaining?.get(proc.pid);
+          if (remaining && (!live || !sameProcess(live, proc))) continue;
+          try { process.kill(proc.pid, 'SIGKILL'); } catch {}
+        }
+      }
+      // Only children forked by this fixture. Proxies and official CLIs are retired by verified tree identity above.
+      for (const child of hostProcesses.keys()) if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+      const force = setTimeout(() => { // test-rules: allow 收尾兜底：子进程到点不退才强杀，不判测试成败
+        for (const child of hostProcesses.keys()) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      }, 1500);
+      force.unref();
+      try { await Promise.allSettled(hostProcesses.values()); } finally { clearTimeout(force); }
+      hostProcesses.clear();
+      for (const dir of [sockets, hostSockets, root]) rmSync(dir, { recursive: true, force: true });
+    })();
+    return disposing;
+  }
+  onTestFinished(dispose);
+
   try {
     installApprovalPrograms(checkout, bin);
     writeFileSync(join(bin, 'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(join(checkout, 'apps/driver-host/target/src/main.js')).href) + ');');
@@ -509,24 +550,7 @@ async function withRemoteHarness(scenario: Scenario, run: (h: {
       },
     });
   } finally {
-    memory.available = 1024 ** 3;
-    pool.mockRestore();
-    for (const launch of launches) {
-      await call('release', { world, execution, seat: { ...launch.permit.binding.round, execution, trees: [launch.tree] } }).catch(() => {});
-    }
-    retire.mockRestore();
-    watchHost.mockRestore();
-    if (originalSecret === undefined) delete process.env[secretKey]; else process.env[secretKey] = originalSecret;
-    readDb?.close();
-    await left?.close(); await right?.close();
-    await execRoute.close(); await hostRoute.close();
-    await Promise.all([guardian, server].map(listener => new Promise<void>(resolve => listener.close(() => resolve()))));
-    fixture?.close();
-    // Only children forked by this fixture. Proxies and official CLIs are retired by verified tree identity above.
-    for (const child of hostProcesses.keys()) if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
-    await Promise.all(hostProcesses.values());
-    hostProcesses.clear();
-    for (const dir of [sockets, hostSockets, root]) rmSync(dir, { recursive: true, force: true });
+    await dispose();
   }
 }
 
