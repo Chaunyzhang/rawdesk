@@ -398,7 +398,13 @@
         },
         "mentions": {"type": "array", "items": {"$ref": "#/definitions/RoleAddress"}},
         "causeKind": {"$ref": "#/definitions/MessageCauseKind"},
-        "causeId": {"type": "string", "minLength": 1}
+        "causeId": {"type": "string", "minLength": 1},
+        "attachments": {
+          "type": "array",
+          "description": "Owner uploads from artifacts.upload. Only the owner may attach; sending binds each one to this message's scope.",
+          "maxItems": 10,
+          "items": {"$ref": "#/definitions/MessageAttachment"}
+        }
       },
       "dependencies": {"causeKind": ["causeId"]},
       "required": ["messageId", "conversationId", "body", "recipients"],
@@ -434,6 +440,7 @@
         "mentions": {"type": "array", "items": {"$ref": "#/definitions/RoleAddress"}},
         "causeKind": {"$ref": "#/definitions/MessageCauseKind"},
         "causeId": {"type": "string", "minLength": 1},
+        "attachments": {"type": "array", "maxItems": 10, "items": {"$ref": "#/definitions/MessageAttachment"}},
         "sender": {"$ref": "#/definitions/MessageAuthor"},
         "memberVersion": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
         "commandId": {"type": "string", "minLength": 1},
@@ -453,6 +460,37 @@
       "allOf": [
         {"$ref": "#/definitions/ScopeOwnership"}
       ]
+    },
+    "MessageAttachment": {
+      "description": "A file the owner attached to a message. Read it with artifacts.read under the message's visibility; byteLength and asset.version.digest cover the whole file.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "asset": {"$ref": "#/definitions/AttachmentAsset"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 255, "pattern": "^[^/\\\\\\u0000]+$"},
+        "mediaType": {"type": "string", "maxLength": 127, "pattern": "^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*$"},
+        "byteLength": {"type": "integer", "minimum": 0, "maximum": 52428800}
+      },
+      "required": ["asset", "name", "mediaType", "byteLength"]
+    },
+    "AttachmentAsset": {
+      "description": "The same shape as work.json ScopedArtifactRef: one immutable version on its holder, opened under the current authorization for scope.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"scope": {"$ref": "#/definitions/ExecutionScope"}, "version": {"$ref": "#/definitions/AttachmentVersion"}},
+      "required": ["scope", "version"]
+    },
+    "AttachmentVersion": {
+      "description": "The same shape as work.json ArtifactVersionRef. digest is SHA-256 of the whole file.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "holder": {"$ref": "#/definitions/InstanceAddress"},
+        "artifactId": {"type": "string", "minLength": 1},
+        "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "digest": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+      },
+      "required": ["holder", "artifactId", "version", "digest"]
     },
     "RecipientReceipt": {
       "type": "object",

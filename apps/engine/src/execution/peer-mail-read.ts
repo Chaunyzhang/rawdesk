@@ -4,7 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { remoteAssignmentKey, type PeerAssignment, type PeerFiledLetter } from '@rawdesk/command-runtime/peer-inbox';
 import type { PeerSendEvidence, PeerSentLetter } from '@rawdesk/command-runtime/peer-outbox';
-import type { WorldAddress, ExecutionScope, Message, MessageAuthor, MessageCauseKind, RequestEnvelope, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
+import type { WorldAddress, ExecutionScope, Message, MessageAttachment, MessageAuthor, MessageCauseKind, RequestEnvelope, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import { checkPeerIdentity, peerCommandKey, sameWorld, type DeviceObservation, type PeerMailRecord } from '@rawdesk/contracts/devices';
 import type { OperationTypes } from '@rawdesk/contracts/devices/operations';
 import type { DeliveryLookup, DeliveryStatus, PeerDeliveryEvidence, PeerDeliveryLookup, PeerWaitingReason } from '@rawdesk/contracts/intervention';
@@ -86,7 +86,7 @@ function reconstructMessage(db: DatabaseSync, messageId: string, workspace?: Wor
   const live = readRow<Message>(db, 'conversations.message', messageId);
   if (live) return live;
   const mapped = db.prepare(`SELECT message_id, record_id, conversation_id, sender_json, recipients_json, scope, scope_id,
-    world_id, command_id, member_version, cause_kind, cause_id, commit_sequence
+    world_id, command_id, member_version, cause_kind, cause_id, commit_sequence, attachments_json
     FROM memory_message_map WHERE message_id=?`).get(messageId) as Record<string, unknown> | undefined;
   if (!mapped) return undefined;
   const recordId = String(mapped.record_id);
@@ -103,6 +103,7 @@ function reconstructMessage(db: DatabaseSync, messageId: string, workspace?: Wor
     recipients: JSON.parse(String(mapped.recipients_json)) as RoleAddress[],
     ...(typeof mapped.cause_kind === 'string' && { causeKind: mapped.cause_kind as MessageCauseKind }),
     ...(typeof mapped.cause_id === 'string' && { causeId: mapped.cause_id }),
+    ...(typeof mapped.attachments_json === 'string' && { attachments: JSON.parse(mapped.attachments_json) as MessageAttachment[] }),
     sender: JSON.parse(String(mapped.sender_json)) as MessageAuthor,
     memberVersion: Number(mapped.member_version),
     commandId: String(mapped.command_id),

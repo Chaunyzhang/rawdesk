@@ -3,9 +3,34 @@
 use serde::{Serialize, Deserialize};
 use std::collections::HashMap;
 
+/// Prepared round inputs with local read-only attachment paths and inline images handed to a
+/// driver.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PreparedInputs {
+    pub images: Vec<PreparedImage>,
+
+    pub inputs: Vec<Option<serde_json::Value>>,
+}
+
+/// Host-prepared inline image for a driver turn. Base64 data is omitted when the driver
+/// reads by path.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreparedImage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<String>,
+
+    pub media_type: String,
+
+    pub path: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoundInput {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<MessageAttachment>>,
+
     pub body: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -23,6 +48,73 @@ pub struct RoundInput {
     pub sender: MessageAuthor,
 
     pub workspace: WorkspaceRef,
+}
+
+/// A file the owner attached to a message. Read it with artifacts.read under the message's
+/// visibility; byteLength and asset.version.digest cover the whole file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageAttachment {
+    pub asset: AttachmentAsset,
+
+    pub byte_length: i32,
+
+    pub media_type: String,
+
+    pub name: String,
+}
+
+/// The same shape as work.json ScopedArtifactRef: one immutable version on its holder,
+/// opened under the current authorization for scope.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttachmentAsset {
+    pub scope: ExecutionScope,
+
+    pub version: AttachmentVersion,
+}
+
+/// A workspace is selected separately. World work omits scopeId; node work identifies the
+/// world and node.
+///
+/// Every scoped record carries an explicit world or node scope in this world.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionScope {
+    pub scope: ScopeKind,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_id: Option<String>,
+
+    pub world_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeKind {
+    Node,
+
+    World,
+}
+
+/// The same shape as work.json ArtifactVersionRef. digest is SHA-256 of the whole file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentVersion {
+    pub artifact_id: String,
+
+    pub digest: String,
+
+    pub holder: InstanceAddress,
+
+    pub version: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceAddress {
+    pub device_id: String,
+
+    pub instance_id: String,
 }
 
 /// Meaning of causeId: a replied-to message, a related assignment, the original source being
@@ -116,14 +208,6 @@ pub struct FrameHeader {
     pub request_id: String,
 
     pub sender: InstanceAddress,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InstanceAddress {
-    pub device_id: String,
-
-    pub instance_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1027,29 +1111,6 @@ pub enum OccurrenceInputKind {
     Occurrence,
 }
 
-/// A workspace is selected separately. World work omits scopeId; node work identifies the
-/// world and node.
-///
-/// Every scoped record carries an explicit world or node scope in this world.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExecutionScope {
-    pub scope: ScopeKind,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope_id: Option<String>,
-
-    pub world_id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ScopeKind {
-    Node,
-
-    World,
-}
-
 /// Negotiated open for a batch that can include an occurrence. A peer with no occurrence
 /// input support retains the occurrence for a later dispatch.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1077,6 +1138,9 @@ pub struct OpenRoundV2 {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessInput {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<MessageAttachment>>,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
 

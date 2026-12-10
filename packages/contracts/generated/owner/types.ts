@@ -613,7 +613,7 @@ export type SystemMessage = {
 
 export type Category = "error" | "reminder" | "notification";
 
-export type SystemMessageKind = "runtime.failed" | "runtime.buildFailed" | "execution.VENDOR_ERROR" | "execution.invalidReport" | "execution.processStopFailed" | "execution.accountMissing" | "execution.ACCOUNT_LOGIN_REQUIRED" | "execution.ACCOUNT_QUOTA_EXHAUSTED" | "budget.alert" | "organization.changed";
+export type SystemMessageKind = "runtime.failed" | "runtime.buildFailed" | "execution.VENDOR_ERROR" | "execution.invalidReport" | "execution.processStopFailed" | "execution.unsent" | "execution.accountMissing" | "execution.ACCOUNT_LOGIN_REQUIRED" | "execution.ACCOUNT_QUOTA_EXHAUSTED" | "budget.alert" | "organization.changed";
 
 export type State = "active" | "cleared";
 

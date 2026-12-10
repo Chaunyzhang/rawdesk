@@ -2,6 +2,8 @@ import { worldBinding, firstWorldThreads } from './runtime/world-threads.js';
 import { watchExecutionConfig } from './execution/account-config.js';
 import { worldAgentProfiles, rescanAgents } from './execution/agent-commands.js';
 import { artifactLeaseCommits, artifactTransport, worldArtifacts } from './execution/peer-artifacts.js';
+import { uploadAttachmentCommand } from './execution/message-attachments.js';
+import { messageAttachments } from '@rawdesk/artifact-store/attachments';
 import { peerRpcWriter, sessionWorkspaceAuthority } from './mcp/peer-rpc.js';
 import { once } from 'node:events';
 import { existsSync, realpathSync } from 'node:fs';
@@ -136,6 +138,7 @@ async function worldWriter(options: Start, world: WorldAddress) {
   writeHandlers.set('actions.reconcile', peerReconciliation(options, db, commit, mutations.get('actions.reconcile')!, work.handlers.get('actions.reconcile')!));
   writeHandlers.set('agents.rescan', rescanAgents(options, writer, commit, profiles.rescanned));
   writeHandlers.set('devices.attachVm', devices.attach);
+  writeHandlers.set('artifacts.upload', uploadAttachmentCommand(messageAttachments(dirname(binding.path)), writer));
   writeHandlers.set('organization.archive', archiveClosesWorker(db, mutations.get('organization.archive')!, placement.handlers,
     () => { committed.postMessage(watermark(db)); setImmediate(schedule); }));
   writeHandlers.set('approvals.request', approvalRequestCommand({ options, world, db, writer, committed, decisionsChanged }));
