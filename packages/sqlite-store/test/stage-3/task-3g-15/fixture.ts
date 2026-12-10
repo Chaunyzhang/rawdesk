@@ -1,4 +1,3 @@
-import { fileURLToPath } from 'node:url';
 import type { DatabaseSync } from 'node:sqlite';
 import type { AuthenticatedCaller, TransactionPort } from '@rawdesk/command-runtime/ports';
 import type { ExecutionScope, RoleAddress, WorkspaceRef, WorldAddress } from '@rawdesk/contracts/base';
@@ -15,7 +14,6 @@ export const { fixture, owner, world, host, ceo, editor, business, studio } = ta
   fixture: (db?: DatabaseSync) => any; owner: AuthenticatedCaller; world: WorldAddress; host: { deviceId: string; instanceId: string };
   ceo: RoleAddress; editor: RoleAddress; business: (scopeId: string) => ExecutionScope; studio: WorkspaceRef;
 };
-const presets = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
 
 export type Completed = { messageId: string; position: { commitSequence: number; ordinal: number }; deletedRows: number };
 

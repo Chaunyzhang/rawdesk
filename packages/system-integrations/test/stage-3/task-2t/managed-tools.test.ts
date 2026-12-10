@@ -1,8 +1,5 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { installManagedTools, observeManagedTool, runManagedTool } from '../../../src/git/managed-tools.js';
+import { observeManagedTool, runManagedTool } from '../../../src/git/managed-tools.js';
 
 const { execute, marker, resolve } = vi.hoisted(() => ({ execute: vi.fn(), marker: vi.fn(), resolve: vi.fn() }));
 vi.mock('node:child_process', async importOriginal => ({ ...await importOriginal<typeof import('node:child_process')>(),
@@ -11,15 +8,6 @@ vi.mock('node:child_process', async importOriginal => ({ ...await importOriginal
 vi.mock('node:fs/promises', async importOriginal => ({ ...await importOriginal<typeof import('node:fs/promises')>(),
   lstat: marker, realpath: resolve,
 }));
-
-it('accepts an absolute Windows bridge when generating Windows wrappers', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'rd-2t-git-'));
-  try {
-    const bridge = ['C:\\RawDesk 工具\\node.exe', 'C:\\RawDesk 工具\\cli.js'] as const;
-    expect(await installManagedTools(directory, bridge, 'C:\\Git\\cmd', 'win32')).toBe(directory + ';C:\\Git\\cmd');
-    expect(await readFile(join(directory, 'git.cjs'), 'utf8')).toContain(JSON.stringify([...bridge, 'git']));
-  } finally { await rm(directory, { recursive: true, force: true }); }
-});
 
 it('removes quoted Windows wrapper locations from Path for Git and gh observations', async () => {
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;

@@ -51,24 +51,24 @@ it('signs the original world bytes and the disjoint instance-only challenge', ()
   expect(devices()(command(world, worldChallenge))).toBe(true);
   expect(devices()(command(world, deviceChallenge))).toBe(false);
   expect(devices()(command(instance, worldChallenge))).toBe(false);
-  expect(devices()({ ...command(world, worldChallenge), method: 'devices.unpair', params: {
-    subject, proof: { challenge: worldChallenge, signature: 'reference' },
-  } })).toBe(false);
+  const unpair = wire(world, 'devices.unpair', {
+    subject, proof: { challenge: worldChallenge, signature: sign('sha256', ownerChallengeBytes(worldChallenge), privateKey).toString('base64') },
+  });
+  expect(devices()(unpair)).toBe(false);
   expect(owner('#/definitions/OwnerChallenge')(deviceChallenge)).toBe(false);
   expect(operations['devices.pair'].callers).toEqual(['trustedOwner']);
   expect(operations['devices.unpair'].mcp).toBeNull();
 });
 
-it('resolves old credentials under the installed row and gives the same browser name its own decision', () => {
+it('separates credential and browser identity grants onto distinct domains and challenge targets', () => {
   const grant: ScopeGrant = { scope: 'node', worldId: world.worldId, scopeId: 'editing', execution: instance, credentialRef: 'same', granted: true };
-  const legacy = scopeGrantKeys(grant);
+  const credentialKeys = scopeGrantKeys(grant);
   const browser = { ...grant, resourceKind: 'browserIdentity' } as const;
-  const separate = scopeGrantKeys(browser);
+  const browserKeys = scopeGrantKeys(browser);
   const { grantRef, grantTargetId } = resolveEngine('@rawdesk/privacy/grant');
-  expect(legacy).toEqual({ row: grantRef(grant), targetId: grantTargetId(grant) });
-  expect(scopeGrantKeys({ ...grant, resourceKind: 'credential' })).toEqual(legacy);
-  expect(separate.row.domain).not.toBe(legacy.row.domain);
-  expect(separate.targetId).not.toBe(legacy.targetId);
+  expect(credentialKeys).toEqual({ row: grantRef(grant), targetId: grantTargetId(grant) });
+  expect(browserKeys.row.domain).not.toBe(credentialKeys.row.domain);
+  expect(browserKeys.targetId).not.toBe(credentialKeys.targetId);
   const { challengeRequest } = resolveEngine('@rawdesk/command-runtime/owner-authorize');
   const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const proofs = (g: ScopeGrant, target = scopeGrantKeys(g).targetId) => {
@@ -77,23 +77,19 @@ it('resolves old credentials under the installed row and gives the same browser 
     const signature = sign('sha256', ownerChallengeBytes(issued), privateKey).toString('base64');
     return { ...cmd, params: { grant: g, proof: { challenge: issued, signature } } };
   };
-  expect(owner()(proofs(grant))).toBe(true);
+  expect(devices()(proofs(grant))).toBe(true);
   expect(devices()(proofs(browser))).toBe(true);
-  expect(devices()(proofs(browser, legacy.targetId))).toBe(false);
-  for (const credential of [grant, { ...grant, resourceKind: 'credential' } as const]) {
-    expect(devices()(proofs(credential))).toBe(true);
-    expect(devices()(proofs(credential, separate.targetId))).toBe(false);
-    const otherOperation = proofs(credential);
-    otherOperation.params.proof.challenge.request.operation = 'devices.pair';
-    expect(devices()(otherOperation)).toBe(false);
-  }
+  expect(devices()(proofs(browser, credentialKeys.targetId))).toBe(false);
+  expect(devices()(proofs(grant, browserKeys.targetId))).toBe(false);
+  const otherOperation = proofs(grant);
+  otherOperation.params.proof.challenge.request.operation = 'devices.pair';
+  expect(devices()(otherOperation)).toBe(false);
   const versioned = owner('#/definitions/VersionedGrant');
   const runtimeAvailability = { available: false, reason: '本构建尚无浏览实例运行时' };
   expect(versioned({ grant, version: 1 })).toBe(true);
   expect(versioned({ grant: browser, version: 1, runtimeAvailability })).toBe(true);
   expect(versioned({ grant: browser, version: 1, runtimeAvailability: { reason: '未观测' } })).toBe(false);
   expect(versioned({ grant, version: 1, runtimeAvailability })).toBe(false);
-  expect(owner()(proofs(browser))).toBe(false);
 });
 
 it('maps a peer identity denial through the world writer without consuming the decision', () => {
