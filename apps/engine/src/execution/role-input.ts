@@ -9,7 +9,6 @@ import { saveRoleRelations } from '@rawdesk/occupancy/applied-settings';
 import { prepareOccupant, type OccupantSettings } from '@rawdesk/occupancy/attempt';
 import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { skillVersions } from '@rawdesk/command-runtime/skill-commands';
-import { hasActiveOrg } from '@rawdesk/organization/org';
 import { groupFields, organizationObject, roleAssignmentRelations } from '@rawdesk/organization/relations';
 import { BUILTIN_RAW_EMPTY_WORLD_PROMPT, BUILTIN_RAW_ROLE_ID } from '@rawdesk/organization/world';
 
@@ -45,10 +44,10 @@ export function settingsFor(tx: TransactionReader, role: RoleAddress, selection:
     const { packageId, version, name, purpose, digest, installedPath } = installed;
     return { packageId, version, name, purpose, digest, installedPath };
   });
-  const emptyWorldHint = role.roleId === BUILTIN_RAW_ROLE_ID && !hasActiveOrg(tx)
-    ? BUILTIN_RAW_EMPTY_WORLD_PROMPT
-    : undefined;
-  const prompt = [seat.values.responsibility, ...relations.map(edge => edge.responsibility), settings?.soul, settings?.prompt,
+  const isRaw = role.roleId === BUILTIN_RAW_ROLE_ID;
+  const emptyWorldHint = isRaw ? BUILTIN_RAW_EMPTY_WORLD_PROMPT : undefined;
+  const responsibilities = isRaw ? [] : relations.map(edge => edge.responsibility);
+  const prompt = [seat.values.responsibility, ...responsibilities, settings?.soul, settings?.prompt,
     emptyWorldHint, rules, configuration?.roleDescription,
     ...skills.map(skill => `${skill.name}（${skill.packageId}，${skill.version}）\n${skill.purpose}\n${skill.installedPath}`),
   ].filter(Boolean).join('\n\n');

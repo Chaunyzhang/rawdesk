@@ -173,7 +173,8 @@ export class CheckpointFile {
   private opening = false;
   private constructor(readonly file: string, private state: SessionCheckpoint) {}
 
-  static async load(file: string, tree: TreeRef, vendorConnectionGeneration: number, vendorSessionId?: string) {
+  static async load(file: string, tree: TreeRef, vendorConnectionGeneration: number, vendorSessionId?: string,
+    freshBaseline = vendorConnectionGeneration === 1) {
     let state: SessionCheckpoint;
     try {
       state = JSON.parse(await readFile(file, 'utf8')) as SessionCheckpoint;
@@ -181,9 +182,9 @@ export class CheckpointFile {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       await mkdir(dirname(file), { recursive: true });
       state = { tree, vendorSessionId: vendorSessionId ?? randomUUID(), vendorConnectionGeneration, contiguousThrough: 0, partialLine: '', reports: [] };
-      // Only a new session starts at a known zero. Older checkpoints may lack a baseline.
+      // Each newly launched Claude query resets its cumulative modelUsage and result_index to zero.
       const epoch = usageEpoch(state.vendorSessionId, vendorConnectionGeneration);
-      if (vendorConnectionGeneration === 1) state.previousResultUsage = { sessionEpoch: epoch, sourceId: epoch + '/start', models: {}, resultIndex: -1 };
+      if (freshBaseline) state.previousResultUsage = { sessionEpoch: epoch, sourceId: epoch + '/start', models: {}, resultIndex: -1 };
     }
     if (!isDeepStrictEqual(state.tree, tree) || state.vendorConnectionGeneration !== vendorConnectionGeneration ||
         (vendorSessionId !== undefined && state.vendorSessionId !== vendorSessionId)) {

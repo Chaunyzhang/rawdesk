@@ -309,6 +309,7 @@ export async function wake(deps: {
         setImmediate(schedule);
       },
     };
+    let openError: unknown;
     try {
       const lines = createInterface({ input: socket });
       socket.once('close', () => lines.close());
@@ -366,6 +367,9 @@ export async function wake(deps: {
         }
       }
       if (!state.closing && !context.terminalHandled) throw new Error('Driver connection closed');
+    } catch (error) {
+      if (!archiveFailed) openError = error;
+      throw error;
     } finally {
       if (liveControls.get(role.roleId) === controls) liveControls.delete(role.roleId);
       if (idle.get(role.roleId)?.generation === link.connectionGeneration &&
@@ -375,24 +379,30 @@ export async function wake(deps: {
       socket.destroy();
       try { await archiving; }
       catch (error) {
-        if (!state.closing && !state.relinquished) commit('execution.archiveFailed', tx => {
-          const ref = attemptRef(id);
-          const attempt = tx.readRow(ref)?.value;
-          if (attempt && !attempt.terminalSourceId && attempt.state !== 'released' && attempt.state !== 'needsReconciliation')
-            put(tx, ref, { ...attempt, state: 'needsReconciliation' });
-        });
-        throw error;
+        if (openError === undefined) {
+          if (!state.closing && !state.relinquished) commit('execution.archiveFailed', tx => {
+            const ref = attemptRef(id);
+            const attempt = tx.readRow(ref)?.value;
+            if (attempt && !attempt.terminalSourceId && attempt.state !== 'released' && attempt.state !== 'needsReconciliation')
+              put(tx, ref, { ...attempt, state: 'needsReconciliation' });
+          });
+          throw error;
+        }
       }
     }
   };
   await dispatchWake(dispatch, { open,
     unconfirmed: async attempt => {
       if (state.closing || state.relinquished) return;
-      const unknown = commit('execution.unconfirmed', tx => {
+      const outcome = commit('execution.unconfirmed', tx => {
         markUnconfirmed(tx, attempt);
-        return tx.readRow(attemptRef(id))?.value.state === 'needsReconciliation';
+        const settled = attempt.resumeRefused && tx.readRow({ domain: 'occupancy.summary', id: role.roleId })?.value;
+        const reason = settled && (settled.outcome as { reason?: unknown } | undefined)?.reason;
+        if (settled && settled.attemptId === id && typeof reason === 'string') return 'settled' as const;
+        return tx.readRow(attemptRef(id))?.value.state === 'needsReconciliation' ? 'unknown' as const : 'done' as const;
       });
-      if (!unknown) return;
+      if (outcome === 'settled') { setImmediate(schedule); return; }
+      if (outcome !== 'unknown') return;
       // The connection to this round is gone and its result unknown. Stop its process, then the role's own Agent
       // takes its letters over in the next round (boss 2026-12-09: 待核对交给岗位 Agent).
       await handOverAttempt({ db, options, state, commit, schedule, releaseTree: deps.releaseTree }, id);

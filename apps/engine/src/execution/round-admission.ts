@@ -12,9 +12,7 @@ import { sameInstance } from '@rawdesk/contracts/devices';
 import { checkRemoteOpenRound, type RemoteOpenRound } from '@rawdesk/contracts/devices/execution';
 import { getValidator as driverValidator } from '@rawdesk/contracts/driver/validate';
 import { openRoundDigest } from '@rawdesk/contracts/harness';
-import type { LedgerScope, RoundAttempt, RoundRef, TreeRef } from '@rawdesk/contracts/round';
-import { detailsRef, organizationName } from '@rawdesk/owner-inbox/system-messages';
-import { record } from '@rawdesk/owner-inbox/item';
+import type { LedgerScope, RoundAttempt } from '@rawdesk/contracts/round';
 import { scopeCarriesBudget, scopeCarriesCredentials } from '@rawdesk/organization/world';
 import { roundDeliveryRef, returnUnsentDelivery } from '@rawdesk/conversations/delivery';
 import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
@@ -25,9 +23,9 @@ import { watermark } from '@rawdesk/sqlite-store/world-db';
 import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { accountRecheckRef, latestVendorRound, ownerRequestedRecheck, readOriginalAccountSnapshot } from './account-recovery.js';
-import { takeOpen, markUnconfirmed } from './dispatch.js';
+import { takeOpen, markUnconfirmed, resumeRefusedRef, isResumeRefusal, sourcePendingRef, recordResumeRefusal } from './dispatch.js';
 import { handoffPrompt } from './handoff-material.js';
-import { invalidReportItemId, resolveInvalidReport } from './ingest.js';
+import { resolveInvalidReport } from './ingest.js';
 import type { PendingOriginal, PendingRecovery, RecoveryObservation } from './pending-recovery.js';
 import { freezePeerGrants } from './peer-grants.js';
 import { authenticated, currentPlacement, launchRef, placementTrustError,
@@ -174,52 +172,7 @@ export function consumeAwaitingRoleReceipt(db: DatabaseSync, roleId: string, gen
   state!.attempts.delete(entry.attemptId);
   return entry.attemptId;
 }
-export const resumeRefusedRef = (round: Pick<RoundRef, 'role' | 'sessionId' | 'occupancyGeneration'>, vendorSessionId: string) =>
-  ({ domain: 'execution.resumeRefused', id: JSON.stringify([round.role.roleId, round.sessionId, round.occupancyGeneration, vendorSessionId]) });
-const refusalReasons: Record<string, string> = {
-  'execution.resume.sessionMissing': '执行机上的厂商找不到原会话',
-  'execution.resume': '执行机上的厂商不支持续开原会话',
-  'execution.resume.vendorSessionId': '执行机上的厂商续开的不是原会话',
-  'execution.resume.sourceTree': '执行机没能证实上一轮的进程树已经退出',
-};
-export const isResumeRefusal = (error: CommandError) => Object.hasOwn(refusalReasons, error.location);
-// The executor could not yet show that the source tree exited. Until a lookup by the refused launch shows it retired,
-// this seat generation allocates no attempt that resumes from that tree.
-const sourcePendingRef = (round: Pick<RoundRef, 'role' | 'sessionId' | 'occupancyGeneration'>, sourceTree: TreeRef) =>
-  ({ domain: 'execution.sourcePending', id: JSON.stringify([round.role.roleId, round.sessionId, round.occupancyGeneration, sourceTree.launchId]) });
-
-// The executor proved before input that this round could not continue the original vendor session.
-// Mail is already back in the queue. When the vendor refused the handle itself, record the owner-visible failure
-// and keep this seat generation from opening that handle again or a blank session. Missing source-tree evidence
-// is not a failure of the handle: the seat waits until the executor shows that tree retired.
-export function recordResumeRefusal(tx: WriteTransaction, intent: MailIntent, error: CommandError, launch?: Launch) {
-  const { round } = intent;
-  const sourceUnproven = error.location === 'execution.resume.sourceTree';
-  // The record keeps the connection generation that was refused and the seat's dispatch version at that time.
-  if (intent.resume && !sourceUnproven) put(tx, resumeRefusedRef(round, intent.resume.vendorSessionId), { attemptId: round.attemptId, error,
-    generation: intent.resume.generation, dispatchVersion: dispatchStatus(tx, round.role).version });
-  if (intent.resume?.sourceTree && sourceUnproven && launch) put(tx, sourcePendingRef(round, intent.resume.sourceTree), { attemptId: round.attemptId, launch });
-  // A summary round carries no mail. Its handoff fails with the session it could not continue.
-  if (intent.summary) {
-    const summary = tx.readRow({ domain: 'occupancy.summary', id: round.role.roleId })?.value as Parameters<typeof settleSummary>[1] | undefined;
-    if (summary?.attemptId === round.attemptId) settleSummary(tx, summary, { reason: 'sessionUnavailable' });
-    return;
-  }
-  if (sourceUnproven) return;
-  const reason = refusalReasons[error.location]!;
-  const roleName = organizationName(tx, 'role', round.role.roleId) ?? '这个岗位';
-  const body = roleName + ' 的尝试 ' + round.attemptId + ' 没能接上原会话：' + reason + '。这一轮没有发出，来信已放回队列。';
-  const itemId = invalidReportItemId(round.attemptId);
-  const details = { reason, bodyAtFailure: body, attemptId: round.attemptId, unsent: true, error };
-  const noticeRef = { domain: 'owner-inbox.item', id: itemId };
-  const previous = tx.readRow(noticeRef);
-  const attempt = tx.readRow(attemptRef(round.attemptId))!.value as RoundAttempt;
-  if (previous) {
-    put(tx, noticeRef, { ...previous.value, body, status: 'open' });
-    put(tx, detailsRef(itemId), details);
-  } else tx.apply(record(tx, { itemId, sourceId: round.attemptId, kind: 'execution.invalidReport', ...readExecutionScope(round.role.worldId, attempt.binding),
-    sourceRole: round.role, conversationId: intent.conversationId, body, details, status: 'open', visibility: 'owner' }));
-}
+export { resumeRefusedRef, isResumeRefusal, recordResumeRefusal };
 
 // A remote seat continues its last verified vendor session. Every round opens a new tree, and
 // the executor retires the source tree before the new one may hold the session.

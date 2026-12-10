@@ -216,7 +216,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
   };
   const checkpoint = await CheckpointFile.load(boot.checkpoint, open.tree,
     boot.recovery?.vendorConnectionGeneration ?? boot.resume?.generation ?? 1,
-    boot.recovery?.vendorSessionId ?? boot.resume?.vendorSessionId);
+    boot.recovery?.vendorSessionId ?? boot.resume?.vendorSessionId, !boot.recovery);
   const driverLaunchId = pool?.driverLaunchId ?? randomUUID();
   const installed = installedDriver('claude');
   const hosts = pool ?? new HostedSessions('claude', claudeDriverVersion, driverLaunchId);

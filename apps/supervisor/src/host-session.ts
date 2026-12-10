@@ -82,6 +82,7 @@ export interface HostSession {
   dir: string;
   send(message: object): void;
   opened(): void;
+  opening?(): boolean;
   handedOver(): boolean;
   reportLoss(reason: string, observation: unknown, source: ReturnType<typeof hostObservationRequest>): Promise<unknown>;
   releaseOpen(): Promise<void>;
@@ -184,7 +185,7 @@ export function hostSessions(deps: {
     }
     const streams = hostStreams({ current, hosts, instanceRoot, dir, local, send, currentCall, onError });
     const session: HostSession = {
-      current, previous, original, versionRoot, dir, send, handedOver, reportLoss, releaseOpen,
+      current, previous, original, versionRoot, dir, send, handedOver, reportLoss, releaseOpen, opening: () => opening,
       opened() {
         opening = false;
         if (original) current.vendor?.onRecycle(transferLiveTree(current, original, {

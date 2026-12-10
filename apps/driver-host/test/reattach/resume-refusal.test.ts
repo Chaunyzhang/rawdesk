@@ -8,9 +8,11 @@ import { createInterface } from 'node:readline';
 import { expect, it, vi } from 'vitest';
 import { CodexResumeRefused } from '@rawdesk/driver-codex/app-server';
 import { claudeDriverVersion } from '@rawdesk/driver-claude/sdk';
-import { CheckpointFile } from '../../src/checkpoint.js';
+import { CheckpointFile, reconcileResultUsage } from '../../src/checkpoint.js';
 import type { EngineConnection } from '../../src/engine-link.js';
 import { openAttachedPipe } from '../../src/reattach.js';
+import { modelUsageDifferences } from '@rawdesk/contracts/round';
+import { resultUsageSnapshot } from '@rawdesk/driver-claude/events';
 import { HostedSessions } from '../../src/sessions.js';
 import { device, header, setup } from '../sessions/fixtures.js';
 
@@ -117,6 +119,31 @@ it('drains spooled output frames even if input-ack.sock closes early on stdin wr
     for (const socket of activeSockets) socket.destroy();
     await Promise.all(servers.filter(s => s.listening).map(s => new Promise<void>(ok => s.close(() => ok()))));
     if (sockets) await rm(sockets, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('initializes previousResultUsage for fresh resumed Claude queries so the first resumed round records usage', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'rd-res-usage-'));
+  const { tree, round } = setup('claude-resume-usage', claudeDriverVersion);
+  try {
+    const freshResumed = await CheckpointFile.load(join(dir, 'fresh.json'), tree, 2, 'orig-vs', true);
+    const snapshot = resultUsageSnapshot({
+      type: 'result', subtype: 'success', uuid: 'r-1', session_id: 'orig-vs', is_error: false,
+      result: 'done', duration_ms: 1, duration_api_ms: 1, num_turns: 1, total_cost_usd: 0.01,
+      usage: {}, modelUsage: { 'claude-sonnet': { inputTokens: 120, outputTokens: 30, cacheReadInputTokens: 10, cacheCreationInputTokens: 5, webSearchRequests: 0, costUSD: 0.01 } },
+      permission_denials: [], result_index: 0,
+    } as never, { round, vendorSessionId: 'orig-vs', vendorConnectionGeneration: 2 }, { kind: 'reported', observedAtMs: 1, sourceRef: 'src/1' }, 1)!;
+    let readings: ReturnType<typeof reconcileResultUsage> = [];
+    await freshResumed.update(state => {
+      readings = reconcileResultUsage(state, 'round/' + round.attemptId, snapshot, modelUsageDifferences);
+    });
+    expect(readings).toHaveLength(1);
+    expect(readings[0]!.tokens).toEqual({ input: 120, output: 30, cacheRead: 10, cacheCreation: 5 });
+
+    const adoptedWithoutBaseline = await CheckpointFile.load(join(dir, 'adopt.json'), tree, 2, 'orig-vs', false);
+    expect(adoptedWithoutBaseline.snapshot().previousResultUsage).toBeUndefined();
+  } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });

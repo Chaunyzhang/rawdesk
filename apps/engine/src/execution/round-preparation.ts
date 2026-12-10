@@ -7,12 +7,14 @@ import type { RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { OpenRoundV2 } from '@rawdesk/contracts/driver';
 import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import { currentRef, type Occupant } from '@rawdesk/occupancy/attempt';
+import { dispatchStatus } from '@rawdesk/occupancy/close-worker';
 import { claimHandoffInput, type SummaryHandoff } from '@rawdesk/occupancy/handoff';
 import { scopeCarriesCredentials } from '@rawdesk/organization/world';
 import { clearAgentMissing } from '@rawdesk/owner-inbox/system-messages';
 import { grantRef } from '@rawdesk/privacy/grant';
 import { explicitProfile, missingAccountNotice, type LaunchProfile } from './account-config.js';
 import { accountProfileSnapshotRef, latestVendorRound, observeDiscoveredLogin, readOriginalAccountSnapshot } from './account-recovery.js';
+import { resumeRefusedRef } from './dispatch.js';
 import { handoffPrompt } from './handoff-material.js';
 import { remoteProfile, type PeerLink } from './peer-placement.js';
 import { appointedInput, roleAgent } from './role-agent.js';
@@ -20,7 +22,7 @@ import { checkRoleReadiness } from './role-readiness.js';
 import { prepareRoleSession, settingsFor, type RoleSelection } from './role-input.js';
 import type { LocalMail, LocalRoundDeps } from './round-admission.js';
 import { budgetFor } from './round-config.js';
-import { attemptRef, settleSummary, type MailIntent, type WakeRequest } from './wake.js';
+import { attemptRef, intentRef, put, settleSummary, type MailIntent, type WakeRequest } from './wake.js';
 
 export interface IdleRound {
   tree: OpenRoundV2['tree']; generation: number; proxyHeader: OpenRoundV2['header'];
@@ -70,7 +72,15 @@ function prepareSummaryInput({ options, db, idle, now = Date.now }: Pick<LocalRo
     settleSummary(tx, summary, { reason: 'sessionNotEstablished' });
     return;
   }
-  const resume = last && { vendorSessionId: last.vendorSessionId, generation: last.vendorConnectionGeneration + 1 };
+  const lastSource = last && (tx.readRow(intentRef(last.round.attemptId))?.value as MailIntent | undefined);
+  const resume = last && { vendorSessionId: last.vendorSessionId, generation: last.vendorConnectionGeneration + 1,
+    ...(lastSource && { sourceTree: lastSource.tree }) };
+  const refused = resume ? tx.readRow(resumeRefusedRef(round, resume.vendorSessionId)) : undefined;
+  const refusedRecord = refused?.value as { generation: number; dispatchVersion: number } | undefined;
+  if (last && refusedRecord && last.vendorConnectionGeneration < refusedRecord.generation) {
+    settleSummary(tx, summary, { reason: 'sessionUnavailable' });
+    return;
+  }
   const input = appointedInput(settingsFor(tx, role, selected), account);
   const request: WakeRequest = {
     round, ...(resume && { resume }), summary: { handoffId: summary.handoffId, nowMs: now() },
@@ -153,7 +163,7 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
     ...(config.reasoningEffort && { reasoningEffort: config.reasoningEffort }),
     ...(config.permissionMode && { permissionMode: config.permissionMode }),
     driverVersion: config.driverVersion, grantVersion: 0, ruleVersion: 0,
-  }, { hotReload: false, ...(appointed && !config.officialDefaultModel && { selectedModel: model }) });
+  }, { hotReload: true, ...(appointed && !config.officialDefaultModel && { selectedModel: model }) });
   if (!holder) return;
   const round = unsent?.round ?? { role, attemptId: orderedUuid(), roundId: orderedUuid(),
     sessionId: holder.sessionId, occupancyGeneration: holder.occupancyGeneration };
@@ -170,11 +180,32 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
     workspace, bound.model, bound.reasoningEffort, bound.permissionMode, config.executable, config.configDir, config.accountConfigVersion,
     config.accountRef, config.driverVersion, config.sharedRoot, config.officialDefaultModel, config.authMode, credentials, grants]);
   const previous = idle.get(role.roleId);
-  const priorIntent = typeof currentId === 'string' ? tx.readRow({ domain: 'execution.mailIntent', id: currentId })?.value as MailIntent | undefined : undefined;
-  const sameSession = priorIntent?.round.sessionId === round.sessionId;
-  const resume = unsent?.resume ?? (sameSession && wait?.disposition === 'released' ? wait.resume as MailIntent['resume'] :
-    sameSession && typeof currentId === 'string' && tx.readRow(attemptRef(currentId))?.value.state === 'released' ? priorIntent?.resume : undefined);
-  const reuse = !resume && previous?.configuration === configuration ? previous : undefined;
+  const priorIntent = typeof currentId === 'string' ? tx.readRow(intentRef(currentId))?.value as MailIntent | undefined : undefined;
+  const sameSession = priorIntent?.round.sessionId === round.sessionId &&
+    priorIntent?.round.occupancyGeneration === round.occupancyGeneration;
+  const releasedResume = sameSession && wait?.disposition === 'released' ? wait.resume as MailIntent['resume'] :
+    sameSession && typeof currentId === 'string' && tx.readRow(attemptRef(currentId))?.value.state === 'released' ? priorIntent?.resume : undefined;
+  const reuse = !unsent?.resume && !releasedResume && previous?.configuration === configuration ? previous : undefined;
+  const last = unsent?.resume || releasedResume || reuse ? undefined : latestVendorRound(db, role, round.sessionId, round.occupancyGeneration);
+  const lastSource = last && (tx.readRow(intentRef(last.round.attemptId))?.value as MailIntent | undefined);
+  const resume = unsent?.resume ?? releasedResume ?? (last && {
+    vendorSessionId: last.vendorSessionId,
+    generation: last.vendorConnectionGeneration + 1,
+    ...(lastSource && { sourceTree: lastSource.tree }),
+  });
+  const refusedRef = !unsent && resume ? resumeRefusedRef(round, resume.vendorSessionId) : undefined;
+  const refused = refusedRef ? tx.readRow(refusedRef) : undefined;
+  let verifyResume: (() => void) | undefined;
+  if (refused) {
+    const record = refused.value as { generation: number; dispatchVersion: number };
+    if (last && last.vendorConnectionGeneration >= record.generation) {
+      verifyResume = () => tx.apply({ deletes: [{ ref: refusedRef!, expectedVersion: refused.version }] });
+    } else {
+      const dispatch = dispatchStatus(tx, role).version;
+      if (dispatch <= record.dispatchVersion) return;
+      verifyResume = () => put(tx, refusedRef!, { ...record, dispatchVersion: dispatch });
+    }
+  }
   if (trigger && reuse) {
     const peer = tx.readRow({ domain: 'execution.hostCommands', id: reuse.tree.launchId })?.value;
     if (!isDeepStrictEqual(peer?.tree, reuse.tree)) return;
@@ -192,6 +223,7 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
   };
   const budget = budgetFor();
   const finish = (intent: MailIntent) => {
+    verifyResume?.();
     const ref = accountProfileSnapshotRef(config);
     if (!tx.readRow(ref)) tx.apply({ rows: [{ ref, expectedVersion: 0, next: { version: 1,
       value: { contents: canonicalOwnerJSON(config) } } }] });
@@ -232,7 +264,7 @@ export function preparePeerInput(db: DatabaseSync, tx: WriteTransaction, role: R
     driverVersion: link.driverVersion ?? profile.driverVersion, model: seat.model, accountWindowIds: profile.accountWindowIds,
     ...(seat.reasoningEffort && { reasoningEffort: seat.reasoningEffort }),
     ...(seat.permissionMode && { permissionMode: seat.permissionMode }),
-    grantVersion: 0, ruleVersion: 0 }, { hotReload: false, selectedModel: seat.model }));
+    grantVersion: 0, ruleVersion: 0 }, { hotReload: true, selectedModel: seat.model }));
   const bound = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value;
   if (!holder || holder.occupancyGeneration !== seat.occupancyGeneration ||
       bound?.accountConfigVersion !== (unsent ? seat.accountConfigVersion : profile.accountConfigVersion)) return;
