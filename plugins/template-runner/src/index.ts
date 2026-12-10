@@ -17,7 +17,7 @@ export { checkConstraints, DEFAULT_CONSTRAINT_REASON } from './constraints.js';
 export { parseRoleMarkdown } from './frontmatter.js';
 export { loadTemplate } from './loader.js';
 export { orgChart } from './org-chart.js';
-export { toAddNodeSteps, toAddRoleSteps, toApplySteps, toCreateOrgSteps } from './steps.js';
+export { toAddNodeSteps, toAddRoleSteps, toCreateOrgSteps } from './steps.js';
 export {
   TemplateValidationError,
   type ConstraintDirection,

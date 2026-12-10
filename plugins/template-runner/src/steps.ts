@@ -37,11 +37,8 @@ function nodeAncestors(
 ): Array<string | undefined> {
   if (startNodeId === undefined) return [undefined];
   const chain: Array<string | undefined> = [];
-  const visited = new Set<string>();
   let cursor: string | undefined = startNodeId;
   while (cursor !== undefined) {
-    if (visited.has(cursor)) break;
-    visited.add(cursor);
     chain.push(cursor);
     cursor = nodeById.get(cursor)?.parentId;
   }
@@ -53,12 +50,8 @@ function resolveNearestBudgetScope(
   startNodeId: string | undefined,
   nodeById: ReadonlyMap<string, OrgNodeSnapshot>,
 ): 'world' | Ref {
-  if (startNodeId === undefined) return 'world';
-  const visited = new Set<string>();
   let cursorId: string | undefined = startNodeId;
   while (cursorId !== undefined) {
-    if (visited.has(cursorId)) break;
-    visited.add(cursorId);
     const node = nodeById.get(cursorId);
     if (!node) break;
     if (node.carriesBudget || node.carriesCredentials) {
@@ -82,12 +75,9 @@ function descendantLayersBFS(
   }
   const result: string[] = [];
   const queue: Array<string | undefined> = [rootNodeId];
-  const visited = new Set<string>();
   while (queue.length > 0) {
     const current = queue.shift();
     for (const childId of childrenByParent.get(current) ?? []) {
-      if (visited.has(childId)) continue;
-      visited.add(childId);
       result.push(childId);
       queue.push(childId);
     }
@@ -102,12 +92,9 @@ function isInSubtree(
 ): boolean {
   if (rootNodeId === undefined) return true;
   if (candidateNodeId === undefined) return false;
-  const visited = new Set<string>();
   let cursor: string | undefined = candidateNodeId;
   while (cursor !== undefined) {
     if (cursor === rootNodeId) return true;
-    if (visited.has(cursor)) break;
-    visited.add(cursor);
     cursor = nodeById.get(cursor)?.parentId;
   }
   return false;
@@ -123,8 +110,6 @@ export function toCreateOrgSteps(loaded: LoadedTemplate, name?: string): ApplySt
     { op: 'org', key: 'org', displayName: orgName },
   ];
 }
-
-export const toApplySteps = toCreateOrgSteps;
 
 /** Validate placement against template nodeKinds and build steps to add one node. */
 export function toAddNodeSteps(

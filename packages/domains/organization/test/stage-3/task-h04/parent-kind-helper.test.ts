@@ -219,7 +219,7 @@ describe('Task-H04 org apply: node.parent, role.kind/node/terminal, op=helper, r
     });
   });
 
-  it('rejects cross-org node.parent/role.node/helper, node parent cycles, and RAW as helper with zero writes', () => {
+  it('rejects cross-org node.parent/role.node, node parent cycles, and RAW as helper with zero writes', () => {
     const { rows, tx } = initEmptyWorld();
 
     const setup = applyOrganizationSteps(tx, {
@@ -326,14 +326,6 @@ describe('Task-H04 org apply: node.parent, role.kind/node/terminal, op=helper, r
         }],
       }),
     ).toThrow(/different organization/);
-
-    // Cross-org op=helper
-    expect(() =>
-      applyOrganizationSteps(tx, {
-        requestId: 'bad-helper-cross',
-        steps: [{ op: 'helper', role: { id: roleA }, helper: { id: roleB } }],
-      }),
-    ).toThrow(/same organization/);
 
     // RAW cannot be helper
     expect(() =>

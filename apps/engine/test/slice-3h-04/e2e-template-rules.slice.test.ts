@@ -205,10 +205,10 @@ describe('Slice-3H-04 E2E template rules only, addNode/addRole, replay/collision
     const bizB = (await callTool(c1, 'b-biz', 'templates.addNode', { orgId: orgIdB, kind: 'business', name: '短视频' })).result.output.nodeId as string;
     const deptB = (await callTool(c1, 'b-dept', 'templates.addNode', { orgId: orgIdB, kind: 'department', name: '编导部', parentNodeId: bizB })).result.output.nodeId as string;
     const leaderB = (await callTool(c1, 'b-leader', 'templates.addRole', { orgId: orgIdB, kind: 'leader', nodeId: bizB })).result.output.roleId as string;
-    await callTool(c1, 'b-pm', 'templates.addRole', { orgId: orgIdB, kind: 'pm', nodeId: deptB });
-    await callTool(c1, 'b-w1', 'templates.addRole', { orgId: orgIdB, kind: 'worker', nodeId: deptB });
+    const pmB = (await callTool(c1, 'b-pm', 'templates.addRole', { orgId: orgIdB, kind: 'pm', nodeId: deptB })).result.output.roleId as string;
+    const workerB = (await callTool(c1, 'b-w1', 'templates.addRole', { orgId: orgIdB, kind: 'worker', nodeId: deptB })).result.output.roleId as string;
 
-    // Verify organization.read objects (parentId, nodeId, kind, terminal, defaultHelperRoleId) + orgChart two trees
+    // Verify organization.read objects (parentId, nodeId, kind, terminal, defaultHelperRoleId), exact hierarchy links & isolation, plus orgChart trees
     const worldPopulated = await readWorld(c1, 'r-populated');
     const objMap = new Map(worldPopulated.structure!.objects.map(o => [o.subject.id, o]));
     expect(objMap.get(deptA)).toMatchObject({ parentId: bizA, values: { executionScope: { scope: 'node', scopeId: bizA } } });
@@ -217,10 +217,57 @@ describe('Slice-3H-04 E2E template rules only, addNode/addRole, replay/collision
     expect(objMap.get(workerA1)).toMatchObject({ kind: 'worker', nodeId: deptA, settings: { terminal: true } });
     expect(objMap.get(workerA2)).toMatchObject({ kind: 'worker', nodeId: deptA, settings: { terminal: true } });
 
+    const relsA = objMap.get(orgIdA)?.values.relations ?? [];
+    const relsB = objMap.get(orgIdB)?.values.relations ?? [];
+    expect(relsA).toHaveLength(4);
+    expect(relsA.map(r => `${r.from.id}->${r.to.id}`)).toEqual(expect.arrayContaining([
+      `raw->${leaderA}`,
+      `${leaderA}->${pmA}`,
+      `${pmA}->${workerA1}`,
+      `${pmA}->${workerA2}`,
+    ]));
+    expect(relsB).toHaveLength(3);
+    expect(relsB.map(r => `${r.from.id}->${r.to.id}`)).toEqual(expect.arrayContaining([
+      `raw->${leaderB}`,
+      `${leaderB}->${pmB}`,
+      `${pmB}->${workerB}`,
+    ]));
+    const rolesA = new Set([leaderA, pmA, workerA1, workerA2]);
+    const rolesB = new Set([leaderB, pmB, workerB]);
+    const allRelations = worldPopulated.structure!.objects.flatMap(o => o.values.relations ?? []);
+    expect(allRelations.some(r =>
+      (rolesA.has(r.from.id) && rolesB.has(r.to.id)) ||
+      (rolesB.has(r.from.id) && rolesA.has(r.to.id)),
+    )).toBe(false);
+
     const chartA = await callTool(c1, 'chart-a', 'templates.orgChart', { orgId: orgIdA });
     const chartB = await callTool(c1, 'chart-b', 'templates.orgChart', { orgId: orgIdB });
-    expect(JSON.stringify(chartA.result.output.trees)).toContain(workerA2);
-    expect(JSON.stringify(chartB.result.output.trees)).toContain(leaderB);
+    expect(chartA.result.output.trees).toMatchObject([{
+      roleId: leaderA,
+      kind: 'leader',
+      nodeId: bizA,
+      children: [{
+        roleId: pmA,
+        kind: 'pm',
+        nodeId: deptA,
+        children: expect.arrayContaining([
+          expect.objectContaining({ roleId: workerA1, kind: 'worker', nodeId: deptA, children: [] }),
+          expect.objectContaining({ roleId: workerA2, kind: 'worker', nodeId: deptA, children: [] }),
+        ]),
+      }],
+    }]);
+    expect((chartA.result.output.trees as Array<{ children: Array<{ children: unknown[] }> }>)[0]!.children[0]!.children).toHaveLength(2);
+    expect(chartB.result.output.trees).toMatchObject([{
+      roleId: leaderB,
+      kind: 'leader',
+      nodeId: bizB,
+      children: [{
+        roleId: pmB,
+        kind: 'pm',
+        nodeId: deptB,
+        children: [{ roleId: workerB, kind: 'worker', nodeId: deptB, children: [] }],
+      }],
+    }]);
 
     // Reject misplaced role/node with clear reason & zero writes
     const countBeforeReject = worldPopulated.structure!.objects.length;

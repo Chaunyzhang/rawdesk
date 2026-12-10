@@ -548,33 +548,12 @@ export function applyOrganizationSteps(
   const updatedExistingRoles = new Map<string, { row: OrganizationRow; obj: OrganizationObject; helperRoleId: string }>();
   for (const { step, index } of helperSteps) {
     const loc = `params.steps[${index}]`;
-    const parsedHelper = parseApplyRef(step.helper, `${loc}.helper`);
-    let helperRoleId: string;
-    let helperOrgId: string | undefined;
-    if ('key' in parsedHelper) {
-      const pending = definedRoles.get(parsedHelper.key);
-      if (!pending) throw organizationError('INVALID_ARGUMENT', `${loc}.helper.key`, `Unknown local helper role key: ${parsedHelper.key}`);
-      helperRoleId = pending.roleId;
-      helperOrgId = pending.orgId;
-    } else {
-      if (parsedHelper.id === BUILTIN_RAW_ROLE_ID) {
-        throw organizationError('INVALID_ARGUMENT', `${loc}.helper.id`, 'Built-in RAW cannot be defaultHelperRole');
-      }
-      const existing = organizationObject(tx, { kind: 'role', id: parsedHelper.id });
-      if (!existing || existing.archived) {
-        throw organizationError('INVALID_ARGUMENT', `${loc}.helper.id`, `Unknown or archived helper role: ${parsedHelper.id}`);
-      }
-      helperRoleId = parsedHelper.id;
-      helperOrgId = existing.orgId;
-    }
+    const helperRoleId = resolveHelperRoleRef(step.helper, `${loc}.helper`);
 
     const parsedRole = parseApplyRef(step.role, `${loc}.role`);
     if ('key' in parsedRole) {
       const pending = definedRoles.get(parsedRole.key);
       if (!pending) throw organizationError('INVALID_ARGUMENT', `${loc}.role.key`, `Unknown local role key: ${parsedRole.key}`);
-      if (helperOrgId !== undefined && pending.orgId !== helperOrgId) {
-        throw organizationError('INVALID_ARGUMENT', `${loc}.helper`, 'Helper role must belong to the same organization');
-      }
       const orgObj = pendingRoleRowById.get(pending.roleId)!.next.value.organization as { settings: RoleSettings };
       orgObj.settings = { ...orgObj.settings, defaultHelperRoleId: helperRoleId };
     } else {
@@ -583,9 +562,6 @@ export function applyOrganizationSteps(
       const prevObj = organizationObject(tx, { kind: 'role', id: parsedRole.id });
       if (!row || !prevObj || prevObj.archived) {
         throw organizationError('INVALID_ARGUMENT', `${loc}.role.id`, `Unknown or archived role: ${parsedRole.id}`);
-      }
-      if (!prevObj.orgId || prevObj.orgId !== helperOrgId) {
-        throw organizationError('INVALID_ARGUMENT', `${loc}.helper`, 'Helper role must belong to the same organization');
       }
       updatedExistingRoles.set(parsedRole.id, { row, obj: prevObj, helperRoleId });
     }

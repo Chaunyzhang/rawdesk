@@ -414,7 +414,7 @@ describe('Task-H02 (adapted to H04) template-runner, template-company, and const
       }>;
     };
     expect(listed.templates.map(t => t.id)).toEqual(['template-company', 'test-flat-peer']);
-    expect(listed.templates[0]!.defaultName).toBe('公司组织');
+    expect(listed.templates[0]!.defaultName).toBe('公司');
     expect(listed.templates[0]!.roleKinds.map(r => r.kind)).toEqual(['leader', 'pm', 'worker']);
     expect(listed.templates[0]!.nodeKinds.map(n => `${n.kind}:${n.parents.join(',')}`)).toEqual([
       'business:org',

@@ -205,7 +205,7 @@ terminal: false
 - `template.json`
 ```json
 {
-  "displayName": "公司组织",
+  "displayName": "公司",
   "nodeKinds": {
     "business": {
       "displayName": "业务",
