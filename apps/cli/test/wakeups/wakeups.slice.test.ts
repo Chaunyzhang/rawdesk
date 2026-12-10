@@ -71,9 +71,9 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
     mkdirSync(bin, { recursive: true });
     mkdirSync(configDir);
     const socketPath = socketRoot = socketDirectory(endpoint);
-    const fixture = join(repo, 'apps/supervisor/test/stage-2/task-wire');
+    const fixture = join(repo, 'apps/supervisor/test/support');
     copyFileSync(join(repo, 'apps/tree-proxy/target/release/rawdesk-tree-proxy'), join(bin, 'native-tree-proxy'));
-    for (const [name, file] of [['vendor', 'vendor.cjs'], ['rawdesk-tree-proxy', 'proxy.cjs']] as const) {
+    for (const [name, file] of [['vendor', 'wire-vendor.cjs'], ['rawdesk-tree-proxy', 'wire-proxy.cjs']] as const) {
       writeFileSync(join(bin, name), '#!' + process.execPath + '\n' + readFileSync(join(fixture, file), 'utf8'), { mode: 0o700 });
     }
     const driverHost = pathToFileURL(join(repo, 'apps/driver-host/target/src/main.js')).href;

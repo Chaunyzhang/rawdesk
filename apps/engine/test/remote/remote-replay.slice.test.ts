@@ -160,7 +160,7 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
   }
   const watchers = new Set<FSWatcher>();
   try {
-    const source = join(checkout, 'apps/supervisor/test/stage-2/task-wire');
+    const source = join(checkout, 'apps/supervisor/test/support');
     const { installApprovalPrograms } = await load('test/support/approval-programs.ts');
     installApprovalPrograms(checkout, bin);
     writeFileSync(join(bin, 'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(join(checkout, 'apps/driver-host/target/src/main.js')).href) + ');');
@@ -169,7 +169,7 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
     const vendor = (scenario === 'interrupt'
       ? "process.env.RAWDESK_INTERRUPT_ROLES = '*';\n"
       : "process.env.RAWDESK_FINISH_GATE = '1';\n") +
-      'require(' + JSON.stringify(join(source, 'vendor.cjs')) + ');\n';
+      'require(' + JSON.stringify(join(source, 'wire-vendor.cjs')) + ');\n';
     writeFileSync(windows ? join(bin, 'vendor.cjs') : executable, '#!' + process.execPath + '\n' + vendor, { mode: 0o700 });
     writeFileSync(join(execRoot, 'workspace-roots.json'), JSON.stringify([{ ownerDeviceId: execution.deviceId, rootId: 'builds', localPath: cwd }]));
     writeFileSync(join(execRoot, 'execution.json'), JSON.stringify({ accounts: { official: { executable, configDir, driverId: 'codex',

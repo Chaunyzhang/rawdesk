@@ -8,7 +8,7 @@ import { sameWorld, type ChunkManifest, type ChunkProgress, type ChunkTransferRe
   type PeerMailAcknowledgement, type PeerMailEnvelope } from '@rawdesk/contracts/devices';
 import { localFailure } from '@rawdesk/device-transport/local';
 
-const load = (path: string) => import(new URL('../../../..' + path, import.meta.url).href);
+const load = (path: string) => import(new URL('../../../../' + path, import.meta.url).href);
 export const [{ office, peer, wire }, { A, B }, { completePeerLetter }, { peerSendReleased }, { letterCompletion }] = await Promise.all([
   'apps/engine/test/support/office.ts', 'apps/engine/test/support/attachments-world.ts',
   'packages/command-runtime/src/peer-inbox.ts', 'packages/command-runtime/src/peer-outbox.ts',

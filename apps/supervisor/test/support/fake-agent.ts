@@ -3,7 +3,7 @@ import { dirname, extname, join } from 'node:path';
 // @ts-expect-error The build script is plain ESM.
 import { testFixture } from '../../../../scripts/build.mjs';
 
-const vendor = readFileSync(new URL('vendor.cjs', import.meta.url), 'utf8');
+const vendor = readFileSync(new URL('discovery-vendor.cjs', import.meta.url), 'utf8');
 export function fakeAgent(file: string, _root: string) {
   mkdirSync(dirname(file), { recursive: true });
   if (process.platform !== 'win32') {

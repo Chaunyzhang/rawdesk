@@ -174,13 +174,13 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
   copyFileSync(join(repo, 'apps/supervisor/config/agent-profiles.json'), join(root, 'apps/supervisor/config/agent-profiles.json'));
 
   const socketPath = socketRoot = socketDirectory(endpoint);
-  const fixtureDir = join(repo, 'apps/supervisor/test/stage-2/task-wire');
+  const fixtureDir = join(repo, 'apps/supervisor/test/support');
   installApprovalPrograms(repo, bin);
   // The supervisor starts driver-host and the vendor with a whitelisted environment (hostSystemEnvironment),
   // so vendor switches must live inside the generated vendor script itself, on both platform branches.
   const vendorScriptText = (options.vendorEnv ? 'Object.assign(process.env, ' + JSON.stringify(options.vendorEnv) + ');\n' : '') +
     codexStdoutShim(options.finalAnswerOnMail === true, options.holdBeforeConsumed === true) +
-    readFileSync(join(fixtureDir, 'vendor.cjs'), 'utf8');
+    readFileSync(join(fixtureDir, 'wire-vendor.cjs'), 'utf8');
   if (process.platform === 'win32') {
     writeFileSync(join(bin, platform.script), vendorScriptText);
   } else {
