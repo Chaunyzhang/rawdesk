@@ -114,7 +114,7 @@ async function openRelayGate() {
     entry: { kind: 'decision', commandId: 'approved', decision: { decisionId: 'approved', targetVersion: 0 },
       paired: true, subject: { peer: world, connectionGeneration: 1 } } }) + '\n');
 
-  const methods = ['organization.read', 'budget.read', 'occupancy.status', 'inbox.list', 'inbox.read', 'workspaces.transfer'];
+  const methods = ['organization.read', 'budget.read', 'occupancy.status', 'inbox.list', 'inbox.read', 'workspaces.transfer', 'conversation.send'];
   const f = hostSession(staged, new Map(methods.map(method => [method, async () => ({ method })])));
   const launch = launchFor();
   const treeSockets = join(sockets, launch.tree.launchId);
@@ -173,13 +173,12 @@ async function openRelayGate() {
   const { call } = await connectExecutorSession(endpoint);
   const command = (id: string, method = 'organization.read', target: WireCommandEnvelope['target'] = host,
     params: Record<string, unknown> = {}): WireCommandEnvelope => ({ protocolMajor: 1, method, target, commandId: id, params });
-  const mcp = JSON.stringify({ jsonrpc: '2.0', id: 'tools', method: 'tools/list' });
-  const writeMcp = (sequence: number) => {
+  const writeMcp = (sequence: number, body = JSON.stringify({ jsonrpc: '2.0', id: 'tools', method: 'tools/list' })) => {
     const id = launch.tree.launchId + ':' + sequence;
     socket.write(JSON.stringify({ kind: 'tree.mcpRequest', tree: launch.tree, sequence, commandId: id,
       header: { protocolMajor: 1, engineLaunchId: launch.header.engineLaunchId, connectionGeneration: 1,
         sender: execution, receiver: host, requestId: id },
-      bytesBase64: Buffer.from(`POST /${mcpSecret} HTTP/1.1\r\nContent-Length: ${Buffer.byteLength(mcp)}\r\n\r\n${mcp}`).toString('base64'),
+      bytesBase64: Buffer.from(`POST /${mcpSecret} HTTP/1.1\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`).toString('base64'),
     }) + '\n');
   };
   return {
@@ -202,8 +201,14 @@ it('forwards authorized MCP tools through the executor relay', async () => {
   const gate = await openRelayGate();
   try {
     gate.writeMcp(1);
-    const answer = JSON.parse((await gate.read.next()).value!);
-    expect(Buffer.from(answer.bytesBase64, 'base64').toString()).toContain('organization_read');
+    const listAnswer = JSON.parse((await gate.read.next()).value!);
+    expect(Buffer.from(listAnswer.bytesBase64, 'base64').toString()).toContain('conversation_send');
+    gate.writeMcp(2, JSON.stringify({
+      jsonrpc: '2.0', id: 'describe', method: 'tools/call',
+      params: { name: 'tools_describe', arguments: { names: ['organization_read'] } },
+    }));
+    const describeAnswer = JSON.parse((await gate.read.next()).value!);
+    expect(Buffer.from(describeAnswer.bytesBase64, 'base64').toString()).toContain('organization_read');
   } finally {
     await gate.close();
   }
