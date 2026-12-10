@@ -20,13 +20,19 @@ async function withMarker(address: string, port: number, body: string, run: (lis
   const child = fork(join(repo, 'apps/supervisor/target/test/workspaces/marker.js'), [address, String(port), body], {
     execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
   });
+  const abort = new AbortController();
   const done = once(child, 'exit');
-  const exited = done.then(() => { throw Error('Marker exited before listening'); });
+  const exited = done.then(([code, signal]) => { throw Error(`Marker exited before listening (${signal ?? code})`); });
   await withCleanup(async () => {
-    const [message] = await Promise.race([once(child, 'message', { signal: AbortSignal.timeout(5000) }), exited]);
+    const listening = once(child, 'message', { signal: abort.signal });
+    void listening.catch(() => {});
+    const [message] = await Promise.race([listening, exited]).finally(() => abort.abort());
     if (message.error) throw new MarkerBindError(message.error, address, port);
     await run(message.listener);
-  }, () => stopChild(child, done, () => child.disconnect()));
+  }, () => {
+    abort.abort();
+    return stopChild(child, done, () => child.disconnect());
+  });
 }
 
 async function withMarkers(address: string, run: (local: ListenerEndpoint, remote: ListenerEndpoint) => Promise<void>) {
@@ -45,10 +51,10 @@ async function withMarkers(address: string, run: (local: ListenerEndpoint, remot
   }
 }
 
-async function read(url: string, family: number, session?: PortPreviewSession) {
+async function read(url: string, family: number, session?: PortPreviewSession, signal?: AbortSignal) {
   const stream = session && await session.connect(url);
   const response = await new Promise<IncomingMessage>((resolve, reject) => {
-    request(url, { headers: { connection: 'close' }, signal: AbortSignal.timeout(3000),
+    request(url, { headers: { connection: 'close' }, ...(signal && { signal }),
       ...(stream ? { createConnection: () => stream } : { family }) }, resolve).once('error', reject).end();
   });
   const bytes: Buffer[] = [];
@@ -71,24 +77,27 @@ it('previews the target marker at the shared port and reports a lost tunnel whil
   // Both hosts use precisely the same URL. Outside the tunnel localhost resolves to the local marker.
   const { address, family } = await lookup('localhost');
   expect(['127.0.0.1', '::1']).toContain(address);
-  await withMarkers(address, async (local, remote) => {
-    const origin = 'http://localhost:' + local.port + '/proof';
-    expect(await read(origin, family)).toBe('LOCAL-MARKER 1');
-    await withInstances('executor', async (a, b) => {
-      await pair(a, b);
-      const client = await connectPortPreview(a.endpoint);
-      const snapshot = await client.listPorts(b.address);
-      expect(snapshot.holder).toEqual(b.address);
-      expect(snapshot.listeners).toContainEqual(remote);
-      const session = await client.openPortPreview(b.address, { clientSessionId: 'preview-proof', listener: remote,
-        connectionGeneration: snapshot.position.connectionGeneration });
-      await withCleanup(async () => {
-        expect(await read(origin, family, session)).toBe('TARGET-MARKER 1');
-        await b.close();
-        expect(await session.completion).toMatchObject({ state: 'failed', error: { code: 'HOST_OFFLINE' } });
-        await expect(session.connect(origin)).rejects.toMatchObject({ error: { code: 'HOST_OFFLINE' } });
-        expect(await read(origin, family)).toBe('LOCAL-MARKER 2');
-      }, () => session.close());
-    }, (a, b) => { macListener(a, local); macListener(b, remote); });
-  });
+  const abort = new AbortController();
+  try {
+    await withMarkers(address, async (local, remote) => {
+      const origin = 'http://localhost:' + local.port + '/proof';
+      expect(await read(origin, family, undefined, abort.signal)).toBe('LOCAL-MARKER 1');
+      await withInstances('executor', async (a, b) => {
+        await pair(a, b);
+        const client = await connectPortPreview(a.endpoint);
+        const snapshot = await client.listPorts(b.address);
+        expect(snapshot.holder).toEqual(b.address);
+        expect(snapshot.listeners).toContainEqual(remote);
+        const session = await client.openPortPreview(b.address, { clientSessionId: 'preview-proof', listener: remote,
+          connectionGeneration: snapshot.position.connectionGeneration });
+        await withCleanup(async () => {
+          expect(await read(origin, family, session, abort.signal)).toBe('TARGET-MARKER 1');
+          await b.close();
+          expect(await session.completion).toMatchObject({ state: 'failed', error: { code: 'HOST_OFFLINE' } });
+          await expect(session.connect(origin)).rejects.toMatchObject({ error: { code: 'HOST_OFFLINE' } });
+          expect(await read(origin, family, undefined, abort.signal)).toBe('LOCAL-MARKER 2');
+        }, () => session.close());
+      }, (a, b) => { macListener(a, local); macListener(b, remote); });
+    });
+  } finally { abort.abort(); }
 }, 29_000);

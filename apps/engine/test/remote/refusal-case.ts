@@ -14,11 +14,11 @@ async function setupRefusedHandle(nodes: Live, driver: 'codex' | 'agy' | 'claude
   rmSync(thread);
   const recall = await nodes.send(R, 'recall');
   const refusedRef = JSON.stringify([R.roleId, first.handle.round.sessionId, 1, first.handle.vendorSessionId]);
-  const record = await nodes.until(() => nodes.row('execution.resumeRefused', refusedRef) ?? expect.fail('no refusal yet'), 10_000, 'resumeRefused record');
+  const record = await nodes.until(() => nodes.row('execution.resumeRefused', refusedRef) ?? expect.fail('no refusal yet'), 'resumeRefused record');
   const id = record.attemptId as string, refused = nodes.row('occupancy.attempt', id);
   expect(record).toMatchObject({ generation: 2, error: { code: 'NOT_FOUND', location: 'execution.resume.sessionMissing' } });
   // Authenticated notSent with an unconsumed permit: attempt and reservation released, the letter back in the queue.
-  await nodes.until(() => expect(nodes.row('occupancy.attempt', id)).toMatchObject({ state: 'released' }), 10_000, 'refused attempt released');
+  await nodes.until(() => expect(nodes.row('occupancy.attempt', id)).toMatchObject({ state: 'released' }), 'refused attempt released');
   const launch = nodes.launchRecord(refused.tree.launchId);
   expect(launch).toMatchObject({ phase: 'rejected', refusal: { code: 'NOT_FOUND', location: 'execution.resume.sessionMissing' } });
   expect(nodes.row('budget.permitUse', launch.launch.permit.permitId)).toBeUndefined();
@@ -75,7 +75,7 @@ export async function refusalRetryCase(nodes: Live, driver: 'codex' | 'agy' | 'c
   // With the executor down, M's schedule arms the 5s retry; reconnect drives R and the clock retry drives both seats.
   await nodes.stop(nodes.x);
   await nodes.send(setup.M, 'recall');
-  await nodes.until(() => expect(nodes.timers()).toContain(5000), 10_000, '5s retry timer');
+  await nodes.until(() => expect(nodes.timers()).toContain(5000), '5s retry timer');
   await nodes.start(nodes.x);
   await nodes.connectPeer();
   const marker = nodes.replies(setup.M).length;
@@ -84,7 +84,7 @@ export async function refusalRetryCase(nodes: Live, driver: 'codex' | 'agy' | 'c
   await nodes.until(async () => {
     if (nodes.replies(setup.M).length === marker && nodes.timers().includes(5000)) await nodes.advance(5000);
     expect(nodes.replies(setup.M)).toHaveLength(marker + 1);
-  }, 15_000, 'marker reply after retry');
+  }, 'marker reply after retry');
   await nodes.settled(nodes.replies(setup.M).at(-1)!.round.attemptId);
   assertRefusedReused(nodes, driver, setup);
 }
@@ -104,7 +104,7 @@ export async function refusalRestartCase(nodes: Live, driver: 'codex' | 'agy' | 
       await nodes.round(setup.M, 'recall');
     }
     expect(nodes.timers()).not.toContain(5000);
-  }, 8000, 'startup retry timer cleared');
+  }, 'startup retry timer cleared');
   assertRefusedReused(nodes, driver, setup);
 }
 
@@ -120,7 +120,7 @@ export async function refusalRepairCase(nodes: Live, driver: 'codex' | 'agy' | '
     const reply = nodes.replies(R).at(-1)!;
     expect(reply.round.attemptId).not.toBe(first.id);
     return reply;
-  }, 15_000, 'checked reply after resume');
+  }, 'checked reply after resume');
   expect(checked.body).toBe('word: 青柠');
   expect(attemptsOf(R)).toHaveLength(3);
   const verified = nodes.row('execution.vendorRound', checked.round.attemptId);

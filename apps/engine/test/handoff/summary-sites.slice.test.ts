@@ -30,7 +30,7 @@ it.concurrent('hands a local seat that lost its tree over to an Agent on the exe
   const handoff = await summarize(nodes, role, remote, { ...nodes.executor, workspace: { ownerDeviceId: nodes.executor.deviceId, rootId: 'docs', relativePath: '.' } });
   // A letter that arrives during the handoff waits for the successor.
   const letter = await nodes.send(role, 'recall');
-  await nodes.until(() => expect(nodes.row('occupancy.current', role.roleId)).toMatchObject({ occupancyGeneration: 2, execution: nodes.executor }), 15_000);
+  await nodes.until(() => expect(nodes.row('occupancy.current', role.roleId)).toMatchObject({ occupancyGeneration: 2, execution: nodes.executor }));
   expect(await handoff.replay()).toMatchObject({ status: 'applied', result: { occupancyGeneration: 2 } });
   const writing = nodes.replies(role).find(reply => reply.body === 'summary: word 青柠')!;
   expect(nodes.row('execution.vendorRound', writing.round.attemptId)).toMatchObject({ vendorSessionId: first.handle.vendorSessionId, vendorConnectionGeneration: 2 });
@@ -38,7 +38,7 @@ it.concurrent('hands a local seat that lost its tree over to an Agent on the exe
   expect(nodes.events('codex', nodes.w).filter(entry => entry.event === 'resumed')).toEqual([expect.objectContaining({ thread: first.handle.vendorSessionId, otherHolders: [] })]);
   expect(nodes.events('codex', nodes.w).filter(entry => entry.event === 'turn').at(-1)!.inputs).toEqual([expect.objectContaining({ kind: 'occurrence' })]);
   // The successor's first round on the executor opens its own session with the summary and takes the letter.
-  const answer = await nodes.until(() => nodes.replies(role).find(reply => reply.round.occupancyGeneration === 2) ?? expect.fail('no successor reply'), 15_000);
+  const answer = await nodes.until(() => nodes.replies(role).find(reply => reply.round.occupancyGeneration === 2) ?? expect.fail('no successor reply'));
   const next = { id: answer.round.attemptId as string, reply: answer.body, attempt: nodes.row('occupancy.attempt', answer.round.attemptId) };
   expect(next).toMatchObject({ reply: 'word: unknown', attempt: { binding: { execution: nodes.executor, accountRef: remote } } });
   expect(nodes.events('codex').filter(entry => entry.event === 'turn').at(-1)!.inputs).toEqual([expect.objectContaining({ messageId: letter })]);
@@ -59,7 +59,7 @@ it.concurrent('hands a remote seat over to an Agent on the world host', ctx => l
   const role = await nodes.spawn(remote, 'codex');
   const first = await nodes.round(role, 'remember 青柠');
   const handoff = await summarize(nodes, role, local);
-  await nodes.until(() => expect(nodes.row('occupancy.current', role.roleId)).toMatchObject({ occupancyGeneration: 2, execution: nodes.w.address }), 15_000);
+  await nodes.until(() => expect(nodes.row('occupancy.current', role.roleId)).toMatchObject({ occupancyGeneration: 2, execution: nodes.w.address }));
   const writing = nodes.replies(role).find(reply => reply.body === 'summary: word 青柠')!;
   const summaryTree = nodes.row('occupancy.attempt', writing.round.attemptId).tree.launchId;
   expect(summaryTree).not.toBe(first.attempt.tree.launchId);

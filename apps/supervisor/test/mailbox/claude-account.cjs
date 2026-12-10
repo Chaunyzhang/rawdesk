@@ -31,7 +31,7 @@ if (process.argv[2] === 'auth') {
     if (!initialized) frame({ type: 'system', subtype: 'init', model: 'fixture-model', tools: [], mcp_servers: [] });
     initialized = true;
     if (['cooldown','exhausted','timed'].includes(mode)) frame({ type: 'rate_limit_event',
-      rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: mode === 'timed' ? (Date.now() + 1500) / 1000 : -1 } });
+      rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: mode === 'timed' ? 4070908800 : -1 } });
     emit({ ...msg, isReplay: true });
     frame({ type: 'result', subtype: 'success', user_message_uuid: msg.uuid, result: mode, usage: {}, modelUsage: {},
       permission_denials: [], is_error: ['login','exhausted'].includes(mode),
