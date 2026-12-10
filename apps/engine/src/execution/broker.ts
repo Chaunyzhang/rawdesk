@@ -15,10 +15,11 @@ import type { MailIntent } from './wake.js';
 
 export type ReadWorld = (query: WorldRead) => Promise<WorldSnapshot>;
 export function failure(reason: unknown, commandId: string) {
-  const value = reason as Partial<CommandError> & { error?: CommandError };
+  const value = reason as Partial<CommandError> & { error?: CommandError; hint?: unknown };
   const error = value?.error ?? value;
+  const hint = typeof value?.hint === 'string' ? { hint: value.hint } : {};
   return error?.code && error.location && error.retry ? { error: { code: error.code, location: error.location,
-    retry: error.retry, correlationId: commandId } } : localFailure('EFFECT_UNKNOWN', commandId);
+    retry: error.retry, correlationId: commandId }, ...hint } : localFailure('EFFECT_UNKNOWN', commandId);
 }
 
 type Holder = ReturnType<typeof createWorktreeHolder> & {
