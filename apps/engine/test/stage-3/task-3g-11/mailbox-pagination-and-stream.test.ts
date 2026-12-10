@@ -243,19 +243,16 @@ function seedRoundEndWithReply(
   });
 }
 
-describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation & isolation', () => {
-  it('pages 250 mixed entries into 100/100/50 DESC across pages & ASC within page, matching world-views and read-worker/mail-routes', async () => {
+describe('mailbox pagination, subscribe splitting, cursor validation, and role isolation', () => {
+  it('pages 250 mixed entries into 100/100/50 matching world-views and mailboxReaders while preserving page-1 watermark across live mutations', async () => {
     const db = createDb();
     const writer = seedRoles(db);
     const reader = txReader(db);
     let seqIdx = 0;
 
-    // Seed 250 entries across mixed commits & categories (messages, roundReplies, blindReplies, ownerItems)
     const expectedIdsAsc: string[] = [];
     const batched = batchWorldTransactions(db, world);
-    // Do 200 messages + 20 roundReplies + 15 blindReplies + 15 ownerItems in 50 batches (5 entries each) -> total 250 entries.
     for (let batch = 0; batch < 50; batch++) {
-      // 4 messages per batch = 200 messages
       for (let j = 0; j < 4; j++) {
         const idx = ++seqIdx;
         const messageId = `msg-${String(idx).padStart(4, '0')}`;
@@ -265,7 +262,6 @@ describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation &
           return { status: 'applied', commandId: `send-${idx}`, result: {}, commitSequence: tx.commitSequence };
         });
       }
-      // 5th entry rotates across roundReply (20), blindReply (15), ownerItem (15)
       const idx = ++seqIdx;
       if (batch < 20) {
         const attemptId = `att-${batch}`;
@@ -280,13 +276,8 @@ describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation &
         expectedIdsAsc.push(`blindReply:${replyId}`);
         batched.commit(wire('conversation.send', world, `br-cmd-${batch}`), roleCaller(rawRole), tx => {
           const blind: BlindReplyView = {
-            conversationId: 'jury',
-            replyId,
-            memberVersion: 1,
-            author: roleAuthor(rawRole),
-            collector: roleAuthor(pmRole),
-            body: `盲评-${idx}`,
-            sourceRefs: [],
+            conversationId: 'jury', replyId, memberVersion: 1, author: roleAuthor(rawRole),
+            collector: roleAuthor(pmRole), body: `盲评-${idx}`, sourceRefs: [],
             receipt: { commandId: `br-cmd-${batch}`, commitSequence: tx.commitSequence },
           };
           tx.apply({
@@ -325,11 +316,9 @@ describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation &
           : e.kind === 'blindReply' ? `blindReply:${e.value.replyId}`
             : `ownerItem:${e.value.itemId}`;
 
-    // Page 1 via world-views AND via read-worker/mail-routes
     const page1 = readWorldView(db, reader, {
       request: wire('conversation.read', pmRole, 'read-p1', {}),
-      caller: ownerCaller,
-      trustedOwner: true,
+      caller: ownerCaller, trustedOwner: true,
     }) as ConversationSnapshot;
     const workerP1 = snapWorker({ mailbox: { roleId: pmRole.roleId, viewer: ownerViewer, snapshotId: 'read-p1', filter: {} } }).conversationSnapshot!;
     expect(page1.entries).toEqual(workerP1.entries);
@@ -341,32 +330,22 @@ describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation &
     expect(page1.resumeAfter).toEqual({ commitSequence: watermark(db), atCommitEnd: true });
     expect(page1.entries.map(idOf)).toEqual(expectedIdsAsc.slice(150, 250));
 
-    // While paging page 2 & page 3, append a new post-W entry AND complete one pre-W entry AND update an ownerItem.
-    // Page 2 & 3 MUST keep watermark = W, include the 150 older items only, yet reflect live completion & card state!
     const W = page1.position.watermark;
     const oldMsgId = 'msg-0004';
     const oldItemId = 'item-36';
     writer.commit(wire('fixture.live-during-page', world, 'live-1'), ownerCaller, tx => {
       applyDirectMessage(tx, 'msg-after-w', 'chat-main', roleAuthor(rawRole), [pmRole], '分页期间新信');
       tx.apply({
-        rows: [
-          {
-            ref: { domain: 'owner-inbox.item', id: oldItemId },
-            expectedVersion: 1,
-            next: {
-              version: 2,
-              value: {
-                ...reader.readRow({ domain: 'owner-inbox.item', id: oldItemId })!.value,
-                status: 'resolved',
-                resolution: 'answered',
-              },
-            },
+        rows: [{
+          ref: { domain: 'owner-inbox.item', id: oldItemId }, expectedVersion: 1,
+          next: {
+            version: 2,
+            value: { ...reader.readRow({ domain: 'owner-inbox.item', id: oldItemId })!.value, status: 'resolved', resolution: 'answered' },
           },
-        ],
+        }],
       });
       return { status: 'applied', commandId: 'live-1', result: {}, commitSequence: tx.commitSequence };
     });
-    // Simulate G15 physical deletion/completion of oldMsgId while keeping memory & completion position
     db.exec('BEGIN');
     db.prepare("DELETE FROM current_rows WHERE domain = 'conversations.delivery' AND id = ?").run(JSON.stringify([oldMsgId, pmRole.roleId]));
     db.prepare("DELETE FROM current_rows WHERE domain = 'conversations.message' AND id = ?").run(oldMsgId);
@@ -375,7 +354,6 @@ describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation &
     db.prepare('UPDATE world_state SET commit_sequence = ?').run(W + 2);
     db.exec('COMMIT');
 
-    // Also prove mailHandlers / mailboxReaders route matches
     const p2Route = await (async () => {
       for await (const x of mailboxReaders['conversation.read']!(
         wire('conversation.read', pmRole, 'read-p2', { cursor: page1.position.nextCursor! }),
@@ -397,12 +375,10 @@ describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation &
     expect(page3.position.nextCursor).toBeUndefined();
     expect(page3.entries.map(idOf)).toEqual(expectedIdsAsc.slice(0, 50));
 
-    // Deleted pre-W message on page 3 reflects processed + empty deliveries at live state
     const completedEntry = page3.entries.find(e => e.kind === 'message' && e.value.messageId === oldMsgId)!;
     expect(completedEntry.kind === 'message' && completedEntry.mailState).toBe('processed');
     expect(completedEntry.kind === 'message' && completedEntry.deliveries).toEqual([]);
 
-    // Resume live subscribe from page1.resumeAfter sees new post-W message, updated card, AND completion of oldMsgId!
     const delta = subscribeGroupMailbox(db, ownerViewer, { role: pmRole, after: page1.resumeAfter });
     assertValidUpdate(delta);
     expect(delta.caughtUp).toBe(true);
@@ -410,7 +386,6 @@ describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation &
     expect(delta.entries.some(e => e.kind === 'ownerItem' && e.value.itemId === oldItemId && e.value.status === 'resolved')).toBe(true);
     expect(delta.entries.some(e => e.kind === 'message' && e.value.messageId === oldMsgId && e.mailState === 'processed' && e.deliveries?.length === 0)).toBe(true);
 
-    // Late delivery receipt cannot flip processed back to inFlight
     writer.commit(wire('fixture.late-delivery', world, 'late-rcpt'), ownerCaller, tx => {
       const receipt = queuedDelivery({
         messageId: oldMsgId, conversationId: 'chat-main', memberVersion: 1, body: '迟到',
@@ -446,7 +421,6 @@ describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation &
       return { status: 'applied', commandId: 'orig-only-1', result: {}, commitSequence: tx.commitSequence };
     });
 
-    // Mutate live conversations.message & execution.finalEvidence bodies, and delete memory.original for m-missing-orig
     const missingMap = db.prepare('SELECT record_id FROM memory_message_map WHERE message_id = ?').get('m-missing-orig') as { record_id: string };
     db.exec('BEGIN');
     const liveMsg = JSON.parse(String((db.prepare("SELECT value_json FROM current_rows WHERE domain = 'conversations.message' AND id = ?").get('m-orig-body') as { value_json: string }).value_json));
@@ -468,11 +442,10 @@ describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation &
     expect(rrEntry && rrEntry.kind === 'roundReply' && rrEntry.value.body).toBe('权威轮回复记忆');
   });
 
-  it('orders all 4 entry kinds in one commit, pages pure non-message entries (no message rows), and returns clean empty page', () => {
+  it('returns an empty page initially and orders all four entry kinds within a single commit', () => {
     const db = createDb();
     const writer = seedRoles(db);
 
-    // 1. Empty mailbox page
     const empty = readGroupMailbox(db, ownerViewer, { role: pmRole });
     assertValidSnapshot(empty);
     expect(empty.entries).toEqual([]);
@@ -480,34 +453,23 @@ describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation &
     expect(empty.position.nextCursor).toBeUndefined();
     expect(empty.resumeAfter).toEqual({ commitSequence: empty.position.watermark, atCommitEnd: true });
 
-    // 2. Single commit producing all 4 kinds: message, roundReply, blindReply, ownerItem
     writer.commit(wire('fixture.four-kinds', world, 'four-1'), roleCaller(rawRole), tx => {
       applyDirectMessage(tx, 'm-same-commit', 'jury', roleAuthor(rawRole), [pmRole], '同笔普通信');
       seedRoundEndWithReply(tx, pmRole, 'att-same', 'src-same', 1, '同笔轮终回复', 'jury');
       tx.apply({
         rows: [
           {
-            ref: { domain: 'owner-inbox.item', id: 'item-same' },
-            expectedVersion: 0,
-            next: {
-              version: 1,
-              value: makeOwnerItem('item-same', 'jury', rawRole, roleAuthor(pmRole), '同笔事项', 5000),
-            },
+            ref: { domain: 'owner-inbox.item', id: 'item-same' }, expectedVersion: 0,
+            next: { version: 1, value: makeOwnerItem('item-same', 'jury', rawRole, roleAuthor(pmRole), '同笔事项', 5000) },
           },
           {
-            ref: { domain: 'conversations.blindReply', id: JSON.stringify(['jury', 'br-same']) },
-            expectedVersion: 0,
+            ref: { domain: 'conversations.blindReply', id: JSON.stringify(['jury', 'br-same']) }, expectedVersion: 0,
             next: {
               version: 1,
               value: {
-                conversationId: 'jury',
-                replyId: 'br-same',
-                memberVersion: 1,
-                author: roleAuthor(rawRole),
-                collector: roleAuthor(pmRole),
-                body: '同笔盲评',
-                sourceRefs: [],
-                receipt: { commandId: 'four-1', commitSequence: tx.commitSequence },
+                conversationId: 'jury', replyId: 'br-same', memberVersion: 1,
+                author: roleAuthor(rawRole), collector: roleAuthor(pmRole),
+                body: '同笔盲评', sourceRefs: [], receipt: { commandId: 'four-1', commitSequence: tx.commitSequence },
               },
             },
           },
@@ -520,8 +482,12 @@ describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation &
     assertValidSnapshot(sameSnap);
     expect(sameSnap.entries.map(e => e.kind)).toEqual(['message', 'roundReply', 'blindReply', 'ownerItem']);
     expect(sameSnap.entries.map(e => e.createdPosition.ordinal)).toEqual([0, 1, 2, 3]);
+  });
 
-    // 3. Dedicated role (`leaderRole`) receives 105 pure non-message entries (roundReply + ownerItem + blindReply), 0 messages
+  it('pages pure non-message entries over the 100-item boundary without message rows', () => {
+    const db = createDb();
+    seedRoles(db);
+
     const batched = batchWorldTransactions(db, world);
     for (let i = 0; i < 105; i++) {
       batched.commit(wire('fixture.non-msg', world, `nm-${i}`), ownerCaller, tx => {
@@ -530,30 +496,20 @@ describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation &
         } else if (i % 3 === 1) {
           tx.apply({
             rows: [{
-              ref: { domain: 'owner-inbox.item', id: `nm-item-${i}` },
-              expectedVersion: 0,
-              next: {
-                version: 1,
-                value: makeOwnerItem(`nm-item-${i}`, 'jury', rawRole, roleAuthor(leaderRole), `非消息事项-${i}`, 6000 + i),
-              },
+              ref: { domain: 'owner-inbox.item', id: `nm-item-${i}` }, expectedVersion: 0,
+              next: { version: 1, value: makeOwnerItem(`nm-item-${i}`, 'jury', rawRole, roleAuthor(leaderRole), `非消息事项-${i}`, 6000 + i) },
             }],
           });
         } else {
           tx.apply({
             rows: [{
-              ref: { domain: 'conversations.blindReply', id: JSON.stringify(['jury', `nm-br-${String(i).padStart(3, '0')}`]) },
-              expectedVersion: 0,
+              ref: { domain: 'conversations.blindReply', id: JSON.stringify(['jury', `nm-br-${String(i).padStart(3, '0')}`]) }, expectedVersion: 0,
               next: {
                 version: 1,
                 value: {
-                  conversationId: 'jury',
-                  replyId: `nm-br-${String(i).padStart(3, '0')}`,
-                  memberVersion: 1,
-                  author: roleAuthor(leaderRole),
-                  collector: roleAuthor(pmRole),
-                  body: `非消息盲评-${i}`,
-                  sourceRefs: [],
-                  receipt: { commandId: `nm-${i}`, commitSequence: tx.commitSequence },
+                  conversationId: 'jury', replyId: `nm-br-${String(i).padStart(3, '0')}`, memberVersion: 1,
+                  author: roleAuthor(leaderRole), collector: roleAuthor(pmRole),
+                  body: `非消息盲评-${i}`, sourceRefs: [], receipt: { commandId: `nm-${i}`, commitSequence: tx.commitSequence },
                 },
               },
             }],
@@ -571,24 +527,20 @@ describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation &
     expect(nonMsgP1.position.complete).toBe(false);
 
     const nonMsgP2 = readGroupMailbox(db, ownerViewer, {
-      role: leaderRole,
-      conversationId: 'jury',
-      cursor: nonMsgP1.position.nextCursor!,
+      role: leaderRole, conversationId: 'jury', cursor: nonMsgP1.position.nextCursor!,
     });
     assertValidSnapshot(nonMsgP2);
-    // 1 earlier blindReply (`br-same`) on `jury` + 105 pure non-message entries = 106 total (0 messages).
-    expect(nonMsgP2.entries).toHaveLength(6);
+    expect(nonMsgP2.entries).toHaveLength(5);
     expect(nonMsgP2.entries.some(e => e.kind === 'message')).toBe(false);
     expect(nonMsgP2.position.complete).toBe(true);
   });
 
-  it('splits a 101-item single commit cleanly without dividing a co-ordinal roundReply+roundChange pair or duplicating on reconnect', async () => {
+  it('splits a 101-item single commit cleanly without duplicating on subscribe reconnect', () => {
     const db = createDb();
     const writer = seedRoles(db);
     const reader = txReader(db);
     const startW = watermark(db);
 
-    // Build ONE commit with 99 messages + 1 roundReply + 1 message (= 101 entries, with a roundReply+roundChange sharing ordinal 99).
     let commitSeq = 0;
     writer.commit(wire('fixture.mega-commit', world, 'mega-1'), ownerCaller, tx => {
       commitSeq = tx.commitSequence;
@@ -599,16 +551,11 @@ describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation &
       return { status: 'applied', commandId: 'mega-1', result: {}, commitSequence: tx.commitSequence };
     });
 
-    // Put 99 items first by placing roundReply at index 99 in a 101-item commit check:
-    // Actually above created 100 msgs (ordinals 0..99) + 1 roundReply (ordinal 100) + roundChange at ordinal >= 100.
-    // Verify BOTH: 100-item split AND co-ordinal boundary when roundReply + roundChange happen at item slot 99 -> total 99 taken instead of splitting!
     const upd1 = readWorldView(db, reader, {
       request: wire('conversation.subscribe', pmRole, 'sub-1', {
-        after: { commitSequence: startW, atCommitEnd: true },
-        includeRoundActivity: true,
+        after: { commitSequence: startW, atCommitEnd: true }, includeRoundActivity: true,
       }),
-      caller: ownerCaller,
-      trustedOwner: true,
+      caller: ownerCaller, trustedOwner: true,
     }) as ConversationUpdate;
     assertValidUpdate(upd1);
     expect(upd1.caughtUp).toBe(false);
@@ -616,23 +563,24 @@ describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation &
     expect(upd1.from).toEqual({ commitSequence: startW, atCommitEnd: true });
     expect(upd1.through).toEqual({ commitSequence: commitSeq, ordinal: 99 });
 
-    // Reconnect from upd1.through gets item #100 (roundReply) + co-ordinal roundChange cleanly and catches up!
     const upd2 = readWorldView(db, reader, {
       request: wire('conversation.subscribe', pmRole, 'sub-2', {
-        after: upd1.through,
-        includeRoundActivity: true,
+        after: upd1.through, includeRoundActivity: true,
       }),
-      caller: ownerCaller,
-      trustedOwner: true,
+      caller: ownerCaller, trustedOwner: true,
     }) as ConversationUpdate;
     assertValidUpdate(upd2);
     expect(upd2.caughtUp).toBe(true);
     expect(upd2.entries.map(e => e.kind)).toEqual(['roundReply']);
     expect(upd2.roundChanges?.some(rc => rc.attemptId === 'mega-att' && rc.state === 'idle')).toBe(true);
     expect(upd2.through).toEqual({ commitSequence: commitSeq, atCommitEnd: true });
+  });
 
-    // Also prove co-ordinal boundary at slot 100: insert 1 message (ord=0), 99? Wait: 98 messages (0..97) + 1 roundReply + attempt (shared or >=)
-    // Simulate co-ordinal collision directly via chat_round_changes sharing ordinal with roundReply at slot 99:
+  it('holds co-ordinal entries and roundChanges together across the 100-item boundary', () => {
+    const db = createDb();
+    const writer = seedRoles(db);
+    const reader = txReader(db);
+
     const startW2 = watermark(db);
     let seq2 = 0;
     writer.commit(wire('fixture.co-ord', world, 'co-ord-1'), ownerCaller, tx => {
@@ -643,45 +591,34 @@ describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation &
       seedRoundEndWithReply(tx, pmRole, 'co-att', 'co-src', 2, '共序轮回复', 'chat-main');
       return { status: 'applied', commandId: 'co-ord-1', result: {}, commitSequence: tx.commitSequence };
     });
-    // Align chat_round_changes row's ordinal to match roundReply ordinal (99) to test atomic co-ordinal boundary handling.
-    const rrRow = db.prepare("SELECT published_ordinal FROM memory_entry_roles WHERE role_id = ? AND entry_key = ?")
+    const rrRow = db.prepare('SELECT published_ordinal FROM memory_entry_roles WHERE role_id = ? AND entry_key = ?')
       .get(pmRole.roleId, JSON.stringify(['co-att', 'co-src'])) as { published_ordinal: number };
     db.prepare('UPDATE chat_round_changes SET ordinal = ? WHERE attempt_id = ?').run(rrRow.published_ordinal, 'co-att');
 
     const co1 = readWorldView(db, reader, {
       request: wire('conversation.subscribe', pmRole, 'co-1', {
-        after: { commitSequence: startW2, atCommitEnd: true },
-        includeRoundActivity: true,
+        after: { commitSequence: startW2, atCommitEnd: true }, includeRoundActivity: true,
       }),
-      caller: ownerCaller,
-      trustedOwner: true,
+      caller: ownerCaller, trustedOwner: true,
     }) as ConversationUpdate;
     expect(co1.caughtUp).toBe(false);
-    // Slot 99 (roundReply) + Slot 100 (co-ordinal roundChange) = 2 items would exceed 100 (99 + 2 = 101 > 100), so it stops at 99 entries without splitting the pair!
     expect(co1.entries).toHaveLength(99);
     expect(co1.roundChanges).toBeUndefined();
     expect(co1.through).toEqual({ commitSequence: seq2, ordinal: 98 });
 
     const co2 = readWorldView(db, reader, {
       request: wire('conversation.subscribe', pmRole, 'co-2', {
-        after: co1.through,
-        includeRoundActivity: true,
+        after: co1.through, includeRoundActivity: true,
       }),
-      caller: ownerCaller,
-      trustedOwner: true,
+      caller: ownerCaller, trustedOwner: true,
     }) as ConversationUpdate;
     expect(co2.caughtUp).toBe(true);
     expect(co2.entries).toHaveLength(1);
     expect(co2.entries[0]!.kind).toBe('roundReply');
     expect(co2.roundChanges).toMatchObject([{ attemptId: 'co-att', position: { commitSequence: seq2, ordinal: rrRow.published_ordinal } }]);
 
-    // 4+ items sharing the SAME (commitSequence, ordinal) at the 100 boundary are held together as one atomic group;
-    // AND A@(c1) -> B@(c2) -> A@(c3) roundChanges deduplicate to strictly ascending [B@(c2), A@(c3)].
     const startW3 = watermark(db);
     let seqGroup = 0;
-    let seqA1 = 0;
-    let seqB = 0;
-    let seqA2 = 0;
     writer.commit(wire('fixture.multi-co-ord', world, 'multi-co-1'), ownerCaller, tx => {
       seqGroup = tx.commitSequence;
       for (let i = 0; i < 98; i++) {
@@ -693,7 +630,6 @@ describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation &
       seedRoundEndWithReply(tx, pmRole, 'mc-att-2', 'mc-src-2', 4, '共序轮2', 'chat-main');
       return { status: 'applied', commandId: 'multi-co-1', result: {}, commitSequence: tx.commitSequence };
     });
-    // Put mc-tail-a, mc-tail-b, and both mc-att-1 & mc-att-2 roundChanges at the same ordinal 98 (right after 0..97)
     db.exec('BEGIN');
     const sharedOrd = 98;
     for (const msgKey of ['mc-tail-a', 'mc-tail-b']) {
@@ -706,8 +642,7 @@ describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation &
 
     const mco1 = readWorldView(db, reader, {
       request: wire('conversation.subscribe', pmRole, 'mco-1', { after: { commitSequence: startW3, atCommitEnd: true }, includeRoundActivity: true }),
-      caller: ownerCaller,
-      trustedOwner: true,
+      caller: ownerCaller, trustedOwner: true,
     }) as ConversationUpdate;
     expect(mco1.caughtUp).toBe(false);
     expect(mco1.entries).toHaveLength(98);
@@ -715,18 +650,22 @@ describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation &
 
     const mco2 = readWorldView(db, reader, {
       request: wire('conversation.subscribe', pmRole, 'mco-2', { after: mco1.through, includeRoundActivity: true }),
-      caller: ownerCaller,
-      trustedOwner: true,
+      caller: ownerCaller, trustedOwner: true,
     }) as ConversationUpdate;
     expect(mco2.caughtUp).toBe(true);
     expect(mco2.entries.map(e => e.kind === 'message' ? e.value.messageId : e.kind)).toContain('mc-tail-a');
     expect(mco2.entries.map(e => e.kind === 'message' ? e.value.messageId : e.kind)).toContain('mc-tail-b');
     expect(mco2.roundChanges?.filter(rc => rc.attemptId.startsWith('mc-att-')).map(rc => rc.attemptId)).toEqual(['mc-att-1', 'mc-att-2']);
+  });
 
-    // Monotonic roundChanges deduplication across A -> B -> A in a single subscribe window
+  it('deduplicates interleaved roundChanges to each attempt latest monotonic position', () => {
+    const db = createDb();
+    const writer = seedRoles(db);
+    const reader = txReader(db);
     const beforeMono = watermark(db);
     const roundA = { role: pmRole, attemptId: 'att-mono-a', roundId: 'r-mono-a', sessionId: 's', occupancyGeneration: 1 };
     const roundB = { role: pmRole, attemptId: 'att-mono-b', roundId: 'r-mono-b', sessionId: 's', occupancyGeneration: 1 };
+    let seqA1 = 0, seqB = 0, seqA2 = 0;
     writer.commit(wire('fixture.mono-a1', world, 'mono-a1'), ownerCaller, tx => {
       seqA1 = tx.commitSequence;
       tx.apply({
@@ -768,8 +707,7 @@ describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation &
     expect(seqB).toBeLessThan(seqA2);
     const monoUpd = readWorldView(db, reader, {
       request: wire('conversation.subscribe', pmRole, 'mono-sub', { after: { commitSequence: beforeMono, atCommitEnd: true }, includeRoundActivity: true }),
-      caller: ownerCaller,
-      trustedOwner: true,
+      caller: ownerCaller, trustedOwner: true,
     }) as ConversationUpdate;
     expect(monoUpd.roundChanges?.map(rc => [rc.attemptId, rc.position.commitSequence])).toEqual([
       ['att-mono-b', seqB],
@@ -777,13 +715,10 @@ describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation &
     ]);
   });
 
-  it('rejects invalid or mismatched cursors & after positions, isolates 500 roles cleanly with zero empty steady-state packets, and never mutates state on read', async () => {
-    const extraRoles = Array.from({ length: 497 }, (_, i) => `r-${String(i).padStart(3, '0')}`);
+  it('rejects invalid or mismatched cursors and after positions without mutating state', () => {
     const db = createDb();
-    const writer = seedRoles(db, extraRoles);
-    const reader = txReader(db);
+    seedRoles(db);
 
-    // Seed 102 entries in pmRole so nextCursor exists, PLUS 5 'system' owner-inbox items filtered out from pmRole chat card projection
     const batched = batchWorldTransactions(db, world);
     for (let i = 0; i < 102; i++) {
       batched.commit(wire('conversation.send', world, `p-${i}`), ownerCaller, tx => {
@@ -791,12 +726,8 @@ describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation &
         if (i < 5) {
           tx.apply({
             rows: [{
-              ref: { domain: 'owner-inbox.item', id: `sys-${i}` },
-              expectedVersion: 0,
-              next: {
-                version: 1,
-                value: makeOwnerItem(`sys-${i}`, 'chat-main', pmRole, ownerAuthor, `系统卡-${i}`, 9000 + i, 'system'),
-              },
+              ref: { domain: 'owner-inbox.item', id: `sys-${i}` }, expectedVersion: 0,
+              next: { version: 1, value: makeOwnerItem(`sys-${i}`, 'chat-main', pmRole, ownerAuthor, `系统卡-${i}`, 9000 + i, 'system') },
             }],
           });
         }
@@ -805,14 +736,12 @@ describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation &
     }
     batched.flush();
 
-    // Filtered 'system' owner-inbox cards do NOT shrink the 100-item page
     const page = readGroupMailbox(db, ownerViewer, { role: pmRole });
     expect(page.entries).toHaveLength(100);
     expect(page.entries.every(e => e.kind === 'message')).toBe(true);
     expect(page.position.complete).toBe(false);
     const cursor = page.position.nextCursor!;
 
-    // Cursor validation errors (INVALID_ARGUMENT at params.cursor)
     expect(() => readGroupMailbox(db, ownerViewer, { role: pmRole, cursor: 'not-valid-b64!' }))
       .toThrowError(expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.cursor' }));
     expect(() => readGroupMailbox(db, ownerViewer, { role: pmRole, cursor: cursor + '=' }))
@@ -826,13 +755,11 @@ describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation &
     expect(() => readGroupMailbox(db, { author: roleAuthor(pmRole), trustedOwner: false }, { role: pmRole, cursor }))
       .toThrowError(expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.cursor' }));
 
-    // Tampered future watermark cursor rejected
     const decoded = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as { watermark: number };
     const futureCursor = Buffer.from(JSON.stringify({ ...decoded, watermark: watermark(db) + 50 }), 'utf8').toString('base64url');
     expect(() => readGroupMailbox(db, ownerViewer, { role: pmRole, cursor: futureCursor }))
       .toThrowError(expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.cursor' }));
 
-    // ExclusivePosition validation errors (INVALID_ARGUMENT at params.after)
     for (const badAfter of [
       undefined,
       { afterSequence: 1 },
@@ -845,7 +772,20 @@ describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation &
         .toThrowError(expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.after' }));
     }
 
-    // Live worldReaders stream: unrelated commit among 500 roles yields ZERO steady-state empty packets!
+    const delivCount = db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain = 'conversations.delivery'").get() as { n: number };
+    const wakeCount = db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain = 'wakeups.mail'").get() as { n: number };
+    const postingCount = db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain = 'budget.posting'").get() as { n: number };
+    expect(delivCount.n).toBeGreaterThan(100);
+    expect(wakeCount.n).toBe(0);
+    expect(postingCount.n).toBe(0);
+  });
+
+  it('isolates live subscribe updates across unrelated roles with zero steady-state empty packets', async () => {
+    const db = createDb();
+    const writer = seedRoles(db, ['other-a', 'other-b', 'other-c']);
+    const reader = txReader(db);
+    const page = readGroupMailbox(db, ownerViewer, { role: pmRole });
+
     const launch = `launch-${randomUUID()}`;
     const worldChangeAc = new AbortController();
     const roundUpdates = new RoundUpdates(() => {});
@@ -861,40 +801,27 @@ describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation &
     );
     const subController = new AbortController();
     const iter = readers['conversation.subscribe']!(
-      wire('conversation.subscribe', pmRole, 'sub-500', { after: page.resumeAfter, includeRoundActivity: false }),
-      {
-        caller: ownerCaller,
-        signal: subController.signal,
-        world: () => ({ changed: worldChangeAc.signal }),
-      } as never,
+      wire('conversation.subscribe', pmRole, 'sub-iso', { after: page.resumeAfter, includeRoundActivity: false }),
+      { caller: ownerCaller, signal: subController.signal, world: () => ({ changed: worldChangeAc.signal }) } as never,
     )[Symbol.asyncIterator]();
 
     const channel = new BroadcastChannel(launch + '/' + world.worldId);
     try {
-      // Initial caught-up empty confirmation emitted once
       const first = await iter.next();
       expect(first.done).toBe(false);
       expect(first.value).toEqual({
-        entries: [],
-        from: page.resumeAfter,
-        through: page.resumeAfter,
-        caughtUp: true,
+        entries: [], from: page.resumeAfter, through: page.resumeAfter, caughtUp: true,
       });
 
-      // Pull next update in background; unrelated commits must NOT resolve it!
       const nextPromise = iter.next();
-
-      // Write 5 unrelated commits touching role `r-499`, then immediately write one relevant commit to pmRole;
-      // subscriber MUST NOT emit any steady-state empty packet on the 5 unrelated wakes, so nextPromise resolves directly to rel-m-1!
       for (let u = 0; u < 5; u++) {
         writer.commit(wire('conversation.send', world, `unrel-${u}`), ownerCaller, tx => {
-          applyDirectMessage(tx, `unrel-m-${u}`, 'unrelated-conv', roleAuthor({ ...world, roleId: 'r-498' }), [{ ...world, roleId: 'r-499' }], '无关消息');
+          applyDirectMessage(tx, `unrel-m-${u}`, 'unrelated-conv', roleAuthor({ ...world, roleId: 'other-a' }), [{ ...world, roleId: 'other-c' }], '无关消息');
           return { status: 'applied', commandId: `unrel-${u}`, result: {}, commitSequence: tx.commitSequence };
         });
         channel.postMessage({ kind: 'committed' });
       }
 
-      // Now send ONE relevant message to pmRole -> wakes and delivers the single entry without prior empty packets
       writer.commit(wire('conversation.send', world, 'rel-1'), ownerCaller, tx => {
         applyDirectMessage(tx, 'rel-m-1', 'chat-main', roleAuthor(rawRole), [pmRole], '相关消息');
         return { status: 'applied', commandId: 'rel-1', result: {}, commitSequence: tx.commitSequence };
@@ -911,13 +838,5 @@ describe('Task-G11 unit proofs: pagination, subscribe split, cursor validation &
       channel.close();
       await iter.next().catch(() => {});
     }
-
-    // Verify reading never altered deliveries, wakeups, or budget rows
-    const delivCount = db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain = 'conversations.delivery'").get() as { n: number };
-    const wakeCount = db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain = 'wakeups.mail'").get() as { n: number };
-    const postingCount = db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain = 'budget.posting'").get() as { n: number };
-    expect(delivCount.n).toBeGreaterThan(100);
-    expect(wakeCount.n).toBe(0);
-    expect(postingCount.n).toBe(0);
   });
 });

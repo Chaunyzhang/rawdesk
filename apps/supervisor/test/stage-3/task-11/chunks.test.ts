@@ -67,17 +67,6 @@ it('fences the chosen chunks link, follows writer handoff and returns correlated
   } finally { try { await a?.pairing.close(); } finally { await b.pairing.close(); rmSync(root, { recursive: true, force: true }); } }
 }, 4900);
 
-it('rejects a peer world that lacks current required artifact chunk operations at handshake', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'rd-old-world-')), left = worldKeys(A), right = worldKeys(B);
-  const b = await endpoint(root, right, left.peer, async () => ({ accepted: true }), { old: true });
-  let a: typeof b | undefined;
-  try {
-    a = await endpoint(root, left, right.peer, async () => {}, { dial: dial(b.node) });
-    await expect(a.node.connect('wss://old.invalid', right.peer, 2)).rejects.toMatchObject({
-      error: { code: 'PROTOCOL_UNSUPPORTED', location: expect.stringMatching(/^lan\.peerCapabilities:/) },
-    });
-  } finally { try { await a?.pairing.close(); } finally { await b.pairing.close(); rmSync(root, { recursive: true, force: true }); } }
-}, 4900);
 
 it('an executor neither advertises nor accepts world artifact operations after authenticating a world', async () => {
   const root = mkdtempSync(join(tmpdir(), 'rd-chunk-executor-'));

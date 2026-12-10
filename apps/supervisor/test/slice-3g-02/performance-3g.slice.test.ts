@@ -203,6 +203,7 @@ describe('stage-3g performance harness process slice (slice-3g-02)', () => {
         '--skip-cold',
         '--skip-seed',
         '--skip-equivalence',
+        '--max-load-wait-ms', '0',
         '--quiet',
       ]);
       expect(regRes.status).toBe(1);

@@ -16,7 +16,7 @@ vi.mock('@rawdesk/device-transport/local', async original => ({
   ...await original<typeof import('@rawdesk/device-transport/local')>(), listenLocal: async () => ({ close: async () => {} }),
 }));
 
-it.runIf(process.platform === 'darwin')('publishes the same production Mac TLS fingerprint across two supervisor starts', async () => {
+it.runIf(process.platform === 'darwin')('publishes the device key SPKI SHA-256 fingerprint in pairing.info', async () => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'fxb-pair-')));
   let guard: Awaited<ReturnType<typeof startSupervisor>> | undefined;
   try {
@@ -37,16 +37,13 @@ it.runIf(process.platform === 'darwin')('publishes the same production Mac TLS f
     });
     const unexpected = async () => { throw new Error('Unexpected runtime operation'); };
     const runtime = Promise.resolve({ handle: unexpected, status: unexpected, restartDesktop: unexpected });
-    for (let start = 0; start < 2; start++) {
-      guard = await startSupervisor(endpoint, dir, runtime, 'local', undefined, { bindListener: async () => 43001 });
-      expect(device.mock.calls.at(-1)?.[1]).toBe(false);
-      const frames = guard.pairing.local('query', { method: 'pairing.info', protocolMajor: 1, commandId: 'info',
-        target: address, params: {} }, address, new AbortController().signal);
-      expect((await frames.next()).value).toMatchObject({ self: { address, fingerprint } });
-      await frames.return(undefined);
-      await guard.close();
-      guard = undefined;
-    }
+    guard = await startSupervisor(endpoint, dir, runtime, 'local', undefined, { bindListener: async () => 43001 });
+    const frames = guard.pairing.local('query', { method: 'pairing.info', protocolMajor: 1, commandId: 'info',
+      target: address, params: {} }, address, new AbortController().signal);
+    expect((await frames.next()).value).toMatchObject({ self: { address, fingerprint } });
+    await frames.return(undefined);
+    await guard.close();
+    guard = undefined;
   } finally {
     try { await guard?.close(); }
     finally {

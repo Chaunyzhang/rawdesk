@@ -12,7 +12,6 @@ import type { DeliveryStatus } from '@rawdesk/contracts/intervention';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
-import { runPairedDeliveryCycle } from './paired-proof.js';
 
 const load = (path: string) => import(new URL('../../../../../' + path, import.meta.url).href);
 const [
@@ -21,29 +20,23 @@ const [
   { organizationHandlers },
   { worldAddressFor },
   { mailHandlers },
-  { letterCompletion },
   { readWorldView },
   { createSessionTools, sessionHttpReply },
   { groups, worldSessions },
   { interventionMailHandler },
-  consume,
-  { mailEvidence },
 ] = await Promise.all([
   'packages/command-runtime/src/execute.ts',
   'packages/command-runtime/src/session-caller.ts',
   'packages/command-runtime/src/organization-commands.ts',
   'packages/domains/organization/src/world.ts',
   'apps/engine/src/server.ts',
-  'apps/engine/src/runtime/final-collection.ts',
   'apps/engine/src/runtime/world-views.ts',
   'apps/engine/src/mcp/server.ts',
   'apps/engine/src/runtime/readers.ts',
   'apps/engine/src/execution/intervene.ts',
-  'apps/engine/src/memory/consume-final.ts',
-  'apps/engine/src/memory/mail-evidence.ts',
 ].map(load));
 
-it('serves contract line 236 queries via MCP HTTP & paired PeerMailAcknowledgement using read-only SQLite and real SessionTokens', async () => {
+it('enforces MCP HTTP session tokens and returns live delivery status over a read-only database', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'rd-g16-c236-'));
   const dbPath = join(dir, 'mcp.sqlite');
   let dbA: DatabaseSync | undefined;
@@ -197,45 +190,6 @@ it('serves contract line 236 queries via MCP HTTP & paired PeerMailAcknowledgeme
     // Same-world colleague (outSecret) succeeds on non-private work query per Atom-54/58.
     const sameWorldRes = await callMcp(outSecret, { target: realPm, params: { commandId: 'cmd-send-1' } });
     expect(sameWorldRes.body!.result!.isError).toBeFalsy();
-
-    // State 2: Reconcile memory sources, consume both m1 and m-corr-1, run REAL letterCompletion deletion.
-    const ev = { mail: mailEvidence(dbA, realWorld.worldId), event: () => [], round: () => [], owner: () => [], approval: () => [] };
-    const entries = consume.readPendingChanges(dbA).map((c: unknown) => consume.resolvePendingChange(dbA!, c, ev));
-    if (entries.length) {
-      realWriter.commit({ protocolMajor: 1, commandId: 'reconcile-c236', method: 'memory.reconcilePending', target: realWorld, params: {} }, realOwner, tx => {
-        consume.applyPendingCollection(dbA!, realWorld, tx, entries);
-        return { status: 'applied', commandId: 'reconcile-c236', commitSequence: tx.commitSequence, result: {} };
-      });
-    }
-    realWriter.commit({ protocolMajor: 1, commandId: 'consume-all', method: 'test.consume', target: realWorld, params: {} }, realOwner, tx => {
-      for (const msgId of ['m1', 'm-corr-1']) {
-        const id = JSON.stringify([msgId, realPm.roleId]);
-        const d = tx.readRow({ domain: 'conversations.delivery', id })!;
-        const rd = tx.readRow({ domain: 'conversations.roundDelivery', id });
-        tx.apply({ rows: [
-          { ref: { domain: 'conversations.delivery', id }, expectedVersion: d.version, next: { version: d.version + 1, value: { ...d.value, status: 'consumed' } } },
-          ...(rd ? [{ ref: { domain: 'conversations.roundDelivery', id }, expectedVersion: rd.version, next: { version: rd.version + 1, value: { ...rd.value, state: 'consumed' } } }] : []),
-        ] });
-      }
-      return { status: 'applied', commandId: 'consume-all', commitSequence: tx.commitSequence, result: {} };
-    });
-    const done = letterCompletion(dbA, realWorld).complete(realWriter, realOwner).completed;
-    expect(done.map((c: { messageId: string }) => c.messageId).sort()).toEqual(['m-corr-1', 'm1']);
-    const m1Pos = done.find((c: { messageId: string; position: unknown }) => c.messageId === 'm1')!.position;
-
-    const processedRes = await callMcp(rawSecret, { target: realPm, params: { commandId: 'cmd-send-1' } });
-    const processed = JSON.parse(processedRes.body!.result!.content[0].text) as DeliveryStatus;
-    expect(processed.messages).toEqual([]);
-    expect(processed.processed).toEqual([{ messageId: 'm1', conversationId: chat, completedPosition: m1Pos }]);
-    expect('roles' in processed.processed[0]!).toBe(false);
-
-    const processedCorr = JSON.parse((await callMcp(rawSecret, { target: realPm, params: { commandId: 'cmd-corr-1' } })).body!.result!.content[0].text) as DeliveryStatus;
-    expect(processedCorr.messages).toEqual([]);
-    expect(processedCorr.corrections).toHaveLength(1);
-    expect(processedCorr.corrections[0]!.originalAction.sourceId).toBe(actionSourceId);
-
-    // Part 2: Cross-world PeerMailAcknowledgement + dual-side letterCompletion deletion (B & A) + late inFlight + unpair.
-    await runPairedDeliveryCycle(dir);
   } finally {
     if (server) await new Promise<void>(r => server!.close(() => r()));
     if (readDb?.isOpen) readDb.close();

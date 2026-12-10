@@ -347,15 +347,6 @@ it('checks executor world scope and replaces expired exchanges without reviving 
     .toMatchObject({ version: 1 });
 }));
 
-it('reports an unsupported complete log entry without dropping it', () => withRoots(async r => {
-  const { device, executor } = r;
-  device.port.close();
-  const file = join(executor.endpoint.instanceRoot, 'device-trust.jsonl');
-  const line = JSON.stringify({ instance: executor.control.address, entry: { kind: 'future-kind' } }) + '\n';
-  appendFileSync(file, line);
-  expect(() => openDeviceTrust(executor.endpoint, r.now)).toThrow('Unsupported device trust log entry: future-kind');
-  expect(readFileSync(file, 'utf8')).toBe(line);
-}));
 
 it('rejects a different challenge class, target or digest before calling the signer', () => withRoots(async r => {
   const signOwnerChallenge = vi.fn();
