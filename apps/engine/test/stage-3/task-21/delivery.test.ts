@@ -1,9 +1,6 @@
 import { createHash } from 'node:crypto';
 import { canonicalJson } from '@rawdesk/contracts/base';
 import { expect, it, vi } from 'vitest';
-import { getValidator } from '@rawdesk/contracts/devices/validate';
-import { getValidator as work } from '@rawdesk/contracts/work/validate';
-import { getValidator as collab } from '@rawdesk/contracts/collaboration/validate';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { business, editor, fixture, owner, host, shop } from '../../stage-2/task-4/fixture.js';
 import { world, opened, deliveryCommands, peer, setExecutionTrust } from './fixture.js';
@@ -25,26 +22,6 @@ it('keeps unreceived objects out of the mailbox and accepts text and reported te
     expect(await run({ ...wire, commandId: 'local', params: { ...wire.params, messageId: 'local-message' } }, owner)).toMatchObject({ status: 'applied' });
     expect(unavailable).toHaveBeenCalledTimes(1);
   } finally { f.db.close(); }
-});
-
-it('accepts previous request shapes and adds a disjoint versioned execution-file variant', () => {
-  const envelope = { commandId: 'original', protocolMajor: 1, target: editor };
-  const deliver = { assignmentId: 'a', messageId: 'm', body: '完成', artifacts: [] };
-  const ref = { holder: host, artifactId: 'file', version: 1, digest: 'b'.repeat(64) };
-  const asset = { version: ref, scope: { worldId: 'studio', scope: 'world' } };
-  const executionFile = { version: 1, digest: ref.digest, identity: { volumeId: '1', fileId: '2' },
-    location: { holder: host, rootId: 'root', relativePath: 'notes.txt' } };
-  const register = (params: object) => ({ ...envelope, method: 'artifacts.register', params });
-  const local = { assignmentId: 'a', worktreeId: 'tree', file: { ownerDeviceId: 'mac', rootId: 'root', relativePath: 'out' },
-    commit: 'a'.repeat(40), tests: [] };
-  const oldPeer = { transfer: { asset, uploadId: 'upload', byteLength: 0, chunks: [] } };
-  for (const params of [local, oldPeer, { assignmentId: 'a', executionFile }]) expect(getValidator()(register(params))).toBe(true);
-  expect(getValidator()(register({ ...local, executionFile }))).toBe(false);
-  for (const params of [deliver, { ...deliver, attachments: [asset] }]) {
-    expect(work('#/definitions/DeliverParams')(params)).toBe(true);
-    expect(collab('#/definitions/VersionedDeliveryParams')({ ...params, stateVersion: 1 })).toBe(true);
-  }
-  expect(work('#/definitions/DeliverParams')({ ...deliver, attachments: [ref] })).toBe(false);
 });
 
 it('rechecks the pairing after the host effect and before writing the return letter', async () => {

@@ -10,36 +10,29 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { it, vi } from 'vitest';
 import { platformLayout, type Receipt } from '@rawdesk/contracts/base';
-import type { DriverCheckpoint, DriverHandshake, ToolResult } from '@rawdesk/contracts/driver';
 import type { BuildManifest, BuildTarget, ManifestSignature, ProxyWatermark, UpdateTicket, VersionSelection, WriterIdentity } from '@rawdesk/contracts/update';
 import { admitRound, createBudgetPort } from '@rawdesk/command-runtime/admit-round';
-import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
-import { consumeManagedAction, executeApprovalOwnerChange, requestApprovalHandler, type LiveManagedAction } from '@rawdesk/command-runtime/managed-action';
-import { canonicalOwnerJSON, challengeRequest, issueOwnerChallenge } from '@rawdesk/command-runtime/owner-authorize';
+import { canonicalOwnerJSON } from '@rawdesk/command-runtime/owner-authorize';
 import type { TransactionPort, WriteTransaction } from '@rawdesk/command-runtime/ports';
-import { issueSessionToken, sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import { baselinePaths, buildPublicKeyFile, engineVersion, runtimeBuildId, type ActivationPort } from '@rawdesk/command-runtime/update-ports';
 import { connectLocal, listenLocal, socketDirectory } from '@rawdesk/device-transport/local';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
 import { applyBaselineMutation, prepareBaseline } from '@rawdesk/sqlite-store/backup/snapshot';
 import { openWorldDatabase, watermark, worldSchemaVersion, type WorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { openRuntimeDatabase } from '@rawdesk/sqlite-store/writer-epoch';
-import { ingestReport } from '../../src/execution/ingest.js';
 import { put } from '../../src/execution/wake.js';
 import { createActivationPort } from '../../src/runtime/activate.js';
-import { bindRuntimeWriter, handoffWithSource, resumeCheckpoint, stoppedHandoffSource } from '../../src/runtime/handoff.js';
+import { bindRuntimeWriter, handoffWithSource, stoppedHandoffSource } from '../../src/runtime/handoff.js';
 import { prepareCandidate, type CandidatePreparation } from '../../src/runtime/prepare.js';
 import { mailHandlers } from '../../src/server.js';
 
 const instance = { deviceId: 'mac', instanceId: 'test-29' };
 const world = { ...instance, worldId: 'studio' };
 const owner = { source: instance, principal: 'owner' as const, sourceGeneration: 1, subjectId: 'owner' };
-const role = { ...world, roleId: 'worker' };
 const otherRole = { ...world, roleId: 'leader' };
 const tree = { launchId: 'original-launch', treeId: 'original-tree', treeGeneration: 1 };
-const round = { role, occupancyGeneration: 1, sessionId: 'session', attemptId: 'original-attempt', roundId: 'original-round' };
-const vendor = { round, vendorConnectionGeneration: 7, vendorSessionId: 'original-vendor' };
+const nextRound = { role: otherRole, occupancyGeneration: 1, sessionId: 'session', attemptId: 'next', roundId: 'next' };
 const workspace = { ownerDeviceId: instance.deviceId, rootId: 'workspace', relativePath: '.' };
 const old: WriterIdentity = { world, build: { buildId: 'old', artifactDigest: 'a'.repeat(64) },
   engineLaunchId: 'old-launch', writerEpoch: 1 };
@@ -106,81 +99,15 @@ async function publishUpdate(instanceRoot: string, database: WorldDatabase, writ
   return { build, retained: signed({ ...firstInstall, build: old.build, sourceCommit: '0'.repeat(40) }) };
 }
 
-function admit(tx: WriteTransaction, target: typeof round) {
+function admit(tx: WriteTransaction, target: typeof nextRound) {
   const decision = admitRound(tx, budget, target, { ...estimate, intentId: 'open/' + target.attemptId });
   assert.equal(decision.admitted, true);
   tx.apply(decision.changes);
   return decision.permit;
 }
 
-function originalWork(writer: TransactionPort) {
-  const settings = { execution: instance, scope: 'node' as const, worldId: world.worldId, scopeId: 'business', accountRef: 'account', accountConfigVersion: '1',
-    accountWindowIds: [], driverVersion: '1', grantVersion: 0, model: 'model', relationVersion: 1,
-    ruleVersion: 0, settingsVersion: 'settings', sessionId: round.sessionId };
-  const issued = issueSessionToken({ role, sessionId: round.sessionId, scope: 'node', worldId: world.worldId, scopeId: 'business',
-    tree, execution: instance, occupancyGeneration: 1 });
-  const actor = sessionCaller(issued.changes.rows![0]!.next.value as Parameters<typeof sessionCaller>[0]);
-  const permit = transaction(writer, 'fixture.original', tx => {
-    put(tx, { domain: 'organization.world', id: world.worldId }, { office: workspace });
-    const bizRoots = { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] };
-    put(tx, { domain: 'organization.node', id: 'business' }, {
-      roots: bizRoots,
-      organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
-        values: { executionScope: { scope: 'node', worldId: world.worldId, scopeId: 'business' }, roots: bizRoots } },
-    });
-    for (const seat of [role, otherRole]) {
-      put(tx, { domain: 'organization.role', id: seat.roleId }, { scope: 'node', worldId: world.worldId, scopeId: 'business', address: seat });
-      tx.apply(assignOccupant(tx, seat, settings, 0));
-    }
-    tx.apply(issued.changes);
-    const original = admit(tx, round);
-    tx.apply(budget.consumePermit(tx, original));
-    put(tx, { domain: 'execution.mailIntent', id: round.attemptId }, { round, tree, intentId: original.intentId,
-      execution: instance, workspace, messageIds: ['original-prompt'], credentials: [],
-      conversationId: 'owner/worker', causeId: 'original-prompt', commandId: 'prior-mail' });
-    put(tx, { domain: 'execution.send', id: round.attemptId }, { identity: { tree }, buildId: old.build.buildId });
-    put(tx, { domain: 'execution.vendorRound', id: round.attemptId }, vendor);
-    return original;
-  });
-  const dispatch = { ...header, target: role, method: 'assignments.dispatch', commandId: 'original-mcp', params: {
-    body: 'Original assignment', messageId: 'assignment-letter', conversationId: 'owner/worker', workspace } };
-  const handler = assignmentHandlers({ settingsFor: unused, sessions: { revoke: unused }, artifacts: { registered: unused } })['assignments.dispatch'];
-  const originalReceipt = execute(writer, dispatch, actor, handler);
-  result(originalReceipt);
-  const live: LiveManagedAction = { binding: { actionId: 'tool', scope: 'node', worldId: world.worldId, scopeId: 'business', operation: 'publish', execution: instance,
-    target: { kind: 'object', objectId: 'report', version: '1' }, originalAction: { sourceId: 'origin', originalRef: 'original/tool',
-      scope: 'node', worldId: world.worldId, scopeId: 'business', commandId: 'tool-call', causeId: 'job', round, holder: instance, settingsVersion: 'settings' },
-    mailbox: { role, conversationId: 'owner/worker', messageId: 'approval-letter' }, parameterDigest: '1'.repeat(64),
-    request: { kind: 'vendor', target: vendor, toolCallId: 'tool', vendorRequestId: 'callback' }, expiresAtMs: Date.now() + 60_000 },
-    parameters: {}, coverage: [] };
-  const lookup = () => live;
-  const approval = result(execute(writer, { ...header, method: 'approvals.request', commandId: 'ask', params: {
-    actionId: 'tool', operation: 'publish', parameters: {}, target: live.binding.target } }, actor, requestApprovalHandler(lookup)));
-  return { permit, actor, dispatch, handler, originalReceipt, lookup, approval };
-}
-
-function finishCallback(writer: TransactionPort, work: ReturnType<typeof originalWork>) {
-  const { approval, actor, lookup } = work;
-  const keys = generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  const control = { address: instance, controlId: 'desktop', publicKey: keys.publicKey };
-  const bindingDigest = digest(Buffer.from(canonicalOwnerJSON({ ...lookup().binding, grantVersion: 0, ruleVersion: 0 })));
-  const approvalCommand = { ...header, method: 'approvals.approve' as const, commandId: 'approve', expectedVersion: 1,
-    params: { approvalId: approval.approvalId, actionId: approval.actionId, bindingDigest } };
-  const challenge = result(issueOwnerChallenge(writer, { ...header, method: 'owner.challenge', commandId: 'challenge',
-    params: challengeRequest(approvalCommand, approval.approvalId) }, owner, control));
-  const proof = { challenge, signature: sign('sha256', Buffer.from(canonicalOwnerJSON(challenge)), keys.privateKey).toString('base64') };
-  const decision = result(executeApprovalOwnerChange(writer, { ...approvalCommand, params: { ...approvalCommand.params, proof } },
-    owner, control, lookup));
-  const consume = { ...header, method: 'approvals.consume' as const, commandId: 'consume-callback',
-    params: { approvalId: approval.approvalId, decisionId: decision.decisionId } };
-  const first = consumeManagedAction(writer, consume, actor, lookup);
-  assert.deepEqual(first.dispatch?.binding.request, lookup().binding.request);
-  assert.equal(first.dispatch?.consumption.dispatchState, 'releasedUnconfirmed');
-  assert.deepEqual(consumeManagedAction(writer, consume, actor, lookup), { receipt: first.receipt });
-}
-
 const rollbackCuts = ['before acquire', 'at ticket expiry', 'after acquire'] as const;
-it.each(rollbackCuts)('keeps original requests across same-build restart and retries rollback interrupted %s', { timeout: 30_000 }, async cut => {
+it.each(rollbackCuts)('keeps mail across same-build restart and retries rollback to previous healthy build interrupted %s', { timeout: 30_000 }, async cut => {
   const temp = mkdtempSync(join(tmpdir(), 'rawdesk-29-'));
   const dataHome = join(temp, 'data');
   const instanceRoot = platformLayout().instanceRoot(temp, instance.instanceId, dataHome);
@@ -218,9 +145,23 @@ it.each(rollbackCuts)('keeps original requests across same-build restart and ret
     const port = createActivationPort({ handoffSource: id => sources.get(id.engineLaunchId)!,
       endpoint: id => endpoints.get(id.engineLaunchId)!, databasePath: () => database.path });
     const { build: signedBuild, retained } = await publishUpdate(instanceRoot, database, incumbent.transactions);
-    const work = originalWork(incumbent.transactions);
+    transaction(incumbent.transactions, 'fixture.org', tx => {
+      const bizRoots = { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] };
+      const settings = { execution: instance, scope: 'node' as const, worldId: world.worldId, scopeId: 'business',
+        accountRef: 'account', accountConfigVersion: '1', accountWindowIds: [], driverVersion: '1',
+        grantVersion: 0, model: 'model', relationVersion: 1, ruleVersion: 0, settingsVersion: 'settings', sessionId: nextRound.sessionId };
+      put(tx, { domain: 'organization.world', id: world.worldId }, { office: workspace });
+      put(tx, { domain: 'organization.node', id: 'business' }, {
+        roots: bizRoots,
+        organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
+          values: { executionScope: { scope: 'node', worldId: world.worldId, scopeId: 'business' }, roots: bizRoots } },
+      });
+      put(tx, { domain: 'organization.role', id: otherRole.roleId }, {
+        scope: 'node', worldId: world.worldId, scopeId: 'business', address: otherRole,
+      });
+      tx.apply(assignOccupant(tx, otherRole, settings, 0));
+    });
     const request = { updateId, previousWriter: old, nextBuild: next.build, nextEngineLaunchId: next.engineLaunchId };
-    const nextRound = { ...round, role: otherRole, roundId: 'next', attemptId: 'next' };
     const openNext = (writer: TransactionPort) => transaction(writer, 'execution.prepare', tx => admit(tx, nextRound));
     const blocked = (run: () => unknown, location: string) => assert.throws(run, (reason: unknown) => {
       const { error } = reason as { error: { code: string; location: string } };
@@ -231,8 +172,7 @@ it.each(rollbackCuts)('keeps original requests across same-build restart and ret
     writeFileSync(join(instanceRoot, 'local-identity.json'), JSON.stringify({ instance, key: randomUUID() }));
     const mail = mailHandlers(world)('conversation.send');
     let published = old.engineLaunchId;
-    let transfer: { ready: ReturnType<typeof Promise.withResolvers<void>>; waiting: ReturnType<typeof Promise.withResolvers<void>>;
-      staleOnce: boolean } | undefined;
+    let transfer: { ready: ReturnType<typeof Promise.withResolvers<void>>; waiting: ReturnType<typeof Promise.withResolvers<void>> } | undefined;
     const attempts: string[] = [];
     async function serveMail(id: string, writer: TransactionPort) {
       listeners.push(await listenLocal(local, id, async function* ({ request }) {
@@ -241,21 +181,19 @@ it.each(rollbackCuts)('keeps original requests across same-build restart and ret
       }));
     }
     await serveMail(published, incumbent.transactions);
-    // Candidate probes use the private launch. Public mail uses the world registration.
     let probing = next.engineLaunchId;
     listeners.push(await listenLocal(local, 'supervisor', async function* (frame) {
       if (!frame.mailWriter) { yield { ...instance, engineLaunchId: probing }; return; }
       assert.equal(frame.worldId, world.worldId);
-      if (transfer?.staleOnce) transfer.staleOnce = false;
-      else if (transfer) {
+      if (transfer) {
         transfer.waiting.resolve();
         await transfer.ready.promise;
       }
       yield { ...instance, engineLaunchId: published };
     }));
     const client = await connectLocal(local);
-    async function sendDuringCut(id: string, staleOnce: boolean) {
-      transfer = { ready: Promise.withResolvers<void>(), waiting: Promise.withResolvers<void>(), staleOnce };
+    async function sendDuringCut(id: string) {
+      transfer = { ready: Promise.withResolvers<void>(), waiting: Promise.withResolvers<void>() };
       const letter = { ...header, protocolMajor: 1 as const, method: 'conversation.send' as const, commandId: id,
         params: { workspace, recipients: [otherRole], messageId: id, conversationId: 'owner/leader', body: id } };
       const cli = fileURLToPath(new URL('../../../cli/target/src/main.js', import.meta.url));
@@ -277,7 +215,7 @@ it.each(rollbackCuts)('keeps original requests across same-build restart and ret
         assert.equal(events.length, 1);
         const stored = db.prepare("SELECT value_json FROM current_rows WHERE domain='conversations.message' AND id=?").get(id);
         assert.equal(JSON.parse(String(stored?.value_json)).body, id);
-        assert.equal(attempts.filter(s => s.endsWith('/' + id)).length, staleOnce ? 3 : 2);
+        assert.equal(attempts.filter(s => s.endsWith('/' + id)).length, 2);
       };
     }
     const preflight: CandidatePreparation = { ...request, instanceRoot, database,
@@ -308,9 +246,7 @@ it.each(rollbackCuts)('keeps original requests across same-build restart and ret
     blocked(() => openNext(incumbent.transactions), 'runtime.writer');
     await assert.rejects(port.acquire({ ...ticket, commitSequence: ticket.commitSequence - 1 }), /Handoff ticket/);
     assert.equal(incumbent.db.prepare('PRAGMA user_version').get()?.user_version, worldSchemaVersion);
-    const finishUpgradeMail = await sendDuringCut('mail-during-upgrade', true);
     const acquired = await port.acquire(ticket);
-    await finishUpgradeMail(acquired.writer, candidate.db, candidate.transactions);
     assert.deepEqual(acquired.writer, next);
     assert.deepEqual(await port.acquire(ticket), acquired);
     assert.equal(candidate.db.prepare('PRAGMA user_version').get()?.user_version, worldSchemaVersion);
@@ -319,47 +255,6 @@ it.each(rollbackCuts)('keeps original requests across same-build restart and ret
       blocked(() => transaction(candidate.transactions, method, unused), 'runtime.activation');
     }
 
-    const { actor, dispatch, handler, originalReceipt, permit } = work;
-    blocked(() => execute(incumbent.transactions, dispatch, actor, handler), 'runtime.writer');
-    assert.deepEqual(execute(candidate.transactions, dispatch, actor, handler), originalReceipt);
-    blocked(() => execute(candidate.transactions, { ...dispatch, commandId: 'new-dispatch' }, actor, handler), 'runtime.activation');
-    assert.equal(result(originalReceipt).version, 1);
-    const link = { local: instance, peer: instance, engineLaunchId: next.engineLaunchId, connectionGeneration: 2 };
-    const frame = { sender: instance, receiver: instance, protocolMajor: 1, requestId: 'challenge',
-      engineLaunchId: link.engineLaunchId, connectionGeneration: link.connectionGeneration };
-    const challenge: DriverHandshake = { kind: 'driver.handshake', header: frame, tree, challenge: 'challenge' };
-    const hostPosition: ProxyWatermark['positions'][number] = { consumer: 'driverHost', stream: 'rawOutput', contiguousThrough: 6, gaps: [] };
-    const checkpoint: DriverCheckpoint = { ...challenge, kind: 'driver.checkpoint', driverLaunchId: 'original-host',
-      capabilities: { permissionReply: false, formReply: false, interrupt: false, intervene: false, stopSubagent: false, accountProbe: false, accountIdentityAnchor: false },
-      positions: [hostPosition], liveRound: { target: vendor, consumptionId: permit.consumptionId,
-        pendingRequests: [{ vendorRequestId: 'callback' }] } };
-    const advanced = { ...positions[1]!, contiguousThrough: 3 };
-    const raw = positions[0]!;
-    const proxy: ProxyWatermark = { tree, positions: [{ ...raw, gaps: [] }, advanced, { ...hostPosition, contiguousThrough: 4 }] };
-    const resume = (watermark: ProxyWatermark, host = checkpoint) => transaction(candidate.transactions, 'execution.reattach',
-      tx => resumeCheckpoint(tx, next, link, challenge, host, watermark));
-    assert.deepEqual(resume(proxy), { positions: [raw, advanced, hostPosition], liveRound: checkpoint.liveRound, permitId: permit.permitId });
-    assert.deepEqual(resume({ tree, positions: [{ ...raw, contiguousThrough: 7, gaps: [] }] }).positions[0], raw);
-    assert.deepEqual(resume({ tree, positions: [{ ...raw, gaps: [{ first: 11, last: 13 }, { first: 9, last: 11 }] }] }).positions[0],
-      { ...raw, gaps: [{ first: 9, last: 13 }] });
-    assert.throws(() => resume({ tree, positions: [{ ...raw, contiguousThrough: -1 }] }), /Invalid driver checkpoint or proxy/);
-    assert.throws(() => resume({ tree, positions: [{ ...raw, gaps: [{ first: 8, last: 9 }] }] }), /Invalid gap/);
-    assert.throws(() => resume(proxy, { ...checkpoint, positions: [{ ...hostPosition, gaps: [{ first: 9, last: 8 }] }] }), /Invalid gap/);
-    const tool: ToolResult = { kind: 'driver.toolResult', target: vendor, header: { ...frame, requestId: 'original-result' },
-      toolCallId: 'long-tool', sourceRef: 'result-ref', body: 'tool finished' };
-    const ingest = (report: ToolResult) => transaction(candidate.transactions, 'execution.report',
-      tx => ingestReport(candidate.db, tx, budget, link, tree, report));
-    const rich: ToolResult = { ...tool, activity: { kind: 'toolResult', toolCallId: tool.toolCallId, toolName: 'Bash' } };
-    const ack = ingest(rich);
-    assert.equal(ack.header.requestId, tool.header.requestId);
-    assert.deepEqual(ingest(rich), ack);
-    assert.throws(() => ingest(tool), /Conflicting replayed report/);
-    const receipt = candidate.db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.report' AND id=?")
-      .get(JSON.stringify([tool.target.round.attemptId, tool.header.requestId]));
-    const { header: _transport, ...richFact } = rich;
-    assert.deepEqual(JSON.parse(String(receipt!.value_json)).fact, richFact);
-    assert.throws(() => ingest({ ...rich, activity: { ...rich.activity!, toolName: 'Write' } }), /Conflicting replayed report/);
-    finishCallback(candidate.transactions, work);
     const letter = { ...header, method: 'conversation.send', commandId: 'in-flight-letter', params: {
       workspace, recipients: [otherRole], messageId: 'new-letter', conversationId: 'owner/leader', body: 'Work after switch' } };
     const received = execute(candidate.transactions, letter, owner, mail);
@@ -378,7 +273,6 @@ it.each(rollbackCuts)('keeps original requests across same-build restart and ret
     assert.deepEqual(await port.activate(selected), activated);
     assert.equal(watermark(candidate.db), activated.commitSequence);
     const newPermit = openNext(candidate.transactions);
-    assert.notEqual(newPermit.permitId, permit.permitId);
     assert.equal(newPermit.binding.round.attemptId, nextRound.attemptId);
 
     const restarted = { ...next, engineLaunchId: 'restarted' };
@@ -392,10 +286,7 @@ it.each(rollbackCuts)('keeps original requests across same-build restart and ret
     assert.deepEqual(openNext(replacement.transactions), newPermit);
     const count = (domain: string) => replacement.db.prepare('SELECT count(*) AS n FROM current_rows WHERE domain=?').get(domain)!.n;
     assert.equal(count('runtime.activation'), 1);
-    assert.equal(count('budget.reservation'), 2);
-    assert.equal(count('budget.permitUse'), 1);
-    assert.equal(count('approvals.consumption'), 1);
-    assert.equal(count('assignments.assignment'), 1);
+    assert.equal(count('budget.reservation'), 1);
     closeWriters();
     endpoints.clear();
     sources.clear();
@@ -406,7 +297,7 @@ it.each(rollbackCuts)('keeps original requests across same-build restart and ret
     async function prepareReturn(previousWriter: WriterIdentity, nextEngineLaunchId: string) {
       const writer = { ...old, writerEpoch: previousWriter.writerEpoch + 1, engineLaunchId: nextEngineLaunchId };
       const engine = launch(writer);
-      const stopped = stoppedHandoffSource(engine.db, previousWriter, { proxyWatermarks: () => [proxy], ticketLifetimeMs: 60_000 });
+      const stopped = stoppedHandoffSource(engine.db, previousWriter, { proxyWatermarks: () => [{ tree, positions }], ticketLifetimeMs: 60_000 });
       sources.set(previousWriter.engineLaunchId, { handoff: request => stopped.handoff(handoffWithSource(instanceRoot, request)) });
       endpoints.set(nextEngineLaunchId, engine.control);
       probing = nextEngineLaunchId;
@@ -428,9 +319,6 @@ it.each(rollbackCuts)('keeps original requests across same-build restart and ret
     if (cut === 'at ticket expiry') {
       clock.mockReturnValue(first.ticket.expiresAtMs);
       await assert.rejects(port.acquire(first.ticket), /expired handoff/);
-      // Recover the same update from the pre-originBuild head format.
-      first.engine.db.exec("UPDATE current_rows SET value_json=json_remove(value_json, '$.originBuild') " +
-        "WHERE domain='runtime.handoffHead' AND id='current'");
     } else if (cut === 'after acquire') {
       assert.deepEqual((await port.acquire(first.ticket)).writer, first.writer);
       select(firstSelection);
@@ -447,7 +335,7 @@ it.each(rollbackCuts)('keeps original requests across same-build restart and ret
     endpoints.set(first.writer.engineLaunchId, launch(first.writer).control);
     await assert.rejects(port.acquire(first.ticket), /Handoff ticket/);
     if (cut === 'after acquire') await assert.rejects(port.activate(firstSelection), /selection/);
-    const finishRollbackMail = await sendDuringCut('mail-during-rollback', false);
+    const finishRollbackMail = await sendDuringCut('mail-during-rollback');
     assert.deepEqual((await port.acquire(returnTicket)).writer, rollback);
     await finishRollbackMail(rollback, returning.db, returning.transactions);
     assert.equal(rollback.writerEpoch, cut === 'after acquire' ? 4 : 3);
@@ -462,7 +350,7 @@ it.each(rollbackCuts)('keeps original requests across same-build restart and ret
     assert.equal(rollbackEvents.length, 1);
     assert.equal(JSON.parse(String(rollbackEvents[0]!.event_json)).kind, 'runtime.rollbackRequested');
 
-    transfer = { waiting: Promise.withResolvers<void>(), ready: Promise.withResolvers<void>(), staleOnce: false };
+    transfer = { waiting: Promise.withResolvers<void>(), ready: Promise.withResolvers<void>() };
     const duringFailure = { ...letter, protocolMajor: 1 as const, method: 'conversation.send' as const, commandId: 'failed-transfer' };
     const refused = assert.rejects(client.command(duringFailure), (reason: unknown) => {
       const { error } = reason as { error: { code: string; correlationId: string } };

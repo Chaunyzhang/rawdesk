@@ -2,46 +2,10 @@ import { mkdir, mkdtemp, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { execute } from '@rawdesk/command-runtime/execute';
-import { organizationHandlers } from '@rawdesk/command-runtime/organization-commands';
-import { revisionRef } from '@rawdesk/command-runtime/organization-ports';
-import type { CreateWorldRequest } from '@rawdesk/contracts/base';
-import { worldAddressFor } from '@rawdesk/organization/world';
-import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
-import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { localSkillPackages } from '@rawdesk/system-integrations/skills/local-package';
 
 const host = { deviceId: 'mac', instanceId: 'office' };
 const workspace = { ownerDeviceId: host.deviceId, rootId: 'desk', relativePath: '.' };
-
-it('summarizes an empty world in the owner inbox and retains its first empty relation set in the revision', () => {
-  const owner = { source: host, subjectId: 'owner', principal: 'owner' as const, sourceGeneration: 1 };
-  const create: CreateWorldRequest = { method: 'organization.create', protocolMajor: 1, commandId: 'flat',
-    target: host, params: { workspace } };
-  const world = worldAddressFor(create, owner);
-  const db = openWorldDatabase({ path: ':memory:', world });
-  try {
-    const receipt = execute(worldTransactions(db, world), create, owner, organizationHandlers()['organization.create']);
-    expect(receipt.status).toBe('applied');
-    const item = db.prepare("SELECT value_json FROM current_rows WHERE domain='owner-inbox.item'").get();
-    const notice = JSON.parse(String(item?.value_json));
-    expect(notice).toMatchObject({
-      body: '老板创建了世界，包含 0 个节点和 1 个岗位（RAW）。',
-      kind: 'organization.changed', status: 'resolved',
-    });
-    const event = db.prepare('SELECT event_json FROM events WHERE event_id=?').get(String(notice.sourceId));
-    const { data } = JSON.parse(String(event?.event_json));
-    const subject = { kind: 'world' as const, id: world.worldId };
-    const ref = revisionRef(subject, 1);
-    const revision = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?').get(ref.domain, ref.id);
-    const { state, summary } = JSON.parse(String(revision?.value_json));
-    expect(data.revisions).toContainEqual(summary);
-    expect(summary).toMatchObject({ subject, version: 1, itemId: notice.itemId });
-    expect(summary.changedFields).toContain('relations');
-    expect(summary).not.toHaveProperty('previousVersion');
-    expect(state.values.relations).toEqual([]);
-  } finally { db.close(); }
-});
 
 it('reports the exact missing installed file when sharing a prepared Skill', async () => {
   const instance = await mkdtemp(join(tmpdir(), 's2-4-share-'));

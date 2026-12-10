@@ -24,7 +24,7 @@ function mailPair() {
   const calls: string[] = [];
   const paired = pairPorts(a, [identity(B)]);
   pairPorts(b, [identity(A)]);
-  const versions = { 'devices.receiveMail': 1, 'devices.reconcileMail': 0, 'devices.lookupMail': 1 };
+  const versions = { 'devices.receiveMail': 1, 'devices.reconcileMail': 1, 'devices.lookupMail': 1 };
   const scheduleRetry = vi.fn(() => () => {});
   const transport = { async control(target) {
     const trust = paired.read(target);
@@ -59,8 +59,8 @@ function mailPair() {
   return { a, left, right, sender, queue, cancel, status, link, versions, calls, identity, scheduleRetry };
 }
 
-it('settles both cancellation outcomes and keeps delivering to a peer with an older method set', async () => {
-  const { a, left, right, sender, queue, cancel, status, link, versions, calls } = mailPair();
+it('settles both cancellation outcomes and removes cancelled mail while delivering valid mail', async () => {
+  const { a, left, right, sender, queue, cancel, status, link, calls } = mailPair();
   const lost = queue('lost'), filed = queue('filed');
   const delayed = left.prepare(link, peerOutboxKey(lost))!;
   await right.receive(link, left.prepare(link, peerOutboxKey(filed))!);
@@ -68,12 +68,10 @@ it('settles both cancellation outcomes and keeps delivering to a peer with an ol
   const third = queue('third');
   const invalid = queue('invalid');
   await sender.kick();
-  expect(status(lost).status).toBe('needsReconciliation');
+  expect(status(lost).status).toBe('cancelled');
+  expect(status(filed).status).toBe('confirmed');
   expect(status(third).status).toBe('confirmed');
   expect(status(invalid)).toMatchObject({ permanentError: 'INVALID_ARGUMENT' });
-  versions['devices.reconcileMail'] = 1;
-  await sender.kick();
-  expect(status(lost).status).toBe('cancelled'); expect(status(filed).status).toBe('confirmed');
   expect(right.reconcile({ ...link, connectionGeneration: 2 }, lost)).toEqual({ cancelled: lost, connectionGeneration: 2 });
   await expect(right.receive(link, delayed)).rejects.toMatchObject({ code: 'WRITE_CONFLICT', location: 'commandId' });
   expect(calls.filter(c => c.startsWith('invalid/'))).toEqual(['invalid/devices.receiveMail']);

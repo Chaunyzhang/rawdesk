@@ -9,7 +9,7 @@ import { parseArgs } from 'node:util';
 export const catalogDir = 'fixtures/field-regressions';
 export const performanceScript = 'scripts/test-3f-performance.mjs';
 export const dispatchSlice = 'apps/supervisor/test/slice-ichain/chain.test.ts';
-export const budgets = { common: 20, selected: 60, field: 20, quick: 15, summary: 5 };
+export const budgets = { common: 10, selected: 20, field: 10, quick: 15, summary: 5 };
 
 // The first delivery has no catalog in its Git base. After that, the base
 // supplies the same floor for every newly registered ID and every promotion.
@@ -161,7 +161,8 @@ export function checkFieldResults(fields, results, log = console.log) {
 export function budgetFailures(seconds) {
   const errors = Object.entries(budgets).filter(([part, limit]) => seconds[part] > limit)
     .map(([part, limit]) => part + ' 超出 ' + limit + ' 秒');
-  if (Object.values(seconds).reduce((a, b) => a + b, 0) > 120) errors.push('B 总计超出 120 秒');
+  const total = Object.values(budgets).reduce((a, b) => a + b, 0);
+  if (Object.values(seconds).reduce((a, b) => a + b, 0) > total) errors.push('B 总计超出 ' + total + ' 秒');
   return errors;
 }
 
