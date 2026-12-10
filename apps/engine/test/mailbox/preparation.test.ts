@@ -84,7 +84,8 @@ it('opens separate frozen rounds for public dispatch and mail to the same role a
     for (const [id, group, other] of [['A', 'write', 'check'], ['B', 'check', 'write']] as const) {
       const opened = prepareRound(deps, editor)!;
       expect(opened.intent).toMatchObject({ messageIds: [id], roleInput: { groupId: group, workspace: repo } });
-      expect(opened.systemPrompt).toContain('duty ' + group);
+      expect(opened.intent.roleInput?.relations).toEqual([edges.find(edge => edge.to.id === group)!]);
+      expect(opened.systemPrompt).not.toContain('duty ' + group);
       expect(opened.systemPrompt).not.toContain('duty ' + other);
       if (id === 'A') {
         const { takeOpen, consumeOpenPermit } = await import('../../src/execution/dispatch.js');
