@@ -190,7 +190,7 @@ macTest('launches the desktop at the installed root and starts the newly selecte
       '--instance=' + dev.instance.instanceId, '--instance-root=' + root]);
     expect(run('desktop', ['--instance-root=' + prod.instanceRoot]).stderr).toContain('INSTANCE_MISMATCH');
   }
-});
+}, 15_000); // 首次运行要在测试里编译 rawdesk-launcher（cachedProgram 未命中），挪进 build:test-fixtures 前需要这段时间
 
 it('prepares managed tools only for the supervisor and removes inherited session settings for every program', async () => {
   const { dev, prod, home } = await pair();
