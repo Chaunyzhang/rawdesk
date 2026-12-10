@@ -2,7 +2,7 @@ import { issuedSubagentStop } from './subagent-reports.js';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
-import { readExecutionScope, type Message, type RoleAddress, type SentMessage } from '@rawdesk/contracts/base';
+import { readExecutionScope, type CommandError, type Message, type RoleAddress, type SentMessage } from '@rawdesk/contracts/base';
 import type * as D from '@rawdesk/contracts/driver';
 import { executionDigest, operations as harnessOperations, type ExecutionFrame, type InterruptStatusLookup, type SendEvidence } from '@rawdesk/contracts/harness';
 import { getValidator as harnessValidator } from '@rawdesk/contracts/harness/validate';
@@ -13,6 +13,7 @@ import { getValidator } from '@rawdesk/contracts/intervention/validate';
 import type { OriginalSource, RoundAttempt, RoundRef } from '@rawdesk/contracts/round';
 import { rowChange, type BudgetChanges } from '@rawdesk/budget/limits';
 import { releaseUnsentPermit } from '@rawdesk/budget/reserve';
+import { ensureFreshMailDelivery } from '@rawdesk/command-runtime/collaboration-ports';
 import type { CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { checkInboundHeader, type AuthenticatedRoundLink } from '@rawdesk/command-runtime/round-ports';
@@ -42,14 +43,26 @@ export function interventionMailHandler(send: CommandHandler): CommandHandler {
     const mail = decision.changes.rows?.find(r => r.ref.domain === 'conversations.message' && r.ref.id === messageId)?.next.value as Message;
     const rows = [...decision.changes.rows ?? []];
     const events = [...decision.changes.events ?? []];
-    const recordId = mail.causeId && originalId({ holder: tx.world, sourceId: mail.causeId });
-    const source = mail.sender.kind === 'owner' && mail.causeId && (mail.causeKind === 'correction' ||
-      (mail.causeKind === undefined && tx.readRow({ domain: 'execution.finalEvidence', id: mail.causeId })?.value.kind === 'action'))
-      ? correctionSource(tx, mail.causeId, recordId) : undefined;
     // Only the mailbox's direct/mentioned recipients get an active push. The others
     // keep the ordinary readable delivery, including its correction reference.
     const wakeRoles = new Set(rows.filter(r => r.ref.domain === 'wakeups.mail' && r.next.value.messageId === messageId)
       .map(r => r.ref.id));
+    const wakeRecipients = deliveries.map(delivery => delivery.recipient).filter(role => wakeRoles.has(role.roleId));
+    try {
+      ensureFreshMailDelivery(tx, mail, request.commandId, wakeRecipients);
+    } catch (error) {
+      const conflict = error as Partial<CommandError> | null;
+      if (conflict?.code !== 'WRITE_CONFLICT' || !conflict.location || !conflict.retry) throw error;
+      return {
+        commandId: request.commandId,
+        status: 'failed',
+        error: { code: conflict.code, location: conflict.location, retry: conflict.retry, correlationId: request.commandId },
+      };
+    }
+    const recordId = mail.causeId && originalId({ holder: tx.world, sourceId: mail.causeId });
+    const source = mail.sender.kind === 'owner' && mail.causeId && (mail.causeKind === 'correction' ||
+      (mail.causeKind === undefined && tx.readRow({ domain: 'execution.finalEvidence', id: mail.causeId })?.value.kind === 'action'))
+      ? correctionSource(tx, mail.causeId, recordId) : undefined;
     for (const delivery of deliveries) {
       if (wakeRoles.has(delivery.recipient.roleId)) {
         const queued = recordDelivery(tx, queuedDelivery(mail, delivery.recipient));
