@@ -5,7 +5,7 @@ const threads = require('node:worker_threads');
 const path = require('node:path');
 const { subscribe } = require('node:diagnostics_channel');
 const { syncBuiltinESMExports } = require('node:module');
-const now = () => Number(process.hrtime.bigint()) / 1e6; // test-rules: allow 只记录各段时间点供排查，毫秒不进断言、不判快慢
+const now = () => Number(process.hrtime.bigint()) / 1e6; // test-rules: allow 只记录：各段时间点供排查，毫秒不进断言、不判快慢
 const log = (stage, at = now(), extra = {}) => fs.appendFileSync(path.join(process.cwd(), 'profile.jsonl'),
   JSON.stringify({ stage, at, thread: threads.threadId, ...extra }) + '\n');
 // Keep FULL commit intervals in memory. Emit them after the writer exits so the
