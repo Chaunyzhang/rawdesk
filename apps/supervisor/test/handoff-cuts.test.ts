@@ -53,7 +53,6 @@ async function setup(interrupt?: Cut, loseReply = false) {
   const save = (state: ExecutionState) => db.prepare('UPDATE execution SET snapshot = ?').run(JSON.stringify(state));
   const committed: Activation[] = [];
   const failures: Array<Record<string, unknown>> = [];
-  const handoffs: WriterIdentity[] = [];
   const rollbackEvents: Array<{ writer: WriterIdentity; updateId: string; commandId: string }> = [];
   const prepareRollback: RuntimePorts['prepareRollback'] = async target => {
     expect(target.database).toBe(database);
@@ -72,7 +71,6 @@ async function setup(interrupt?: Cut, loseReply = false) {
     activation: {
       async handoff(request) {
         expect(request.previousWriter).toEqual(read().writer);
-        handoffs.push(request.previousWriter);
         return { ...request, ticketId: 'ticket-' + request.nextEngineLaunchId, commitSequence: 9,
           proxyWatermarks: [], expiresAtMs: Date.now() + 10000 };
       },
@@ -116,7 +114,7 @@ async function setup(interrupt?: Cut, loseReply = false) {
   };
   const supervisor = (handoffMs = 5000) => new RuntimeSupervisor(root, instance, ports,
     { observationMs: 0, probeIntervalMs: 1, handoffMs });
-  return { supervisor, root, db, ports, committed, failures, handoffs, rollbackEvents, prepareRollback, read, save };
+  return { supervisor, root, db, ports, committed, failures, rollbackEvents, prepareRollback, read, save };
 }
 
 it('reads acquired epoch without activation, then rolls the selected launch back on the live database', async () => {
@@ -248,8 +246,9 @@ it('keeps a healthy epoch after an engine restart and hands off from the new lau
   f.db.prepare('INSERT INTO mail VALUES (?)').run('in-flight');
   const receipt = await recovered.handle(rollback, caller);
   expect(receipt).toMatchObject({ status: 'applied', result: { stage: 'rolledBack', writer: { build: old, writerEpoch: 3 } } });
-  expect(f.handoffs.at(-1)).toEqual(restarted);
   const rolledBack = f.read();
+  expect(rolledBack.writer).toMatchObject({ build: old, writerEpoch: 3 });
+  expect(rolledBack.writer.engineLaunchId).not.toBe(restarted.engineLaunchId);
   f.save({ ...rolledBack, writer: { ...rolledBack.writer, engineLaunchId: 'restarted-old' } });
   expect(await f.supervisor().resume()).toMatchObject({ stage: 'rolledBack', writer: { engineLaunchId: 'restarted-old' } });
   expect(f.committed.map(entry => entry.writer.writerEpoch)).toEqual([2, 3]);
@@ -343,21 +342,19 @@ it.each(['handoff', 'acquire', 'activate'] as const)('retries a rollback %s time
     if (!timedOut) { timedOut = true; return wait(); }
     return original.activate(s);
   };
-  const launches: string[] = [];
-  const prepare = f.prepareRollback;
-  f.ports.prepareRollback = async target => {
-    launches.push(target.engineLaunchId);
-    return prepare(target);
-  };
+  const healthyLaunchId = f.read().writer.engineLaunchId;
   vi.useFakeTimers();
   try {
     const rollback = runtime.handle({ protocolMajor: 1, commandId: 'rollback-retry',
       method: 'runtime.rollback', target: instance, params: { updateId } }, caller);
     await stalled.promise;
+    const stalledLaunchId = f.read().writer.engineLaunchId;
     await vi.advanceTimersByTimeAsync(phase === 'handoff' ? 20 : 10000);
     expect(await rollback).toMatchObject({ status: 'applied', result: { stage: 'rolledBack', writer: { build: old } } });
-    expect(new Set(launches).size).toBe(2);
-    expect(f.read().writer.engineLaunchId).toBe(launches[1]);
+    const finalWriter = f.read().writer;
+    expect(finalWriter.engineLaunchId).not.toBe(healthyLaunchId);
+    if (phase !== 'handoff') expect(finalWriter.engineLaunchId).not.toBe(stalledLaunchId);
+    expect(finalWriter).toMatchObject({ build: old, writerEpoch: phase === 'handoff' ? 3 : 4 });
     expect(f.committed.map(entry => entry.writer.writerEpoch)).toEqual(phase === 'handoff' ? [2, 3] : [2, 4]);
     expect(await selectedDirectory(f.root)).toBe(versionDirectory(old));
     expect(await runtime.status(updateId)).toMatchObject({ stage: 'rolledBack', observation: { outcome: 'rolledBack' } });
@@ -395,7 +392,8 @@ it('rebinds a rollback retry when the activated candidate restarts after handoff
     await vi.advanceTimersByTimeAsync(20);
     expect(await rollback).toMatchObject({ status: 'applied',
       result: { stage: 'rolledBack', writer: { build: old, writerEpoch: 3 } } });
-    expect(f.handoffs.at(-1)).toEqual(restarted);
+    expect(f.read().writer).toMatchObject({ build: old, writerEpoch: 3 });
+    expect(f.read().writer.engineLaunchId).not.toBe(restarted.engineLaunchId);
     expect(f.rollbackEvents.at(-1)).toMatchObject({ writer: { writerEpoch: 3 }, updateId, commandId: 'rollback-restart' });
     expect(f.committed.map(entry => entry.writer.writerEpoch)).toEqual([2, 3]);
     expect(await selectedDirectory(f.root)).toBe(versionDirectory(old));

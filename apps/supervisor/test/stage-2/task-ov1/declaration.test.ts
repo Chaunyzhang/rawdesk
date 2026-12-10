@@ -21,5 +21,3 @@ it('uses the selected driver declaration for a new driver and honors an explicit
   await expect(open('fixture')).rejects.toThrow(/shared.*root/i);
   await expect(open('agy')).resolves.toBeUndefined();
 });
-
-

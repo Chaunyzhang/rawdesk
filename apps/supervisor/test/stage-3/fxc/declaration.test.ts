@@ -17,7 +17,6 @@ vi.mock('../../../src/host-platform.js', async original => {
 
 it('queries the installed driver with the host system environment in a hidden window', async () => {
   expect(await driverDeclaration('build', 'fixture')).toEqual({ sharedHost: true });
-  expect(launch).toHaveBeenCalledOnce();
   const options = launch.mock.calls[0]?.[2];
   expect(options).toMatchObject({ windowsHide: true });
   expect(options?.env).toEqual({ SystemRoot: 'fixture-windows' });

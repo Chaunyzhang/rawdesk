@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { link, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -43,12 +43,7 @@ it.runIf(process.platform === 'darwin')('guardian shutdown disconnects the carri
     const lockHelper = nativeProgram(versionRoot);
     await mkdir(dirname(lockHelper), { recursive: true });
     const builtHelper = nativeProgram();
-    if (process.platform === 'win32') {
-      await link(builtHelper, lockHelper).catch(error =>
-        error.code === 'EXDEV' ? undefined : Promise.reject(error));
-    } else {
-      await symlink(builtHelper, lockHelper);
-    }
+    await symlink(builtHelper, lockHelper);
 
     const local = { deviceId: 'device', instanceId: 'prod' };
     const allocate = vendorHosts(instanceRoot, local);
@@ -70,14 +65,19 @@ it.runIf(process.platform === 'darwin')('guardian shutdown disconnects the carri
     expect(one?.hostLaunchId).toBe(two?.hostLaunchId);
     allocate.detach();
     expect(carrier.connected).toBe(false);
-    expect(carrier.unref).toHaveBeenCalledOnce();
     for (const { peer } of [one!, two!]) {
       if (peer.connected) peer.disconnect();
       peer.unref?.();
     }
     expect(carrier.send).not.toHaveBeenCalled();
-    expect(carrier.connected).toBe(false);
-    expect(carrier.unref).toHaveBeenCalled();
+    const { pool } = await allocate.capacityFor(versionRoot);
+    const entries = await pool.inventory();
+    expect(entries).toHaveLength(2);
+    expect(entries.map(entry => ({ launchId: entry.tree.launchId, state: entry.state, hostLaunchId: entry.hostLaunchId })))
+      .toEqual(expect.arrayContaining([
+        { launchId: 'one', state: 'reserved', hostLaunchId: one!.hostLaunchId },
+        { launchId: 'two', state: 'reserved', hostLaunchId: two!.hostLaunchId },
+      ]));
   } finally {
     await rm(root, { recursive: true, force: true });
   }

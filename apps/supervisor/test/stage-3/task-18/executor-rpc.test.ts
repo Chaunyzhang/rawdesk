@@ -7,22 +7,57 @@ import { createInterface } from 'node:readline';
 import { duplexPair } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { expect, it, vi, beforeAll } from 'vitest';
-import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
+import type { InstanceAddress, WireCommandEnvelope, WorldAddress } from '@rawdesk/contracts/base';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
 import type { PeerIdentity } from '@rawdesk/contracts/devices';
-import { createLanNode } from '@rawdesk/device-transport/lan';
-import { connectExecutorSession, listenLocal, localIpcPath, localFailure, socketDirectory } from '@rawdesk/device-transport/local';
+import { createLanNode, type LanPorts } from '@rawdesk/device-transport/lan';
+import { connectExecutorSession, listenLocal, localIpcPath, localFailure, socketDirectory, type LocalEndpoint } from '@rawdesk/device-transport/local';
 import * as processIdentity from '@rawdesk/process-platform/process-identity';
 import { saveEntry } from '../../../src/inventory.js';
 import { startPairing } from '../../../src/pairing.js';
+import type { PeerLaunch } from '../../../src/peer-executor.js';
 import { executorSessionRpc } from '../../../src/peer-rpc.js';
 import { activePeerRpcWriter, peerRoundRoute } from '../../../src/peer-round-route.js';
 import { installLocalIdentity } from '../../../src/start.js';
 import { identity } from '../task-17/lan-fixture.js';
 
+interface StagedWorld {
+  options: { endpoint: LocalEndpoint };
+  close(): Promise<void>;
+}
+
+type RelayHandlers = ReadonlyMap<string, () => Promise<{ method: string }>>;
+
+interface ExecutorFixtureApi {
+  A: WorldAddress;
+  execution: InstanceAddress;
+  host: InstanceAddress;
+  secret: string;
+  mcpSecret: string;
+  sha(value: string | Buffer): string;
+  proofWorld(root: string, world: WorldAddress): StagedWorld;
+  pairPorts(store: StagedWorld, peers: readonly PeerIdentity[]): Pick<LanPorts, 'read' | 'reconnect' | 'require' | 'changed' | 'exchange' | 'observe' | 'disconnect'>;
+  launchFor(): PeerLaunch;
+  hostSession(store: StagedWorld, handlers: RelayHandlers): {
+    peerRpcLink(): unknown;
+    [method: string]: ((value: Record<string, unknown>) => Promise<unknown>) | (() => unknown);
+  };
+}
+
+interface CliToolApi {
+  sessionExecutionMode(endpoint: LocalEndpoint): 'executor' | 'world';
+  sessionTarget(command: WireCommandEnvelope, roleJson: string): WireCommandEnvelope['target'];
+  runToolCli(
+    connect: () => Promise<{ instance: InstanceAddress; call(command: WireCommandEnvelope): Promise<unknown> }>,
+    argv: readonly string[],
+    env: Record<string, string>,
+    executor: boolean,
+  ): Promise<unknown>;
+}
+
 const repo = fileURLToPath(new URL('../../../../../', import.meta.url));
-let fixtureApi!: any;
-let cliToolApi!: any;
+let fixtureApi!: ExecutorFixtureApi;
+let cliToolApi!: CliToolApi;
 let cliWireFn!: (wire: unknown) => boolean;
 
 beforeAll(async () => {
@@ -109,7 +144,8 @@ async function openRelayGate() {
     if (method === 'peerRpcLink') return f.peerRpcLink();
     const frame = (value as { frame: { originalRequestId: string } }).frame;
     if (frame.originalRequestId === 'explicit-denial') throw localFailure('ACCESS_DENIED', frame.originalRequestId);
-    const result = await f[method](value as never);
+    const callMethod = f[method] as (arg: Record<string, unknown>) => Promise<unknown>;
+    const result = await callMethod(value as Record<string, unknown>);
     if (frame.originalRequestId === 'lost-after-send') {
       entered.resolve();
       await stop.promise;
@@ -173,21 +209,39 @@ it('forwards authorized MCP tools through the executor relay', async () => {
   }
 });
 
-it('enforces command idempotency and ACL checks on the executor relay', async () => {
+it('rejects conflicting parameters for an already applied command ID', async () => {
   const gate = await openRelayGate();
-  const { A, call, command, execution, launch, pending, secret } = gate;
+  const { call, command, host, secret } = gate;
   try {
     await call(secret, command('same-number'));
-    await expect.soft(call(secret, command('same-number', 'organization.read', gate.host, { include: 'different' })))
+    await expect(call(secret, command('same-number', 'organization.read', host, { include: 'different' })))
       .rejects.toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
+  } finally {
+    await gate.close();
+  }
+});
+
+it('forwards authorized reads and returns explicit refusal errors with correlation IDs verbatim', async () => {
+  const gate = await openRelayGate();
+  const { A, call, command, launch, pending, secret } = gate;
+  try {
     await expect(call(secret, command('explicit-denial'))).rejects.toMatchObject({
       error: { code: 'ACCESS_DENIED', correlationId: 'explicit-denial' },
     });
-    expect.soft(readdirSync(pending)).toEqual([]);
-    await expect.soft(call(secret, command('budget', 'budget.read', A, { scope: 'world', worldId: A.worldId }))).resolves.toEqual({ method: 'budget.read' });
-    await expect.soft(call(secret, command('seat', 'occupancy.status', launch.permit.binding.round.role))).resolves.toEqual({ method: 'occupancy.status' });
-    await expect.soft(call(secret, command('inbox', 'inbox.list', A))).resolves.toEqual({ method: 'inbox.list' });
-    await expect.soft(call(secret, command('item', 'inbox.read', A, { itemId: 'item' }))).resolves.toEqual({ method: 'inbox.read' });
+    expect(readdirSync(pending)).toEqual([]);
+    await expect(call(secret, command('budget', 'budget.read', A, { scope: 'world', worldId: A.worldId }))).resolves.toEqual({ method: 'budget.read' });
+    await expect(call(secret, command('seat', 'occupancy.status', launch.permit.binding.round.role))).resolves.toEqual({ method: 'occupancy.status' });
+    await expect(call(secret, command('inbox', 'inbox.list', A))).resolves.toEqual({ method: 'inbox.list' });
+    await expect(call(secret, command('item', 'inbox.read', A, { itemId: 'item' }))).resolves.toEqual({ method: 'inbox.read' });
+  } finally {
+    await gate.close();
+  }
+});
+
+it('rejects cross-instance workspace transfers to unpaired destinations', async () => {
+  const gate = await openRelayGate();
+  const { call, command, execution, secret } = gate;
+  try {
     const location = { holder: execution, rootId: 'work', relativePath: '.' };
     const transfer = command('unpaired-destination', 'workspaces.transfer', execution, {
       source: { location, version: 1 }, files: [], destination: { ...location, holder: { deviceId: 'unpaired', instanceId: 'other' } },

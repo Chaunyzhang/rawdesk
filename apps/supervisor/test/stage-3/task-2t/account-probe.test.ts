@@ -18,7 +18,7 @@ vi.mock('@rawdesk/process-platform/process-identity', async importOriginal => ({
   ...await importOriginal<typeof import('@rawdesk/process-platform/process-identity')>(), readProcessSnapshot: snapshot,
 }));
 
-it('probes a recovered account after group reuse and retains a tree with a surviving descendant', async () => {
+it('probes a recovered account once its tree has exited and retains a tree with a surviving descendant', async () => {
   const root = await mkdtemp(join(tmpdir(), 'rd-2t-probe-'));
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
   try {

@@ -258,7 +258,7 @@ async function runHostLaunchAdmission({ executableName, scriptEntryWithNode, lau
   }
 }
 
-it('admits a remote JS entry via officialPeerHost by dispatching node through peerScriptInterpreter', async () => {
+it('starts a remote JS entry through node when the driver declares it', async () => {
   const result = await runHostLaunchAdmission({
     executableName: 'claude-entry.mjs',
     scriptEntryWithNode: true,
@@ -271,7 +271,7 @@ it('admits a remote JS entry via officialPeerHost by dispatching node through pe
   expect(result.started[0]?.command).toBe(process.execPath);
 });
 
-it('admits an official executable directly and rejects unauthorized interpreter commands', async () => {
+it('admits an official executable directly without script-entry wrapping', async () => {
   const native = await runHostLaunchAdmission({
     executableName: 'claude',
     scriptEntryWithNode: false,
@@ -281,17 +281,21 @@ it('admits an official executable directly and rejects unauthorized interpreter 
   expect(native.receipt.state).toBe('accepted');
   expect(native.launchErrors).toEqual([]);
   expect(native.started).toHaveLength(1);
+});
 
-  const disallowedDeclaration = await runHostLaunchAdmission({
+it('rejects a JS entry with node when the driver forbids script-entry wrapping', async () => {
+  const disallowed = await runHostLaunchAdmission({
     executableName: 'claude-entry.mjs',
     scriptEntryWithNode: false,
     launchCommand: 'node',
     launchArgsFor: executable => [executable],
   });
-  expect(disallowedDeclaration.started).toEqual([]);
-  expect(disallowedDeclaration.launchErrors).toEqual(['Remote driver request failed']);
-  expect(disallowedDeclaration.lookup).toMatchObject({ state: 'rejected', rejection: { dispatch: 'notSent' } });
+  expect(disallowed.started).toEqual([]);
+  expect(disallowed.launchErrors).toEqual(['Remote driver request failed']);
+  expect(disallowed.lookup).toMatchObject({ state: 'rejected', rejection: { dispatch: 'notSent' } });
+});
 
+it('rejects an unauthorized interpreter command for a JS entry', async () => {
   const rejected = await runHostLaunchAdmission({
     executableName: 'claude-entry.mjs',
     scriptEntryWithNode: true,

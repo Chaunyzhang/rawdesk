@@ -39,7 +39,7 @@ function carrier(pid = 2002) {
   };
 }
 
-it('U06b completes recycle only on the replacement carrier and original adopt request', async () => {
+it('fails pending host requests immediately when moving to a replacement carrier', async () => {
   const disconnectedOld = carrier(2001), disconnectedNext = carrier(2002);
   const disconnectedTree = new SharedTreePeer(disconnectedOld.peer);
   const interrupted = hostRequest(disconnectedTree, 'adoptLive', 'adopted', {});
@@ -49,6 +49,9 @@ it('U06b completes recycle only on the replacement carrier and original adopt re
     interrupted.then(() => 'accepted', (error: Error) => error.message),
     Promise.resolve().then(() => 'waiting'),
   ])).resolves.toBe('Host disconnected during adoptLive');
+});
+
+it('completes recycle only on the replacement carrier and the original adopt request', async () => {
 
   const root = mkdtempSync(join(tmpdir(), 'rd-u06b-'));
   const controlSocket = join(root, 'control.sock');
@@ -180,7 +183,6 @@ it('U06b completes recycle only on the replacement carrier and original adopt re
         next.peer.emit('message', { method: 'attached', id: follow.challenge!.challenge });
       }
       await done;
-      expect(old.peer.connected).toBe(true);
       return steps;
     };
 

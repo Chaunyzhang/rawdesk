@@ -13,7 +13,7 @@ import { withRoot } from '../task-6/fixture.js';
 const sha256 = (data: Buffer) => createHash('sha256').update(data).digest('hex');
 
 it.runIf(process.platform === 'darwin' && typeof fs.lchmod === 'function')(
-  'restores symlink execute bits when installing a legacy signed Mac payload',
+  'restores symlink execute bits when first-installing a signed Mac package',
   () => withRoot(async root => {
     const payload = join(root, 'package'), instanceRoot = join(root, 'instance');
     const files = packagedNativePaths('darwin');
@@ -35,7 +35,7 @@ it.runIf(process.platform === 'darwin' && typeof fs.lchmod === 'function')(
     const target: BuildTarget = { platform: 'darwin', arch: process.arch as BuildTarget['arch'] };
     const manifest: BuildManifest = {
       ...target,
-      build: { buildId: 'legacy-link', artifactDigest: await artifactDigest(payload, {}) },
+      build: { buildId: 'symlink-mode', artifactDigest: await artifactDigest(payload, {}) },
       engineVersion: 1,
       sourceRepository: 'rawdesk/proof',
       sourceCommit: '1'.repeat(40),
