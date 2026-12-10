@@ -24,7 +24,8 @@ export const roundWindow = 20;
 const deliveries = { inject: '待插入', afterRound: '排队中', waitStart: '未开始', unconfirmed: '未确认送达', failed: '未发送' } as const;
 
 /**
- * 开头的话：老板说的在右边，比底布深一档的气泡（§7 方案 C）；别的岗位传来的在左边（Agent 那一侧），浅一档的中性灰气泡，上面一行小字写发话岗位（老板 2026-12-06）
+ * 开头的话：老板说的在右边，比底布深一档的气泡（§7 方案 C）；别的岗位传来的在左边（Agent 那一侧），浅一档的中性灰气泡，上面一行小字写发话岗位（老板 2026-12-06）。
+ * 岗位传来的是 Agent 写的，和回复一样按 MD 渲染（老板 2026-12-10「这个气泡里没有MD渲染，得修一下」）；老板自己打的字照原样显示。
  */
 function Ask({ ask }: { ask: AskView }) {
   const act = useActions();
@@ -33,7 +34,7 @@ function Ask({ ask }: { ask: AskView }) {
     <div className={agent ? `${styles['asked']} ${styles['relayed']}` : styles['asked']}>
       {agent && ask.from && <Text role="caption" tone="tertiary">{ask.from}</Text>}
       <Surface variant={agent ? 'relay' : 'bubble'} className={styles['ask']}>
-        <Text role="reading">{ask.text}</Text>
+        {agent ? <Markdown>{ask.text}</Markdown> : <Text role="reading">{ask.text}</Text>}
       </Surface>
       {/* 发送回执报错：红字“未发送”或插件拒绝原因，旁边“重试”（同一个命令再发一次，引擎收过的不会发两遍） */}
       {ask.delivery === 'failed' ? (
@@ -50,13 +51,13 @@ function Ask({ ask }: { ask: AskView }) {
   );
 }
 
-/** 传话：岗位调发消息工具发给别的岗位的话（老板 2026-12-06），按它在轮里的位置画在左边，和收到的传话同一种气泡；上面小字“发给 X”，没发出去下面写“未发送”（是 Agent 发的，老板这里不重试） */
+/** 传话：岗位调发消息工具发给别的岗位的话（老板 2026-12-06），按它在轮里的位置画在左边，和收到的传话同一种气泡、同样按 MD 渲染；上面小字“发给 X”，没发出去下面写“未发送”（是 Agent 发的，老板这里不重试） */
 function Relay({ reply }: { reply: ReplyView }) {
   return (
     <div className={`${styles['asked']} ${styles['relayed']}`}>
       <Text role="caption" tone="tertiary">发给 {reply.to}</Text>
       <Surface variant="relay" className={styles['ask']}>
-        <Text role="reading">{reply.text}</Text>
+        <Markdown>{reply.text}</Markdown>
       </Surface>
       {reply.delivery === 'failed' && <Text role="caption" tone="danger">{deliveries.failed}</Text>}
     </div>
