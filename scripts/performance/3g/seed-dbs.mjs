@@ -74,7 +74,7 @@ export async function seedTierDatabases(options) {
     mkdirSync(tierDir, { recursive: true });
     const root = join(tierDir, 'root');
     const dbPath = join(tierDir, 'world.sqlite');
-    const effectiveBatchSize = batchRoundSize ?? (tier.messageCount >= 100000 ? 20 : 10);
+    const effectiveBatchSize = batchRoundSize ?? 10;
     const t0 = performance.now();
     if (verbose) {
       console.log(`[seed] Starting ${tier.name} (messages=${tier.messageCount}, roles=${tier.rolesCount})...`);
