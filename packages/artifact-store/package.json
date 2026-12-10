@@ -27,6 +27,10 @@
     "./chunk-client": {
       "types": "./target/src/chunk-client.d.ts",
       "default": "./target/src/chunk-client.js"
+    },
+    "./attachments": {
+      "types": "./target/src/attachments.d.ts",
+      "default": "./target/src/attachments.js"
     }
   },
   "dependencies": {

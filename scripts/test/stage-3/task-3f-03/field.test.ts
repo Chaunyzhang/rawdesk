@@ -96,7 +96,7 @@ it('records declared native platforms before selecting cases and still rejects a
 it('reports both a segment and total above budget from controlled readings', () => {
   expect(budgetFailures(budgets)).toEqual([]);
   for (const [part, limit] of Object.entries(budgets)) {
-    expect(budgetFailures({ ...budgets, [part]: limit + 0.001 })).toEqual([expect.stringContaining(part), 'B 总计超出 120 秒']);
+    expect(budgetFailures({ ...budgets, [part]: limit + 0.001 })).toEqual([expect.stringContaining(part), 'B 总计超出 60 秒']);
   }
 });
 

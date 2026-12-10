@@ -65,7 +65,36 @@ function failure(receipt: Receipt) {
   return receipt.error;
 }
 
-it('preserves organization revisions, work and mail for the flat organization', async () => {
+async function withFlatOrganization(
+  use: (ctx: {
+    world: ReturnType<typeof worldAddressFor>;
+    orgId: string;
+    businessId: string;
+    roleIdFor: (key: string) => string;
+    worldSubject: { kind: 'world'; id: string };
+    worldScope: { scope: 'world'; worldId: string };
+    businessScope: { scope: 'node'; worldId: string; scopeId: string };
+    role: (id: string) => { deviceId: string; instanceId: string; worldId: string; roleId: string };
+    dbOptions: { world: ReturnType<typeof worldAddressFor>; path: string; testSkipFullfsync: true };
+    db: ReturnType<typeof openWorldDatabase>;
+    writer: ReturnType<typeof worldTransactions>;
+    reader: {
+      world: ReturnType<typeof worldAddressFor>;
+      readonly commitSequence: number;
+      findReceipt: () => undefined;
+      readRow: (ref: RowRef) => { version: number; value: Record<string, unknown> } | undefined;
+    };
+    privateWrite: (changes: DomainChanges) => ReturnType<ReturnType<typeof worldTransactions>['commit']>;
+    run: (request: WireCommandEnvelope & { method: Mutation }, caller?: AuthenticatedCaller) => Receipt;
+    revisions: (subject: OrganizationSubject) => ReturnType<typeof organizationRevisionReaders['revisions.list']>;
+    revision: (subject: OrganizationSubject, version: number) => ReturnType<typeof organizationRevisionReaders['revisions.read']>;
+    read: (domain: string, id: string) => Record<string, unknown> | undefined;
+    count: (domain: string) => unknown;
+    lead: { deviceId: string; instanceId: string; worldId: string; roleId: string };
+    leadCaller: ReturnType<typeof sessionCaller>;
+    subject: { kind: 'role'; id: string };
+  }) => Promise<void> | void,
+) {
   const directory = mkdtempSync(join(tmpdir(), 'organization-proof-'));
   try {
     const create = makeRequest('organization.create', instance, 'world-flat', { workspace });
@@ -85,9 +114,9 @@ it('preserves organization revisions, work and mail for the flat organization', 
       const writer = worldTransactions(db, world, checkSessionWrite);
       const reader = { world, get commitSequence() { return watermark(db); }, findReceipt: () => undefined,
         readRow({ domain, id }: RowRef) {
-        const result = db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?').get(domain, id);
-        return result && { version: Number(result.version), value: JSON.parse(String(result.value_json)) as Record<string, unknown> };
-      } };
+          const result = db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?').get(domain, id);
+          return result && { version: Number(result.version), value: JSON.parse(String(result.value_json)) as Record<string, unknown> };
+        } };
       const privateWrite = (changes: DomainChanges) => writer.commit(makeRequest('proof.seed', world, 'seed', {}), owner, tx => {
         tx.apply(changes);
         return { status: 'applied', commandId: 'seed', commitSequence: tx.commitSequence, result: {} };
@@ -126,130 +155,156 @@ it('preserves organization revisions, work and mail for the flat organization', 
       privateWrite(registerSessionToken(session, tokenDigest));
       assert.equal(failure(run(create, leadCaller)).code, 'ACCESS_DENIED');
       const subject = roleSubject('assistant');
-      const add = makeRequest('organization.create', world, 'add-role',
-        { ...subject, displayName: '助手', executionScope: worldScope }, 0);
-      const wrongWorld = { ...leadCaller, session: { ...leadCaller.session, role: { ...lead, worldId: 'foreign' } } };
-      assert.equal(failure(run(add, wrongWorld)).code, 'ACCESS_DENIED');
-      assert.equal(read('organization.role', subject.id), undefined);
-      const project = { kind: 'node' as const, id: 'campaign' };
-      const projectScope = { ...businessScope, scopeId: project.id };
-      assert.equal(success(run(makeRequest('organization.create', world, 'add-node',
-        { ...project, displayName: '项目', carriesBudget: true, carriesCredentials: true, executionScope: projectScope }, 0), leadCaller)).version, 1);
-      assert.equal((revision(project, 1).state.values.executionScope as { scopeId?: string } | undefined)?.scopeId, project.id);
-      assert.equal(success(run(add, leadCaller)).version, 1);
-      assert.ok(read('organization.role', subject.id));
-      assert.equal(read('organization.world', world.worldId)!.roleIds, undefined);
-
-      const edges: OrganizationRelation[] = ['group-a', 'group-b'].map((relationId, index) => ({ relationId, kind: 'collaborates',
-        from: roleSubject(roleIdFor(index === 0 ? 'editor' : 'reviewer')), to: subject, responsibility: index === 0 ? '写稿' : '验证' }));
-      const update = makeRequest('organization.update', world, 'add-edges', { subject, changes: { relations: edges } }, 1);
-      const conflict = makeRequest('organization.update', world, 'other-edit', { subject, changes: { displayName: '其他编辑' } }, 1);
-      // Queue both writes before receiving either reply from the world writer.
-      const thread = startWorldWriter({ ...dbOptions }, workerEntry);
-      const [won, lost] = await Promise.all([thread.request({ command: update, caller: leadCaller }),
-        thread.request({ command: conflict, caller: owner })]).finally(() => thread.close());
-      const change = success(won) as RevisionSummary;
-      assert.equal(failure(lost).code, 'WRITE_CONFLICT');
-      assert.deepEqual(organizationReadPort.relations(reader, subject)!.value, edges);
-      const fromGroups = roleRelations(organizationReadPort.relations(reader, subject)!.value, subject.id);
-      for (const edge of edges) assert.equal(fromGroups.find(item => item.relationId === edge.relationId)?.responsibility, edge.responsibility);
-      const items = count('owner-inbox.item');
-      assert.deepEqual(run(update, leadCaller), won);
-      assert.equal(count('owner-inbox.item'), items);
-      const notice = read('owner-inbox.item', change.itemId) as InboxItem;
-      assert.equal(notice.body, 'editor更新了岗位「助手」的组织关系。');
-      assert.equal(notice.status, 'resolved');
-      assert.equal(notice.sourceRole.roleId, lead.roleId);
-      assert.equal(notice.conversationId, 'owner/' + lead.roleId);
-      assert.equal(revision(subject, 2).summary.previousVersion, 1);
-
-      const skill = { packageId: 'review', version: '1' };
-      const config = { name: '精审', roleDescription: '审稿' };
-      const settings = { soul: '身份原文', prompt: '执行提示', configurations: [config], selectedConfiguration: config.name, skills: [skill] };
-      const revise = makeRequest('organization.reviseSettings', world, 'settings', { subject, settings }, 2);
-      assert.equal(failure(run(revise)).location, 'params.settings.skills');
-      privateWrite({ rows: [{ ref: { domain: 'extensions.skillVersion', id: JSON.stringify([skill.packageId, skill.version]) },
-        next: { version: 1, value: { ...skill, digest: 'f'.repeat(64), installedPath: 'skills/review/1',
-          source: workspace, roleIds: [], name: '审稿', purpose: '人工校验' } } }] });
-      assert.equal(success(run(revise)).version, 3);
-      assert.deepEqual(organizationReadPort.settings(reader, role(subject.id), worldScope),
-        { version: 3, value: settings });
-      const settings2 = makeRequest('organization.reviseSettings', world, 'prompt-edit', { subject, settings: { prompt: '新提示' } }, 3);
-      assert.equal(success(run(settings2)).version, 4);
-      assert.deepEqual(revision(subject, 4).state.settings, { prompt: '新提示' });
-
-      const restoreSettings = makeRequest('organization.reviseSettings', world, 'restore-settings', { subject, restoreVersion: 3 }, 4);
-      assert.equal(success(run(restoreSettings)).restoredFrom, 3);
-      assert.deepEqual(revision(subject, 5).state.settings, settings);
-      const restoreShape = makeRequest('organization.update', world, 'restore-shape', { subject, restoreVersion: 1 }, 5);
-      assert.equal(success(run(restoreShape)).version, 6);
-      assert.equal(revision(subject, 6).state.settingsVersion, 5);
-      assert.deepEqual(revision(subject, 2).state.values.relations, edges);
-      assert.deepEqual(organizationReadPort.relations(reader, subject)!.value, []);
-
-      const ops = assignmentHandlers({ settingsFor() { throw Error('unexpected appointment'); }, sessions: { revoke: () => ({}) }, artifacts: { registered: () => undefined } });
-      const dispatch = makeRequest('assignments.dispatch', lead, 'dispatch',
-        { offeredTo: role(subject.id), workspace, messageId: 'offer', conversationId: 'proof-chat', body: '旧的派单' });
-      const assigned = success(execute(writer, dispatch, owner, ops[dispatch.method])).assignment as Assignment;
-      privateWrite(assignOccupant(reader, role(subject.id), occupantSettings(world.worldId, businessId), 0));
-      const delivered = success(execute(writer, makeRequest('assignments.deliver', role(subject.id), 'deliver',
-        { assignmentId: assigned.assignmentId, messageId: 'delivery', artifacts: [], body: '交货原文' }),
-      owner, ops['assignments.deliver'])) as Delivery;
-      const originalOffer = read('conversations.message', 'offer');
-      const originalDelivery = read('assignments.delivery', delivered.deliveryId);
-      const originalWork = readAssignment(reader, assigned.assignmentId);
-      // A pre-existing ledger row shares the role's stable ID and historical scope.
-      const ledger = { businessId: 'business', roleId: subject.id, amount: 37 };
-      privateWrite({ rows: [{ ref: { domain: 'budget.ledger', id: 'historic' }, next: { version: 1, value: ledger } }] });
-
-      const archive = makeRequest('organization.archive', world, 'archive', { subject }, 6);
-      assert.equal(success(run(archive)).version, 7);
-      assert.equal(revision(subject, 7).state.archived, true);
-      assert.ok(hasRole(reader, role(subject.id)));
-      assert.equal(canAppointRole(reader, role(subject.id)), false);
-      const newOffer = { ...dispatch, commandId: 'new-offer', params: { ...dispatch.params, messageId: 'new-offer' } };
-      assert.equal(failure(execute(writer, newOffer, owner, ops['assignments.dispatch'])).code, 'INVALID_ARGUMENT');
-      assert.equal(read('conversations.message', 'new-offer'), undefined);
-      assert.deepEqual(read('conversations.message', 'offer'), originalOffer);
-      assert.deepEqual(read('assignments.delivery', delivered.deliveryId), originalDelivery);
-      assert.deepEqual(readAssignment(reader, assigned.assignmentId), originalWork);
-      assert.deepEqual(read('budget.ledger', 'historic'), ledger);
-      const legacyReader = startWorldReader(dbOptions);
-      // #18: the assignment receipt carries the engine-selected conversation.
-      const oldMailbox = await legacyReader.request({ mailbox: { roleId: subject.id, conversationId: assigned.origin.conversationId } })
-        .finally(() => legacyReader.close());
-      assert.ok(oldMailbox.conversationSnapshot?.entries.some(e => e.kind === 'message' && e.value.messageId === 'offer'));
-      assert.equal(success(run(makeRequest('organization.update', world, 'restore-role', { subject, restoreVersion: 6 }, 7))).version, 8);
-      assert.ok(canAppointRole(reader, role(subject.id)));
-
-      const second = { ...workspace, rootId: 'second' };
-      const third = { ...workspace, rootId: 'repo' };
-      const node = { kind: 'node' as const, id: businessId };
-      const roots: WorkspaceRoots = { preferredRoot: second, roots: [{ kind: 'folder', workspace }, { kind: 'folder', workspace: second },
-        { kind: 'repository', workspace: third }] };
-      const officeEdit = makeRequest('organization.update', world, 'office', { subject: worldSubject, changes: { office: third } }, 1);
-      assert.equal(success(run(officeEdit)).version, 2);
-      assert.deepEqual(revision(worldSubject, 1).state.values.office, workspace);
-      assert.deepEqual(organizationReadPort.office(reader)!.value, third);
-      const initRoots = { preferredRoot: workspace, roots: [{ kind: 'folder' as const, workspace }] };
-      assert.equal(success(run(makeRequest('organization.update', world, 'init-root', { subject: node, changes: { roots: initRoots } }, 1))).version, 2);
-      assert.deepEqual(organizationReadPort.roots(reader, businessScope)!.value.preferredRoot, workspace);
-      assert.equal(success(run(makeRequest('organization.update', world, 'multi-root', { subject: node, changes: { roots } }, 2))).version, 3);
-      assert.deepEqual(nodeWorkspace(reader, node.id), second);
-      assert.deepEqual(organizationReadPort.roots(reader, businessScope)!.value, roots);
-      assert.equal(success(run(makeRequest('organization.reviseSettings', world, 'rule', { subject: node, settings: { rules: '节点规则' } }, 3))).version, 4);
-      assert.equal(revision(node, 4).state.settings!.rules, '节点规则');
-      assert.equal(success(run(makeRequest('organization.update', world, 'old-root', { subject: node, restoreVersion: 2 }, 4))).version, 5);
-      assert.deepEqual(nodeWorkspace(reader, node.id), workspace);
-      assert.equal(organizationObject(reader, node)!.settingsVersion, 4);
-      assert.deepEqual(revisions(subject).revisions.map(({ version }) => version), [8, 7, 6, 5, 4, 3, 2, 1]);
+      await use({
+        world, orgId, businessId, roleIdFor, worldSubject, worldScope, businessScope, role,
+        dbOptions, db, writer, reader, privateWrite, run, revisions, revision, read, count,
+        lead, leadCaller, subject,
+      });
     } finally {
       db.close();
     }
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
-}, 15_000);
+}
+
+it('creates roles and nodes safely, resolves update CAS conflicts, and records owner notices', () =>
+  withFlatOrganization(async ({
+    world, roleIdFor, businessScope, worldScope, dbOptions, reader, run, revision, read, count, lead, leadCaller, subject,
+  }) => {
+    const add = makeRequest('organization.create', world, 'add-role',
+      { ...subject, displayName: '助手', executionScope: worldScope }, 0);
+    const wrongWorld = { ...leadCaller, session: { ...leadCaller.session, role: { ...lead, worldId: 'foreign' } } };
+    assert.equal(failure(run(add, wrongWorld)).code, 'ACCESS_DENIED');
+    assert.equal(read('organization.role', subject.id), undefined);
+    const project = { kind: 'node' as const, id: 'campaign' };
+    const projectScope = { ...businessScope, scopeId: project.id };
+    assert.equal(success(run(makeRequest('organization.create', world, 'add-node',
+      { ...project, displayName: '项目', carriesBudget: true, carriesCredentials: true, executionScope: projectScope }, 0), leadCaller)).version, 1);
+    assert.equal((revision(project, 1).state.values.executionScope as { scopeId?: string } | undefined)?.scopeId, project.id);
+    assert.equal(success(run(add, leadCaller)).version, 1);
+    assert.ok(read('organization.role', subject.id));
+    assert.equal(read('organization.world', world.worldId)!.roleIds, undefined);
+
+    const edges: OrganizationRelation[] = ['group-a', 'group-b'].map((relationId, index) => ({ relationId, kind: 'collaborates',
+      from: roleSubject(roleIdFor(index === 0 ? 'editor' : 'reviewer')), to: subject, responsibility: index === 0 ? '写稿' : '验证' }));
+    const update = makeRequest('organization.update', world, 'add-edges', { subject, changes: { relations: edges } }, 1);
+    const conflict = makeRequest('organization.update', world, 'other-edit', { subject, changes: { displayName: '其他编辑' } }, 1);
+    const thread = startWorldWriter({ ...dbOptions }, workerEntry);
+    const [won, lost] = await Promise.all([thread.request({ command: update, caller: leadCaller }),
+      thread.request({ command: conflict, caller: owner })]).finally(() => thread.close());
+    const change = success(won) as RevisionSummary;
+    assert.equal(failure(lost).code, 'WRITE_CONFLICT');
+    assert.deepEqual(organizationReadPort.relations(reader, subject)!.value, edges);
+    const fromGroups = roleRelations(organizationReadPort.relations(reader, subject)!.value, subject.id);
+    for (const edge of edges) assert.equal(fromGroups.find(item => item.relationId === edge.relationId)?.responsibility, edge.responsibility);
+    const items = count('owner-inbox.item');
+    assert.deepEqual(run(update, leadCaller), won);
+    assert.equal(count('owner-inbox.item'), items);
+    const notice = read('owner-inbox.item', change.itemId) as InboxItem;
+    assert.equal(notice.body, 'editor更新了岗位「助手」的组织关系。');
+    assert.equal(notice.status, 'resolved');
+    assert.equal(notice.sourceRole.roleId, lead.roleId);
+    assert.equal(notice.conversationId, 'owner/' + lead.roleId);
+    assert.equal(revision(subject, 2).summary.previousVersion, 1);
+  }));
+
+it('revises and restores flat role settings and shape independently across revisions', () =>
+  withFlatOrganization(({
+    world, worldScope, role, roleIdFor, reader, privateWrite, run, revision, leadCaller, subject,
+  }) => {
+    success(run(makeRequest('organization.create', world, 'add-role',
+      { ...subject, displayName: '助手', executionScope: worldScope }, 0), leadCaller));
+    const edges: OrganizationRelation[] = ['group-a', 'group-b'].map((relationId, index) => ({ relationId, kind: 'collaborates',
+      from: roleSubject(roleIdFor(index === 0 ? 'editor' : 'reviewer')), to: subject, responsibility: index === 0 ? '写稿' : '验证' }));
+    success(run(makeRequest('organization.update', world, 'add-edges', { subject, changes: { relations: edges } }, 1), leadCaller));
+
+    const skill = { packageId: 'review', version: '1' };
+    const config = { name: '精审', roleDescription: '审稿' };
+    const settings = { soul: '身份原文', prompt: '执行提示', configurations: [config], selectedConfiguration: config.name, skills: [skill] };
+    const revise = makeRequest('organization.reviseSettings', world, 'settings', { subject, settings }, 2);
+    assert.equal(failure(run(revise)).location, 'params.settings.skills');
+    privateWrite({ rows: [{ ref: { domain: 'extensions.skillVersion', id: JSON.stringify([skill.packageId, skill.version]) },
+      next: { version: 1, value: { ...skill, digest: 'f'.repeat(64), installedPath: 'skills/review/1',
+        source: workspace, roleIds: [], name: '审稿', purpose: '人工校验' } } }] });
+    assert.equal(success(run(revise)).version, 3);
+    assert.deepEqual(organizationReadPort.settings(reader, role(subject.id), worldScope), { version: 3, value: settings });
+    const settings2 = makeRequest('organization.reviseSettings', world, 'prompt-edit', { subject, settings: { prompt: '新提示' } }, 3);
+    assert.equal(success(run(settings2)).version, 4);
+    assert.deepEqual(revision(subject, 4).state.settings, { prompt: '新提示' });
+
+    const restoreSettings = makeRequest('organization.reviseSettings', world, 'restore-settings', { subject, restoreVersion: 3 }, 4);
+    assert.equal(success(run(restoreSettings)).restoredFrom, 3);
+    assert.deepEqual(revision(subject, 5).state.settings, settings);
+    const restoreShape = makeRequest('organization.update', world, 'restore-shape', { subject, restoreVersion: 1 }, 5);
+    assert.equal(success(run(restoreShape)).version, 6);
+    assert.equal(revision(subject, 6).state.settingsVersion, 5);
+    assert.deepEqual(revision(subject, 2).state.values.relations, edges);
+    assert.deepEqual(organizationReadPort.relations(reader, subject)!.value, []);
+  }));
+
+it('archives a settled role while preserving prior work and mail, then restores appointability', () =>
+  withFlatOrganization(async ({
+    world, worldScope, businessId, role, dbOptions, writer, reader, privateWrite, run, revisions, revision, read, lead, leadCaller, subject,
+  }) => {
+    success(run(makeRequest('organization.create', world, 'add-role',
+      { ...subject, displayName: '助手', executionScope: worldScope }, 0), leadCaller));
+    const ops = assignmentHandlers({ settingsFor() { throw Error('unexpected appointment'); }, sessions: { revoke: () => ({}) }, artifacts: { registered: () => undefined } });
+    const dispatch = makeRequest('assignments.dispatch', lead, 'dispatch',
+      { offeredTo: role(subject.id), workspace, messageId: 'offer', conversationId: 'proof-chat', body: '旧的派单' });
+    const assigned = success(execute(writer, dispatch, owner, ops[dispatch.method])).assignment as Assignment;
+    privateWrite(assignOccupant(reader, role(subject.id), occupantSettings(world.worldId, businessId), 0));
+    const delivered = success(execute(writer, makeRequest('assignments.deliver', role(subject.id), 'deliver',
+      { assignmentId: assigned.assignmentId, messageId: 'delivery', artifacts: [], body: '交货原文' }),
+    owner, ops['assignments.deliver'])) as Delivery;
+    const originalOffer = read('conversations.message', 'offer');
+    const originalDelivery = read('assignments.delivery', delivered.deliveryId);
+    const originalWork = readAssignment(reader, assigned.assignmentId);
+
+    const archive = makeRequest('organization.archive', world, 'archive', { subject }, 1);
+    assert.equal(success(run(archive)).version, 2);
+    assert.equal(revision(subject, 2).state.archived, true);
+    assert.ok(hasRole(reader, role(subject.id)));
+    assert.equal(canAppointRole(reader, role(subject.id)), false);
+    const newOffer = { ...dispatch, commandId: 'new-offer', params: { ...dispatch.params, messageId: 'new-offer' } };
+    assert.equal(failure(execute(writer, newOffer, owner, ops['assignments.dispatch'])).code, 'INVALID_ARGUMENT');
+    assert.equal(read('conversations.message', 'new-offer'), undefined);
+    assert.deepEqual(read('conversations.message', 'offer'), originalOffer);
+    assert.deepEqual(read('assignments.delivery', delivered.deliveryId), originalDelivery);
+    assert.deepEqual(readAssignment(reader, assigned.assignmentId), originalWork);
+
+    const oldReader = startWorldReader(dbOptions);
+    const oldMailbox = await oldReader.request({ mailbox: { roleId: subject.id, conversationId: assigned.origin.conversationId } })
+      .finally(() => oldReader.close());
+    assert.ok(oldMailbox.conversationSnapshot?.entries.some(e => e.kind === 'message' && e.value.messageId === 'offer'));
+    assert.equal(success(run(makeRequest('organization.update', world, 'restore-role', { subject, restoreVersion: 1 }, 2))).version, 3);
+    assert.ok(canAppointRole(reader, role(subject.id)));
+    assert.deepEqual(revisions(subject).revisions.map(({ version }) => version), [3, 2, 1]);
+  }));
+
+it('updates office and multi-root node configuration with revision restore preserving settingsVersion', () =>
+  withFlatOrganization(({ world, businessId, businessScope, worldSubject, reader, run, revision }) => {
+    const second = { ...workspace, rootId: 'second' };
+    const third = { ...workspace, rootId: 'repo' };
+    const node = { kind: 'node' as const, id: businessId };
+    const roots: WorkspaceRoots = { preferredRoot: second, roots: [{ kind: 'folder', workspace }, { kind: 'folder', workspace: second },
+      { kind: 'repository', workspace: third }] };
+    const officeEdit = makeRequest('organization.update', world, 'office', { subject: worldSubject, changes: { office: third } }, 1);
+    assert.equal(success(run(officeEdit)).version, 2);
+    assert.deepEqual(revision(worldSubject, 1).state.values.office, workspace);
+    assert.deepEqual(organizationReadPort.office(reader)!.value, third);
+    const initRoots = { preferredRoot: workspace, roots: [{ kind: 'folder' as const, workspace }] };
+    assert.equal(success(run(makeRequest('organization.update', world, 'init-root', { subject: node, changes: { roots: initRoots } }, 1))).version, 2);
+    assert.deepEqual(organizationReadPort.roots(reader, businessScope)!.value.preferredRoot, workspace);
+    assert.equal(success(run(makeRequest('organization.update', world, 'multi-root', { subject: node, changes: { roots } }, 2))).version, 3);
+    assert.deepEqual(nodeWorkspace(reader, node.id), second);
+    assert.deepEqual(organizationReadPort.roots(reader, businessScope)!.value, roots);
+    assert.equal(success(run(makeRequest('organization.reviseSettings', world, 'rule', { subject: node, settings: { rules: '节点规则' } }, 3))).version, 4);
+    assert.equal(revision(node, 4).state.settings!.rules, '节点规则');
+    assert.equal(success(run(makeRequest('organization.update', world, 'old-root', { subject: node, restoreVersion: 2 }, 4))).version, 5);
+    assert.deepEqual(nodeWorkspace(reader, node.id), workspace);
+    assert.equal(organizationObject(reader, node)!.settingsVersion, 4);
+  }));
 
 function withDefaultWorld(use: (fixture: ReturnType<typeof organizationFixture>) => void, { inMemory = false } = {}) {
   const directory = inMemory ? undefined : mkdtempSync(join(tmpdir(), 'task-2-organization-'));
@@ -324,14 +379,22 @@ it('1. creates the default world with initial revisions and preserves credential
   withDefaultWorld(({ db, run, seed, revision, start, apply, world, worldSubject, businessScope, reader, roleId }) => {
     const created = success(run(start));
     assert.ok(validateBase(baseOperations['organization.create'].result)(created));
-    const initialItem = revision(worldSubject, 1).summary.itemId;
+    const worldRev = revision(worldSubject, 1);
+    const initialItem = worldRev.summary.itemId;
     const rawState = revision(roleSubject(BUILTIN_RAW_ROLE_ID), 1);
     assert.equal(rawState.summary.itemId, initialItem);
     assert.match(rawState.state.settings!.prompt!, /子代理|贴身管家/);
     assert.equal(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='owner-inbox.item'").get()?.n, 1);
-    const notice = reader.readRow({ domain: 'owner-inbox.item', id: initialItem })?.value;
+    const notice = reader.readRow({ domain: 'owner-inbox.item', id: initialItem })?.value as InboxItem;
     assert.equal(notice?.body, '老板创建了世界，包含 0 个节点和 1 个岗位（RAW）。');
     assert.equal(notice.status, 'resolved');
+    const eventRow = db.prepare('SELECT event_json FROM events WHERE event_id=?').get(String(notice.sourceId));
+    const eventData = (JSON.parse(String(eventRow?.event_json)) as { data: { revisions: RevisionSummary[] } }).data;
+    assert.ok(eventData.revisions.some(rev => JSON.stringify(rev) === JSON.stringify(worldRev.summary)));
+    assert.equal(worldRev.summary.version, 1);
+    assert.ok(worldRev.summary.changedFields.includes('relations'));
+    assert.ok(!('previousVersion' in worldRev.summary));
+    assert.deepEqual(worldRev.state.values.relations, []);
 
     success(run(apply));
     const relations = db.prepare('SELECT value_json FROM current_rows WHERE domain=?').all('organization.relation')

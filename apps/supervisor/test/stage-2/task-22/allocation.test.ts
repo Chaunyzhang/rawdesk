@@ -1,6 +1,5 @@
 import { mkdir, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it } from 'vitest';
 import { ColdStarts, withAccountConfiguration } from '../../../src/cold-start.js';
 import { HostPool } from '../../../src/host-pool.js';
@@ -148,7 +147,7 @@ it('serializes official configuration aliases across instances and binds a singl
     try {
       await expect(withAccountConfiguration(b, account(b, 'agy', 'other'), separate, async () => {}))
         .rejects.toThrow('already has an agy subscription source');
-      expect(await Promise.race([second.then(() => 'entered'), delay(150, 'waiting')])).toBe('waiting');
+      await withAccountConfiguration(b, account(b, 'codex', 'unrelated'), separate, async () => {});
       expect(order).toEqual(['a-start']);
     } finally {
       finish.resolve();

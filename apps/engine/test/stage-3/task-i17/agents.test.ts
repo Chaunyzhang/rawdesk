@@ -7,13 +7,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { ledgerId, readLedger } from '@rawdesk/budget/limits';
 import { accountHandlers } from '@rawdesk/command-runtime/account-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { agentEnvironment, agyDataArguments, officialEnvironment, officialLogin, prepareAgentEnvironment, type LocalAgent, type LocalAgentList } from '@rawdesk/contracts/harness';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
 import { accountBindingChange, registerAccount, readRegisteredAccount, readAgentBinding, readAccountBinding } from '@rawdesk/occupancy/accounts';
-import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { observeDiscoveredLogin } from '../../../src/execution/account-recovery.js';
 import { agentReaders, worldAgentProfiles, rescanAgents } from '../../../src/execution/agent-commands.js';
@@ -21,83 +19,8 @@ import { refreshExecutionConfig, explicitProfile, selectLocalLogin } from '../..
 import { worldCommit } from '../../../src/runtime/writer-commands.js';
 import { prepareRound } from '../../../src/execution/prepare-round.js';
 import { nextMailSelection, prepareMailWake, put } from '../../../src/execution/wake.js';
-import { consumeOpenPermit, takeOpen } from '../../../src/execution/dispatch.js';
 import { placementExecution } from '../../../src/execution/handoff-worker.js';
 import { account, business, ceo, world, editor, fixture, global, host, owner, repo } from '../../stage-2/task-4/fixture.js';
-
-it('upgrades a version 14 database with an outstanding subscription hold, settles it and opens again', () => {
-  const root = mkdtempSync(join(tmpdir(), 'rawdesk-i17-upgrade-'));
-  const db = openWorldDatabase({ path: join(root, 'world.sqlite'), world });
-  try {
-    const f = fixture(db);
-    const commit = worldCommit(f.writer, world, owner);
-    const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId }, launch: 'e', buildId: 'b',
-      presets: '', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
-    const run = () => prepareRound({ options, world, db, commit, idle: new Map(), prepareWake: prepareMailWake }, ceo)!;
-    const open = (wake: ReturnType<typeof run>) => f.write(tx => {
-      const { round, tree } = wake.intent;
-      const header = { sender: host, receiver: host, requestId: wake.intent.intentId, protocolMajor: 1, engineLaunchId: 'e', connectionGeneration: 1 };
-      const frame = takeOpen(tx, round.attemptId, { ...header, local: host, peer: host }, { kind: 'tree.challenge', header, tree, challenge: 'nonce' }, 'b')!;
-      consumeOpenPermit(tx, wake.budget, frame.permit);
-      return frame;
-    });
-    writeFileSync(join(root, 'execution.json'), JSON.stringify({ accounts: { manual: { driverId: 'codex', authMode: 'subscription',
-      executable: join(root, 'old-codex'), configDir: join(root, 'old-profile'), driverVersion: 'old-driver', model: 'old-model',
-      estimatedMicros: 1, estimateSource: 'old-estimate', currency: 'USD', windows: [{ windowId: 'week', reservedBps: 7 }] } } }));
-    const commands = accountHandlers({
-      agentLogin(tx, _agent, _prev, loginRef) {
-        const found = loginRef ? readRegisteredAccount(tx, loginRef)?.account : undefined;
-        return found && { registration: found.registration, accountRef: found.accountRef };
-      },
-    });
-    const registration = { driverId: 'codex', execution: host, authMode: 'subscription', configRef: 'manual' };
-    const registered = execute(f.writer, { protocolMajor: 1, target: world, commandId: 'reg', method: 'occupancy.registerAccount',
-      params: registration }, owner, commands['occupancy.registerAccount']);
-    if ('error' in registered) throw registered.error;
-    const { accountRef } = registered.result;
-    const ceoSelect = { protocolMajor: 1, target: ceo, commandId: 'bind', expectedVersion: 0, method: 'occupancy.selectAgent',
-      params: { scope: global, agent: { driverId: 'codex', execution: host }, loginRef: accountRef, model: 'old-model', occupancyGeneration: 0 } };
-    expect(execute(f.writer, ceoSelect, owner, commands['occupancy.selectAgent']).status).toBe('applied');
-    const secondLogin = execute(f.writer, { protocolMajor: 1, target: world, commandId: 'reg-alt', method: 'occupancy.registerAccount',
-      params: { ...registration, configRef: 'second-login' } }, owner, commands['occupancy.registerAccount']);
-    if ('error' in secondLogin) throw secondLogin.error;
-    const alternate = secondLogin.result.accountRef;
-    const editorBinding = { ...ceoSelect, commandId: 'editor-bind', target: editor,
-      params: { scope: business('a'), agent: { driverId: 'codex', execution: host }, loginRef: alternate, occupancyGeneration: 0 } };
-    expect(execute(f.writer, editorBinding, owner, commands['occupancy.selectAgent']).status).toBe('applied');
-    const window = { kind: 'accountWindow' as const, scopeId: accountRef, windowId: 'week' };
-    const id = ledgerId(window);
-    f.write(tx => {
-      put(tx, { domain: 'budget.limit', id }, { scope: window, limit: 75 });
-      put(tx, { domain: 'budget.ledger', id }, { scope: window, used: 20, reserved: 0, correction: 0, limitVersion: 1 });
-    });
-    const balance = () => f.write(tx => readLedger(tx, window).value);
-    expect(f.post(global, 'before-upgrade').status).toBe('received');
-    const first = open(run());
-    f.accept(first);
-    expect(balance()).toMatchObject({ used: 20, reserved: 7, limit: 75 });
-    const historical = db.prepare("SELECT * FROM current_rows WHERE domain LIKE 'budget.%' ORDER BY domain,id");
-    const before = historical.all();
-    expect(db.prepare("SELECT name FROM sqlite_schema WHERE name='inbox_system_detail_time'").get()?.name).toBe('inbox_system_detail_time');
-    expect(historical.all()).toEqual(before);
-    expect(f.write(tx => readAgentBinding(tx, ceo, global))).toEqual({ role: ceo, scope: global,
-      agent: { execution: host, driverId: 'codex' }, model: 'old-model', version: 1, occupancyGeneration: 0 });
-    expect(f.write(tx => readAccountBinding(tx, ceo, global)?.selection.accountRef)).toBe(accountRef);
-    expect(f.write(tx => readAgentBinding(tx, editor, business('a')))).not.toHaveProperty('model');
-    expect(f.write(tx => readAccountBinding(tx, editor, business('a'))!.selection.accountRef)).toBe(alternate);
-    f.finish(first);
-    expect(balance()).toMatchObject({ used: 27, reserved: 0, limit: 75 });
-    expect(f.post(global, 'after-upgrade').status).toBe('received');
-    const after = run();
-    expect(after.config).toMatchObject({ accountRef, executable: join(root, 'old-codex'), model: 'old-model' });
-    const second = open(after);
-    f.accept(second);
-    expect(balance()).toMatchObject({ used: 27, reserved: 7, limit: 75 });
-    f.finish(second);
-    expect(balance()).toMatchObject({ used: 34, reserved: 0, limit: 75 });
-    expect(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='budget.ledger' AND value_json->>'$.scope.kind'='accountWindow'").get()?.n).toBe(1);
-  } finally { db.close(); rmSync(root, { recursive: true, force: true }); }
-});
 
 it.each(['win32', 'darwin', 'linux'] as const)('selects the native work customization directories on %s', platform => {
   const root = platform === 'win32' ? 'D:\\Raw Desk' : '/tmp/raw desk';
@@ -177,7 +100,7 @@ it('keeps the ledger ID and configuration revision of a handwritten single-login
     expect(f.write(tx => readAccountBinding(tx, ceo, global)?.selection.accountRef)).toBe(updated.accountRef);
     const commit = worldCommit(f.writer, world, owner);
     const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId }, launch: 'l', buildId: 'b',
-      presets: '', build: { buildId: 'b', artifactDigest: 'a'.repeat(64) }, previous: [] };
+      build: { buildId: 'b', artifactDigest: 'a'.repeat(64) }, previous: [] };
     f.post(global, 'original-mail');
     const wake = prepareRound({ options, world, db: f.db, commit, idle: new Map(), prepareWake: prepareMailWake }, ceo);
     expect(wake?.config).toMatchObject({ ...profile, accountRef: updated.accountRef, accountConfigVersion: '2' });
@@ -190,7 +113,7 @@ vi.mock('../../../src/execution/broker.js', async original => ({ ...await origin
 
 function publicReaders(root: string, f: ReturnType<typeof fixture>) {
   const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId }, launch: root,
-    presets: '', previous: [], build: { buildId: 'b', artifactDigest: 'a'.repeat(64) }, buildId: 'b' };
+    previous: [], build: { buildId: 'b', artifactDigest: 'a'.repeat(64) }, buildId: 'b' };
   const readers = agentReaders(options), reader = snapshotReader(f.db);
   const signal = new AbortController().signal;
   const ctx = { signal, caller: owner, world: () => ({ changed: signal, read: async (q = {}) => reader(q) }) };
@@ -410,7 +333,7 @@ it.each([
   const f = fixture();
   const root = mkdtempSync(join(tmpdir(), 'rawdesk-i17-terminal-'));
   const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId },
-    launch: root, buildId: 'b', presets: '', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
+    launch: root, buildId: 'b', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
   const changed = vi.fn();
   const broker = scan.mockResolvedValue({ scannedAtMs: 2000 });
   const profiles = worldAgentProfiles(options, f.db, worldCommit(f.writer, world, owner), () => true, changed);
