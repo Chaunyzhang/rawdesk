@@ -2,11 +2,13 @@ import { spawn, execFile } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomUUID, sign, type KeyObject } from 'node:crypto';
 import { once } from 'node:events';
 import { appendFileSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync,
-  realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+  realpathSync, renameSync, rmSync, statSync, symlinkSync, watch, writeFileSync } from 'node:fs';
 import { copyFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { createServer, type Socket } from 'node:net';
 import { devNull, tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -144,18 +146,21 @@ function installAccounts(site: Site, bin: string, claudeVersion: string, writeVe
 // The guardian is the supervisor entry with the same sandbox stand-ins as the in-process slices: a fixed boot ID
 // (the tree proxy reads it through boot-probe), fixed kernel limits and free memory. It records every process
 // the supervisor starts, and gives the engine a clock the test can move forward.
-function guardian(site: Site) {
+function guardian(site: Site, notifySock?: string, worldId?: string) {
   const clock = join(site.instanceRoot, 'proof-clock'), preload = join(site.instanceRoot, 'proof-clock.cjs');
   const clockThreads = join(site.instanceRoot, 'proof-clock-threads');
   writeFileSync(clock, '0');
   mkdirSync(clockThreads, { recursive: true });
   writeFileSync(preload, `// Real time plus an offset the test moves forward. Timers of a second or more follow the offset:
 // each worker thread stores its own offset and timers atomically to avoid cross-thread races.
-const { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, unwatchFile, watchFile, writeFileSync } = require('node:fs');
-const { join } = require('node:path');
-const { threadId } = require('node:worker_threads');
+const { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, watch, writeFileSync } = require('node:fs');
+const { connect } = require('node:net');
+const { dirname, join } = require('node:path');
+const { BroadcastChannel, isMainThread, threadId } = require('node:worker_threads');
 const file = ${JSON.stringify(clock)};
 const threadDir = ${JSON.stringify(clockThreads)};
+const notifySock = ${JSON.stringify(notifySock ?? '')};
+const worldId = ${JSON.stringify(worldId ?? '')};
 const threadFile = join(threadDir, process.pid + '-' + threadId + '.json');
 mkdirSync(threadDir, { recursive: true });
 const read = () => Number(readFileSync(file, 'utf8')) || 0;
@@ -212,16 +217,42 @@ const onClock = () => {
     syncState();
   }
 };
-watchFile(file, { interval: 10, persistent: false }, onClock);
+const clockWatcher = watch(dirname(file), { persistent: false }, () => onClock());
+onClock();
+let commitSock;
+let commitChannels = [];
+if (isMainThread && notifySock && worldId && typeof process.send === 'function') {
+  const origSend = process.send.bind(process);
+  let hooked = false;
+  process.send = function (msg, ...rest) {
+    if (!hooked && msg && typeof msg === 'object' && typeof msg.engineLaunchId === 'string') {
+      hooked = true;
+      commitSock = connect(notifySock);
+      commitSock.on('error', () => {});
+      commitSock.unref();
+      const ping = () => { if (commitSock && !commitSock.destroyed && commitSock.writable) commitSock.write('c\\n'); };
+      for (const name of [msg.engineLaunchId + '/' + worldId, msg.engineLaunchId + '/published']) {
+        const ch = new BroadcastChannel(name);
+        ch.onmessage = ping;
+        ch.unref();
+        commitChannels.push(ch);
+      }
+    }
+    return origSend(msg, ...rest);
+  };
+}
 process.once('exit', () => {
   closed = true;
-  unwatchFile(file, onClock);
+  clockWatcher.close();
+  for (const ch of commitChannels) try { ch.close(); } catch {}
+  try { commitSock?.destroy(); } catch {}
   try { rmSync(threadFile, { force: true }); } catch {}
 });
 `);
   const wrapper = join(site.instanceRoot, 'guardian.mjs');
   const entry = pathToFileURL(join(checkout, 'apps/supervisor/target/src/main.js')).href;
   writeFileSync(wrapper, `import child from 'node:child_process';
+import net from 'node:net';
 import os from 'node:os';
 import { syncBuiltinESMExports } from 'node:module';
 import { promisify } from 'node:util';
@@ -229,6 +260,18 @@ import { appendFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 const root = ${JSON.stringify(site.instanceRoot)};
 const record = (name, pid) => pid && appendFileSync(join(root, 'proof-children'), pid + ' ' + name + '\\n');
+const notify = msg => { if (process.connected) try { process.send(msg); } catch {} };
+const origListen = net.Server.prototype.listen;
+let sentListening = false;
+net.Server.prototype.listen = function (...args) {
+  const first = args[0];
+  const targetPath = typeof first === 'string' ? first : (first && typeof first === 'object' ? first.path : undefined);
+  if (!sentListening && typeof targetPath === 'string' && targetPath.endsWith('/s.sock')) {
+    sentListening = true;
+    this.once('listening', () => notify({ supervisorListening: true }));
+  }
+  return origListen.apply(this, args);
+};
 const fork = child.fork;
 child.fork = (file, ...rest) => {
   const engine = basename(file) === 'engine.js';
@@ -240,6 +283,12 @@ child.fork = (file, ...rest) => {
   const forked = fork(file, ...rest);
   record(basename(file), forked.pid);
   if (engine && forked.pid) writeFileSync(join(root, 'proof-engine.pid'), String(forked.pid));
+  forked.on('message', m => {
+    if (m && typeof m === 'object' && 'engineLaunchId' in m && m.engineLaunchId) {
+      setImmediate(() => notify({ engineReady: m.engineLaunchId }));
+    }
+  });
+  if (forked.pid) forked.once('exit', () => notify({ childExited: forked.pid }));
   return forked;
 };
 const spawnChild = child.spawn;
@@ -249,6 +298,7 @@ child.spawn = (command, ...rest) => {
     options.env = { ...options.env, DYLD_INSERT_LIBRARIES: join(dirname(command), 'boot-probe.dylib') };
   const spawned = spawnChild(command, ...rest);
   record(basename(String(command)), spawned.pid);
+  if (spawned.pid) spawned.once('exit', () => notify({ childExited: spawned.pid }));
   return spawned;
 };
 const runSync = child.execFileSync;
@@ -359,6 +409,7 @@ async function startLive(template: Template, register?: (session: LiveSession) =
     installation(root, { deviceId: 'worker', instanceId: 'blue' }, 'executor', installLocalIdentity, toolsPath)] as const;
   const [w, x] = sites;
   const socketDirs = sites.map(site => socketDirectory(site.endpoint));
+  const hubSockPath = join(socketDirs[0]!, 'hub.sock');
   const running = new Map<Site, { child: ReturnType<typeof spawn>; exited: Promise<unknown>; stderr: string[] }>();
   const trackedPids = new Set<number>();
   let disposed = false;
@@ -369,8 +420,74 @@ async function startLive(template: Template, register?: (session: LiveSession) =
   void aborted.catch(() => {});
   let generation = 1, pairedPeer: unknown, pairedAddress = '';
   let currentDeadline = new AbortController().signal;
-  const clocks = new Map(sites.map(site => [site, guardian(site)]));
+  const clocks = new Map(sites.map(site => [site, guardian(site, site.mode === 'world' ? hubSockPath : undefined, world.worldId)]));
   const versionRoots = new Map<Site, string>();
+
+  const childExited = new Map<number, ReturnType<typeof Promise.withResolvers<void>>>();
+  const ensureChildExit = (pid: number) => {
+    let entry = childExited.get(pid);
+    if (!entry) {
+      entry = Promise.withResolvers<void>();
+      childExited.set(pid, entry);
+    }
+    return entry;
+  };
+  const vendorSockets = new Set<Socket>();
+  const vendorExits = new Map<number, Promise<void>>();
+  const vendorExitServer = createServer(socket => {
+    vendorSockets.add(socket);
+    const done = Promise.withResolvers<void>();
+    socket.on('error', () => {});
+    socket.once('close', () => { vendorSockets.delete(socket); done.resolve(); bumpHub(); });
+    const lines = createInterface({ input: socket });
+    socket.once('close', () => lines.close());
+    lines.once('line', line => {
+      try {
+        const msg = JSON.parse(line) as { pid?: number };
+        if (typeof msg.pid === 'number') vendorExits.set(msg.pid, done.promise);
+      } catch {}
+    });
+  });
+
+  let eventSeq = 0;
+  const hubWaiters = new Set<() => void>();
+  const bumpHub = () => {
+    eventSeq++;
+    for (const wake of [...hubWaiters]) {
+      hubWaiters.delete(wake);
+      wake();
+    }
+  };
+  const commitSockets = new Set<Socket>();
+  const hubNotifyServer = createServer(socket => {
+    commitSockets.add(socket);
+    socket.on('error', () => {});
+    socket.once('close', () => commitSockets.delete(socket));
+    const lines = createInterface({ input: socket });
+    socket.once('close', () => lines.close());
+    lines.on('line', () => bumpHub());
+  });
+  const watchedPaths = new Map<string, { watcher: ReturnType<typeof watch>; ino: number }>();
+  const ensureWatch = (target: string, onEvent?: () => void) => {
+    if (disposed || !existsSync(target)) return;
+    let ino = -1;
+    try { ino = Number(statSync(target).ino); } catch { return; }
+    const existing = watchedPaths.get(target);
+    if (existing) {
+      if (existing.ino === ino) return;
+      existing.watcher.close();
+      watchedPaths.delete(target);
+    }
+    try {
+      const watcher = watch(target, { persistent: false }, eventType => {
+        if (eventType === 'rename') setImmediate(() => ensureWatch(target, onEvent));
+        bumpHub();
+        onEvent?.();
+      });
+      watcher.on('error', () => { watchedPaths.delete(target); watcher.close(); });
+      watchedPaths.set(target, { watcher, ino });
+    } catch {}
+  };
 
   async function start(site: Site) {
     if (disposed) throw Error('Live setup aborted');
@@ -378,6 +495,16 @@ async function startLive(template: Template, register?: (session: LiveSession) =
     const child = spawn(process.execPath, [clocks.get(site)!.wrapper, '--instance=' + site.id], {
       cwd, env: site.env, detached: true, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
     if (child.pid) trackedPids.add(child.pid);
+    const supReady = Promise.withResolvers<void>();
+    const engReady = Promise.withResolvers<void>();
+    child.on('message', (msg: { supervisorListening?: boolean; engineReady?: string; childExited?: number }) => {
+      if (msg?.supervisorListening) supReady.resolve();
+      if (msg?.engineReady) engReady.resolve();
+      if (typeof msg?.childExited === 'number') {
+        ensureChildExit(msg.childExited).resolve();
+        bumpHub();
+      }
+    });
     const exited = once(child, 'exit'), stderr: string[] = [];
     child.stderr?.on('data', part => stderr.push(String(part)));
     running.set(site, { child, exited, stderr });
@@ -387,14 +514,12 @@ async function startLive(template: Template, register?: (session: LiveSession) =
     }
     const died = exited.then(() => { throw Error(site.id + ' exited\n' + stderr.join('')); });
     void died.catch(() => {});
-    await Promise.race([vi.waitFor(() => {
-      if (disposed) throw Error('Live setup aborted');
-      return connectSupervisor(site.endpoint);
-    }, { timeout: 8000, interval: 20 }), died, aborted]);
-    if (site.mode === 'world') await Promise.race([vi.waitFor(() => {
-      if (disposed) throw Error('Live setup aborted');
-      return connectLocal(site.endpoint);
-    }, { timeout: 8000, interval: 20 }), died, aborted]);
+    await Promise.race([supReady.promise, died, aborted]);
+    await Promise.race([connectSupervisor(site.endpoint), died, aborted]);
+    if (site.mode === 'world') {
+      await Promise.race([engReady.promise, died, aborted]);
+      await Promise.race([connectLocal(site.endpoint), died, aborted]);
+    }
   }
   // Stop a supervisor as the launcher does. Its hosts and vendor trees stay; the engine is stopped with it.
   async function stop(site: Site) {
@@ -405,7 +530,7 @@ async function startLive(template: Template, register?: (session: LiveSession) =
       if (child.exitCode === null && child.signalCode === null) {
         if (child.connected) child.send('stop', () => {});
         let timer: ReturnType<typeof setTimeout> | undefined;
-        const grace = new Promise(resolve => { timer = setTimeout(resolve, 3000).unref(); });
+        const grace = new Promise(resolve => { timer = setTimeout(resolve, 3000).unref(); }); // test-rules: allow 外部子进程正常退出超时后转强杀
         await Promise.race([exited, grace]);
         clearTimeout(timer);
         if (child.exitCode === null && child.signalCode === null) signal(-child.pid!, 'SIGKILL');
@@ -416,11 +541,14 @@ async function startLive(template: Template, register?: (session: LiveSession) =
     if (existsSync(engine)) {
       const pid = Number(readFileSync(engine, 'utf8'));
       if (pid && signal(pid, 0)) {
-        await vi.waitFor(() => expect(signal(pid, 0)).toBe(false), { timeout: 3000, interval: 20 })
-          .catch(async () => {
-            signal(pid, 'SIGKILL');
-            await vi.waitFor(() => expect(signal(pid, 0)).toBe(false), { timeout: 3000, interval: 20 });
-          });
+        const waitExit = ensureChildExit(pid).promise;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([waitExit, new Promise(r => { timer = setTimeout(r, 3000).unref(); })]); // test-rules: allow 外部引擎进程优雅退出超时兜底
+        clearTimeout(timer);
+        if (signal(pid, 0)) {
+          signal(pid, 'SIGKILL');
+          await Promise.race([waitExit, new Promise(r => setTimeout(r, 500).unref())]); // test-rules: allow 强杀外部引擎进程后等待退出兜底
+        }
       }
       rmSync(engine, { force: true });
     }
@@ -457,6 +585,9 @@ async function startLive(template: Template, register?: (session: LiveSession) =
   }
 
   async function sweep() {
+    for (const { watcher } of watchedPaths.values()) watcher.close();
+    watchedPaths.clear();
+    hubWaiters.clear();
     await Promise.allSettled(sites.map(stop));
     const pids = new Set<number>(trackedPids);
     for (const site of sites) {
@@ -477,12 +608,27 @@ async function startLive(template: Template, register?: (session: LiveSession) =
         if (existsSync(events)) for (const line of readFileSync(events, 'utf8').trim().split('\n')) if (line) pids.add(JSON.parse(line).pid);
       }
     }
+    const pendingExits: Promise<unknown>[] = [];
     for (const pid of pids) {
       if (!pid) continue;
       if (trackedPids.has(pid)) signal(-pid, 'SIGKILL');
       signal(pid, 'SIGKILL');
+      const vWait = vendorExits.get(pid);
+      if (vWait) pendingExits.push(vWait);
+      const cWait = childExited.get(pid)?.promise;
+      if (cWait) pendingExits.push(cWait);
     }
-    await vi.waitFor(() => { for (const pid of pids) if (pid) expect(signal(pid, 0), 'process ' + pid).toBe(false); }, { timeout: 3000, interval: 20 });
+    if (pendingExits.length) {
+      let t: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([Promise.allSettled(pendingExits), new Promise(r => { t = setTimeout(r, 1500).unref(); })]); // test-rules: allow 测试清理等待子进程退出超时兜底
+      clearTimeout(t);
+    }
+    for (const sock of vendorSockets) sock.destroy();
+    vendorSockets.clear();
+    await new Promise<void>(r => vendorExitServer.close(() => r()));
+    for (const sock of commitSockets) sock.destroy();
+    commitSockets.clear();
+    await new Promise<void>(r => hubNotifyServer.close(() => r()));
     for (const dir of socketDirs) rmSync(dir, { recursive: true, force: true });
     rmSync(root, { recursive: true, force: true });
   }
@@ -495,9 +641,80 @@ async function startLive(template: Template, register?: (session: LiveSession) =
     return cleaning = cleaning.then(sweep, sweep);
   }
 
+  const database = layout.worldDatabase(w.instanceRoot, world.worldId);
+  const attachLiveWatches = () => {
+    const attachDb = () => ensureWatch(database + '-wal');
+    attachDb();
+    ensureWatch(dirname(database), attachDb);
+    const wClock = clocks.get(w)!;
+    ensureWatch(wClock.clockThreads);
+    const attachFired = () => ensureWatch(wClock.clock + '-fired');
+    attachFired();
+    ensureWatch(dirname(wClock.clock), attachFired);
+    const attachVendor = (vendorPath: string) => {
+      const eventsPath = join(vendorPath, 'vendor-events');
+      ensureWatch(eventsPath);
+      ensureWatch(vendorPath, () => ensureWatch(eventsPath));
+    };
+    const attachTrees = (siteRoot: string) => {
+      const treesDir = join(siteRoot, 'trees');
+      ensureWatch(treesDir, () => {
+        if (!existsSync(treesDir)) return;
+        for (const entry of readdirSync(treesDir, { withFileTypes: true })) {
+          if (entry.isDirectory()) ensureWatch(join(treesDir, entry.name));
+        }
+      });
+      if (existsSync(treesDir)) {
+        for (const entry of readdirSync(treesDir, { withFileTypes: true })) {
+          if (entry.isDirectory()) ensureWatch(join(treesDir, entry.name));
+        }
+      }
+    };
+    for (const site of sites) {
+      attachTrees(site.instanceRoot);
+      ensureWatch(site.instanceRoot, () => attachTrees(site.instanceRoot));
+      ensureWatch(site.home, () => {
+        if (!existsSync(site.home)) return;
+        for (const name of readdirSync(site.home)) {
+          if (name.startsWith('vendor-')) attachVendor(join(site.home, name));
+        }
+      });
+      if (existsSync(site.home)) {
+        for (const name of readdirSync(site.home)) {
+          if (name.startsWith('vendor-')) attachVendor(join(site.home, name));
+        }
+      }
+    }
+  };
   const nodes = liveNodes({ world, w, x, start, stop, connectPeer, getDeadline: () => currentDeadline,
     clock: clocks.get(w)!.clock, clockThreads: clocks.get(w)!.clockThreads,
-    enginePidFile: join(w.instanceRoot, 'proof-engine.pid'), readInventory });
+    enginePidFile: join(w.instanceRoot, 'proof-engine.pid'), readInventory,
+    waitEvent(beforeSeq, timeoutMs, signalArg) {
+      if (eventSeq !== beforeSeq) return Promise.resolve();
+      return new Promise<void>((resolve, reject) => {
+        const clean = () => {
+          clearTimeout(timer);
+          hubWaiters.delete(onEvent);
+          signalArg.removeEventListener('abort', onAbort);
+        };
+        const onEvent = () => { clean(); resolve(); };
+        const onAbort = () => { clean(); reject(Error('Live proof aborted')); };
+        const timer = setTimeout(() => { clean(); reject(Error('Timed out waiting for event after ' + timeoutMs + 'ms')); }, timeoutMs); // test-rules: allow 事件监听等待超时兜底
+        hubWaiters.add(onEvent);
+        if (signalArg.aborted) onAbort();
+        else signalArg.addEventListener('abort', onAbort, { once: true });
+      });
+    },
+    getSeq: () => eventSeq,
+    bump: bumpHub,
+    ensureWatch,
+    waitTreeExit: async (entry: { agent?: { pid: number }; proxy?: { pid: number } }) => {
+      const waits: Promise<unknown>[] = [];
+      if (entry.agent?.pid && vendorExits.has(entry.agent.pid)) waits.push(vendorExits.get(entry.agent.pid)!);
+      if (entry.proxy?.pid) waits.push(ensureChildExit(entry.proxy.pid).promise);
+      if (waits.length) await Promise.all(waits);
+    },
+  });
   const session = { nodes, running, cleanup, setDeadline(signal: AbortSignal) { currentDeadline = signal; } };
   const onAbort = () => { void cleanup(); };
   abortSignal?.addEventListener('abort', onAbort, { once: true });
@@ -526,6 +743,12 @@ async function startLive(template: Template, register?: (session: LiveSession) =
     versionRoots.set(x, x.instanceRoot);
     installAccounts(x, executorBin, claudeVersion, false);
     installAccounts(w, join(installedVersion, 'bin'), claudeVersion, false);
+    mkdirSync(socketDirs[0]!, { recursive: true });
+    const exitSockPath = join(socketDirs[0]!, 'v-exit.sock');
+    await once(vendorExitServer.listen(exitSockPath), 'listening');
+    await once(hubNotifyServer.listen(hubSockPath), 'listening');
+    for (const site of sites) for (const d of drivers) writeFileSync(join(site.home, 'vendor-' + d, 'exit.sock.path'), exitSockPath);
+    attachLiveWatches();
     for (const site of sites) writeFileSync(join(site.instanceRoot, 'pairing.json'), JSON.stringify({ host: '127.0.0.1', port: 0, loopback: true,
       ...(site.mode === 'world' ? { worldId: world.worldId } : { allowedWorlds: [world] }) }));
 
@@ -643,7 +866,9 @@ export function wire(target: object, method: string, params: Record<string, unkn
 }
 
 function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site): Promise<void>; stop(site: Site): Promise<void>;
-  connectPeer(): Promise<void>; getDeadline(): AbortSignal; clock: string; clockThreads: string; enginePidFile: string; readInventory(root: string): Promise<any[]> }) {
+  connectPeer(): Promise<void>; getDeadline(): AbortSignal; clock: string; clockThreads: string; enginePidFile: string; readInventory(root: string): Promise<any[]>;
+  waitEvent(beforeSeq: number, timeoutMs: number, signal: AbortSignal): Promise<void>; getSeq(): number; bump(): void;
+  ensureWatch(target: string, onEvent?: () => void): void; waitTreeExit(entry: { agent?: { pid: number }; proxy?: { pid: number } }): Promise<void> }) {
   const { world, w, x } = p;
   const database = layout.worldDatabase(w.instanceRoot, world.worldId);
   const executor = x.address;
@@ -663,10 +888,31 @@ function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site)
       // A failed receipt is still the command's answer; the CLI prints it and exits non-zero.
       .catch((error: Error & { stdout?: string; stderr?: string }) => {
         if (!error.stdout?.trim()) throw Object.assign(error, { message: error.message + '\n' + error.stderr }); return { stdout: error.stdout }; });
+    p.bump();
     return JSON.parse(stdout);
   }
   const vendorDir = (site: Site, driver: Driver) => join(site.home, 'vendor-' + driver);
-  const until = <T>(assert: () => T | Promise<T>, timeout = 10_000, interval = 20) => vi.waitFor(assert, { timeout, interval });
+  async function until<T>(assert: () => T | Promise<T>, timeout = 10_000): Promise<T> {
+    const signalArg = p.getDeadline();
+    const end = Date.now() + timeout; // test-rules: allow 计算事件等待剩余截止时间
+    for (;;) {
+      const beforeSeq = p.getSeq();
+      try {
+        return await assert();
+      } catch (err) {
+        if (signalArg.aborted) throw err;
+        const remaining = end - Date.now(); // test-rules: allow 计算事件等待剩余超时 milliseconds
+        if (remaining <= 0) throw err;
+        if (p.getSeq() !== beforeSeq) continue;
+        try {
+          await p.waitEvent(beforeSeq, remaining, signalArg);
+        } catch (waitErr) {
+          if (signalArg.aborted) throw waitErr;
+          return await assert();
+        }
+      }
+    }
+  }
   const replies = (role: RoleAddress) => rows('execution.finalEvidence')
     .filter(entry => entry.value.kind === 'reply' && entry.value.round.role.roleId === role.roleId).map(entry => entry.value);
   async function send(role: RoleAddress, body: string, messageId: string = randomUUID()) {
@@ -679,7 +925,11 @@ function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site)
     const attempt = row('occupancy.attempt', attemptId);
     if (!attempt?.tree?.launchId) return;
     const site = attempt.binding?.execution?.deviceId === w.address.deviceId && attempt.binding?.execution?.instanceId === w.address.instanceId ? w : x;
-    const checkpoint = join(site.instanceRoot, 'trees', attempt.tree.launchId, 'driver.json');
+    const dir = join(site.instanceRoot, 'trees', attempt.tree.launchId);
+    const checkpoint = join(dir, 'driver.json');
+    p.ensureWatch(join(site.instanceRoot, 'trees'), () => p.ensureWatch(dir));
+    p.ensureWatch(dir, () => p.ensureWatch(checkpoint));
+    p.ensureWatch(checkpoint);
     await until(() => {
       expect(existsSync(checkpoint)).toBe(true);
       const state = JSON.parse(readFileSync(checkpoint, 'utf8'));
@@ -687,7 +937,7 @@ function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site)
     });
   }
   return {
-    world, executor, w, x, rows, row, cli, until, settled,
+    world, executor, w, x, rows, row, cli, until, settled, waitTreeExit: p.waitTreeExit,
     // The owner's command through the public CLI. Status reads use the CLI's own occupancy status words.
     status: async (role: RoleAddress, handoffId?: string) => JSON.parse((await run(process.execPath, [join(checkout, 'apps/cli/target/src/main.js'),
       'occupancy', 'status', '--instance', w.id, '--world', world.worldId, '--role', role.roleId, ...(handoffId ? ['--handoff', handoffId] : [])],
@@ -721,6 +971,8 @@ function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site)
     // The vendor's own log of processes, sessions and turns for one account directory.
     events(driver: Driver, site: Site = x): Record<string, any>[] {
       const file = join(vendorDir(site, driver), 'vendor-events');
+      p.ensureWatch(vendorDir(site, driver), () => p.ensureWatch(file));
+      p.ensureWatch(file);
       return existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
     },
     vendorDir,
@@ -740,7 +992,7 @@ function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site)
     async restart(site: Site) {
       await p.stop(site);
       await p.start(site);
-      await until(() => p.connectPeer(), 8000);
+      await p.connectPeer();
     },
     stop: p.stop, start: p.start, connectPeer: p.connectPeer,
     timers(): number[] {

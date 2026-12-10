@@ -8,7 +8,8 @@
 // Each session open logs the instructions the vendor received with it.
 const { createInterface } = require('node:readline');
 const { randomUUID } = require('node:crypto');
-const { appendFileSync, existsSync, mkdirSync, readFileSync, unwatchFile, watchFile, writeFileSync } = require('node:fs');
+const { appendFileSync, existsSync, mkdirSync, readFileSync, watch, writeFileSync } = require('node:fs');
+const { connect } = require('node:net');
 const { isAbsolute, join, resolve } = require('node:path');
 
 const args = process.argv.slice(2);
@@ -24,6 +25,16 @@ const home = driver === 'codex' ? process.env.CODEX_HOME : driver === 'claude' ?
 if (args[0] === '--version') { console.log(driver === 'agy' ? '1.5.22' : '2.1.0 (Claude Code)'); process.exit(0); }
 if (args.join(' ') === 'auth status --json') { console.log(JSON.stringify({ loggedIn: true, email: 'memory@fixture.test' })); process.exit(0); }
 if (driver === 'agy' && args[0] !== 'acp') { console.log('{}'); process.exit(0); }
+
+const exitSocketPathFile = join(home, 'exit.sock.path');
+if (existsSync(exitSocketPathFile)) {
+  try {
+    const exitSocket = connect(readFileSync(exitSocketPathFile, 'utf8').trim());
+    exitSocket.on('error', () => {});
+    exitSocket.write(JSON.stringify({ pid: process.pid }) + '\n');
+    exitSocket.unref();
+  } catch {}
+}
 
 const threads = join(home, 'threads');
 mkdirSync(threads, { recursive: true });
@@ -44,9 +55,14 @@ function hold(id, event) {
 function released() {
   const path = join(home, 'release');
   return new Promise(resolve => {
-    const check = () => { if (existsSync(path)) { unwatchFile(path, check); resolve(); } };
-    watchFile(path, { interval: 5 }, check);
-    check();
+    if (existsSync(path)) { resolve(); return; }
+    const watcher = watch(home, (_event, name) => {
+      if ((!name || name === 'release') && existsSync(path)) {
+        watcher.close();
+        resolve();
+      }
+    });
+    if (existsSync(path)) { watcher.close(); resolve(); }
   });
 }
 // Decide the reply from the round inputs and the session's memory. Every turn bills five input and seven output tokens.

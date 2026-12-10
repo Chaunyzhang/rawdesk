@@ -13,7 +13,8 @@ it.concurrent.for(drivers)('continues the first %s vendor session in later ordin
   const resident = await nodes.round(role, 'recall');
   const original = (await nodes.inventory()).find(entry => entry.tree.launchId === resident.attempt.tree.launchId)!;
   for (const pid of [original.agent.pid, original.proxy.pid]) process.kill(pid, 'SIGKILL');
-  await nodes.until(async () => expect(await nodes.live(original)).toBe(false));
+  await nodes.waitTreeExit(original);
+  expect(await nodes.live(original)).toBe(false);
   const exited = await nodes.round(role, 'recall');
   const rounds = [first, resident, exited];
   expect(rounds.map(round => round.reply)).toEqual(['noted', 'word: 青柠', 'word: 青柠']);

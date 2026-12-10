@@ -19,7 +19,7 @@ export async function summaryCase(nodes: Live, driver: Driver) {
   expect(received).toMatchObject({ status: 'received', result: { state: 'pendingHandoff' } });
   const id = received.actionId as string;
   const letter = await nodes.send(role, 'recall');
-  await nodes.until(async () => expect((await nodes.status(role)).summaryHandoff).toEqual({ handoffId: id, phase: 'writing' }), 15_000, 200);
+  await nodes.until(async () => expect((await nodes.status(role)).summaryHandoff).toEqual({ handoffId: id, phase: 'writing' }), 15_000);
   // The reconnect control drives the seat again while the summary is being written.
   await nodes.connectPeer();
   const writing = nodes.events(driver).filter(entry => entry.event === 'turn').at(-1)!;

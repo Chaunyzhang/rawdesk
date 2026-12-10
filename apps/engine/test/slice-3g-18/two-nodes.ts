@@ -2,9 +2,9 @@ import { tmpdir } from 'node:os';
 import type { ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { readProcessSnapshot, sameProcess } from '@rawdesk/process-platform/process-identity';
-import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createConnection, createServer } from 'node:net';
-import { join } from 'node:path';
+import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, watch, writeFileSync } from 'node:fs';
+import { createConnection, createServer, type Socket } from 'node:net';
+import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { duplexPair } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -78,9 +78,52 @@ export type Open = { frame: RemoteOpenRound; context: PeerOpenContext };
 // Fields of one executor callback as the world dispatch receives it.
 export type Callback = { method: string; params: any; launch: RemoteOpenRound['launch']; peer: any };
 
+export async function waitCheckpointSettled(checkpoint: string, timeoutMs = 10_000) {
+  const check = () => {
+    if (!existsSync(checkpoint)) return false;
+    try {
+      const state = JSON.parse(readFileSync(checkpoint, 'utf8'));
+      return state.reports.length === 0 && (state.extraReports?.length ?? 0) === 0 && !state.active && !state.protocolRound;
+    } catch {
+      return false;
+    }
+  };
+  if (check()) return;
+  const dir = dirname(checkpoint);
+  const treesDir = dirname(dir);
+  mkdirSync(treesDir, { recursive: true });
+  await new Promise<void>((resolve, reject) => {
+    let dirWatcher: ReturnType<typeof watch> | undefined;
+    let treeWatcher: ReturnType<typeof watch> | undefined;
+    const stop = () => {
+      clearTimeout(timer);
+      dirWatcher?.close();
+      treeWatcher?.close();
+    };
+    const timer = setTimeout(() => { stop(); reject(Error('Checkpoint did not settle in ' + timeoutMs + 'ms: ' + checkpoint)); }, timeoutMs); // test-rules: allow 外部进程检查点事件超时兜底
+    const evaluate = () => {
+      try {
+        if (!dirWatcher && existsSync(dir)) {
+          dirWatcher = watch(dir, () => evaluate());
+        }
+        if (check()) { stop(); resolve(); }
+      } catch (err) {
+        stop();
+        reject(err);
+      }
+    };
+    treeWatcher = watch(treesDir, evaluate);
+    evaluate();
+  });
+}
+
 // Two independent instance roots over a loopback pairing: a world host and an executor that runs the
 // official supervisor route, driver host, tree proxy and the memory vendor.
-export async function twoNodes(hostProcesses: Map<ChildProcess, Promise<unknown>>, drop?: (call: Callback) => boolean) {
+export async function twoNodes(
+  hostProcesses: Map<ChildProcess, Promise<unknown>>,
+  drop?: (call: Callback) => boolean,
+  proxyProcesses?: Map<number, Promise<unknown>>,
+) {
   const { modules: { peerRoundRoute, identity, trust, readInventory }, bin: templateBin, seedDb } = await getTemplate();
   const root = mkdtempSync(join(tmpdir(), 'rd-g18-')), hostRoot = join(root, 'world-device', 'instances', 'instance'), execRoot = join(root, 'executor-device', 'instances', 'blue');
   const bin = join(execRoot, 'bin'), cwd = join(execRoot, 'workspace'), configDir = join(execRoot, 'profile');
@@ -114,6 +157,22 @@ export async function twoNodes(hostProcesses: Map<ChildProcess, Promise<unknown>
     const lines = createInterface({ input: socket });
     lines.once('line', value => { lines.close(); const req = JSON.parse(value); void dispatch(req.peerExecution ?? req, socket, 'host-process'); });
   });
+  const vendorSockets = new Set<Socket>();
+  const vendorExits = new Map<number, Promise<void>>();
+  const vendorExitServer = createServer(socket => {
+    vendorSockets.add(socket);
+    const done = Promise.withResolvers<void>();
+    socket.on('error', () => {});
+    socket.once('close', () => { vendorSockets.delete(socket); done.resolve(); });
+    const lines = createInterface({ input: socket });
+    socket.once('close', () => lines.close());
+    lines.once('line', line => {
+      try {
+        const msg = JSON.parse(line) as { pid?: number };
+        if (typeof msg.pid === 'number') vendorExits.set(msg.pid, done.promise);
+      } catch {}
+    });
+  });
   async function call(method: string, params: object) {
     const socket = createConnection(localIpcPath(hostSockets, 'dispatch-host-process.sock'));
     try {
@@ -145,11 +204,14 @@ export async function twoNodes(hostProcesses: Map<ChildProcess, Promise<unknown>
       const current = original && remaining.get(original.pid);
       if (current && sameProcess(current, original)) process.kill(original.pid, 'SIGKILL');
     }
+    for (const sock of vendorSockets) sock.destroy();
+    vendorSockets.clear();
     await left?.close(); await right?.close(); await host.close(); await worker.close();
-    await Promise.all([server, guardian].map(s => new Promise<void>(r => s.close(() => r()))));
+    await Promise.all([server, guardian, vendorExitServer].map(s => new Promise<void>(r => s.close(() => r()))));
     fixture?.close();
     for (const child of hostProcesses.keys()) if (child.exitCode === null && child.signalCode === null) child.kill();
     await Promise.all(hostProcesses.values()); hostProcesses.clear();
+    proxyProcesses?.clear();
     for (const path of [root, sockets, hostSockets]) rmSync(path, { recursive: true, force: true });
   }
   try {
@@ -159,8 +221,11 @@ export async function twoNodes(hostProcesses: Map<ChildProcess, Promise<unknown>
     writeFileSync(join(execRoot, 'execution.json'), JSON.stringify({ accounts: { official: { executable, configDir, driverId: 'codex',
       driverVersion: 'observed-1', authMode: 'subscription', estimatedMicros: 5, windows: [],
       contextCapacity: { model: 'remote-model', contextTokens: 20000, outputReserveTokens: 1000, estimateMarginTokens: 500 } } } }));
+    const exitSockPath = localIpcPath(sockets, 'v-exit.sock');
+    writeFileSync(join(configDir, 'exit.sock.path'), exitSockPath);
     await Promise.all([once(guardian.listen(localIpcPath(sockets, 's.sock')), 'listening'),
-      once(server.listen(localIpcPath(hostSockets, 'dispatch-host-process.sock')), 'listening')]);
+      once(server.listen(localIpcPath(hostSockets, 'dispatch-host-process.sock')), 'listening'),
+      once(vendorExitServer.listen(exitSockPath), 'listening')]);
     const holder = worker.options({ address: execution, mode: 'executor', kind: 'test' });
     right = createLanNode(executor, b, { ...trust(hostId, holder.remote), chunksReady: holder.chunksReady });
     const opts = host.options({ address: local, mode: 'world', kind: 'test' });
@@ -186,8 +251,14 @@ export async function twoNodes(hostProcesses: Map<ChildProcess, Promise<unknown>
       return !!current && sameProcess(current, original as Parameters<typeof sameProcess>[1]);
     });
   }
+  async function waitTreeDead(entry: { agent?: { pid: number }; proxy?: { pid: number } }) {
+    const waits: Promise<unknown>[] = [];
+    if (entry.agent?.pid && vendorExits.has(entry.agent.pid)) waits.push(vendorExits.get(entry.agent.pid)!);
+    if (entry.proxy?.pid && proxyProcesses?.has(entry.proxy.pid)) waits.push(proxyProcesses.get(entry.proxy.pid)!);
+    if (waits.length) await Promise.all(waits);
+  }
   const attemptOf = (open: Open) => open.frame.launch.permit.binding.round.attemptId;
-  return { fixture, opens, calls, lookups, callback, live, left, executor, execRoot, configDir, attemptOf,
+  return { fixture, opens, calls, lookups, callback, live, waitTreeDead, left, executor, execRoot, configDir, attemptOf,
     events(): Record<string, any>[] {
       const file = join(configDir, 'vendor-events');
       return existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
@@ -199,6 +270,9 @@ export async function twoNodes(hostProcesses: Map<ChildProcess, Promise<unknown>
       return readdirSync(dir).filter(file => file.endsWith('.json')).map(file => JSON.parse(readFileSync(join(dir, file), 'utf8')))
         .find(record => record.launch.tree.launchId === launchId);
     },
+    async settled(launchId: string) {
+      await waitCheckpointSettled(join(execRoot, 'trees', launchId, 'driver.json'));
+    },
     // Send one message and open its ordinary round through the formal entry. Wait for its terminal.
     async round(role: RoleAddress, body: string) {
       fixture.send(role, body);
@@ -207,12 +281,7 @@ export async function twoNodes(hostProcesses: Map<ChildProcess, Promise<unknown>
       expect(opens).toHaveLength(count + 1);
       const opened = opens.at(-1)!, id = attemptOf(opened);
       await callback(v => v.launch.permit.binding.round.attemptId === id && (v.params?.report ?? v.params)?.kind === 'driver.terminal', 'terminal of ' + body);
-      const checkpoint = join(execRoot, 'trees', opened.frame.launch.tree.launchId, 'driver.json');
-      await vi.waitFor(() => {
-        expect(existsSync(checkpoint)).toBe(true);
-        const state = JSON.parse(readFileSync(checkpoint, 'utf8'));
-        expect([state.reports.length, state.extraReports?.length ?? 0, !!state.active, !!state.protocolRound]).toEqual([0, 0, false, false]);
-      }, { timeout: 10_000, interval: 20 });
+      await waitCheckpointSettled(join(execRoot, 'trees', opened.frame.launch.tree.launchId, 'driver.json'));
       return { ...opened, id, reply: fixture.rows('execution.finalEvidence').find(row => row.value.kind === 'reply' && row.value.round.attemptId === id)?.value.body };
     },
     close,
