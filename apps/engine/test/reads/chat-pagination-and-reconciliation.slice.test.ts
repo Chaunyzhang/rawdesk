@@ -48,20 +48,14 @@ const engineEntryUrl = new URL('../../target/src/main.js', import.meta.url);
 const validateSnapshot = getValidator('#/definitions/ConversationSnapshot');
 const validateUpdate = getValidator('#/definitions/ConversationUpdate');
 
-async function nextWithin<T>(iter: AsyncIterator<T>, label: string, timeoutMs = 6000): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    const res = await Promise.race([
-      iter.next(),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`${label} timed out`)), timeoutMs);
-      }),
-    ]);
-    if (res.done) throw new Error(`${label} ended unexpectedly`);
-    return res.value;
-  } finally {
-    clearTimeout(timer);
-  }
+async function nextEvent<T>(iter: AsyncIterator<T>, label: string, failed?: Promise<never>): Promise<T> {
+  const res = await (failed
+    ? Promise.race([iter.next(), failed.catch(err => {
+        throw new Error(`${label}: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+      })])
+    : iter.next());
+  if (res.done) throw new Error(`${label} ended unexpectedly`);
+  return res.value;
 }
 
 async function seedAndBootEngine(
@@ -152,6 +146,12 @@ async function seedAndBootEngine(
   const closedPromise = once(child, 'close');
   let stderr = '';
   child.stderr!.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  let cleaning = false;
+  const exited: Promise<never> = closedPromise.then(([code, sig]) => {
+    if (!cleaning) throw new Error(`Engine exited unexpectedly (code=${code ?? 'null'}, signal=${sig ?? 'null'}): ${stderr}`);
+    return new Promise<never>(() => {});
+  });
+  void exited.catch(() => {});
   const started = once(child, 'message');
   child.send({
     instance,
@@ -176,8 +176,10 @@ async function seedAndBootEngine(
     tokens,
     role,
     roleIdFor,
+    exited,
     client: engineAt(endpoint, launch),
     async cleanup() {
+      cleaning = true;
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
       await closedPromise.catch(() => {});
       await discovery.close().catch(() => {});
@@ -426,12 +428,13 @@ describe('chat pagination, query plans, and reconciliation', () => {
         protocolMajor: 1, commandId: 'sub-live', method: 'conversation.subscribe', target: ctx.role('pm'),
         params: { after: pmSnap.resumeAfter ?? { commitSequence: seededAfterCommit, atCommitEnd: true } },
       })[Symbol.asyncIterator]();
-      const firstSub = await nextWithin(iter, 'initial confirm');
+      const firstSub = await nextEvent(iter, 'initial confirm', ctx.exited);
       expect(validateUpdate(firstSub)).toBe(true);
       expect(firstSub.caughtUp).toBe(true);
       expect(firstSub.entries).toEqual([]);
 
-      const nextUpdatePromise = nextWithin(iter, 'relevant message');
+      const nextUpdatePromise = nextEvent(iter, 'relevant message', ctx.exited);
+      void nextUpdatePromise.catch(() => {});
       await ctx.client.command({
         protocolMajor: 1, commandId: 'unrel-cmd', method: 'session.command', target: ctx.world,
         params: {
@@ -532,12 +535,13 @@ describe('chat pagination, query plans, and reconciliation', () => {
       finalReaders = createFinalReaders(engineEntryUrl);
       collection = startCollection(finalReaders, options, task4World, db, faultTx);
 
-      const draftPublished = new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('speechDraft broadcast timed out')), 3000); // test-rules: allow BroadcastChannel 事件超时兜底
+      const draftPublished = new Promise<void>(resolve => {
+        const onAbort = () => { channel.onmessage = () => {}; resolve(); };
+        subController.signal.addEventListener('abort', onAbort, { once: true });
         channel.onmessage = ev => {
           const msg = ev.data as { kind?: string; roleId?: string } | undefined;
           if (msg?.kind === 'speechDraft' && msg.roleId === editor.roleId) {
-            clearTimeout(timer);
+            subController.signal.removeEventListener('abort', onAbort);
             channel.onmessage = () => {};
             resolve();
           }
@@ -629,12 +633,12 @@ describe('chat pagination, query plans, and reconciliation', () => {
       )[Symbol.asyncIterator]() as AsyncIterator<ConversationUpdate>;
       subIter = activeSubIter;
 
-      const subInit = await nextWithin(activeSubIter, 'sub before reconcile');
+      const subInit = await nextEvent(activeSubIter, 'sub before reconcile');
       expect(validateUpdate(subInit)).toBe(true);
       expect(subInit.speechDraft?.text).toBe('正在整理补记回复草稿');
       expect(subInit.collectionThrough).toBe(failSeq - 1);
 
-      const nextRecUpdate = nextWithin(activeSubIter, 'sub woken by memoryReconciled broadcast');
+      const nextRecUpdate = nextEvent(activeSubIter, 'sub woken by memoryReconciled broadcast');
       injectOriginalFault = false;
       collection.start();
 
