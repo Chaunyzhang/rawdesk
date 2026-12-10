@@ -1,5 +1,5 @@
 import type { ApprovalCard, ApprovalState } from '@rawdesk/contracts/approval';
-import type { Message, WorkspaceRef } from '@rawdesk/contracts/base';
+import type { FactPosition, Message, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { RoundActivityItem, RoundActivityView } from '@rawdesk/contracts/original';
 import type { InboxItem, SystemMessage } from '@rawdesk/contracts/owner';
 import type { BudgetSnapshot, OccupancyStatus } from '@rawdesk/contracts/round';
@@ -898,19 +898,33 @@ const workKind = (i: RoundActivityItem): WorkKind => {
   }
 };
 
-/** 轮里“送进这一轮”的那条记录（引擎的 conversations.roundDelivery，kind 是 intervention）正文里带着送进来的那句话的 messageId */
-function deliveredId(body: string): string | undefined {
+const INF_POS: FactPosition = { commitSequence: Infinity, ordinal: 0 };
+
+function comparePos(a: FactPosition, b: FactPosition): number {
+  if (a.commitSequence === b.commitSequence) return a.ordinal - b.ordinal;
+  return a.commitSequence < b.commitSequence ? -1 : 1;
+}
+
+/** 轮里“送进这一轮”的那条记录（引擎的 conversations.roundDelivery，kind 是 intervention）正文里带着送进来的那句话的 messageId 与状态 */
+function deliveredInfo(body: string): { messageId: string; state?: string } | undefined {
   try {
-    const id: unknown = (JSON.parse(body) as { messageId?: unknown }).messageId;
-    return typeof id === 'string' ? id : undefined;
+    const parsed = JSON.parse(body) as { messageId?: unknown; state?: unknown };
+    if (typeof parsed.messageId !== 'string') return undefined;
+    return typeof parsed.state === 'string' ? { messageId: parsed.messageId, state: parsed.state } : { messageId: parsed.messageId };
   } catch {
     return undefined;
   }
 }
 
+function interventionRank(state: string | undefined): number {
+  if (state === 'consumed') return 3;
+  if (state === 'vendorAccepted') return 2;
+  return 1;
+}
+
 /**
  * 把一轮分段：每句话找到它在这一轮里的位置，每遇到一条要显示的记录（做的事、说的话），先把排在它前面的话放下来——前面这段已经有做的事或说的话，就从这些话起另起一段。
- * 话的位置：发出时这一轮还没有要显示的记录的（开轮那批）按发出的那一刻（Message.commitSequence），排在最前，不管送进去的记录记在哪；
+ * 话的位置：发出时这一轮还没有要显示的记录的（开轮那批）按发出的那一刻（createdPosition / commitSequence），排在最前，不管送进去的记录记在哪；
  * 其余按送进这一轮的那一刻：同一句话有好几条 intervention 记录（真引擎一般是 vendorAccepted、consumed 两条）时取最早的那条——
  * Agent 那边收下就算送进去，模型对它的反应都在这之后；consumed 可能等模型第一次动手才记（Chaunyzhang/rawdesk#12），取它会把模型的反应排到气泡上面。
  * 还在等着插进去的（待插入）排在最后，也就是“现在”。
@@ -920,26 +934,36 @@ function segmentsOf(
   w: World,
   view: RoundActivityView,
   asks: AskView[],
-  sentAt: (a: AskView) => number,
+  sentAt: (a: AskView) => FactPosition,
   said: Map<string, ReplyView>,
   all = view,
   precomputedWork?: WorkView[],
+  itemPos: (i: RoundActivityItem) => FactPosition = (i) => ({ commitSequence: i.commitSequence, ordinal: 0 }),
 ): RoundSegment[] {
   const work = new Map((precomputedWork ?? workView(w, view, all)).map((x) => [x.id, x]));
-  const delivered = new Map<string, number>();
+  const delivered = new Map<string, FactPosition>();
   for (const i of view.items) {
-    const id = i.activity.kind === 'intervention' ? deliveredId(i.body) : undefined;
-    if (id) delivered.set(id, Math.min(i.commitSequence, delivered.get(id) ?? Infinity));
+    const info = i.activity.kind === 'intervention' ? deliveredInfo(i.body) : undefined;
+    if (info) {
+      const p = itemPos(i);
+      const prev = delivered.get(info.messageId);
+      if (!prev || comparePos(p, prev) < 0) delivered.set(info.messageId, p);
+    }
   }
-  const first = view.items.find((i) => work.has(i.sourceId) || said.has(i.sourceId))?.commitSequence ?? Infinity;
-  const at = (a: AskView) => (sentAt(a) < first ? sentAt(a) : (delivered.get(a.id) ?? (a.delivery === 'inject' ? Infinity : sentAt(a))));
-  const queue = [...asks].sort((a, b) => at(a) - at(b));
+  const firstItem = view.items.find((i) => work.has(i.sourceId) || said.has(i.sourceId));
+  const first = firstItem ? itemPos(firstItem) : INF_POS;
+  const at = (a: AskView): FactPosition => {
+    const sent = sentAt(a);
+    if (comparePos(sent, first) < 0) return sent;
+    return delivered.get(a.id) ?? (a.delivery === 'inject' ? INF_POS : sent);
+  };
+  const queue = [...asks].sort((a, b) => comparePos(at(a), at(b)));
   const segments: RoundSegment[] = [];
   let current: RoundSegment = { asks: [], work: [], reply: [] };
-  // before 不给就是轮末：剩下的话全放下来（排在最后的是 Infinity，比较不出“之前”）
-  const land = (before?: number) => {
+  // before 不给就是轮末：剩下的话全放下来（排在最后的是 INF_POS，比较不出“之前”）
+  const land = (before?: FactPosition) => {
     const come: AskView[] = [];
-    while (queue[0] && (before === undefined || at(queue[0]) < before)) come.push(...queue.splice(0, 1));
+    while (queue[0] && (before === undefined || comparePos(at(queue[0]), before) < 0)) come.push(...queue.splice(0, 1));
     if (!come.length) return;
     if (current.work.length || current.reply.length) {
       segments.push(current);
@@ -950,7 +974,7 @@ function segmentsOf(
     const w = work.get(i.sourceId);
     const reply = said.get(i.sourceId);
     if (!w && !reply) continue;
-    land(i.commitSequence);
+    land(itemPos(i));
     if (w) current.work.push(w);
     else if (reply) current.reply.push(reply);
   }
@@ -1399,10 +1423,122 @@ const own = (r: RoundActivityView): RoundActivityView => ({ ...r, items: r.items
 
 export function chatView(w: World): ChatView {
   const c = w.chat;
+  const msgPositions = c.conversation.messagePositions ?? {};
+  const replyPositions = c.conversation.replyPositions ?? {};
+  const messagePos = (m: Message): FactPosition => msgPositions[m.messageId] ?? { commitSequence: m.commitSequence, ordinal: 0 };
+  const replyPos = (sourceId: string, commitSequence: number): FactPosition => replyPositions[sourceId] ?? { commitSequence, ordinal: 0 };
+  const itemPos = (i: RoundActivityItem): FactPosition => replyPositions[i.sourceId] ?? { commitSequence: i.commitSequence, ordinal: 0 };
+
+  // 合并 conversation.readRounds 与 conversation.read 的 roundReply：
+  // 已在 rounds 里的按 sourceId 补齐缺失回复；不在 rounds 里的按引擎位置合成为只读轮次，保证岗位回复一条不丢
+  const baseRounds: RoundActivityView[] = [...c.rounds.rounds];
+  const byAttempt = new Map<string, number>();
+  const byRoundId = new Map<string, number>();
+  baseRounds.forEach((r, idx) => {
+    byAttempt.set(r.round.attemptId, idx);
+    byRoundId.set(r.round.roundId, idx);
+  });
+  const replyItemFrom = (rr: NonNullable<ChatWorld['conversation']['roundReplies']>[number]): RoundActivityItem => ({
+    round: rr.round,
+    holder: { deviceId: rr.round.role.deviceId, instanceId: rr.round.role.instanceId },
+    sourceId: rr.sourceId,
+    recordId: rr.sourceId,
+    conversationId: rr.conversationId,
+    commitSequence: rr.commitSequence,
+    activity: { kind: 'speech', speechSource: 'reply' },
+    body: rr.body,
+  });
+  const synthByKey = new Map<string, { view: RoundActivityView; firstPos: FactPosition }>();
+  for (const rr of c.conversation.roundReplies ?? []) {
+    const existingIdx = byAttempt.get(rr.round.attemptId) ?? byRoundId.get(rr.round.roundId);
+    if (existingIdx !== undefined) {
+      const existing = baseRounds[existingIdx]!;
+      if (!existing.items.some((i) => i.sourceId === rr.sourceId)) {
+        const nextItems = [...existing.items, replyItemFrom(rr)].sort((a, b) => comparePos(itemPos(a), itemPos(b)));
+        baseRounds[existingIdx] = { ...existing, items: nextItems };
+      }
+      continue;
+    }
+    const key = rr.round.attemptId || rr.round.roundId;
+    const rrItem = replyItemFrom(rr);
+    const pos = replyPos(rr.sourceId, rr.commitSequence);
+    const prev = synthByKey.get(key);
+    if (prev) {
+      if (!prev.view.items.some((i) => i.sourceId === rr.sourceId)) {
+        prev.view.items = [...prev.view.items, rrItem].sort((a, b) => comparePos(itemPos(a), itemPos(b)));
+      }
+      if (comparePos(pos, prev.firstPos) < 0) prev.firstPos = pos;
+    } else {
+      synthByKey.set(key, {
+        view: { round: rr.round, state: 'released', items: [rrItem], unavailable: [] },
+        firstPos: pos,
+      });
+    }
+  }
+  // 岗位通过发消息工具直发给老板（recipients 为空）且尚未被任何轮次覆盖的回复：同样按引擎位置补出
+  const ownConv = `owner/${c.roleId}`;
+  const coveredDirectReplyIds = new Set<string>();
+  const coveredReplyBodies = new Set<string>();
+  for (const r of [...baseRounds, ...[...synthByKey.values()].map((s) => s.view)]) {
+    for (const i of r.items) {
+      if (i.activity.parentToolCallId) continue;
+      if (i.activity.kind === 'speech') {
+        coveredDirectReplyIds.add(i.sourceId);
+        if (i.messageId) coveredDirectReplyIds.add(i.messageId);
+        if (i.body) coveredReplyBodies.add(i.body);
+      }
+      const relay = relayOf(i);
+      if (relay && relay.recipients.length === 0) {
+        if (relay.messageId) coveredDirectReplyIds.add(relay.messageId);
+        coveredReplyBodies.add(relay.body);
+      }
+    }
+  }
+  for (const m of c.conversation.messages) {
+    if (m.sender.kind !== 'role' || m.sender.subjectId !== c.roleId || m.recipients.length !== 0 || m.conversationId !== ownConv) continue;
+    if (!m.body || coveredDirectReplyIds.has(m.messageId) || coveredReplyBodies.has(m.body)) continue;
+    const roleAddr = { deviceId: m.sender.deviceId, instanceId: m.sender.instanceId, worldId: m.sender.worldId, roleId: c.roleId };
+    const syntheticRound = { role: roleAddr, occupancyGeneration: 0, sessionId: `message:${m.messageId}`, roundId: `message:${m.messageId}`, attemptId: `message:${m.messageId}` };
+    const speechItem: RoundActivityItem = {
+      round: syntheticRound,
+      holder: { deviceId: m.sender.deviceId, instanceId: m.sender.instanceId },
+      sourceId: m.messageId,
+      recordId: m.recordId ?? m.messageId,
+      conversationId: m.conversationId,
+      messageId: m.messageId,
+      commitSequence: m.commitSequence,
+      activity: { kind: 'speech', speechSource: 'message' },
+      body: m.body,
+    };
+    synthByKey.set(`message:${m.messageId}`, {
+      view: { round: syntheticRound, state: 'released', items: [speechItem], unavailable: [] },
+      firstPos: messagePos(m),
+    });
+  }
+  const roundFirstPos = (r: RoundActivityView): FactPosition => {
+    let min: FactPosition | undefined;
+    for (const i of r.items) {
+      const p = itemPos(i);
+      if (!min || comparePos(p, min) < 0) min = p;
+    }
+    return min ?? INF_POS;
+  };
+  const allRounds: RoundActivityView[] = [...baseRounds];
+  const synthesized = [...synthByKey.values()].sort((a, b) => comparePos(a.firstPos, b.firstPos));
+  for (const s of synthesized) {
+    const at = allRounds.findIndex((r) => comparePos(s.firstPos, roundFirstPos(r)) < 0);
+    if (at < 0) allRounds.push(s.view);
+    else allRounds.splice(at, 0, s.view);
+  }
+  const roundIdSet = new Set(allRounds.map((r) => r.round.roundId));
+
   // 老板和它的那条对话，加上别的对话里发给它的话（ChatWorld.elsewhere）；投递按消息先后排，挂到轮上、排队的顺序都按发出的先后
   const byId = new Map([...c.conversation.messages, ...(c.elsewhere?.messages ?? [])].map((m) => [m.messageId, m]));
-  const sequence = (d: ChatWorld['deliveries']['messages'][number]) => byId.get(d.message.messageId)?.commitSequence ?? Infinity;
-  const delivered = c.elsewhere?.deliveries.length ? [...c.deliveries.messages, ...c.elsewhere.deliveries].sort((a, b) => sequence(a) - sequence(b)) : c.deliveries.messages;
+  const deliveryPos = (d: ChatWorld['deliveries']['messages'][number]): FactPosition => {
+    const m = byId.get(d.message.messageId);
+    return m ? messagePos(m) : INF_POS;
+  };
+  const delivered = c.elsewhere?.deliveries.length ? [...c.deliveries.messages, ...c.elsewhere.deliveries].sort((a, b) => comparePos(deliveryPos(a), deliveryPos(b))) : c.deliveries.messages;
   // 别的岗位传来的话（sender 是岗位）画在左边、上面写发话岗位；其余是老板说的，画在右边
   const ask = (m: Message, delivery?: AskView['delivery']): AskView => ({
     id: m.messageId,
@@ -1422,11 +1558,11 @@ export function chatView(w: World): ChatView {
   // 模型动过手的轮（说了话或做了事）：开轮那批话要等模型第一次出声或动手才记 consumed，之前一直是 queued，那时轮里写着“思考中”，不写状态；
   // 动过手以后还挂着 queued / dispatching 的，就是这轮里后插、下一步前才插进去的话
   const drafts = c.drafts ?? {};
-  const acted = new Set(c.rounds.rounds.filter((r) => actedIn(r) || drafts[r.round.roundId] !== undefined).map((r) => r.round.roundId));
+  const acted = new Set(allRounds.filter((r) => actedIn(r) || drafts[r.round.roundId] !== undefined).map((r) => r.round.roundId));
   // 开轮那批话在模型动手前常常还没挂到轮上（delivery.round 是空的，2026-12-06 真窗口实录约 3 秒）：
   // 最后一轮正在跑、还没有挂上任何话、模型也没动手时，没进轮又挂着的话就是开这一轮的那批，放进这一轮、不写状态。
   // 边界：定时唤醒或上级派活开的轮，模型动手前老板插的一句也会被当成开轮的，直到模型动手（根治靠 Chaunyzhang/rawdesk#12）
-  const last = c.rounds.rounds.at(-1);
+  const last = allRounds.at(-1);
   const opening =
     last && (last.state === 'starting' || last.state === 'inRound') && !acted.has(last.round.roundId) && !delivered.some((d) => d.round?.roundId === last.round.roundId && d.state !== 'nextRound')
       ? last.round.roundId
@@ -1436,13 +1572,21 @@ export function chatView(w: World): ChatView {
   // 还没挂上轮时也先放进这一轮、按发出那一刻排（RoundView.segments），写“待插入”；收进去以后位置不变（2026-12-06：之前从底部飞到轮顶，跳约 430px）
   const inject = last && (last.state === 'starting' || last.state === 'inRound') && acted.has(last.round.roundId) && busy ? last.round.roundId : undefined;
   const shown = new Set<string>();
+  const orphanConsumed: Message[] = [];
   for (const d of delivered) {
     const m = byId.get(d.message.messageId);
     if (!m) continue;
     shown.add(m.messageId);
     const pending = d.state === 'queued' || d.state === 'dispatching';
     if (d.round && d.state !== 'nextRound') {
-      into(d.round.roundId, ask(m, d.state === 'needsReconciliation' ? 'unconfirmed' : pending && acted.has(d.round.roundId) ? 'inject' : undefined));
+      if (roundIdSet.has(d.round.roundId)) {
+        into(d.round.roundId, ask(m, d.state === 'needsReconciliation' ? 'unconfirmed' : pending && acted.has(d.round.roundId) ? 'inject' : undefined));
+      } else if (d.state === 'consumed') {
+        orphanConsumed.push(m);
+      } else {
+        queued.push(ask(m, d.state === 'needsReconciliation' ? 'unconfirmed' : undefined));
+        if (d.state !== 'needsReconciliation') starting = true;
+      }
     } else if (pending && opening) {
       into(opening, ask(m));
     } else if (pending && inject) {
@@ -1455,6 +1599,87 @@ export function chatView(w: World): ChatView {
     } else {
       const note = d.state === 'needsReconciliation' ? 'unconfirmed' : d.state === 'nextRound' || (pending && busy) ? 'afterRound' : pending ? 'waitStart' : undefined;
       queued.push(ask(m, note));
+    }
+  }
+  // 引擎处理完的信（mailState: processed、deliveries: []）不再出现在 deliveryStatus.messages 里：
+  // 优先按轮次里的 intervention 证据挂回对应轮次，否则按引擎给的 createdPosition 排进对应轮次或轮次之后，一条不丢
+  const roundByIntervention = new Map<string, { roundId: string; rank: number; roundIdx: number }>();
+  allRounds.forEach((r, roundIdx) => {
+    for (const i of r.items) {
+      if (i.activity.kind !== 'intervention') continue;
+      const info = deliveredInfo(i.body);
+      if (!info) continue;
+      const rank = interventionRank(info.state);
+      const prev = roundByIntervention.get(info.messageId);
+      if (!prev || rank > prev.rank || (rank === prev.rank && roundIdx > prev.roundIdx)) {
+        roundByIntervention.set(info.messageId, { roundId: r.round.roundId, rank, roundIdx });
+      }
+    }
+  });
+  const roundEndPos = (r: RoundActivityView): FactPosition | undefined => {
+    if (r.state === 'starting' || r.state === 'inRound') return INF_POS;
+    let max: FactPosition | undefined;
+    for (const i of r.items) {
+      const p = itemPos(i);
+      if (!max || comparePos(p, max) > 0) max = p;
+    }
+    return max;
+  };
+  const roundEnds = allRounds.map((r) => roundEndPos(r));
+  const processedIds = new Set([
+    ...(c.conversation.processed ?? []),
+    ...c.deliveries.processed.map((d) => d.messageId),
+    ...(c.elsewhere?.processed ?? []),
+  ]);
+  const pendingConvReceiptIds = new Set(
+    c.conversation.deliveries
+      .filter((d) => d.recipient.roleId === c.roleId && d.status !== 'consumed')
+      .map((d) => d.messageId),
+  );
+  const sendingIds = new Set((c.sending ?? []).map((p) => p.messageId));
+  const isIncoming = (m: Message): boolean => {
+    if (m.sender.kind === 'owner') return true;
+    if (m.sender.kind === 'role' && m.sender.subjectId !== c.roleId) {
+      return m.recipients.some((r) => r.roleId === c.roleId);
+    }
+    return false;
+  };
+  const unshown: Message[] = [...orphanConsumed];
+  const seenUnshown = new Set(orphanConsumed.map((m) => m.messageId));
+  for (const m of [...c.conversation.messages, ...(c.elsewhere?.messages ?? [])]) {
+    if (shown.has(m.messageId) || seenUnshown.has(m.messageId) || !isIncoming(m)) continue;
+    seenUnshown.add(m.messageId);
+    unshown.push(m);
+  }
+  unshown.sort((a, b) => comparePos(messagePos(a), messagePos(b)));
+  const trailingProcessed: AskView[] = [];
+  for (const m of unshown) {
+    shown.add(m.messageId);
+    const isInFlight = !processedIds.has(m.messageId) && (pendingConvReceiptIds.has(m.messageId) || sendingIds.has(m.messageId));
+    if (isInFlight) {
+      if (opening) {
+        into(opening, ask(m));
+      } else if (inject) {
+        into(inject, ask(m, 'inject'));
+      } else if (attempt === 'starting' || (!busy && ready)) {
+        queued.push(ask(m));
+        starting = true;
+      } else {
+        queued.push(ask(m, busy ? 'afterRound' : 'waitStart'));
+      }
+      continue;
+    }
+    const matched = roundByIntervention.get(m.messageId);
+    if (matched) {
+      into(matched.roundId, ask(m));
+      continue;
+    }
+    const pos = messagePos(m);
+    const targetIdx = roundEnds.findIndex((end) => end !== undefined && comparePos(pos, end) <= 0);
+    if (targetIdx >= 0) {
+      into(allRounds[targetIdx]!.round.roundId, ask(m));
+    } else {
+      trailingProcessed.push(ask(m));
     }
   }
   // 先显示、后确认：刚发出去、引擎数据里还没出来的话排在最后（id 就是 messageId，进了引擎数据气泡不重挂），不写状态；
@@ -1478,7 +1703,7 @@ export function chatView(w: World): ChatView {
   const cardsByRound = new Map<string, CardView[]>();
   const items = inboxItems(w);
   // 岗位找老板（inbox.ask / inbox.requestMaterial）是在哪一轮问的：调用的入参里带着这件事的 itemId
-  const askedIn = new Map(c.rounds.rounds.flatMap((r) => r.items.flatMap((i) => (asksOwner(i) ? [[asksOwner(i)!, r.round.roundId] as const] : []))));
+  const askedIn = new Map(allRounds.flatMap((r) => r.items.flatMap((i) => (asksOwner(i) ? [[asksOwner(i)!, r.round.roundId] as const] : []))));
   for (const i of items) {
     if (i.sourceRole.roleId !== c.roleId) continue;
     const card = i.kind === 'approval' ? w.approvals.get(i.itemId) : undefined;
@@ -1495,36 +1720,62 @@ export function chatView(w: World): ChatView {
   const asks = mine.filter((i) => i.kind !== 'approval' && !notice(i.kind)).map((i) => cardView(w, i));
   const reminders = openSystemReminders(w).filter((r) => isRoleSystemKind(r.kind) && r.roleId === c.roleId);
   const isWorker = w.workers.workers.some((x) => x.worker.role.roleId === c.roleId);
-  const correcting = c.correcting ? c.rounds.rounds.flatMap((r) => r.items).find((i) => i.sourceId === c.correcting)?.body : undefined;
+  const correcting = c.correcting ? allRounds.flatMap((r) => r.items).find((i) => i.sourceId === c.correcting)?.body : undefined;
+  const roundViews: RoundView[] = allRounds.map((all) => {
+    const r = own(all);
+    const sub = analyzeSubagents(all);
+    const said = repliesOf(w, r, sub.echo);
+    const work = workView(w, r, all, sub);
+    // 正在说的这段和刚说给老板的那段是同一番话（见 retold）：不再出一段；没说完的按那段同样长的开头比。那段之后做过实际的事就不比（子代理过程回声不算做过事）
+    const latest = r.items.findLast((i) => said.has(i.sourceId) || (isWork(i) && !sub.echo(i)));
+    const shownReply = latest && said.get(latest.sourceId);
+    const before = shownReply && !shownReply.to ? shownReply.text : undefined;
+    const draft = drafts[r.round.roundId];
+    const retelling = draft !== undefined && before !== undefined && (before.startsWith(draft) || retold(draft, before.slice(0, draft.length)));
+    return {
+      id: r.round.roundId,
+      segments: segmentsOf(
+        w,
+        r,
+        asksByRound.get(r.round.roundId) ?? [],
+        (a) => {
+          const m = byId.get(a.id);
+          return m ? messagePos(m) : INF_POS;
+        },
+        said,
+        all,
+        work,
+        itemPos,
+      ),
+      asks: asksByRound.get(r.round.roundId) ?? [],
+      work,
+      live: r.state === 'starting' || r.state === 'inRound',
+      reply: [...said.values()],
+      ...(draft !== undefined && !retelling ? { draft } : {}),
+      cards: cardsByRound.get(r.round.roundId) ?? [],
+      ...(r.state === 'terminated' || r.state === 'needsReconciliation' ? { end: r.state } : {}),
+      unavailable: r.unavailable.length,
+      acted: acted.has(r.round.roundId),
+    };
+  });
+  if (trailingProcessed.length > 0) {
+    roundViews.push({
+      id: `messages:${trailingProcessed[0]!.id}`,
+      segments: [{ asks: trailingProcessed, work: [], reply: [] }],
+      asks: trailingProcessed,
+      work: [],
+      live: false,
+      reply: [],
+      cards: [],
+      unavailable: 0,
+      acted: false,
+    });
+  }
   return {
     roleId: c.roleId,
     role: { name: roleName(w, c.roleId), status: agentStatus(w.occupancy.get(c.roleId)) },
     busy,
-    rounds: c.rounds.rounds.map((all) => {
-      const r = own(all);
-      const sub = analyzeSubagents(all);
-      const said = repliesOf(w, r, sub.echo);
-      const work = workView(w, r, all, sub);
-      // 正在说的这段和刚说给老板的那段是同一番话（见 retold）：不再出一段；没说完的按那段同样长的开头比。那段之后做过实际的事就不比（子代理过程回声不算做过事）
-      const latest = r.items.findLast((i) => said.has(i.sourceId) || (isWork(i) && !sub.echo(i)));
-      const shown = latest && said.get(latest.sourceId);
-      const before = shown && !shown.to ? shown.text : undefined;
-      const draft = drafts[r.round.roundId];
-      const retelling = draft !== undefined && before !== undefined && (before.startsWith(draft) || retold(draft, before.slice(0, draft.length)));
-      return {
-        id: r.round.roundId,
-        segments: segmentsOf(w, r, asksByRound.get(r.round.roundId) ?? [], (a) => byId.get(a.id)?.commitSequence ?? Infinity, said, all, work),
-        asks: asksByRound.get(r.round.roundId) ?? [],
-        work,
-        live: r.state === 'starting' || r.state === 'inRound',
-        reply: [...said.values()],
-        ...(draft !== undefined && !retelling ? { draft } : {}),
-        cards: cardsByRound.get(r.round.roundId) ?? [],
-        ...(r.state === 'terminated' || r.state === 'needsReconciliation' ? { end: r.state } : {}),
-        unavailable: r.unavailable.length,
-        acted: acted.has(r.round.roundId),
-      };
-    }),
+    rounds: roundViews,
     queued,
     starting,
     ...(correcting ? { correcting } : {}),

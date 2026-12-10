@@ -259,6 +259,7 @@ export class RealDesk {
           !update.roundsChanged &&
           update.messages.length === 0 &&
           update.deliveries.length === 0 &&
+          !update.roundReplies?.length &&
           !update.itemIds?.length &&
           !update.blindReplies?.length;
         if (draftOnly) return;
@@ -545,7 +546,9 @@ export class RealDesk {
     for (const [roundId, text] of Object.entries(chat.drafts ?? {})) {
       const r = chat.rounds.rounds.find((x) => x.round.roundId === roundId);
       const ended = this.draftEnded.has(roleId);
-      const recorded = !!r && ended && ownSpeechMatches(r, text);
+      const needle = text.trim();
+      const replied = !!needle && (chat.conversation.roundReplies ?? []).some((rr) => rr.round.roundId === roundId && rr.body.trim().startsWith(needle));
+      const recorded = ended && ((!!r && ownSpeechMatches(r, text)) || replied);
       const start = this.draftStartItems.get(roleId);
       const progressed = !!r && ended && snapshotNoDraft && hasNewOwnWork(r, start?.roundId === roundId ? start.count : 0);
       const roundDone = !!r && r.state !== 'starting' && r.state !== 'inRound';
@@ -562,11 +565,15 @@ export class RealDesk {
         this.draftClearObserved.add(roleId);
       }
     }
-    // 先显示的话：引擎数据里对话和投递状态都有了这一条，就交给引擎数据显示（同一个 id，气泡不重挂）
+    // 先显示的话：引擎数据里对话已收下且投递状态（在途或已处理）也已接上，就交给引擎数据显示（同一个 id，气泡不重挂）
     if (chat.sending?.length) {
       const known = new Set(chat.conversation.messages.map((m) => m.messageId));
-      const routed = new Set(chat.deliveries.messages.map((d) => d.message.messageId));
-      chat.sending = chat.sending.filter((p) => !(known.has(p.messageId) && routed.has(p.messageId)));
+      const settled = new Set([
+        ...chat.deliveries.messages.map((d) => d.message.messageId),
+        ...chat.deliveries.processed.map((d) => d.messageId),
+        ...(chat.conversation.processed ?? []),
+      ]);
+      chat.sending = chat.sending.filter((p) => !(known.has(p.messageId) && settled.has(p.messageId)));
     }
     this.chats.set(roleId, chat);
     await this.readDispatches(chat);
@@ -607,13 +614,21 @@ export class RealDesk {
   private async elsewhere(role: RoleAddress, box: ChatWorld['conversation']): Promise<NonNullable<ChatWorld['elsewhere']>> {
     const own = `owner/${role.roleId}`;
     const mine = new Set(box.deliveries.filter((d) => d.recipient.roleId === role.roleId).map((d) => d.messageId));
-    const messages = box.messages.filter((m) => m.conversationId !== own && mine.has(m.messageId));
+    const sameRole = (r: RoleAddress) =>
+      r.roleId === role.roleId && r.worldId === role.worldId && r.deviceId === role.deviceId && r.instanceId === role.instanceId;
+    const messages = box.messages.filter((m) => m.conversationId !== own && (mine.has(m.messageId) || m.recipients.some(sameRole)));
     const conversations = [...new Set(messages.map((m) => m.conversationId))];
     const status = await Promise.all(
       conversations.map((conversationId) => desk.intervention().query({ method: 'conversation.deliveryStatus', target: role, params: { conversationId } })),
     );
     const deliveries = status.flatMap((s) => (s.ok ? (s.value as unknown as ChatWorld['deliveries']).messages : []));
-    return { messages, deliveries };
+    const processed = [
+      ...new Set([
+        ...(box.processed ?? []),
+        ...status.flatMap((s) => (s.ok ? (s.value as unknown as ChatWorld['deliveries']).processed.map((p) => p.messageId) : [])),
+      ]),
+    ];
+    return { messages, deliveries, ...(processed.length ? { processed } : {}) };
   }
 
   /**

@@ -381,7 +381,7 @@ export function ChatPage({ sidebar, chat, detail, role, modal, focus = 0 }: { si
               <Button variant="ghost" size="sm" onClick={() => setPages(pages + 1)}>更早的 {earlier} 轮</Button>
             </div>
           )}
-          {shown.length === 0 && chat.agent !== 'missing' && (
+          {shown.length === 0 && chat.queued.length === 0 && chat.agent !== 'missing' && (
             <div className={styles['empty']}>
               <EmptyState icon={Bot} title={`和 ${chat.role.name} 说点什么`} />
             </div>

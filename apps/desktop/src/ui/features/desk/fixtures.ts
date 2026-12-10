@@ -147,7 +147,7 @@ export interface ChatWorld {
    * 别的对话里发给这个岗位的话：别的岗位从它们各自的对话发来（Leader 叫醒临时 Worker、Worker 回 Leader 都是这样），老板和它的那条对话（conversation）里没有。
    * 从 mailbox 视图读，投递状态（进了哪一轮）按各自的对话查；页面把它们和老板的话一样挂到轮上，画在左边、写发话岗位。只有真引擎有
    */
-  elsewhere?: { messages: Message[]; deliveries: DeliveryStatus['messages'] };
+  elsewhere?: { messages: Message[]; deliveries: DeliveryStatus['messages']; processed?: string[] };
   /** 就地连接（EngineOp role.connect）：pending = 正在登记、绑定；done = 这个窗口里已经连上（旧引擎的“缺账号”提醒不会自己撤，Chaunyzhang/rawdesk#11） */
   connect?: 'pending' | 'done';
   /** 在这个对话的“未连接”卡上点了登录（EngineOp agent.login）：pending = 等终端里登录完；done = 登录完、引擎已重新扫描 */

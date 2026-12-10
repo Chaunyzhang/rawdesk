@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRenderer, type IpcRendererEvent } from 'electron';
 import type {
-  BlindReplyView, CommandError, ConversationEntry, ConversationSnapshot, ConversationUpdate, CreatedOrganization, Message, Receipt,
-  RecipientReceipt, RoleAddress, SentMessage, SnapshotPosition, SpeechDraft,
+  BlindReplyView, CommandError, ConversationEntry, ConversationSnapshot, ConversationUpdate, CreatedOrganization,
+  FactPosition, Message, Receipt, RecipientReceipt, RoleAddress, RoundReply, SentMessage, SnapshotPosition, SpeechDraft,
 } from '@rawdesk/contracts/base';
 
 // The only channels between the renderer and the main process for mail. Each maps to one fixed operation.
@@ -24,11 +24,16 @@ export type MailView = 'mailbox' | 'owner';
 export type Outcome<T> = { ok: true; value: T } | { ok: false; error: CommandError };
 
 // The engine returns a conversation as one ordered list of entries (letters with their receipts, round
-// reports, blind replies, owner items). The desk reads it split back into letters and per-recipient
-// receipts. Round reports are not letters: the chat shows a round's text from the round activity.
+// replies, blind replies, owner items). The desk splits them by kind while keeping round replies,
+// processed message ids, and each entry's createdPosition so processed letters and replies stay visible
+// in the exact order returned by the engine even after live delivery rows are cleared.
 export interface MailEntries {
   messages: Message[];
   deliveries: RecipientReceipt[];
+  roundReplies?: RoundReply[];
+  processed?: string[];
+  messagePositions?: Record<string, FactPosition>;
+  replyPositions?: Record<string, FactPosition>;
   blindReplies?: BlindReplyView[];
   itemIds?: string[];
   // The text the role is still speaking in its current round (owner conversation, round activity included).
@@ -50,14 +55,29 @@ export interface MailUpdate extends MailEntries {
 }
 
 function splitEntries(entries: readonly ConversationEntry[], speechDraft: SpeechDraft | undefined): MailEntries {
-  const split = { messages: [] as Message[], deliveries: [] as RecipientReceipt[], blindReplies: [] as BlindReplyView[], itemIds: [] as string[] };
+  const split = {
+    messages: [] as Message[],
+    deliveries: [] as RecipientReceipt[],
+    roundReplies: [] as RoundReply[],
+    processed: [] as string[],
+    messagePositions: {} as Record<string, FactPosition>,
+    replyPositions: {} as Record<string, FactPosition>,
+    blindReplies: [] as BlindReplyView[],
+    itemIds: [] as string[],
+  };
   for (const entry of entries) {
     if (entry.kind === 'message') {
       const message = entry.value as Message;
       split.messages.push(message);
+      split.messagePositions[message.messageId] = entry.createdPosition;
+      if (entry.mailState === 'processed') split.processed.push(message.messageId);
       for (const { messageId, recipient, memberVersion, status, commitSequence } of entry.deliveries ?? []) {
         split.deliveries.push({ messageId, recipient, memberVersion, status, commitSequence });
       }
+    } else if (entry.kind === 'roundReply') {
+      const reply = entry.value as unknown as RoundReply;
+      split.roundReplies.push(reply);
+      split.replyPositions[reply.sourceId] = entry.createdPosition;
     } else if (entry.kind === 'blindReply') split.blindReplies.push(entry.value as unknown as BlindReplyView);
     else if (entry.kind === 'ownerItem' && entry.key.itemId !== undefined) split.itemIds.push(entry.key.itemId);
   }
