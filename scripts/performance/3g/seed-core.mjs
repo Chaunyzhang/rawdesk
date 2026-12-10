@@ -262,6 +262,7 @@ export async function buildWorld({
   const agent = { execution: instance, driverId: 'claude' };
 
   for (const rid of roleIds) {
+    if (rid === rawId) continue;
     runCmd('occupancy.selectAgent', { ...world, roleId: rid }, {
       scope: bizScope,
       occupancyGeneration: 0,
