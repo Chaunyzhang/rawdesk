@@ -1,7 +1,7 @@
 import { existsSync, globSync, readFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import ts from 'typescript';
-import { dispatchSlice, performanceScript } from './test-field-regressions.mjs';
+import { dispatchSlice } from './test-field-regressions.mjs';
 
 export const commonTests = [
   'apps/engine/test/stage-3/task-i18/relay.test.ts',
@@ -30,7 +30,7 @@ const proxy = 'apps/tree-proxy';
 export const mailboxSliceTest = 'apps/supervisor/test/stage-2/task-wire/mailbox.test.ts';
 // These inputs are exercised by the gate and its own proofs. Build and
 // packaging scripts remain shared inputs to the workspace projects.
-const gateScripts = new Set(['scripts/test.mjs', 'scripts/test-common.mjs', 'scripts/test-field-regressions.mjs', performanceScript]);
+const gateScripts = new Set(['scripts/test.mjs', 'scripts/test-common.mjs', 'scripts/test-field-regressions.mjs']);
 
 export const isStageTest = path => /\.stage\.(?:test|spec)\.tsx?$/.test(path);
 export const isProcessSliceTest = path => /\.slice\.(?:test|spec)\.tsx?$/.test(path) || path === dispatchSlice || path === mailboxSliceTest;

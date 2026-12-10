@@ -545,7 +545,7 @@ export async function buildWorld({
   };
 
   const totalBlind = blindReplyCount ?? Math.max(1, Math.round(messageCount * 0.01));
-  const totalAsk = inboxAskCount ?? (messageCount >= 10000 ? Math.round(messageCount * 0.01) : messageCount >= 1000 ? 120 : Math.max(1, Math.round(messageCount * 0.10)));
+  const totalAsk = inboxAskCount ?? (messageCount >= 1000 ? 120 : Math.max(1, Math.round(messageCount * 0.10)));
   const totalAskReplies = Math.floor(totalAsk * 0.8);
   const askMessageCount = totalAsk + totalAskReplies;
   const ceoDirectCount = Math.max(4, Math.round(messageCount * 0.10));
@@ -781,7 +781,7 @@ export async function buildWorld({
       maybeCheckpoint();
     }
 
-    if (verbose && sentCount - lastLoggedSent >= 10000) {
+    if (verbose && sentCount - lastLoggedSent >= 1000) {
       lastLoggedSent = sentCount;
       console.log(`  seeded ${sentCount}/${messageCount} messages (roles=${rolesCount})...`);
     }
