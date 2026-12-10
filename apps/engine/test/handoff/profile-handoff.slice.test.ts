@@ -99,7 +99,7 @@ it('runs Claude model-switch carry and summary via real profile discovery', ctx 
     occupancyGeneration: 2, selection: { accountRef: claudeAcc, driverId: 'claude', model: null }, mode: 'summary',
   });
   expect(sumRes).toMatchObject({ status: 'received', result: { state: 'pendingHandoff' } });
-  await nodes.until(() => expect(nodes.row('occupancy.current', role.roleId)).toMatchObject({ occupancyGeneration: 3 }), 15_000);
+  await nodes.until(() => expect(nodes.row('occupancy.current', role.roleId)).toMatchObject({ occupancyGeneration: 3 }), 'summary occupancyGeneration 3');
   const afterSum = await nodes.round(role, 'recall');
   const gen3Thread = afterSum.handle.vendorSessionId as string;
   const gen3Inst = claudeEvents().find(e => e.event === 'instructions' && e.thread === gen3Thread)!;
