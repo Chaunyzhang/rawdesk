@@ -77,7 +77,7 @@ function assemble(options: Start): EngineAssembly {
 }
 
 async function worldWriter(options: Start, world: WorldAddress) {
-  const { db, identity, cut, bound, state, collection, committed, writer: inboxWriter, publish, recoverOnOpen } =
+  const { db, identity, cut, bound, state, collection, committed, writer: inboxWriter, publish, recoverOnOpen, walMaintenance } =
     startWorldCommits(options, world, binding, finalReaders);
   const writer = peerMailCommits(artifactLeaseCommits(inboxWriter, options, world, (peer): void => peerArtifacts.unpaired(peer)), (): void => peerMail.notify());
   const control = controls(options, binding.enrollment);
@@ -177,7 +177,7 @@ async function worldWriter(options: Start, world: WorldAddress) {
     options.instance, command.params.command as WireCommandEnvelope, sessionWorkspaceAuthority(commit)));
 
   serveWriterCommands(commands, control.forCaller, { state, sockets, close: () => { profiles.close(); peerMail.close(); mailWork.close(); },
-    pending: work.pending, collection, committed, db, instanceRoot: root });
+    pending: work.pending, collection, committed, db, instanceRoot: root, walMaintenance });
   if (recoverOnOpen) setImmediate(recover);
 }
 

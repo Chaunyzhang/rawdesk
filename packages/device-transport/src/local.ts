@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
-import { createConnection, createServer, type Socket } from 'node:net';
+import { createConnection, createServer, type NetConnectOpts, type Socket } from 'node:net';
 import { basename, dirname, join, win32 } from 'node:path';
 import { createInterface } from 'node:readline';
 import {
@@ -104,6 +104,22 @@ export function localIpcPath(directory: string, leaf: string, platform: NodeJS.P
 export function localSocket(path: string, platform: NodeJS.Platform = process.platform) {
   return platform !== 'win32' || path.startsWith('\\\\.\\pipe\\rawdesk-') ? path :
     localIpcPath(win32.dirname(path), win32.basename(path), platform);
+}
+
+// net.createConnection({ signal }) keeps its abort listener on the signal until the signal aborts, so every
+// socket opened under a signal that outlives it stays reachable after it closes, with whatever reads from it.
+// Tie the abort to the socket instead: it destroys the socket the same way and is removed when the socket closes.
+export function connectWithSignal(options: NetConnectOpts, signal?: AbortSignal): Socket {
+  const socket = createConnection(options);
+  if (!signal) return socket;
+  const abort = () => socket.destroy(Object.assign(new Error('The operation was aborted', { cause: signal.reason }),
+    { name: 'AbortError', code: 'ABORT_ERR' }));
+  if (signal.aborted) abort();
+  else {
+    signal.addEventListener('abort', abort, { once: true });
+    socket.once('close', () => signal.removeEventListener('abort', abort));
+  }
+  return socket;
 }
 
 export function siblingEndpoint(path: string, leaf: string, platform: NodeJS.Platform = process.platform) {
@@ -224,7 +240,7 @@ export async function listenLocal(endpoint: LocalEndpoint, service: string, hand
 }
 
 async function open(endpoint: LocalEndpoint, identity: LocalIdentity, service: string, signal?: AbortSignal) {
-  const socket = createConnection({ path: socketPath(endpoint, service), ...(signal && { signal }) });
+  const socket = connectWithSignal({ path: socketPath(endpoint, service) }, signal);
   const wire = channel(socket);
   try {
     const nonce = randomBytes(32).toString('hex');

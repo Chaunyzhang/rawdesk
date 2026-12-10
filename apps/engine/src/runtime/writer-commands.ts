@@ -13,6 +13,7 @@ import type { WorldAddress, WireCommandEnvelope } from '@rawdesk/contracts/base'
 import type { WriterIdentity } from '@rawdesk/contracts/update';
 import { engineAt, localFailure } from '@rawdesk/device-transport/local';
 import { serveWorldThread, watermark, type WorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { startWalMaintenance } from '@rawdesk/sqlite-store/wal-maintenance';
 import { failure } from '../execution/broker.js';
 import { startCollection } from './final-collection.js';
 import type { FinalReaders } from './final-reader.js';
@@ -55,7 +56,8 @@ export function writerControl(identity: WriterIdentity, db: DatabaseSync, action
 export function serveWriterCommands(commands: ReadonlyMap<string, WorldCommand>,
   ownerFor: (caller: AuthenticatedCaller) => RegisteredOwnerControl | undefined,
   lifetime: { close?(): void; state: WriterState; sockets: Set<Socket>; pending: ReadonlyMap<string, Promise<unknown>>;
-    collection: { close(): Promise<void> }; committed: BroadcastChannel; db: DatabaseSync; instanceRoot?: string }, port?: MessagePort) {
+    collection: { close(): Promise<void> }; committed: BroadcastChannel; db: DatabaseSync; instanceRoot?: string;
+    walMaintenance?: { close(): Promise<void> } }, port?: MessagePort) {
   const settings = channel('rawdesk.writer-settings');
   if (settings.hasSubscribers) {
     const pragma = (key: string) => lifetime.db.prepare('PRAGMA ' + key).get()?.[key];
@@ -82,7 +84,11 @@ export function serveWriterCommands(commands: ReadonlyMap<string, WorldCommand>,
     for (const socket of lifetime.sockets) socket.destroy();
     await Promise.allSettled(lifetime.pending.values());
     try { await lifetime.collection.close(); }
-    finally { lifetime.committed.close(); lifetime.db.close(); }
+    finally {
+      await lifetime.walMaintenance?.close();
+      lifetime.committed.close();
+      lifetime.db.close();
+    }
   // SQLite commits are synchronous on this worker. Public operations (including forwarded MCP)
   // may wait for supervisor RPCs whose durable receipts return over this same port.
   }, port, ({ command }) => command.method !== 'runtime.writerControl' || ['mcp', 'peerRpc', 'managedTool', 'peerManagedTool'].includes(String(command.params.action)));
@@ -108,9 +114,10 @@ export function startWorldCommits(options: Start, world: WorldAddress, binding: 
   if (state.active && !previous) collection.register(identity);
   if (state.active) collection.start();
   const committed = new BroadcastChannel(options.launch + '/' + world.worldId);
+  const walMaintenance = startWalMaintenance(binding.path);
   const inboxRows = db.prepare("SELECT 1 FROM current_rows WHERE domain='owner-inbox.item' AND commit_sequence=? LIMIT 1");
   const publish = (sequence: number) => committed.postMessage(sequence);
   const writer = publishInboxChanges(collection.writer, sequence => !!inboxRows.get(sequence), publish);
   const recoverOnOpen = !previous && !candidate && !options.initial?.some(c => c.worldId === world.worldId);
-  return { db, identity, state, bound, cut: runtime.cut, collection, committed, writer, publish, recoverOnOpen };
+  return { db, identity, state, bound, cut: runtime.cut, collection, committed, writer, publish, recoverOnOpen, walMaintenance };
 }
