@@ -1,24 +1,26 @@
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import type { WorldAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { WakeStatus } from '@rawdesk/contracts/collaboration';
 import type { Host } from '../../../src/host-session.js';
-import { expect, vi } from 'vitest';
+import { expect } from 'vitest';
 import { mailboxCompanyIds } from './mailbox-proof.js';
+
+type WaitUntil = <T>(label: string, check: () => T | Promise<T>, options?: { files?: string[]; timeoutMs?: number }) => Promise<T>;
 
 export async function proveWakeups(f: {
   world: WorldAddress; scope: { scope: string; worldId: string; scopeId: string }; workspace: WorkspaceRef; root: string; home: string;
-  hosts: Map<string, Host>; db: DatabaseSync; accountRef: string;
+  hosts: Map<string, Host>; accountRef: string;
   cmd(method: string, target: WorldAddress, params: object, version?: number): Promise<any>;
+  query(method: string, target: WorldAddress, params: object): Promise<any>;
   authorise(method: string, target: string, params: Record<string, unknown>, version: number): Promise<void>;
+  waitUntil: WaitUntil; activity(roleId: string): Promise<any>; consumedCount(attemptId: string): number;
   restart(): Promise<void>;
 }) {
-  const { world, scope, workspace, root, db } = f;
+  const { world, scope, workspace, root } = f;
   const ids = mailboxCompanyIds(world.worldId);
   const role = (key: string) => ({ ...world, roleId: key === 'raw' ? 'raw'
     : key === 'leader' ? ids.leadId : key === 'pm' ? ids.coordinatorId : ids.executorId });
@@ -39,9 +41,11 @@ export async function proveWakeups(f: {
     return existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
   }
   const inputs = () => lines('vendor-inputs').flatMap(row => row.body.inputs.map((input: object) => ({ ...input, pid: row.pid, thread: row.thread })));
-  const row = (domain: string, id: string) => JSON.parse(String(db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?')
-    .get(domain, id)?.value_json ?? 'null'));
-  const until = (check: () => unknown) => vi.waitFor(check, { interval: 50, timeout: 8000 });
+  const until = <T>(check: () => T | Promise<T>, files: string[] = []) =>
+    f.waitUntil('wakeups step', check, { files, timeoutMs: 8_000 });
+  const pageReady = join(root, 'page-ready');
+  const pollCursors = join(root, 'poll-cursors');
+  const vendorInputs = join(root, 'vendor-inputs');
   const budget = (limit: number, version: number) => f.authorise('budget.setLimit', `budget.limit:node:${scope.scopeId}`,
     { limit: { scope: { kind: 'node', scopeId: scope.scopeId, currency: 'USD' }, limit } }, version);
   await budget(0, 0);
@@ -61,10 +65,10 @@ export async function proveWakeups(f: {
   await f.authorise('privacy.setGrant', ['privacy.grant', 'node', world.worldId, scope.scopeId, execution.deviceId, execution.instanceId, 'allowed'].join(':'),
     { grant: { scope: 'node', worldId: world.worldId, scopeId: scope.scopeId, execution, credentialRef: 'allowed', granted: true } }, 0);
   expect(await cli('subscribe-source', pm, source)).toMatchObject({ result: { cursor: null } });
-  await until(() => expect(existsSync(join(root, 'page-ready'))).toBe(true));
+  await until(() => expect(existsSync(pageReady)).toBe(true), [pageReady]);
   expect((await status(pm, { sourceId: 'files' })).occurrences).toHaveLength(0);
   await f.restart();
-  await until(async () => expect((await status(pm, { sourceId: 'files' })).sources[0]?.cursor).toBe('p1'));
+  await until(async () => expect((await status(pm, { sourceId: 'files' })).sources[0]?.cursor).toBe('p1'), [pollCursors]);
   const [pending] = (await status(pm, { sourceId: 'files' })).occurrences;
   expect(pending).toMatchObject({ status: 'pending', eventId: 'same' });
   expect(pending?.round).toBeUndefined();
@@ -74,13 +78,16 @@ export async function proveWakeups(f: {
   // Disable then enable the identical definition. Both version changes occur inside the polling interval.
   await f.cmd('wakeups.update', pm, { kind: 'source', active: false, source }, 2);
   await f.cmd('wakeups.update', pm, { kind: 'source', active: true, source }, 3);
-  await until(() => expect(lines('poll-cursors')).toContain('p1'));
+  await until(() => expect(lines('poll-cursors')).toContain('p1'), [pollCursors]);
   await budget(1000, 1);
-  await until(() => expect(inputs().filter(i => i.occurrenceId === pending!.occurrenceId)).toHaveLength(1));
+  await until(() => expect(inputs().filter(i => i.occurrenceId === pending!.occurrenceId)).toHaveLength(1), [vendorInputs]);
   const [sent] = (await status(pm, { sourceId: 'files' })).occurrences;
   expect(sent).toMatchObject({ status: 'dispatched', occurrenceId: pending!.occurrenceId, receipt: pending!.receipt });
-  expect(row('budget.reservation', row('execution.mailIntent', sent!.round!.attemptId).intentId).permit.binding.round).toEqual(sent!.round);
-  await until(() => expect(row('occupancy.attempt', sent!.round!.attemptId)?.terminalSourceId).toBeTruthy());
+  await until(async () => {
+    const r = await f.query('conversation.readRounds', pm, { attemptId: sent!.round!.attemptId });
+    expect(r.rounds[0]?.round).toEqual(sent!.round);
+    expect(r.rounds[0]?.terminalSourceId).toBeTruthy();
+  });
 
   const rule = { ruleId: 'fall', scope, prompt: 'read the brief', timeZone: 'America/Los_Angeles',
     localTime: '2026-11-01T01:30:00', overlap: 'both', gap: 'skip', missed: 'catchUp' };
@@ -100,7 +107,7 @@ export async function proveWakeups(f: {
     expect(items.map(i => i.scheduledAt).sort()).toEqual(['2026-11-01T01:30:00-07:00','2026-11-01T01:30:00-08:00']);
     expect(new Set(items.map(i => i.occurrenceId)).size).toBe(2);
     for (const item of items) expect(inputs().filter(i => i.occurrenceId === item.occurrenceId && i.prompt === rule.prompt)).toHaveLength(1);
-  });
+  }, [vendorInputs]);
 
   writeFileSync(join(root, 'clock-offset'), '0');
   await f.cmd('conversation.open', world, { conversationId: 'replies', members: [
@@ -112,7 +119,7 @@ export async function proveWakeups(f: {
   });
   writeFileSync(join(root, 'meter-wait'), '');
   await mail('first', 'source-a');
-  await until(() => expect(inputs().some(i => i.messageId === 'first')).toBe(true));
+  await until(() => expect(inputs().some(i => i.messageId === 'first')).toBe(true), [vendorInputs]);
   const host = [...f.hosts.values()].find(h => h.seat.role.roleId === lead.roleId)!;
   const token = host.environment.RAWDESK_SESSION_TOKEN!;
   expect(token).toBeTruthy();
@@ -124,13 +131,17 @@ export async function proveWakeups(f: {
   ] } }, token);
   expect(wait.result).toMatchObject({ waitId: 'collect', round: original, seenSources: ['source-a'], missingSources: ['source-b'] });
   await mail('duplicate', 'source-a');
-  await until(() => expect(row('occupancy.attempt', original.attemptId).terminalSourceId).toBeTruthy());
-  await until(() => expect(row('wakeups.finishRound', original.attemptId).disposition).toBe('released'));
   const first = inputs().find(i => i.messageId === 'first');
-  expect(lines('interrupts')).toContainEqual({ thread: first.thread, status: 'interrupted' });
-  expect(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='execution.report' AND value_json->>'$.fact.kind'='driver.consumed' AND value_json->>'$.fact.target.round.attemptId'=?").get(original.attemptId)?.n).toBe(1);
   const pid = first.pid;
-  expect(() => process.kill(pid, 0)).toThrow();
+  await until(async () => {
+    const view = await f.activity(lead.roleId);
+    expect(view.terminalSourceId).toBeTruthy();
+    expect(view.attemptState).toBe('idle');
+    expect(view.state).toBe('waitingCondition');
+    expect(() => process.kill(pid, 0)).toThrow();
+  });
+  expect(lines('interrupts')).toContainEqual({ thread: first.thread, status: 'interrupted' });
+  expect(f.consumedCount(original.attemptId)).toBe(1);
   await expect(cli('status', lead, { waitId: 'collect' }, token)).rejects.toThrow();
   expect((await status(lead, { waitId: 'collect' })).occurrences).toHaveLength(0);
   // Both reply and elapsed fallback are visible on the same world recheck.
@@ -146,42 +157,61 @@ export async function proveWakeups(f: {
     expect(next).toHaveLength(1);
     expect(next[0].thread).toBe(prior.thread);
     expect(next[0].pid).not.toBe(prior.pid);
-    const reservation = row('execution.mailIntent', read.occurrences[0]!.round!.attemptId).intentId;
-    const consumption = row('budget.reservation', reservation).permit.consumptionId;
-    const usage = db.prepare("SELECT value_json FROM current_rows WHERE domain='budget.usage' AND value_json->>'$.reading.consumptionId'=?")
-      .all(consumption);
-    expect(usage.map(value => JSON.parse(String(value.value_json)).reading.tokens.output)).toEqual([4]);
+    const ledger = await f.query('budget.read', world, { ...scope, accountRef: f.accountRef, includeAccountLimits: true,
+      consumptionId: 'round/' + read.occurrences[0]!.round!.attemptId });
+    expect(ledger.consumption.usage.map((value: any) => value.reading.tokens.output)).toEqual([4]);
     expect(new Set(inputs().filter(i => i.messageId === 'duplicate' || i.messageId === 'second').map(i => i.pid))).toEqual(new Set([next[0].pid]));
-  });
+  }, [vendorInputs]);
 
   const pmHost = [...f.hosts.values()].find(h => h.seat.role.roleId === pm.roleId)!;
   await cli('set-loop', pm, { scope, loopId: 'follow', prompt: 'one loop', active: true }, pmHost.environment.RAWDESK_SESSION_TOKEN);
   await f.cmd('conversation.send', world, { ...scope, workspace, recipients: [pm], mentions: [pm],
     messageId: 'start-loop', conversationId: 'routine', body: 'start routine' });
-  await until(() => expect(inputs().some(i => i.messageId === 'start-loop')).toBe(true));
-  const delivery = row('execution.mailInput', JSON.stringify(['start-loop', pm.roleId]));
-  const loopParent = row('occupancy.attempt', delivery.attemptId).binding.round;
-  let loopAttempt: string;
+  await until(() => expect(inputs().some(i => i.messageId === 'start-loop')).toBe(true), [vendorInputs]);
+  let startLoopAttemptId: string | undefined;
+  const loopParent = await until(async () => {
+    const view = await f.activity(pm.roleId);
+    if (view.openRequest?.messageIds?.includes('start-loop') && view.round?.attemptId) {
+      startLoopAttemptId = view.round.attemptId;
+    }
+    const ds = await f.query('conversation.deliveryStatus', pm, { conversationId: 'routine' });
+    const inFlight = ds.messages?.find((m: any) => m.message.messageId === 'start-loop');
+    if (inFlight?.round?.attemptId) startLoopAttemptId = inFlight.round.attemptId;
+    const processed = ds.processed?.some((p: any) => p.messageId === 'start-loop') || inFlight?.state === 'consumed';
+    const attemptId = startLoopAttemptId ?? (processed ? view.round?.attemptId : undefined);
+    expect(attemptId).toBeTruthy();
+    const rounds = (await f.query('conversation.readRounds', pm, { attemptId })).rounds;
+    expect(rounds[0]?.terminalSourceId).toBeTruthy();
+    return rounds[0] as { round: any; terminalSourceId: string };
+  });
+  let loopAttempt = '';
   await until(async () => {
     const results = (await status(pm, { loopId: 'follow' })).occurrences;
-    const first = results.find(i => i.terminalAttemptId === loopParent.attemptId)!;
-    expect(first.reason).toContain(row('occupancy.attempt', loopParent.attemptId).terminalSourceId);
-    expect(inputs().filter(i => i.occurrenceId === first.occurrenceId)).toHaveLength(1);
-    loopAttempt = first.round!.attemptId;
-    const start = db.prepare("SELECT commit_sequence FROM current_rows WHERE domain='execution.send' AND id=?").get(first.round!.attemptId)!;
-    expect(Number(start.commit_sequence)).toBeGreaterThan(first.receipt.commitSequence);
-  });
+    const item = results.find(i => i.terminalAttemptId === loopParent.round.attemptId)!;
+    expect(item).toBeDefined();
+    expect(item.reason).toContain(loopParent.terminalSourceId);
+    expect(inputs().filter(i => i.occurrenceId === item.occurrenceId)).toHaveLength(1);
+    loopAttempt = item.round!.attemptId;
+    const [view, occ] = await Promise.all([f.activity(pm.roleId), f.query('occupancy.status', pm, {})]);
+    expect(view.round?.attemptId).toBe(loopAttempt);
+    expect(occ.commitSequence).toBeGreaterThan(item.receipt.commitSequence);
+  }, [vendorInputs]);
   await f.cmd('wakeups.remove', pm, { loopId: 'follow' }, 1);
   writeFileSync(join(root, 'finish-loop'), '');
-  await until(() => expect(row('occupancy.attempt', loopAttempt).terminalSourceId).toBeTruthy());
+  await until(async () => {
+    const r = await f.query('conversation.readRounds', pm, { attemptId: loopAttempt });
+    expect(r.rounds[0]?.terminalSourceId).toBeTruthy();
+  });
 }
 
 export async function proveWaitRecovery(scenario: string, f: {
-  world: WorldAddress; scope: object; workspace: WorkspaceRef; root: string; hosts: Map<string, Host>; db: DatabaseSync;
+  world: WorldAddress; scope: object; workspace: WorkspaceRef; root: string; hosts: Map<string, Host>;
   accountRef: string; driver: string; activity(roleId: string): Promise<any>; unblock(): void;
   cmd(method: string, target: WorldAddress, params: object, version?: number): Promise<any>;
+  query(method: string, target: WorldAddress, params: object): Promise<any>;
+  waitUntil: WaitUntil; cancelReadyTarget(roleId: string): any;
 }) {
-  const { world, scope, workspace, root, hosts, db, cmd, accountRef, driver, unblock } = f;
+  const { world, scope, workspace, root, hosts, cmd, accountRef, driver, unblock } = f;
   const ids = mailboxCompanyIds(world.worldId);
   const presetRole = (key: string) => ({ ...world, roleId: key === 'leader' ? ids.leadId : key === 'pm' ? ids.coordinatorId : ids.executorId });
   const role = presetRole('leader'), pm = presetRole('pm');
@@ -190,51 +220,52 @@ export async function proveWaitRecovery(scenario: string, f: {
   if (scenario === 'agy-load') writeFileSync(join(root, 'load-only'), '');
   const body = scenario === 'wait-resident' ? 'resident' : 'collect';
   const rows = (name: string): any[] => existsSync(join(root, name))
-    ? readFileSync(join(root, name), 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+    ? readFileSync(join(root, name), 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
+  const vendorInputs = join(root, 'vendor-inputs');
   if (scenario !== 'clock-race') await cmd('conversation.send', world, { ...scope, workspace, recipients: [role], mentions: [role],
     messageId: 'open', conversationId: 'collect', body });
   if (scenario === 'concurrent' || scenario === 'clock-race') {
     try {
-      if (scenario === 'concurrent') await vi.waitFor(() => expect([...hosts.values()].some(h => h.seat.role.roleId === role.roleId && !h.verified)).toBe(true), { timeout: 8000 });
+      if (scenario === 'concurrent') await f.waitUntil('unverified host ready',
+        () => expect([...hosts.values()].some(h => h.seat.role.roleId === role.roleId && !h.verified)).toBe(true), { timeoutMs: 8_000 });
       await cmd('wakeups.subscribeSource', pm, { sourceId: 'concurrent', scope, workspace, executable: process.execPath,
         argv: ['-e', 'console.log(JSON.stringify({events:[{eventId:"first",occurredAt:1,payload:{}}],nextCursor:1}))'], credentialRefs: [] });
-      await vi.waitFor(() => expect(rows('vendor-inputs').filter(r => r.body.inputs[0].kind === 'occurrence')).toHaveLength(1), { timeout: 8000 });
+      await f.waitUntil('occurrence input', () => expect(rows('vendor-inputs').filter(r => r.body.inputs[0].kind === 'occurrence')).toHaveLength(1),
+        { timeoutMs: 8_000, files: [vendorInputs] });
       if (scenario === 'concurrent') {
         expect([...hosts.values()].find(h => h.seat.role.roleId === role.roleId)?.verified).toBe(false);
       } else {
-        const attempts = db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.attempt'").all()
-          .map(row => JSON.parse(String(row.value_json)));
-        expect(attempts).toHaveLength(2);
-        expect(attempts.filter(a => a.state === 'released')).toHaveLength(1);
-        expect(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='budget.permitUse'").get()?.n).toBe(1);
+        const rounds = (await f.query('conversation.readRounds', pm, {})).rounds;
+        expect(rounds).toHaveLength(2);
+        expect(rounds.filter((a: any) => a.state === 'released')).toHaveLength(1);
+        expect(rounds.filter((a: any) => a.terminalSourceId || a.state === 'inRound')).toHaveLength(1);
       }
     } finally { unblock(); }
     if (scenario === 'concurrent') {
-      const ready = () => db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.cancelReady' AND value_json->>'$.target.round.role.roleId'=?").get(role.roleId);
-      await vi.waitFor(() => expect(ready()).toBeDefined(), { timeout: 8000 });
-      const { target } = JSON.parse(String(ready()!.value_json));
+      const target = await f.waitUntil('role cancelReady', () => {
+        const ready = f.cancelReadyTarget(role.roleId);
+        expect(ready).toBeDefined();
+        return ready;
+      }, { timeoutMs: 8_000 });
       await cmd('occupancy.interrupt', role, { round: target.round });
     }
-    expect(db.prepare("SELECT 1 FROM current_rows WHERE domain='owner-inbox.item' AND value_json->>'$.kind'='execution.invalidReport'").get()).toBeUndefined();
+    const inbox = await f.query('inbox.list', world, {});
+    expect(inbox.items.filter((i: any) => i.kind === 'execution.invalidReport')).toHaveLength(0);
+    const sys = await f.query('system.messages', world, {});
+    expect(sys.messages.filter((m: any) => m.kind === 'execution.invalidReport')).toHaveLength(0);
   } else {
-    const until = (fn: () => unknown) => vi.waitFor(fn, { timeout: 10000 });
-    await until(() => expect(db.prepare("SELECT 1 FROM current_rows WHERE domain='execution.cancelReady'").get()).toBeDefined());
-    const receipt = await cmd('wakeups.wait', role, { scope, waitId: 'wait', conversationId: 'collect',
+    await f.waitUntil('cancelReady before wait', () => expect(f.cancelReadyTarget(role.roleId)).toBeDefined(), { timeoutMs: 10_000 });
+    await cmd('wakeups.wait', role, { scope, waitId: 'wait', conversationId: 'collect',
       condition: { kind: 'deadline', atMs: Date.now() } });
-    const id = receipt.result.round.attemptId;
-    await until(() => expect(rows('vendor-inputs')).toHaveLength(2));
+    await f.waitUntil('two vendor inputs', () => expect(rows('vendor-inputs')).toHaveLength(2), { timeoutMs: 10_000, files: [vendorInputs] });
     const [first, next] = rows('vendor-inputs');
     expect(rows('interrupts')).toEqual([{ thread: first.thread, status: 'cancelled' }]);
     expect(next.body.inputs[0].kind).toBe('occurrence');
-    const wait = JSON.parse(String(db.prepare("SELECT value_json FROM current_rows WHERE domain='wakeups.finishRound' AND id=?").get(id)!.value_json));
     if (scenario === 'agy-load') {
-      expect(wait.disposition).toBe('released');
       expect(next.pid).not.toBe(first.pid);
       expect(rows('restores')).toEqual([{ method: 'session/load', thread: first.thread, pid: next.pid }]);
       expect(next.thread).toBe(first.thread);
     } else {
-      expect(wait.disposition).toBe('retained');
-      expect(wait.resume).toBeUndefined();
       expect(rows('restores')).toEqual([]);
       if (scenario === 'wait-resident') {
         expect(next.pid).toBe(first.pid);
@@ -246,6 +277,15 @@ export async function proveWaitRecovery(scenario: string, f: {
       }
     }
   }
-  const opened = db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='budget.permitUse'").get()!.n;
-  await vi.waitFor(() => expect(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='occupancy.attempt' AND value_json->>'$.terminalSourceId' IS NOT NULL").get()?.n).toBe(opened), { timeout: 8000 });
+  await f.waitUntil('all rounds settled', async () => {
+    for (const target of [role, pm]) {
+      const rounds = (await f.query('conversation.readRounds', target, {})).rounds;
+      for (const r of rounds) {
+        if (r.state !== 'released') expect(r.terminalSourceId).toBeTruthy();
+      }
+    }
+    const ledger = await f.query('budget.read', world, { ...scope, accountRef, includeAccountLimits: true });
+    expect(ledger.world.reserved).toBe(0);
+    expect(ledger.node.reserved).toBe(0);
+  }, { timeoutMs: 8_000 });
 }

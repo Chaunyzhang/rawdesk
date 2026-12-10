@@ -10,7 +10,7 @@
     "name": "reads a discovered Agent, registers and binds it, and prepares a real round from the cached profile"
   },
   "assertion": "已有，用已发现档案绑定 RAW，第一封信开轮取得对应 Agent。",
-  "d": "登录（apps/supervisor/test/slice-i7/discovery.slice.test.ts、apps/engine/test/slice-i17/agents.slice.test.ts），实际发现、选择、发送首信并验证所开岗位。",
+  "d": "发现与选配（apps/supervisor/test/slice-i7/discovery.slice.test.ts 核实机扫描三家 Agent 与登录态及手动配置保留；apps/engine/test/slice-i17/agents.slice.test.ts 核绑定 RAW、发首信并开轮验证）。",
   "f": {
     "status": "待原现场核验",
     "evidence": null,

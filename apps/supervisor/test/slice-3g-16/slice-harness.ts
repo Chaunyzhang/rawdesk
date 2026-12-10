@@ -1,7 +1,7 @@
 import { execFile, fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, watch, writeFileSync } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,7 +12,7 @@ import type { RoleAddress, TargetAddress } from '@rawdesk/contracts/base';
 import { engineAt, listenLocal, localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
 import { resolveGitTools } from '@rawdesk/system-integrations/git/resolve';
 import { createWorktreeHolder } from '@rawdesk/system-integrations/git/worktree';
-import { expect, vi } from 'vitest';
+import { expect } from 'vitest';
 import { hostSystemEnvironment } from '../../src/host-platform.js';
 import { readInventory } from '../../src/inventory.js';
 import { resolveWorkspace } from '../../src/start-tree.js';
@@ -30,21 +30,42 @@ export interface SliceHarnessOptions {
   vendorEnv?: Record<string, string>;
   /** Letter rounds also end with the last agentMessage as Codex's terminal final_answer (stock vendor.cjs does this only for occurrences). */
   finalAnswerOnMail?: boolean;
+  /** Hold Codex item notifications until `finish-replay` exists so mid-turn crashes stay before `driver.consumed`. */
+  holdBeforeConsumed?: boolean;
 }
 
 // Wraps the Codex app-server fixture's stdout. Every turn/completed is first logged to vendor-completions in the vendor's
 // working directory, so a test can see from the vendor side that a turn is still held. With finalAnswer, the turn's last
 // agentMessage is also put into turn/completed as phase 'final_answer' (Codex app-server does this; the driver takes
 // finalText only from there). The stock fixture does that only for occurrence wakes.
-const codexStdoutShim = (finalAnswer: boolean) => `if (process.argv[2] === 'app-server') {
+const codexStdoutShim = (finalAnswer: boolean, holdBeforeConsumed = false) => `if (process.argv[2] === 'app-server') {
+  const fs = require('node:fs');
+  const path = require('node:path');
   const write = process.stdout.write.bind(process.stdout);
   const last = new Map();
+  const gatePath = path.join(process.cwd(), 'finish-replay');
+  const heldFrames = [];
+  let watchingGate = false;
+  const flushHeld = () => {
+    if (!fs.existsSync(gatePath)) return;
+    watchingGate = false;
+    while (heldFrames.length) write(heldFrames.shift());
+  };
   process.stdout.write = (chunk, ...rest) => {
     const frame = JSON.parse(String(chunk));
     const p = frame.params;
+    if (${holdBeforeConsumed} && (frame.method === 'item/started' || frame.method === 'item/completed') && !fs.existsSync(gatePath)) {
+      heldFrames.push(JSON.stringify(frame) + '\\n');
+      if (!watchingGate) {
+        watchingGate = true;
+        const w = fs.watch(process.cwd(), { persistent: false }, () => { if (fs.existsSync(gatePath)) { w.close(); flushHeld(); } });
+        flushHeld();
+      }
+      return true;
+    }
     if (${finalAnswer} && frame.method === 'item/completed' && p.item.type === 'agentMessage') last.set(p.turnId, p.item);
     if (frame.method === 'turn/completed') {
-      require('node:fs').appendFileSync(require('node:path').join(process.cwd(), 'vendor-completions'),
+      fs.appendFileSync(path.join(process.cwd(), 'vendor-completions'),
         JSON.stringify({ pid: process.pid, thread: p.threadId, turnId: p.turnId, status: p.turn.status }) + '\\n');
       const item = last.get(p.turnId);
       last.delete(p.turnId);
@@ -89,15 +110,47 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
   const zeroPresets = '';
 
   const hosts = new Map<string, {
-    tree: { launchId: string; treeId?: string; treeGeneration?: number };
+    tree: { launchId: string; treeId: string; treeGeneration: number };
     seat: { role: RoleAddress; occupancyGeneration: number };
     child: { pid?: number; connected?: boolean; kill?(signal: NodeJS.Signals): unknown };
     vendor?: { release?(): Promise<void> };
     start?: Promise<unknown>;
     closing?: boolean;
     environment: NodeJS.ProcessEnv;
+    open?: {
+      tree: { launchId: string; treeId: string; treeGeneration: number };
+      permit: {
+        binding: {
+          scope: 'world' | 'node';
+          worldId: string;
+          scopeId?: string;
+          execution: { deviceId: string; instanceId: string };
+          round: { role: RoleAddress; sessionId: string; occupancyGeneration: number };
+        };
+      };
+    };
   }>();
   const spawnedPids = new Set<number>();
+  let revision = 0;
+  const listeners = new Set<() => void>();
+  const bump = () => {
+    revision++;
+    for (const notify of [...listeners]) notify();
+  };
+  const waitSignal = (timeoutMs: number) => new Promise<void>((_, reject) => {
+    const timer = setTimeout(() => reject(Error('Timed out waiting for event progress')), timeoutMs);
+    timer.unref();
+  });
+  const worldAborts = new Set<AbortController>();
+  const watchedWorlds = new Set<string>();
+  mkdirSync(officeDir, { recursive: true });
+  const officeWatcher = watch(officeDir, { persistent: false }, bump);
+  let worldsDirWatcher: ReturnType<typeof watch> | undefined;
+  const watchWorldsDir = () => {
+    const dir = join(root, 'worlds');
+    if (worldsDirWatcher || !existsSync(dir)) return;
+    worldsDirWatcher = watch(dir, { persistent: false }, bump);
+  };
   const sockets = new Set<Socket>();
   const holderErrors: string[] = [];
   const failures: unknown[] = [];
@@ -126,7 +179,7 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
   // The supervisor starts driver-host and the vendor with a whitelisted environment (hostSystemEnvironment),
   // so vendor switches must live inside the generated vendor script itself, on both platform branches.
   const vendorScriptText = (options.vendorEnv ? 'Object.assign(process.env, ' + JSON.stringify(options.vendorEnv) + ');\n' : '') +
-    codexStdoutShim(options.finalAnswerOnMail === true) +
+    codexStdoutShim(options.finalAnswerOnMail === true, options.holdBeforeConsumed === true) +
     readFileSync(join(fixtureDir, 'vendor.cjs'), 'utf8');
   if (process.platform === 'win32') {
     writeFileSync(join(bin, platform.script), vendorScriptText);
@@ -184,10 +237,17 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
   };
   const { releaseSeatTree, treeControl, holder, treePositions } = hostTrees(services);
   releaseSeatTreeFn = releaseSeatTree as typeof releaseSeatTreeFn;
-  const messages = new Map(Object.entries({
+  const rawMessages = {
     ...launchMessages(services),
     ...reportMessages({ ...services, closeToolReports: services.tools.closeToolReports }),
-  }));
+  };
+  const messages = new Map(Object.entries(Object.fromEntries(Object.entries(rawMessages).map(([k, fn]) => [
+    k,
+    async (session: unknown, message: unknown) => {
+      try { return await (fn as (s: unknown, m: unknown) => Promise<unknown>)(session, message); }
+      finally { bump(); }
+    },
+  ]))));
   const serveHost = hostSessions({ ...services, releaseSeatTree, messages });
   const reconnect = hostReconnect({
     instanceRoot: root, versionRoot: root, local: instance, sockets: socketPath,
@@ -270,7 +330,69 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
   ({ child: engine, exited: engineExited } = await bootEngine());
 
   const client = () => engineAt(endpoint, currentLaunch);
-  const until = <T>(assert: () => T | Promise<T>, timeout = 12_000) => vi.waitFor(assert, { interval: 40, timeout });
+  const watchWorld = (world: { deviceId: string; instanceId: string; worldId: string }) => {
+    if (watchedWorlds.has(world.worldId)) return;
+    watchedWorlds.add(world.worldId);
+    const ac = new AbortController();
+    worldAborts.add(ac);
+    const pump = async (method: 'activity.subscribe' | 'inbox.subscribe' | 'system.subscribe', params: object) => {
+      while (!tearingDown && !ac.signal.aborted) {
+        let iter: AsyncIterator<unknown> | undefined;
+        const onAbort = () => { void iter?.return?.(); };
+        ac.signal.addEventListener('abort', onAbort, { once: true });
+        try {
+          const stream = client().subscribe({ protocolMajor: 1, commandId: randomUUID(), method, target: world, params } as any);
+          iter = (stream as AsyncIterable<unknown>)[Symbol.asyncIterator]();
+          for (;;) {
+            const step = await iter.next();
+            if (step.done || ac.signal.aborted) break;
+            bump();
+          }
+        } catch {
+          if (tearingDown || ac.signal.aborted) break;
+          await new Promise<void>(resolve => {
+            const onBump = () => { listeners.delete(onBump); resolve(); };
+            listeners.add(onBump);
+            ac.signal.addEventListener('abort', () => { listeners.delete(onBump); resolve(); }, { once: true });
+          });
+        } finally {
+          ac.signal.removeEventListener('abort', onAbort);
+        }
+      }
+    };
+    void pump('activity.subscribe', { after: { commitSequence: 0, atCommitEnd: true } });
+    void pump('inbox.subscribe', { afterSequence: 0 });
+    void pump('system.subscribe', { afterSequence: 0 });
+  };
+
+  const until = async <T>(assert: () => T | Promise<T>, timeout = 12_000): Promise<T> => {
+    watchWorldsDir();
+    const deadline = Date.now() + timeout;
+    let lastError: unknown;
+    for (;;) {
+      const seenRev = revision;
+      try {
+        return await assert();
+      } catch (err) {
+        lastError = err;
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw lastError;
+      if (revision !== seenRev) continue;
+      await Promise.race([
+        new Promise<void>(resolve => {
+          const onBump = () => { clearTimeout(t); listeners.delete(onBump); resolve(); };
+          const t = setTimeout(() => { listeners.delete(onBump); resolve(); }, remaining);
+          t.unref();
+          listeners.add(onBump);
+        }),
+        waitSignal(remaining).catch(() => {}),
+      ]);
+      if (Date.now() >= deadline) {
+        return await assert();
+      }
+    }
+  };
 
   async function cli<T = unknown>(
     args: string[],
@@ -329,6 +451,10 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
   ) => {
     const receipt = await tryCmd(method, target, params, expectedVersion, commandId);
     expect(receipt, `${method} ${JSON.stringify(receipt)}`).toMatchObject({ status: expect.stringMatching(/^(applied|received)$/) });
+    if (method === 'organization.create' && 'result' in receipt && (receipt.result as { world?: { deviceId: string; instanceId: string; worldId: string } }).world) {
+      watchWorld((receipt.result as { world: { deviceId: string; instanceId: string; worldId: string } }).world);
+    }
+    bump();
     return receipt as { status: 'applied' | 'received'; commandId: string; commitSequence: number; result: T };
   };
 
@@ -377,6 +503,10 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
   const startAfterStop = async () => {
     tearingDown = false;
     ({ child: engine, exited: engineExited } = await bootEngine());
+    const worlds = [...watchedWorlds];
+    watchedWorlds.clear();
+    for (const worldId of worlds) watchWorld({ ...instance, worldId });
+    bump();
   };
 
   const restartEngine = async (signal?: NodeJS.Signals) => {
@@ -386,6 +516,10 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
 
   const dispose = async () => {
     tearingDown = true;
+    officeWatcher.close();
+    worldsDirWatcher?.close();
+    for (const ac of worldAborts) ac.abort();
+    worldAborts.clear();
     const cleanup = async (action: () => unknown) => { try { await action(); } catch (e) { failures.push(e); } };
     await cleanup(async () => {
       if (engine?.exitCode === null && engine.signalCode === null) engine.kill();
