@@ -358,8 +358,9 @@ export type WithdrawAssignmentParams = {
 /**
  * Use VersionedDeliveryParams only when an assignments.state row exists. stateVersion
  * identifies that row's version. Use DeliverParams without stateVersion for an assignment
- * without a state row. The sender is recorded independently of the assignee. claimVersion,
- * if supplied, identifies the first claim.
+ * without a state row. When assignments.state exists, deliveries from another role or after
+ * withdrawal fail with WRITE_CONFLICT at assignment.assignee. claimVersion, if supplied,
+ * identifies the first claim.
  */
 export type VersionedDeliveryParams = {
     artifacts:     ArtifactVersionRef[];
