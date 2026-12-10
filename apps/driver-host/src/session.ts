@@ -1,4 +1,4 @@
-import { prepareAttachments } from './attachments.js';
+import { cleanupTreeAttachments, prepareAttachments } from './attachments.js';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { canonicalJson, type EngineEndpointRegistration } from '@rawdesk/contracts/base';
@@ -307,8 +307,11 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
           }
           current();
           this.disconnected.signal.throwIfAborted();
-          // A copy that cannot be made leaves the attachment as its reference in the text.
-          const media = await prepareAttachments(this.store.file, (frame as Frame).inputs, true).catch(() => undefined);
+          const media = await prepareAttachments(this.store.file, (frame as Frame).inputs, 'base64', {
+            expected: { instance: binding.execution, worldId: role.worldId },
+            sessionId: binding.round.sessionId,
+            environment: config.environment,
+          });
           const body = claudeContent(JSON.stringify({ self: role, inputs: media?.inputs ?? (frame as Frame).inputs }), media?.images);
           // A turn the CLI started on its own before this input runs first, on this round.
           if (this.store.snapshot().vendorTurn) {
@@ -450,14 +453,20 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
   intervene(connection: EngineConnection, header: D.FrameHeader, target: D.VendorRoundRef,
     inputs: Parameters<typeof sendClaudeMail>[3]['inputs'], beforeSend?: () => void, promptId: ReturnType<typeof randomUUID> = randomUUID()) {
     let registered = false, enteredSdk = false;
-    const media = prepareAttachments(this.store.file, inputs, true).catch(() => undefined);
     const handleFor: Parameters<typeof sendClaudeMail>[1] = (h, t) => {
       const handle = this.handle(connection, h, t, () => { enteredSdk = true; beforeSend?.(); });
       return { send(id, body) { registered = true; handle.send(id, body); } };
     };
     // A queued CLI result must see either a dispatched batch or its completed rollback.
     return this.store.exclusive(async writer => {
-      try { await sendClaudeMail(writer, handleFor, header, { target, promptId, inputs }, await media); }
+      try {
+        const media = await prepareAttachments(this.store.file, inputs, 'base64', {
+          expected: { instance: this.store.snapshot().seat?.execution ?? header.receiver, worldId: target.round.role.worldId },
+          sessionId: target.round.sessionId,
+          ...(this.config && { environment: this.config.environment }),
+        });
+        await sendClaudeMail(writer, handleFor, header, { target, promptId, inputs }, media);
+      }
       catch (error) {
         if (registered && !enteredSdk) await writer.update(state => {
           const round: Parameters<typeof translateClaudeControlLine>[0] = state.active;
@@ -820,6 +829,7 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
   private async vendorClosed() {
     this.disconnectVendor();
     if (await this.transferred()) return;
+    await cleanupTreeAttachments(this.store.file);
     await this.store.update(state => {
       const held = state.vendorTurn;
       if (held) {

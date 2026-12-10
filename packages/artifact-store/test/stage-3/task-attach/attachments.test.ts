@@ -62,6 +62,18 @@ it('drops a finished upload whose digest or declared image format does not match
   expect(existsSync(join(dir, 'artifacts', 'attachments', sha(text)))).toBe(false);
   // Other types are kept as declared; the image types are only the ones shown inline.
   expect(await store.write({ ...upload(text, 0, { mediaType: 'application/pdf' }), uploadId: 'doc' })).toEqual({ received: text.length, complete: true });
+  // Already-stored non-image content cannot be re-uploaded under a spoofed inline image mediaType.
+  await expect(store.write({ ...upload(text, 0, { mediaType: 'image/png' }), uploadId: 'spoof-kept' })).rejects.toEqual(rejects('mediaType'));
+  // Empty file kept as text/plain cannot be claimed as an image later either.
+  const empty = Buffer.alloc(0);
+  expect(await store.write({ ...upload(empty, 0, { mediaType: 'text/plain' }), uploadId: 'empty-txt' })).toEqual({ received: 0, complete: true });
+  await expect(store.write({ ...upload(empty, 0, { mediaType: 'image/webp' }), uploadId: 'empty-webp' })).rejects.toEqual(rejects('mediaType'));
+  // Corrupted upload metadata JSON is surfaced instead of swallowed as ENOENT.
+  await store.write(upload(png, 0, { uploadId: 'corrupt-meta' }));
+  const uploads = join(dir, 'artifacts', 'uploads');
+  const metaName = readdirSync(uploads).find(n => n.endsWith('.json'))!;
+  writeFileSync(join(uploads, metaName), '{not json');
+  await expect(store.write(upload(png, 0, { uploadId: 'corrupt-meta' }))).rejects.toThrow(SyntaxError);
 });
 
 it('clears uploads abandoned for a day when a new one starts', async () => {

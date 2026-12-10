@@ -4,13 +4,13 @@ import { sendClaudeMail, translateClaudeControlLine } from '../../../src/control
 import { claudeReceivedPrompt, type AppliedConfig, type ClaudeRound } from '../../../src/events.js';
 import { claudeContent } from '../../../src/sdk.js';
 
-const image = { mediaType: 'image/png', data: 'AAAA' };
+const image = { mediaType: 'image/png', path: '/copy/a.png', data: 'AAAA' };
 const block = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } };
 
 it('keeps the plain string without images and puts image blocks after the text otherwise', () => {
   expect(claudeContent('round')).toBe('round');
   expect(claudeContent('round', [])).toBe('round');
-  expect(claudeContent('round', [image, { mediaType: 'image/jpeg', data: 'BBBB' }])).toEqual([{ type: 'text', text: 'round' }, block,
+  expect(claudeContent('round', [image, { mediaType: 'image/jpeg', path: '/copy/b.jpg', data: 'BBBB' }])).toEqual([{ type: 'text', text: 'round' }, block,
     { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'BBBB' } }]);
 });
 

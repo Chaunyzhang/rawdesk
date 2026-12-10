@@ -36,13 +36,13 @@ pub struct CloseOccupancyResult {
     pub archived: Option<bool>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_role_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub command_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub initiator_role: Option<RoleAddress>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub preset_role_key: Option<String>,
 
     pub role: RoleAddress,
 
@@ -1190,13 +1190,13 @@ pub struct HostSession {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlacedSpawnWorkerParams {
+    pub base_role_id: String,
+
     pub device_id: String,
 
     pub display_name: String,
 
     pub instance_id: String,
-
-    pub preset_role_key: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selection: Option<HarnessSelection>,
@@ -1405,6 +1405,8 @@ pub struct RemoteRpcOutcome {
     pub state: RemoteRpcOutcomeState,
 }
 
+/// Error codes returned in FailedReceipt. 【待产品定】CONSTRAINT_REJECTED：所属组织的约束插件拒绝了当前操作，携带插件 ID
+/// 与原因；CONSTRAINT_UNAVAILABLE：所属组织的约束插件不可用或检查出错，操作未执行。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ErrorCode {

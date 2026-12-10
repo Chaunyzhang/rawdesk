@@ -51,8 +51,8 @@ it('retains the pinned agy directory, publishes subject and balance changes, and
   const signal = new AbortController().signal;
   const record = () => JSON.parse(readFileSync(join(root, 'execution.json'), 'utf8'));
   try {
-    for (const path of [root, bin, original, join(dir, 'presets', 'default')]) mkdirSync(path, { recursive: true });
-    copyFileSync(new URL('../../../../../presets/default/agent-profiles.json', import.meta.url), join(dir, 'presets/default/agent-profiles.json'));
+    for (const path of [root, bin, original, join(dir, 'apps/supervisor/config')]) mkdirSync(path, { recursive: true });
+    copyFileSync(new URL('../../../../../apps/supervisor/config/agent-profiles.json', import.meta.url), join(dir, 'apps/supervisor/config/agent-profiles.json'));
     for (const driver of ['claude', 'codex', 'agy']) {
       const file = join(bin, driver + (process.platform === 'win32' ? '.exe' : ''));
       writeFileSync(file, ''); chmodSync(file, 0o700);

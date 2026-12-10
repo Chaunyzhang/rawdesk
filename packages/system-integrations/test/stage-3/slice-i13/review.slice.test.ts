@@ -98,7 +98,7 @@ function reviewCases() {
       before: { limit: { scope: { ...scope, kind: 'accountCredits' }, limit: 0 } } }]),
     ...[{ scopeId: '别处' }, { worldId: '别处' }, { scope: 'world' }, { execution: { ...grant.execution, deviceId: '别机' } },
       { execution: { ...grant.execution, instanceId: '别处' } }, { credentialRef: '别的凭据' }, { resourceKind: 'browserIdentity' },
-      { granted: 'false' }, { resourceKind: '未知' }, { businessId: '销售' }, { extra: true }].map(patch => batch([grantEdit({ ...grant, ...patch })])),
+      { granted: 'false' }, { resourceKind: '未知' }, { extra: true }].map(patch => batch([grantEdit({ ...grant, ...patch })])),
     batch([grantEdit(worldGrant, grant)]),
     batch([grantEdit({ ...worldGrant, scope: 'world' }, { ...worldGrant, scope: 'business' })]),
     batch([grantEdit({ ...grant, credentialRef: '' }, { ...grant, credentialRef: '' })]),

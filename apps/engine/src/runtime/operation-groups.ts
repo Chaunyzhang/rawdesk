@@ -152,6 +152,6 @@ export function mcpToolResult(wire: WireCommandEnvelope, result: unknown) {
   if (wire.method === 'organization.update' && object(result) && object(result.error) &&
       result.error.code === 'INVALID_ARGUMENT' && result.error.location === 'params.changes.office' &&
       object(wire.params.subject) && wire.params.subject.kind === 'node')
-    return { ...result, hint: '给业务设工作目录请用 changes.roots，填写 preferredRoot 和 roots 列表。' };
+    return { ...result, hint: '给节点设工作目录请用 changes.roots，填写 preferredRoot 和 roots 列表。' };
   return result;
 }

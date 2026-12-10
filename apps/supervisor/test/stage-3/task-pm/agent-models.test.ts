@@ -40,8 +40,8 @@ const tables = () => Object.fromEntries(Object.entries(JSON.parse(readFileSync(a
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'rawdesk-pm-models-'));
   stop = new AbortController();
-  mkdirSync(join(root, 'presets', 'default'), { recursive: true });
-  writeFileSync(join(root, 'presets', 'default', 'agent-profiles.json'), JSON.stringify({ models: { claude: 'sonnet', codex: 'official-default',
+  mkdirSync(join(root, 'apps/supervisor/config'), { recursive: true });
+  writeFileSync(join(root, 'apps/supervisor/config/agent-profiles.json'), JSON.stringify({ models: { claude: 'sonnet', codex: 'official-default',
     agy: 'official-default' }, currency: 'USD', estimatedMicros: 1, estimateSource: 'test', reservedBps: 1 }));
 });
 afterEach(() => { stop.abort(); rmSync(root, { recursive: true, force: true }); });

@@ -86,7 +86,7 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
   const configDir = join(root, 'account');
   const officeDir = join(home, 'office');
   const workspace = { ownerDeviceId: instance.deviceId, rootId: 'office', relativePath: '.' };
-  const zeroPresets = join(root, 'presets');
+  const zeroPresets = '';
 
   const hosts = new Map<string, {
     tree: { launchId: string; treeId?: string; treeGeneration?: number };
@@ -114,21 +114,11 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
     writerEpoch: number;
     build: { buildId: string; artifactDigest: string };
   }>();
-
   mkdirSync(bin, { recursive: true });
   mkdirSync(configDir, { recursive: true });
   mkdirSync(officeDir, { recursive: true });
-  if (options.includeCompanyPreset) {
-    cpSync(join(repo, 'presets/default'), join(zeroPresets, 'default'), { recursive: true });
-  } else {
-    // Pure zero-node minimal preset: NO rawOverlay, NO copied roles/raw.json, 0 nodes, 0 business, relations [].
-    mkdirSync(join(zeroPresets, 'default'), { recursive: true });
-    copyFileSync(join(repo, 'presets/default/agent-profiles.json'), join(zeroPresets, 'default/agent-profiles.json'));
-    writeFileSync(join(zeroPresets, 'default/world.json'), JSON.stringify({
-      id: 'default', version: 1, nodeKinds: [], budgetNodeKinds: [], credentialNodeKinds: [],
-      nodes: [], roles: [], relations: [],
-    }));
-  }
+  mkdirSync(join(root, 'apps/supervisor/config'), { recursive: true });
+  copyFileSync(join(repo, 'apps/supervisor/config/agent-profiles.json'), join(root, 'apps/supervisor/config/agent-profiles.json'));
 
   const socketPath = socketRoot = socketDirectory(endpoint);
   const fixtureDir = join(repo, 'apps/supervisor/test/stage-2/task-wire');

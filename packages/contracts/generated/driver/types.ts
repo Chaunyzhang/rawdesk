@@ -1,5 +1,24 @@
 // Generated from packages/contracts/schema/driver.json by scripts/gen-contracts.mjs. Do not edit.
 
+/**
+ * Prepared round inputs with local read-only attachment paths and inline images handed to a
+ * driver.
+ */
+export type PreparedInputs = {
+    images: PreparedImage[];
+    inputs: unknown[];
+}
+
+/**
+ * Host-prepared inline image for a driver turn. Base64 data is omitted when the driver
+ * reads by path.
+ */
+export type PreparedImage = {
+    data?:     string;
+    mediaType: string;
+    path:      string;
+}
+
 export type RoundInput = {
     attachments?:   MessageAttachment[];
     body:           string;
@@ -242,7 +261,11 @@ export type CommandError = {
     retry:         Retry;
 }
 
-export type ErrorCode = "HOST_OFFLINE" | "ACCOUNT_LOGIN_REQUIRED" | "PROTOCOL_UNSUPPORTED" | "WRITE_CONFLICT" | "EFFECT_UNKNOWN" | "INSTANCE_MISMATCH" | "INVALID_ARGUMENT" | "ACCESS_DENIED" | "EXTERNAL_UNAVAILABLE" | "NOT_FOUND" | "PEER_IDENTITY_MISMATCH";
+/**
+ * Error codes returned in FailedReceipt. 【待产品定】CONSTRAINT_REJECTED：所属组织的约束插件拒绝了当前操作，携带插件 ID
+ * 与原因；CONSTRAINT_UNAVAILABLE：所属组织的约束插件不可用或检查出错，操作未执行。
+ */
+export type ErrorCode = "HOST_OFFLINE" | "ACCOUNT_LOGIN_REQUIRED" | "PROTOCOL_UNSUPPORTED" | "WRITE_CONFLICT" | "EFFECT_UNKNOWN" | "INSTANCE_MISMATCH" | "INVALID_ARGUMENT" | "ACCESS_DENIED" | "EXTERNAL_UNAVAILABLE" | "NOT_FOUND" | "PEER_IDENTITY_MISMATCH" | "CONSTRAINT_REJECTED" | "CONSTRAINT_UNAVAILABLE";
 
 export type Retry = "sameCommand" | "reconcileFirst" | "loginAgain" | "correctInput" | "none";
 

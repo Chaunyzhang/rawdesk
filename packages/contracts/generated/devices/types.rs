@@ -1485,6 +1485,8 @@ pub struct CommandError {
     pub retry: Retry,
 }
 
+/// Error codes returned in FailedReceipt. 【待产品定】CONSTRAINT_REJECTED：所属组织的约束插件拒绝了当前操作，携带插件 ID
+/// 与原因；CONSTRAINT_UNAVAILABLE：所属组织的约束插件不可用或检查出错，操作未执行。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ErrorCode {
@@ -1493,6 +1495,12 @@ pub enum ErrorCode {
 
     #[serde(rename = "ACCOUNT_LOGIN_REQUIRED")]
     AccountLoginRequired,
+
+    #[serde(rename = "CONSTRAINT_REJECTED")]
+    ConstraintRejected,
+
+    #[serde(rename = "CONSTRAINT_UNAVAILABLE")]
+    ConstraintUnavailable,
 
     #[serde(rename = "EFFECT_UNKNOWN")]
     EffectUnknown,

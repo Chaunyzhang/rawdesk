@@ -138,8 +138,7 @@ export function readBudget(
   world: WorldAddress, currency: string, params: ReadAccountingParams, snapshot: BudgetRows, creditsCurrency?: string,
   carryNodeBudget = true,
 ): AccountingSnapshot {
-  const owner = params.scope === undefined && params.worldId === undefined && params.scopeId === undefined &&
-      (!('businessId' in params) || (params as { businessId?: unknown }).businessId === undefined)
+  const owner = params.scope === undefined && params.worldId === undefined && params.scopeId === undefined
     ? { scope: 'world' as const, worldId: world.worldId }
     : readExecutionScope(world.worldId, params);
   const usages = new Map<string, Row>();

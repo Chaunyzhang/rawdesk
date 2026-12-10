@@ -17,8 +17,9 @@ import { closeOccupant, dispatchRef, dispatchStatus, executionScope, occupancyOf
 import { archiveWorker, canReceiveOffer, hasRole, isClosedWorker, roleScope, spawnWorker } from '@rawdesk/organization/workers';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
 import { groupFields, organizationObject, roleAssignmentRelations, validateGroupSelection } from '@rawdesk/organization/relations';
-import { readInstalledPresets, readNodeScopeCapabilities, stablePresetObjectId } from '@rawdesk/organization/world-preset';
+import { readNodeScopeCapabilities } from '@rawdesk/organization/world';
 import { appointCreatedRole, organizationReadPort } from './organization-commands.js';
+import { enforceConstraints, subjectOrgId, type ConstraintPort } from './constraint-port.js';
 import { admitRound } from './admit-round.js';
 import { recordedAssignmentAction, type CollaborationRequest } from './collaboration-ports.js';
 import type { CommandHandler } from './execute.js';
@@ -37,7 +38,7 @@ export type RoleReadinessResult =
   | { ready: false; reasonCode: RoleNotReadyReason; reason: string; retryAtMs?: number };
 
 interface AssignmentServices {
-  // Resolve the installed settings for the selected preset and execution device inside the writer.
+  // Resolve the installed settings for the selected role and execution device inside the writer.
   settingsFor(tx: TransactionReader, worker: Worker, deviceId: string, request?: WorkRequest<'organization.spawnWorker'>,
     creator?: SessionToken): FailedReceipt | Omit<OccupantSettings, 'sessionId' | 'scope' | 'worldId' | 'scopeId'> & { selection?: HarnessSelection; changes?: DomainChanges };
   sessions: Pick<SessionCallPort, 'revoke'>;
@@ -45,6 +46,7 @@ interface AssignmentServices {
   peerMail?: PeerMailServices;
   executionDelivery?(tx: TransactionReader, wire: WireCommandEnvelope, caller: AuthenticatedCaller, delivery: Delivery): DomainChanges;
   roleReadiness?(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope): RoleReadinessResult;
+  constraints?: ConstraintPort;
 }
 
 function invalid(location: string, message = location) {
@@ -53,9 +55,9 @@ function invalid(location: string, message = location) {
 
 type OwnerFields = { scope?: 'world' | 'node'; worldId?: string; scopeId?: string };
 
-export function workScope(tx: TransactionReader, fields: OwnerFields & { businessId?: unknown }, role?: RoleAddress): ExecutionScope {
+export function workScope(tx: TransactionReader, fields: OwnerFields, role?: RoleAddress): ExecutionScope {
   const worldId = tx.world.worldId;
-  if (fields.scope === undefined && fields.worldId === undefined && fields.scopeId === undefined && fields.businessId === undefined) {
+  if (fields.scope === undefined && fields.worldId === undefined && fields.scopeId === undefined) {
     if (role) {
       const current = executionScope(tx, role);
       if (current) return current;
@@ -74,25 +76,23 @@ export function workScope(tx: TransactionReader, fields: OwnerFields & { busines
 
 export function assertSelectableExecutionScope(tx: TransactionReader, owner: ExecutionScope, location = 'params.scope.scopeId') {
   if (owner.scope !== 'node') return owner;
-  const installed = readInstalledPresets(tx);
-  if (installed.length > 0 && !readNodeScopeCapabilities(tx, owner.scopeId)?.canCarryExecutionScope) {
-    throw invalid(location);
-  }
+  const caps = readNodeScopeCapabilities(tx, owner.scopeId);
+  if (!caps || caps.archived || !caps.canCarryExecutionScope) throw invalid(location);
   return owner;
 }
 
 export function workDirectory(tx: TransactionReader, owner: ExecutionScope, role?: RoleAddress, selected?: WorkspaceRef) {
   const office = organizationReadPort.office(tx)?.value;
-  const business = owner.scope === 'node' ? organizationReadPort.roots(tx, owner)?.value : undefined;
-  if (owner.scope === 'node' && !business?.preferredRoot &&
-      !tx.readRow({ domain: 'organization.business', id: owner.scopeId })) throw invalid('params.scopeId');
-  const roots = [...(business?.roots.map(entry => entry.workspace) ?? []), ...(office ? [office] : [])];
+  const node = owner.scope === 'node' ? organizationReadPort.roots(tx, owner)?.value : undefined;
+  if (owner.scope === 'node' && !node?.preferredRoot &&
+      !tx.readRow({ domain: 'organization.node', id: owner.scopeId })) throw invalid('params.scopeId');
+  const roots = [...(node?.roots.map(entry => entry.workspace) ?? []), ...(office ? [office] : [])];
   const registered = (ref: WorkspaceRef) => roots.some(root => withinWorkspace(root, ref));
   const seat = role && organizationObject(tx, { kind: 'role', id: role.roleId });
   const preferred = seat?.values.executionScope &&
     isDeepStrictEqual(readExecutionScope(tx.world.worldId, seat.values.executionScope), owner)
     ? seat.values.defaultRoot : undefined;
-  const workspace = selected ?? (preferred && registered(preferred) ? preferred : business?.preferredRoot ?? office);
+  const workspace = selected ?? (preferred && registered(preferred) ? preferred : node?.preferredRoot ?? office);
   if (!workspace || !registered(workspace)) throw invalid('params.workspace');
   return { workspace, roots };
 }
@@ -227,8 +227,8 @@ function sessionOwnerFields(caller: AuthenticatedCaller): OwnerFields {
   return (caller as AuthenticatedCaller & { session?: SessionToken }).session ?? {};
 }
 
-function hasOwnership(fields: OwnerFields & { businessId?: unknown }) {
-  return fields.scope !== undefined || fields.scopeId !== undefined || fields.worldId !== undefined || fields.businessId !== undefined;
+function hasOwnership(fields: OwnerFields) {
+  return fields.scope !== undefined || fields.scopeId !== undefined || fields.worldId !== undefined;
 }
 
 function dispatchOwnership(tx: TransactionReader, target: RoleAddress, fields: OwnerFields) {
@@ -460,15 +460,29 @@ function handler<M extends Mutation | 'conversation.send', Result extends Record
 }
 
 // Register for the paired variant of conversation.send on the world writer.
-export function peerSendHandler(services: PeerMailServices): CommandHandler {
+export function peerSendHandler(services: PeerMailServices, constraints?: ConstraintPort): CommandHandler {
   return handler('conversation.send', (tx, wire, caller) => {
     const { message, destination, attachments } = wire.params;
+    if ('attachments' in message && message.attachments !== undefined && (!Array.isArray(message.attachments) || message.attachments.length > 0)) {
+      return { commandId: wire.commandId, status: 'failed',
+        error: { code: 'INVALID_ARGUMENT', location: 'params.message.attachments', correlationId: wire.commandId, retry: 'correctInput' } };
+    }
     const { route } = pairedRoute(tx, services, destination);
     const role = caller.principal === 'role' ? { ...tx.world, roleId: caller.subjectId } : undefined;
     if (role) requireRole(tx, caller, role);
     const owner = assertSelectableExecutionScope(tx, workScope(tx, hasOwnership(message) ? message : sessionOwnerFields(caller), role));
     const directory = workDirectory(tx, owner, role, message.workspace);
-    validateGroupSelection(tx, owner, message, (message.mentions ?? []).filter(r => sameWorld(tx.world, r)));
+    const localMentions = (message.mentions ?? []).filter(r => sameWorld(tx.world, r));
+    validateGroupSelection(tx, owner, message, localMentions);
+    const blocked = enforceConstraints(constraints, tx, caller, wire.commandId, {
+      op: 'send',
+      orgIds: [
+        caller.principal === 'role' ? subjectOrgId(tx, { kind: 'role', id: caller.subjectId }) : undefined,
+        ...localMentions.map(r => subjectOrgId(tx, { kind: 'role', id: r.roleId })),
+      ],
+      targetIds: localMentions.map(r => r.roleId),
+    });
+    if (blocked) return blocked;
     const letter = peerLetter(tx, wire.commandId, author(tx, caller), { ...message, ...owner }, directory, { address: route.target });
     const out = enqueuePeerMail(tx, services.index, route, { kind: 'message', message: letter.message,
       attachments: peerManifests(tx, caller, services, attachments) });
@@ -486,35 +500,24 @@ function noteDispatchRound(tx: TransactionReader, caller: AuthenticatedCaller, o
   tx.noteMemoryContext?.(origin.messageId, { round, settingsVersion: attempt.binding.settingsVersion });
 }
 
-// params.to is a roleId of this world or the role key of an installed preset (leader, pm). Display names have no index.
+// params.to is a roleId of this world.
 function delegateTarget(tx: TransactionReader, to: string): RoleAddress {
   const direct = { ...tx.world, roleId: to };
-  if (hasRole(tx, direct)) {
-    if (!canReceiveOffer(tx, direct)) {
-      throw Object.assign(invalid('params.to'), ...(isClosedWorker(tx, direct) ? [{ hint: closedRecipientHint }] : []));
-    }
-    return direct;
+  if (!hasRole(tx, direct)) throw invalid('params.to');
+  if (!canReceiveOffer(tx, direct)) {
+    throw Object.assign(invalid('params.to'), ...(isClosedWorker(tx, direct) ? [{ hint: closedRecipientHint }] : []));
   }
-  const matches: RoleAddress[] = [];
-  for (const { presetId, manifest } of readInstalledPresets(tx)) {
-    if (!manifest.roles.some(role => role.key === to)) continue;
-    const role = { ...tx.world, roleId: stablePresetObjectId(tx.world.worldId, presetId, 'role', to) };
-    if (canReceiveOffer(tx, role) && !matches.some(existing => existing.roleId === role.roleId)) {
-      matches.push(role);
-    }
-  }
-  if (matches.length !== 1) throw invalid('params.to');
-  return matches[0]!;
+  return direct;
 }
 
-// One commit for what a role otherwise does in three calls: spawn a worker, dispatch to it, and the worker's claim.
-// A worker created here exists for this task alone, so its claim is recorded with the dispatch and it can deliver
+// One commit for what a role otherwise does in three calls: spawn a temporary role, dispatch to it, and its claim.
+// A temporary role created here exists for this task alone, so its claim is recorded with the dispatch and it can deliver
 // as soon as it wakes. An existing role still claims for itself.
 function delegate(tx: TransactionReader, request: WorkRequest<'assignments.delegate'>, caller: AuthenticatedCaller,
   workers: ReturnType<typeof workerPort>, services: AssignmentServices) {
   ownRole(caller, request.target);
-  const { task, prompt, to, preset, workspace } = request.params;
-  if (to !== undefined && preset !== undefined) throw invalid('params.preset');
+  const { task, prompt, to, baseRoleId: requestedBaseRoleId, workspace } = request.params;
+  if (to !== undefined && requestedBaseRoleId !== undefined) throw invalid('params.baseRoleId');
   const pending = new Map<string, VersionedRow>();
   const key = ({ domain, id }: RowRef) => JSON.stringify([domain, id]);
   const staged: TransactionReader = { ...tx, readRow(row) { return pending.get(key(row)) ?? tx.readRow(row); } };
@@ -525,24 +528,35 @@ function delegate(tx: TransactionReader, request: WorkRequest<'assignments.deleg
   const changes: DomainChanges[] = [];
   let worker: RoleAddress;
   if (to === undefined) {
-    let spawned;
-    try {
-      spawned = workers.spawn(tx, { ...request, method: 'organization.spawnWorker',
-        params: { presetRoleKey: preset ?? 'worker', displayName: task } } as WorkRequest<'organization.spawnWorker'>, caller);
-    } catch (reason) {
-      const err = reason as Partial<CommandError> | null;
-      if (err?.code === 'INVALID_ARGUMENT' && err.location === 'params.presetRoleKey') throw invalid('params.preset');
-      throw reason;
-    }
+    const initiatorRole = organizationObject(tx, { kind: 'role', id: caller.subjectId });
+    const baseRoleId = requestedBaseRoleId ?? initiatorRole?.settings?.defaultHelperRoleId;
+    if (!baseRoleId) throw invalid('params.baseRoleId');
+    const spawned = workers.spawn(tx, { ...request, method: 'organization.spawnWorker',
+      params: { baseRoleId, displayName: task } } as WorkRequest<'organization.spawnWorker'>, caller);
     if ('error' in spawned) return spawned;
+    const blocked = enforceConstraints(services.constraints, tx, caller, request.commandId, {
+      op: 'spawnWorker',
+      orgIds: [initiatorRole?.orgId, subjectOrgId(tx, { kind: 'role', id: baseRoleId })],
+      targetIds: [baseRoleId],
+    });
+    if (blocked) return blocked;
     changes.push(stage(spawned.changes));
     worker = spawned.result.role;
   } else {
     worker = delegateTarget(tx, to);
     if (isDeepStrictEqual(worker, request.target)) throw invalid('params.to');
+    const blocked = enforceConstraints(services.constraints, tx, caller, request.commandId, {
+      op: 'delegate',
+      orgIds: [
+        subjectOrgId(tx, { kind: 'role', id: caller.subjectId }),
+        subjectOrgId(tx, { kind: 'role', id: worker.roleId }),
+      ],
+      targetIds: [worker.roleId],
+    });
+    if (blocked) return blocked;
   }
   const source = { target: request.target, sender: author(tx, caller), ownerFields: sessionOwnerFields(caller) };
-  // Same directory the dispatch would choose: the caller's selected root, else its business default, else the office.
+  // Same directory the dispatch would choose: the caller's selected root, else its node default, else the office.
   const owner = assertSelectableExecutionScope(staged, workScope(staged, source.ownerFields, request.target));
   const directory = workDirectory(staged, owner, request.target, workspace);
   const sent = dispatchAssignment(staged, { ...request, method: 'assignments.dispatch',
@@ -579,7 +593,19 @@ export function assignmentHandlers(services: AssignmentServices) {
   const workers = workerPort(services);
   const key = (request: { params: { assignmentId: string } }) => work.assignmentRef(request.params.assignmentId);
   return {
-    'organization.spawnWorker': handler('organization.spawnWorker', workers.spawn),
+    'organization.spawnWorker': handler('organization.spawnWorker', (tx, request, caller) => {
+      const spawned = workers.spawn(tx, request, caller);
+      if ('error' in spawned) return spawned;
+      const blocked = enforceConstraints(services.constraints, tx, caller, request.commandId, {
+        op: 'spawnWorker',
+        orgIds: [
+          caller.principal === 'role' ? subjectOrgId(tx, { kind: 'role', id: caller.subjectId }) : undefined,
+          subjectOrgId(tx, { kind: 'role', id: request.params.baseRoleId }),
+        ],
+        targetIds: [request.params.baseRoleId],
+      });
+      return blocked ?? spawned;
+    }),
     'occupancy.close': handler('occupancy.close', workers.close, r => ({ domain: 'organization.worker', id: r.target.roleId })),
     'occupancy.pause': handler('occupancy.pause', workers.setDispatch, r => dispatchRef(r.target)),
     'occupancy.resume': handler('occupancy.resume', workers.setDispatch, r => dispatchRef(r.target)),
@@ -591,12 +617,30 @@ export function assignmentHandlers(services: AssignmentServices) {
         const peer = pairedRoute(tx, services.peerMail, dispatch.offeredTo);
         const sent = dispatchAssignment(tx, { ...request, params: dispatch }, source,
           { ...peer, attachments: peerManifests(tx, caller, peer.services, attachments) });
+        const blocked = enforceConstraints(services.constraints, tx, caller, request.commandId, {
+          op: 'delegate',
+          orgIds: [caller.principal === 'role' ? subjectOrgId(tx, { kind: 'role', id: caller.subjectId }) : undefined],
+          targetIds: [dispatch.offeredTo.roleId],
+        });
+        if (blocked) return blocked;
         noteDispatchRound(tx, caller, sent.result.origin);
         return { status: 'received', changes: sent.changes,
           result: { assignment: sent.result, remoteOriginal: sent.remoteOriginal!, version: 1, deliveries: [], worktrees: [],
             ...(attachments?.length && { attachments }) } };
       }
       const { result, changes } = dispatchAssignment(tx, { ...request, params: request.params }, source);
+      const targetOrgId = result.offeredTo && sameWorld(result.offeredTo, tx.world)
+        ? subjectOrgId(tx, { kind: 'role', id: result.offeredTo.roleId })
+        : undefined;
+      const blocked = enforceConstraints(services.constraints, tx, caller, request.commandId, {
+        op: 'delegate',
+        orgIds: [
+          caller.principal === 'role' ? subjectOrgId(tx, { kind: 'role', id: caller.subjectId }) : undefined,
+          targetOrgId,
+        ],
+        targetIds: result.offeredTo ? [result.offeredTo.roleId] : [],
+      });
+      if (blocked) return blocked;
       noteDispatchRound(tx, caller, result.origin);
       const readiness = result.offeredTo ? services.roleReadiness?.(tx, result.offeredTo, readExecutionScope(tx.world.worldId, result)) : undefined;
       return {

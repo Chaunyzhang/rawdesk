@@ -3,6 +3,28 @@
 use serde::{Serialize, Deserialize};
 use std::collections::HashMap;
 
+/// Prepared round inputs with local read-only attachment paths and inline images handed to a
+/// driver.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PreparedInputs {
+    pub images: Vec<PreparedImage>,
+
+    pub inputs: Vec<Option<serde_json::Value>>,
+}
+
+/// Host-prepared inline image for a driver turn. Base64 data is omitted when the driver
+/// reads by path.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreparedImage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<String>,
+
+    pub media_type: String,
+
+    pub path: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoundInput {
@@ -391,6 +413,8 @@ pub struct CommandError {
     pub retry: Retry,
 }
 
+/// Error codes returned in FailedReceipt. 【待产品定】CONSTRAINT_REJECTED：所属组织的约束插件拒绝了当前操作，携带插件 ID
+/// 与原因；CONSTRAINT_UNAVAILABLE：所属组织的约束插件不可用或检查出错，操作未执行。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ErrorCode {
@@ -399,6 +423,12 @@ pub enum ErrorCode {
 
     #[serde(rename = "ACCOUNT_LOGIN_REQUIRED")]
     AccountLoginRequired,
+
+    #[serde(rename = "CONSTRAINT_REJECTED")]
+    ConstraintRejected,
+
+    #[serde(rename = "CONSTRAINT_UNAVAILABLE")]
+    ConstraintUnavailable,
 
     #[serde(rename = "EFFECT_UNKNOWN")]
     EffectUnknown,

@@ -88,7 +88,7 @@ export function sessionTarget(command: WireCommandEnvelope, role: string | undef
       throw localFailure('INSTANCE_MISMATCH', command.commandId);
     return { deviceId, instanceId, worldId };
   }
-  if (!['organization.read', 'occupancy.capacity', 'devices.status', 'devices.capabilities'].includes(command.method) || command.target.worldId !== undefined) return command.target;
+  if (!['organization.read', 'occupancy.capacity', 'devices.status', 'devices.capabilities', 'tools.list', 'tools.call'].includes(command.method) || command.target.worldId !== undefined) return command.target;
   const seat = jsonObject(role, 'RAWDESK_ROLE', command.commandId);
   if (seat.deviceId !== command.target.deviceId || seat.instanceId !== command.target.instanceId ||
       typeof seat.worldId !== 'string' || typeof seat.deviceId !== 'string' || typeof seat.instanceId !== 'string')
@@ -126,7 +126,16 @@ export async function runToolCli(connect: ConnectSessionCli, argv = process.argv
   const secret = env.RAWDESK_SESSION_TOKEN;
   if (!secret) throw localFailure('ACCESS_DENIED', id);
   if (!values.instance) throw localFailure('INSTANCE_MISMATCH', id);
-  const target = jsonObject(values.target, 'target', id);
+  let target: WireCommandEnvelope['target'];
+  if (values.target === undefined && (method === 'tools.list' || method === 'tools.call') && env.RAWDESK_ROLE) {
+    const seat = jsonObject(env.RAWDESK_ROLE, 'RAWDESK_ROLE', id);
+    if (typeof seat.deviceId !== 'string' || typeof seat.instanceId !== 'string') throw localFailure('INSTANCE_MISMATCH', id);
+    target = method === 'tools.call' && typeof seat.worldId === 'string'
+      ? { deviceId: seat.deviceId, instanceId: seat.instanceId, worldId: seat.worldId }
+      : { deviceId: seat.deviceId, instanceId: seat.instanceId };
+  } else {
+    target = jsonObject(values.target, 'target', id);
+  }
   const params = jsonObject(values.params ?? '{}', 'params', id);
   const localTarget = !executor && !isWorkspaceTool(method);
   if (localTarget && values.instance !== target.instanceId) throw localFailure('INSTANCE_MISMATCH', id);

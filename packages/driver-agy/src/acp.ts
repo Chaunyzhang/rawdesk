@@ -1,5 +1,6 @@
+import { homedir } from 'node:os';
 import { isDeepStrictEqual as equal } from 'node:util';
-import type { HostSession, VendorRoundRef } from '@rawdesk/contracts/driver';
+import type { HostSession, PreparedInputs, VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { TreeOutput } from '@rawdesk/contracts/tree';
 import { checkExecutionFrame, type AuthenticatedRoundLink, type ExecutionFrame, type LiveExecution,
   type SendEvidence, type TrustedExecutionPort } from '@rawdesk/contracts/harness';
@@ -18,6 +19,20 @@ interface Session {
   tools: Map<string, { target: VendorRoundRef; subagent?: true }>;
 }
 function session(): Session { return { models: [], tools: new Map() }; }
+
+function stripHome(text: string) {
+  const home = homedir().replace(/[\\/]+$/, '');
+  if (!home) return text;
+  const escaped = home.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return text.replace(new RegExp(`(^|[\\s'"\`(=,:])${escaped}(?=$|[\\s'"\`),:;\\\\/])`, 'g'), '$1~');
+}
+
+// Keep what agy itself said when it refuses to start or open a session (e.g. 1.5.27 rejecting an absolute
+// --app-data-dir). Without it the reason only says the response did not match, and nobody can tell why.
+function vendorRefusal(prefix: string, error: unknown) {
+  const said = object(error)?.message;
+  return nonEmptyString(said) ? prefix + ': ' + stripHome(said.replace(/\s+/g, ' ').trim()).slice(0, 300) : prefix;
+}
 
 type Setup = 'initialize' | 'session/new' | 'session/resume' | 'session/load' | 'session/set_model' | 'session/set_mode';
 type Pending = { method: Setup; sessionId?: string } | { method: 'session/prompt'; prompt: Prompt };
@@ -119,7 +134,7 @@ export class AgyConnection implements TrustedExecutionPort {
   }
 
   // media: see CodexAppServer.execute. Images are sent only when initialize advertised promptCapabilities.image.
-  async execute(frame: ExecutionFrame, media?: { inputs: unknown[]; images: { mediaType: string; data: string }[] }): Promise<SendEvidence> {
+  async execute(frame: ExecutionFrame, media?: PreparedInputs): Promise<SendEvidence> {
     const { link, live } = this.host.authorize(frame);
     const error = checkExecutionFrame(link, frame, live);
     if (error) throw new Error(error);
@@ -149,7 +164,10 @@ export class AgyConnection implements TrustedExecutionPort {
       s.active = prompt;
       this.request({ method: 'session/prompt', prompt }, { sessionId, prompt: [
         { type: 'text', text: JSON.stringify({ self: target.round.role, inputs: media?.inputs ?? intent.inputs }) },
-        ...(this.negotiated?.image ? media?.images ?? [] : []).map(image => ({ type: 'image', mimeType: image.mediaType, data: image.data })),
+        ...(this.negotiated?.image ? media?.images ?? [] : []).map(image => {
+          if (image.data === undefined) throw new Error('ACP image input requires base64 data');
+          return { type: 'image', mimeType: image.mediaType, data: image.data };
+        }),
       ] });
     } else if (intent.kind === 'stopSubagent') {
       const childId = intent.child.taskId;
@@ -256,7 +274,7 @@ export class AgyConnection implements TrustedExecutionPort {
     const response: Observation = { kind: 'response', method: pending.method, id, frame, sourceRef };
     const result = object(frame.result);
     if (pending.method === 'initialize') {
-      if (!result || frame.error) return [response, ...this.disconnect('ACP initialize failed')];
+      if (!result || frame.error) return [response, ...this.disconnect(vendorRefusal('ACP initialize failed', frame.error))];
       this.negotiated = negotiate(result);
     } else if (pending.method === 'session/set_model' || pending.method === 'session/set_mode') {
       delete this.sessions.get(pending.sessionId!)!.changing;
@@ -267,7 +285,8 @@ export class AgyConnection implements TrustedExecutionPort {
         const restore = pending.method === 'session/resume' || pending.method === 'session/load';
         if (restore && frame.error) this.host.resumeRefused?.(id, frame.error, sourceRef);
         else if (restore && other) this.host.resumedOther?.(id, sourceRef);
-        return [response, ...this.disconnect('Cannot match ACP session response')];
+        return [response, ...this.disconnect(frame.error ? vendorRefusal('ACP ' + pending.method + ' failed', frame.error)
+          : 'Cannot match ACP session response')];
       }
       const s = this.sessions.get(sessionId) ?? session();
       this.sessions.set(sessionId, s);

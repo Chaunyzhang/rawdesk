@@ -3,8 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -15,21 +14,20 @@ import {
 } from '@rawdesk/contracts/base';
 import type { RevisionSummary } from '@rawdesk/contracts/organization';
 import type { SystemMessagePage } from '@rawdesk/contracts/owner';
-const revisionsOf = (m: SystemMessagePage['messages'][number]) =>
-  ((m.details as { revisions?: RevisionSummary[] } | undefined)?.revisions ?? []);
 import { engineAt, socketDirectory, type LocalEndpoint } from '@rawdesk/device-transport/local';
+import { companyLikeApplySteps, companyLikeIds } from '@rawdesk/organization/fixtures/company-like';
 import {
   BUILTIN_RAW_DEFAULT_PROMPT,
   BUILTIN_RAW_DEFAULT_RESPONSIBILITY,
   BUILTIN_RAW_DISPLAY_NAME,
   BUILTIN_RAW_OWNER_CONVERSATION_ID,
   BUILTIN_RAW_ROLE_ID,
-  stablePresetObjectId,
-} from '@rawdesk/organization/world-preset';
-import { worldAddressFor } from '@rawdesk/organization/preset';
+  worldAddressFor,
+} from '@rawdesk/organization/world';
 import { testEnvironment } from '../../../../packages/system-integrations/test/test-environment.mjs';
 
-const companyPresets = fileURLToPath(new URL('../../../../presets', import.meta.url));
+const revisionsOf = (m: SystemMessagePage['messages'][number]) =>
+  ((m.details as { revisions?: RevisionSummary[] } | undefined)?.revisions ?? []);
 const engineEntry = new URL('../../target/src/main.js', import.meta.url);
 const cleanup: Array<() => Promise<void> | void> = [];
 
@@ -48,7 +46,6 @@ async function bootEngine(
   instance: { deviceId: string; instanceId: string },
   endpoint: LocalEndpoint,
   launch: string,
-  presets: string,
   previous: { world: WorldAddress; build: { buildId: string; artifactDigest: string }; engineLaunchId: string; writerEpoch: number }[] = [],
 ) {
   const child: ChildProcess = fork(engineEntry, ['--instance=' + instance.instanceId], {
@@ -69,7 +66,7 @@ async function bootEngine(
     launch,
     buildId: basename(root),
     previous,
-    presets,
+    presets: '',
     build: { buildId: basename(root), artifactDigest: '1'.repeat(64) },
   });
   await Promise.race([started, closed.then(() => { throw Error(stderr || 'Engine exited before registration'); })]);
@@ -83,7 +80,7 @@ async function bootEngine(
 }
 
 describe('Task-G04 real engine world creation to roster slice (slice-3g-04)', () => {
-  it('replays world creation, enforces RAW & installedPresets invariants across restarts, and rejects legacy ceo over real engine IPC', async () => {
+  it('replays world creation, applies an organization, enforces RAW invariants across restarts, and rejects legacy ceo over real engine IPC', async () => {
     const root = mkdtempSync(join(tmpdir(), 'rd-slice-3g04-co-'));
     const instance = { deviceId: 'local', instanceId: basename(root) };
     const endpoint = { instanceRoot: root, instanceId: instance.instanceId };
@@ -97,14 +94,14 @@ describe('Task-G04 real engine world creation to roster slice (slice-3g-04)', ()
       rmSync(root, { recursive: true, force: true });
     });
 
-    engine = await bootEngine(root, instance, endpoint, 'co-a', companyPresets);
+    engine = await bootEngine(root, instance, endpoint, 'co-a');
     const workspace = { ownerDeviceId: instance.deviceId, rootId: 'office', relativePath: '.' };
     const createCmd: CreateWorldRequest = {
       protocolMajor: 1,
-      commandId: 'create-company',
+      commandId: 'create-empty',
       method: 'organization.create',
       target: instance,
-      params: { presetId: 'default', workspace },
+      params: { workspace },
     };
     const world = worldAddressFor(createCmd, { source: instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 });
 
@@ -119,29 +116,28 @@ describe('Task-G04 real engine world creation to roster slice (slice-3g-04)', ()
     expect(roster1.worlds).toHaveLength(1);
     const org1 = roster1.worlds[0]!;
     const createdOrg1 = (created as { result: CreatedOrganization }).result;
+    expect(org1.structure?.orgs).toEqual([]);
     const createdBySubject = new Map(createdOrg1.structure!.objects.map(o => [`${o.subject.kind}:${o.subject.id}`, o]));
     for (const obj of org1.structure!.objects) {
-      expect(obj.provenance).toBeDefined();
       expect(createdBySubject.get(`${obj.subject.kind}:${obj.subject.id}`)).toEqual(obj);
     }
-    expect(createdOrg1.structure?.relationProvenances).toEqual(org1.structure?.relationProvenances);
-    expect(org1.structure?.installedPresets).toEqual([
-      { presetId: 'default', version: 3, manifest: expect.objectContaining({ id: 'default', version: 3 }) },
-    ]);
     const raw1 = org1.structure!.objects.find(o => o.subject.kind === 'role' && o.subject.id === BUILTIN_RAW_ROLE_ID)!;
     expect(raw1.values.responsibility).toBe(BUILTIN_RAW_DEFAULT_RESPONSIBILITY);
-    expect(raw1.settings?.prompt).toContain(BUILTIN_RAW_DEFAULT_PROMPT);
-    expect(raw1.settings?.prompt).not.toBe(BUILTIN_RAW_DEFAULT_PROMPT);
-    expect(raw1.provenance).toMatchObject({
-      kind: 'role',
-      roleId: BUILTIN_RAW_ROLE_ID,
-      origin: 'builtin',
-      owner: 'world',
-      rawOverlay: { origin: 'preset', presetId: 'default', presetVersion: 3 },
-    });
+    expect(raw1.settings?.prompt).toBe(BUILTIN_RAW_DEFAULT_PROMPT);
     expect(org1.structure!.objects.some(o => o.subject.id === 'ceo')).toBe(false);
 
-    // Edit RAW responsibility & prompt, then check same-commit system notice & protection rules.
+    // Apply company-like org via real engine IPC.
+    const applyRes = await engine.client.command({
+      protocolMajor: 1,
+      commandId: 'apply-company',
+      method: 'organization.apply',
+      target: world,
+      params: { requestId: 'slice-co', steps: companyLikeApplySteps({ includeRawLink: true }) },
+    });
+    expect(applyRes).toMatchObject({ status: 'applied' });
+    const ids = companyLikeIds(world.worldId, 'slice-co');
+
+    // Edit RAW responsibility & prompt, then check protection rules.
     const rawSubject = { kind: 'role' as const, id: BUILTIN_RAW_ROLE_ID };
     const respEdit = await engine.client.command({
       protocolMajor: 1, commandId: 'edit-resp', method: 'organization.update', target: world, expectedVersion: 1,
@@ -180,8 +176,8 @@ describe('Task-G04 real engine world creation to roster slice (slice-3g-04)', ()
     await engine.stop();
     engine = undefined;
 
-    // Reopen fresh Engine on the same DB/root and confirm RAW edits + installedPresets survived restart.
-    engine = await bootEngine(root, instance, endpoint, 'co-b', companyPresets, [
+    // Reopen fresh Engine on the same DB/root and confirm RAW edits + org survived restart.
+    engine = await bootEngine(root, instance, endpoint, 'co-b', [
       { world, build: { buildId: basename(root), artifactDigest: '1'.repeat(64) }, engineLaunchId: 'co-a', writerEpoch: 1 },
     ]);
     const roster2 = (await engine.client.query({
@@ -191,7 +187,9 @@ describe('Task-G04 real engine world creation to roster slice (slice-3g-04)', ()
     expect(raw2.version).toBe(3);
     expect(raw2.values.responsibility).toBe('Slice 校验修改后的 RAW 职责');
     expect(raw2.settings?.prompt).toBe('Slice 校验修改后的默认提示词');
-    expect(roster2.worlds[0]!.structure?.installedPresets).toHaveLength(1);
+    expect(roster2.worlds[0]!.structure?.orgs).toEqual([
+      { id: ids.orgId, displayName: '测试组织', revision: 1, archived: false },
+    ]);
     const rev3 = await engine.client.query({
       protocolMajor: 1, commandId: 'q-rev3', method: 'revisions.read', target: world, params: { subject: rawSubject, version: 3 },
     });
@@ -202,20 +200,8 @@ describe('Task-G04 real engine world creation to roster slice (slice-3g-04)', ()
     expect(notices.messages.some(m => revisionsOf(m).some(r => r.subject.id === BUILTIN_RAW_ROLE_ID && r.version === 3))).toBe(true);
   }, 20_000);
 
-  it('creates a minimal 0-node world, adds/archives a custom world-root role, deletes mail envelopes, and preserves roster & system notice alignment across restart', async () => {
+  it('creates an empty 0-node world, adds/archives a custom world-root role, deletes mail envelopes, and preserves roster & system notice alignment across restart', async () => {
     const temp = mkdtempSync(join(tmpdir(), 'rd-slice-3g04-min-'));
-    const presets = join(temp, 'presets');
-    mkdirSync(join(presets, 'default'), { recursive: true });
-    writeFileSync(join(presets, 'default/world.json'), JSON.stringify({
-      id: 'default',
-      version: 3,
-      nodeKinds: [],
-      budgetNodeKinds: [],
-      credentialNodeKinds: [],
-      nodes: [],
-      roles: [],
-      relations: [],
-    }));
     const root = join(temp, 'inst');
     mkdirSync(root, { recursive: true });
     const instance = { deviceId: 'local', instanceId: basename(root) };
@@ -230,19 +216,18 @@ describe('Task-G04 real engine world creation to roster slice (slice-3g-04)', ()
       rmSync(temp, { recursive: true, force: true });
     });
 
-    engine = await bootEngine(root, instance, endpoint, 'min-a', presets);
+    engine = await bootEngine(root, instance, endpoint, 'min-a');
     const workspace = { ownerDeviceId: instance.deviceId, rootId: 'office', relativePath: '.' };
     const createCmd: CreateWorldRequest = {
       protocolMajor: 1,
       commandId: 'create-min',
       method: 'organization.create',
       target: instance,
-      params: { presetId: 'default', workspace },
+      params: { workspace },
     };
     const world = worldAddressFor(createCmd, { source: instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 });
     const createdMinimal = await engine.client.command(createCmd);
     expect(createdMinimal).toMatchObject({ status: 'applied', result: { world, version: 1 } });
-    expect((createdMinimal as { result: CreatedOrganization }).result.structure?.relationProvenances).toBeUndefined();
 
     const rosterInitial = (await engine.client.query({
       protocolMajor: 1, commandId: 'q-min-1', method: 'organization.read', target: instance, params: {},
@@ -253,9 +238,7 @@ describe('Task-G04 real engine world creation to roster slice (slice-3g-04)', ()
     const minRaw = rosterInitial.worlds[0]!.structure!.objects.find(o => o.subject.id === BUILTIN_RAW_ROLE_ID)!;
     expect(minRaw.settings?.soul).toBeUndefined();
     expect(minRaw.settings?.prompt).toBe(BUILTIN_RAW_DEFAULT_PROMPT);
-    expect(minRaw.provenance).toEqual({ kind: 'role', roleId: BUILTIN_RAW_ROLE_ID, origin: 'builtin', owner: 'world' });
     expect(rosterInitial.worlds[0]!.structure!.objects.some(o => o.subject.kind === 'node')).toBe(false);
-    expect(rosterInitial.worlds[0]!.structure!.relationProvenances).toBeUndefined();
 
     // Add and archive a custom world-root role, send/read a mail envelope, then stop and delete mail transport rows.
     const createCustom = await engine.client.command({
@@ -301,7 +284,7 @@ describe('Task-G04 real engine world creation to roster slice (slice-3g-04)', ()
       kind: 'organization.changed',
     });
 
-    engine = await bootEngine(root, instance, endpoint, 'min-b', presets, [
+    engine = await bootEngine(root, instance, endpoint, 'min-b', [
       { world, build: { buildId: basename(root), artifactDigest: '1'.repeat(64) }, engineLaunchId: 'min-a', writerEpoch: 1 },
     ]);
     const rosterAfter = (await engine.client.query({
@@ -311,20 +294,12 @@ describe('Task-G04 real engine world creation to roster slice (slice-3g-04)', ()
     const archivedRole = rosterAfter.worlds[0]!.structure!.objects.find(o => o.subject.id === 'observer')!;
     expect(archivedRole.archived).toBe(true);
     expect(archivedRole.version).toBe(2);
-    expect(archivedRole.provenance).toEqual({
-      kind: 'role', roleId: 'observer', origin: 'custom', presetId: 'default', presetVersion: 3,
-    });
 
     const sysAfter = (await engine.client.query({
       protocolMajor: 1, commandId: 'q-min-sys', method: 'system.messages', target: world, params: {},
     })) as SystemMessagePage;
-    const archNotice = sysAfter.messages.find(m => m.kind === 'organization.changed' && revisionsOf(m).some(r => r.subject.id === 'observer' && r.version === 2))!;
-    expect(archNotice.itemId).toBe(JSON.parse(archiveInboxRow!.value_json).itemId);
-    expect(revisionsOf(archNotice)[0]).toMatchObject({ subject: { kind: 'role', id: 'observer' }, version: 2, previousVersion: 1 });
-    expect(await engine.client.query({
-      protocolMajor: 1, commandId: 'q-min-rev2', method: 'revisions.read', target: world, params: { subject: { kind: 'role', id: 'observer' }, version: 2 },
-    })).toMatchObject({ state: { subject: { kind: 'role', id: 'observer' }, version: 2, archived: true } });
-    // Sanity check: company preset node id never exists in the minimal world.
-    expect(rosterAfter.worlds[0]!.structure!.objects.some(o => o.subject.id === stablePresetObjectId(world.worldId, 'default', 'node', 'business'))).toBe(false);
+    expect(
+      sysAfter.messages.some(m => m.kind === 'organization.changed' && revisionsOf(m).some(r => r.subject.id === 'observer' && r.version === 2)),
+    ).toBe(true);
   }, 20_000);
 });

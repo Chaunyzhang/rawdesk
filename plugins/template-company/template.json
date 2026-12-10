@@ -1,0 +1,38 @@
+{
+  "displayName": "公司",
+  "nodeKinds": {
+    "business": {
+      "displayName": "业务",
+      "carriesBudget": true,
+      "carriesCredentials": true,
+      "parents": ["org"]
+    },
+    "department": {
+      "displayName": "部门",
+      "carriesBudget": false,
+      "carriesCredentials": false,
+      "parents": ["business"]
+    }
+  },
+  "roleKinds": ["leader", "pm", "worker"],
+  "hierarchyLinkKinds": ["link"],
+  "hierarchy": [
+    {
+      "from": "raw",
+      "to": "leader",
+      "responsibility": "协调业务目标与进展汇报"
+    },
+    {
+      "from": "leader",
+      "to": "pm",
+      "responsibility": "分解业务需求并组织交付"
+    },
+    {
+      "from": "pm",
+      "to": "worker",
+      "responsibility": "执行具体任务并提交成果"
+    }
+  ],
+  "defaultHelperRole": "worker",
+  "constraints": []
+}

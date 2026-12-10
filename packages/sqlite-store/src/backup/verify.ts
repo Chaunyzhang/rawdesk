@@ -16,9 +16,8 @@ import { verifyWorld, watermark } from '../world-db.js';
 
 export type ConfigurationVersion = {
   execution: InstanceAddress;
-  kind: 'account' | 'settings' | 'preset';
+  kind: 'account' | 'settings';
   ownerId: string;
-  roleKey?: string;
   version: string;
 };
 
@@ -41,21 +40,14 @@ function readBaselineSources(db: DatabaseSync): Source[] {
     if (old && !isDeepStrictEqual(old, source)) throw new Error('Conflicting snapshot file: ' + source.ref);
     files.set(source.ref, source);
   }
-  function config(execution: InstanceAddress, kind: ConfigurationVersion['kind'], ownerId: string, version: string,
-    ...role: [] | [roleKey: string]) {
-    const identity = [execution.deviceId, execution.instanceId, kind, ownerId, version, ...role];
+  function config(execution: InstanceAddress, kind: ConfigurationVersion['kind'], ownerId: string, version: string) {
+    const identity = [execution.deviceId, execution.instanceId, kind, ownerId, version];
     if (!identity.every(s => typeof s === 'string' && s.length > 0)) {
       throw new Error('Incomplete snapshot configuration identity');
     }
-    const [roleKey] = role;
     const key = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
     add({ kind: 'configuration', ref: 'files/configuration/' + key, configuration: { execution: { deviceId: execution.deviceId, instanceId: execution.instanceId },
-      kind, ownerId, version, ...(roleKey !== undefined && { roleKey }) } });
-  }
-  function presetVersion(value: unknown): string {
-    if (typeof value === 'number' && Number.isInteger(value)) return String(value);
-    if (typeof value === 'string' && value.length > 0) return value;
-    throw new Error('Incomplete snapshot configuration identity');
+      kind, ownerId, version } });
   }
   function originalSettings(source: OriginalSource) {
     config(source.holder, 'settings', source.round.role.roleId, source.settingsVersion);
@@ -63,8 +55,7 @@ function readBaselineSources(db: DatabaseSync): Source[] {
 
   const rows = db.prepare(`SELECT domain, value_json FROM current_rows WHERE domain IN
     ('artifacts.version', 'artifacts.rawSegment', 'occupancy.current', 'occupancy.attempt', 'budget.reservation',
-     'memory.roundSource', 'memory.original', 'approvals.action', 'conversations.correction',
-     'organization.world', 'organization.role')`);
+     'memory.roundSource', 'memory.original', 'approvals.action', 'conversations.correction')`);
   for (const row of rows.iterate()) {
     const value = JSON.parse(String(row.value_json));
     if (row.domain === 'artifacts.version') {
@@ -75,12 +66,6 @@ function readBaselineSources(db: DatabaseSync): Source[] {
       const segment = value; // artifacts.rawSegment stores the archived file, byte count and SHA-256.
       const file = relativeFile(segment.file);
       add({ kind: 'segment', ref: 'files/segment/' + file, file, digest: segment.sha256, bytes: segment.bytes });
-    } else if (row.domain === 'organization.world') {
-      if (value.presetId === undefined) continue;
-      config(value.world, 'preset', value.presetId, presetVersion(value.presetVersion));
-    } else if (row.domain === 'organization.role') {
-      if (value.presetId === undefined) continue;
-      config(value.address, 'preset', value.presetId, presetVersion(value.presetVersion), value.key);
     } else if (row.domain === 'memory.original') {
       if (value.settingsVersion !== undefined) {
         if (!value.role?.roleId) throw new Error('Memory original with settingsVersion requires role');

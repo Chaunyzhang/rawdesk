@@ -8,13 +8,14 @@ import { peerRpcWriter, sessionWorkspaceAuthority } from './mcp/peer-rpc.js';
 import { once } from 'node:events';
 import { existsSync, realpathSync } from 'node:fs';
 import type { Socket } from 'node:net';
-import { basename, dirname } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { BroadcastChannel, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { executionDeliveries } from './execution/peer-delivery.js';
 import type { CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import type { WorldAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { localFailure } from '@rawdesk/device-transport/local';
+import { createPluginHost } from '@rawdesk/extensions/host';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
 import {
   notifyDecisions, notifyRemoteDecision, approvalRequestCommand, approvalDecisionCommands, managedToolActions,
@@ -55,7 +56,9 @@ import {
 import { runtimeActions } from './runtime/writer-actions.js';
 import { type WorldCommand, worldCommit, serveWriterCommands, startWorldCommits, waitForWriters, writerControl } from './runtime/writer-commands.js';
 import { type Start, privateMethod, privateWriterGroup } from './runtime/writer-config.js';
-import { startEngine, type EngineAssembly } from './server.js';
+import { PLUGIN_RELOAD_METHOD } from './runtime/world-runtime.js';
+import { worldPluginRuntime } from './runtime/plugins.js';
+import { defaultPreinstalledPluginsDir, startEngine, type EngineAssembly } from './server.js';
 
 const entry = new URL(import.meta.url);
 const binding = workerData?.worldBinding ? await worldBinding(workerData.worldBinding) : workerData;
@@ -75,13 +78,20 @@ function assemble(options: Start): EngineAssembly {
   };
 }
 
-function worldWriter(options: Start, world: WorldAddress) {
-  const { db, identity, cut, bound, state, collection, committed, writer: inboxWriter, publish, recoverOnOpen } =
+async function worldWriter(options: Start, world: WorldAddress) {
+  const { db, identity, cut, bound, state, collection, committed, writer: inboxWriter, publish, recoverOnOpen, walMaintenance } =
     startWorldCommits(options, world, binding, finalReaders);
   const writer = peerMailCommits(artifactLeaseCommits(inboxWriter, options, world, (peer): void => peerArtifacts.unpaired(peer)), (): void => peerMail.notify());
   const control = controls(options, binding.enrollment);
   const root = options.endpoint.instanceRoot;
-  const mail = mailHandlers(options.presets, world, dirname(binding.path), creatorAgent(root));
+  const pluginHost = createPluginHost({
+    preinstalledDir: options.pluginsDir ?? defaultPreinstalledPluginsDir(),
+    userDir: join(root, 'plugins'),
+  });
+  await pluginHost.ready;
+  const plugins = worldPluginRuntime({ db, world, pluginHost });
+  const { constraints } = plugins;
+  const mail = mailHandlers(world, dirname(binding.path), creatorAgent(root), plugins.callerPlugin, constraints);
   const idle = new Map<string, IdleRound>();
   const sockets = new Set<Socket>();
   const actor: AuthenticatedCaller = { source: options.instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
@@ -103,7 +113,8 @@ function worldWriter(options: Start, world: WorldAddress) {
   const routes = mailCommands({
     executionDelivery: delivery.record, sessions, peerMail: peerMail.services, settingsFor: assignmentSettings(options, world, db),
     roleReadiness: (tx, role, scope) => checkRoleReadiness(tx, role, scope, { instance: options.instance, instanceRoot: root }),
-  }, () => worldMutations(db, mail, control.localOwner, peerMail.services));
+    constraints,
+  }, () => worldMutations(db, mail, control.localOwner, peerMail.services, constraints));
   const mutations = new Map<string, CommandHandler>(Object.entries({
     ...routes.assignments, ...worldPricing(db, root), ...routes.handlers, 'occupancy.interrupt': interruptHandler,
   }));
@@ -131,9 +142,11 @@ function worldWriter(options: Start, world: WorldAddress) {
   writeHandlers.set('organization.archive', archiveClosesWorker(db, mutations.get('organization.archive')!, placement.handlers,
     () => { committed.postMessage(watermark(db)); setImmediate(schedule); }));
   writeHandlers.set('approvals.request', approvalRequestCommand({ options, world, db, writer, committed, decisionsChanged }));
+  writeHandlers.set('tools.call', plugins.toolsCallHandler(writeHandlers.get('organization.apply')!));
   const cliTools = createSessionTools(groups, writeHandlers);
   const readContext = sessionReadContext(world, reader.read);
-  const tools = createSessionTools(groups, new Map([...readTools(worldReaders(options, control, finalReaders), readContext), ...writeHandlers]));
+  const tools = createSessionTools(groups, new Map([...readTools(worldReaders(options, control, finalReaders), readContext), ...writeHandlers]),
+    plugins.pluginToolSource);
   const wakeDeps = { peer,
     options, world, db, commit, state, idle, sockets, liveControls, tools, sessions, committed, controlForRound, schedule,
     probes, prepareWake: prepareMailWake,
@@ -159,17 +172,21 @@ function worldWriter(options: Start, world: WorldAddress) {
     ...Object.entries(approvalDecisionCommands({ options, world, db, writer, committed, decisionsChanged, schedule })),
   ]);
   commands.set(privateMethod, writerControl(identity, db, actions));
+  commands.set(PLUGIN_RELOAD_METHOD, async command => {
+    await pluginHost.reload();
+    return { status: 'applied', commandId: command.commandId, commitSequence: watermark(db), result: {} };
+  });
   commands.set('session.command', (command, caller) => callCli(cliTools, sessions, String(command.params.secret), caller.source,
     options.instance, command.params.command as WireCommandEnvelope, sessionWorkspaceAuthority(commit)));
 
   serveWriterCommands(commands, control.forCaller, { state, sockets, close: () => { profiles.close(); peerMail.close(); mailWork.close(); },
-    pending: work.pending, collection, committed, db, instanceRoot: root });
+    pending: work.pending, collection, committed, db, instanceRoot: root, walMaintenance });
   if (recoverOnOpen) setImmediate(recover);
 }
 
 if (!isMainThread && binding.finalReader) serveFinalReader(binding);
 else if (!isMainThread && binding.runtimeControl) serveRuntimeControl(parentPort!, binding.endpoint, binding.key, binding.toolPath);
-else if (!isMainThread) worldWriter(binding.options, binding.world);
+else if (!isMainThread) await worldWriter(binding.options, binding.world);
 else {
   if (!process.send) throw new Error('Engine requires supervisor registration');
   const [options] = await once(process, 'message') as [Start];

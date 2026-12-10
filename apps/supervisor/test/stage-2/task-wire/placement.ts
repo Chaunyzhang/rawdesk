@@ -6,6 +6,8 @@ import { expect, vi } from 'vitest';
 import type { WorldAddress, InstanceAddress, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { Host } from '../../../src/host-session.js';
 
+import { mailboxCompanyIds } from './mailbox-proof.js';
+
 interface Fixture {
   world: WorldAddress; local: InstanceAddress; root: string; db: DatabaseSync; scope: { scope: string; worldId: string; scopeId: string }; workspace: WorkspaceRef;
   accountRef: string; hosts: Map<string, Host>;
@@ -16,9 +18,13 @@ interface Fixture {
 }
 const until = (assertion: () => unknown) => vi.waitFor(assertion, { timeout: 12000 });
 function publicFixture(f: Fixture) {
+  const ids = mailboxCompanyIds(f.world.worldId);
   const roleIdFor = (key: string) => key === 'raw' ? 'raw'
     : key === 'missing' ? 'missing'
-    : createHash('sha256').update(JSON.stringify([f.world.worldId, 'default', 'role', key])).digest('hex');
+    : key === 'leader' ? ids.leadId
+    : key === 'pm' ? ids.coordinatorId
+    : key === 'worker' ? ids.executorId
+    : key;
   const role = (roleId: string) => ({ ...f.world, roleId: roleIdFor(roleId) });
   const lines = (file: string): any[] => existsSync(join(f.root, file))
     ? readFileSync(join(f.root, file), 'utf8').trim().split('\n').map(l => JSON.parse(l)) : [];
@@ -176,7 +182,7 @@ export async function proveAccountAdmission(f: Fixture, release: (host: Host) =>
   expect(row('execution.mailInput', JSON.stringify(['after-login', a.roleId]))?.attemptId).toBeFalsy();
   const loginItem = JSON.stringify(['execution.ACCOUNT_LOGIN_REQUIRED', 'account', f.accountRef]);
   const reminder = row('owner-inbox.item', loginItem);
-  expect(reminder).toMatchObject({ status: 'open', sourceRole: a, body: 'PM 用的 Codex 需要重新登录，登录后自动恢复。' });
+  expect(reminder).toMatchObject({ status: 'open', sourceRole: a, body: '事项协调 用的 Codex 需要重新登录，登录后自动恢复。' });
   expect(row('owner-inbox.systemDetails', loginItem)).toMatchObject({ accountRef: f.accountRef });
   const businessBudget = (amount: number, version: number) => f.authorise('budget.setLimit', `budget.limit:node:${f.scope.scopeId}`,
     { limit: { scope: { kind: 'node', scopeId: f.scope.scopeId, currency: 'USD' }, limit: amount } }, version);

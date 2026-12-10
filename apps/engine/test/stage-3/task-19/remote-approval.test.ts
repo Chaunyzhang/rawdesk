@@ -51,8 +51,11 @@ it.each(['approve twice', 'expire', 'reject', 'disconnect before release', 'lose
         put(tx, { domain: 'budget.reservation', id: 'intent' }, { permit: launch.permit, state: 'reserved' });
         put(tx, { domain: 'budget.permitUse', id: 'permit' }, { permitId: 'permit', intentId: 'intent', consumptionId: 'turn-charge', attemptId: round.attemptId });
         const testWorkspace = { ownerDeviceId: 'mac', rootId: 'test', relativePath: '.' };
-        put(tx, { domain: 'organization.business', id: 'a' }, {
-          roots: { preferredRoot: testWorkspace, roots: [{ kind: 'folder', workspace: testWorkspace }] },
+        const nodeRoots = { preferredRoot: testWorkspace, roots: [{ kind: 'folder', workspace: testWorkspace }] };
+        put(tx, { domain: 'organization.node', id: 'a' }, {
+          roots: nodeRoots,
+          organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
+            values: { executionScope: { scope: 'node', worldId: world.worldId, scopeId: 'a' }, roots: nodeRoots } },
         });
         put(tx, { domain: 'organization.role', id: editor.roleId }, { scope: 'node', worldId: world.worldId, scopeId: 'a' });
         put(tx, { domain: 'occupancy.current', id: editor.roleId }, { role: editor, sessionId: round.sessionId, occupancyGeneration: 3, attemptId: round.attemptId });

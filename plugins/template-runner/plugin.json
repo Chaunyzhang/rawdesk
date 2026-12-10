@@ -1,0 +1,9 @@
+{
+  "id": "template-runner",
+  "version": "0.1.0",
+  "name": "模板运行器",
+  "description": "【待产品定】读取只写文件的组织模板插件，负责校验模板、创建组织、计算组织图与回答约束询问。",
+  "kind": "module",
+  "entry": "./target/src/index.js",
+  "provides": ["template-runner@1"]
+}

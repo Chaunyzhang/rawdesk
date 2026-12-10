@@ -13,8 +13,8 @@ import type { CreatedOrganization } from '@rawdesk/contracts/base';
 import type { RoleAvatarImage, RoleAvatarRef } from '@rawdesk/contracts/organization';
 import type { InboxSnapshot, InboxUpdate, SystemMessagePage, SystemMessageUpdate } from '@rawdesk/contracts/owner';
 import { engineAt, socketDirectory, type LocalEndpoint } from '@rawdesk/device-transport/local';
-import { worldAddressFor } from '@rawdesk/organization/preset';
-import { BUILTIN_RAW_ROLE_ID, stablePresetObjectId } from '@rawdesk/organization/world-preset';
+import { companyLikeApplySteps, companyLikeIds } from '@rawdesk/organization/fixtures/company-like';
+import { BUILTIN_RAW_ROLE_ID, worldAddressFor } from '@rawdesk/organization/world';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { mailHandlers } from '../../src/runtime/mail-routes.js';
@@ -41,7 +41,6 @@ async function bootEngine(
   instance: { deviceId: string; instanceId: string },
   endpoint: LocalEndpoint,
   launch: string,
-  presets: string,
   previous: { world: WorldAddress; build: { buildId: string; artifactDigest: string }; engineLaunchId: string; writerEpoch: number }[] = [],
 ) {
   const child: ChildProcess = fork(new URL('../../target/src/main.js', import.meta.url), ['--instance=' + instance.instanceId],
@@ -51,7 +50,7 @@ async function bootEngine(
   child.stderr!.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
   const started = once(child, 'message');
   child.send({
-    instance, endpoint, launch, buildId: basename(root), previous, presets,
+    instance, endpoint, launch, buildId: basename(root), previous, 
     build: { buildId: '3f08', artifactDigest: '1'.repeat(64) },
   });
   await Promise.race([started, closed.then(() => { throw Error(stderr || 'Engine exited before registration'); })]);
@@ -68,16 +67,17 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
   const root = mkdtempSync(join(tmpdir(), 'rd-3f08-views-'));
   const instance = { deviceId: 'local', instanceId: basename(root) };
   const endpoint = { instanceRoot: root, instanceId: instance.instanceId };
-  const presets = fileURLToPath(new URL('../../../../presets', import.meta.url));
   const workspace = { ownerDeviceId: instance.deviceId, rootId: 'office', relativePath: '.' };
   const createCmd: CreateWorldRequest = {
     protocolMajor: 1, commandId: 'seed-world', method: 'organization.create',
-    target: instance, params: { presetId: 'default', workspace },
+    target: instance, params: { workspace },
   };
   const owner = { source: instance, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
   const world: WorldAddress = worldAddressFor(createCmd, owner);
-  const pmId = stablePresetObjectId(world.worldId, 'default', 'role', 'pm');
-  const workerId = stablePresetObjectId(world.worldId, 'default', 'role', 'worker');
+  const applyRequestId = '3f08-company-like';
+  const ids = companyLikeIds(world.worldId, applyRequestId);
+  const pmId = ids.coordinatorId;
+  const workerId = ids.executorId;
   const pmRole = { ...world, roleId: pmId };
   const dbPath = platformLayout().worldDatabase(root, world.worldId);
   mkdirSync(dirname(dbPath), { recursive: true });
@@ -87,8 +87,12 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
   let pmSecret = '';
   try {
     const writer = worldTransactions(seeded, world, checkSessionWrite);
-    const mail = mailHandlers(presets, world, dirname(dbPath));
+    const mail = mailHandlers(world, dirname(dbPath));
     expect(execute(writer, createCmd, owner, mail('organization.create')).status).toBe('applied');
+    expect(execute(writer, {
+      protocolMajor: 1, commandId: 'seed-apply', method: 'organization.apply', target: world,
+      params: { requestId: applyRequestId, steps: companyLikeApplySteps() },
+    }, owner, mail('organization.apply')).status).toBe('applied');
     const token = issueSessionToken({
       role: pmRole, execution: instance, sessionId: 'pm-sess', occupancyGeneration: 1,
       scope: 'world', worldId: world.worldId, tree: { treeId: 'pm-tree', launchId: 'l1', treeGeneration: 1 },
@@ -108,7 +112,7 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
   let secondEngine: Awaited<ReturnType<typeof bootEngine>> | undefined;
   try {
     // ── Phase 1: First Engine launch ────────────────────────────────────────────
-    firstEngine = await bootEngine(root, instance, endpoint, 'slice-3f-08-a', presets);
+    firstEngine = await bootEngine(root, instance, endpoint, 'slice-3f-08-a');
     const client = firstEngine.client;
 
     const roster = await client.query(req('organization.read', {}, instance) as Parameters<typeof client.query>[0]) as {
@@ -119,6 +123,7 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
     const initialSys = await client.query(req('system.messages', {}) as Parameters<typeof client.query>[0]) as SystemMessagePage;
     expect(initialSys.messages).toMatchObject([
       { kind: 'organization.changed', body: expect.stringContaining('老板创建了世界'), details: { revisions: expect.any(Array) } },
+      { kind: 'organization.changed', body: expect.stringContaining('老板新增了组织'), details: { revisions: expect.any(Array) } },
     ]);
 
     // U07d: read notification version, reject stale version, configure at freshly read version.
@@ -145,7 +150,10 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
     try {
       // Prime system.subscribe by consuming the seeded initial notice so it is parked on live wakeups before writes.
       const initialSysLive = await nextWithin(sysSub as AsyncIterator<SystemMessageUpdate>, 'system.subscribe initial');
-      expect(initialSysLive.messages).toMatchObject([{ kind: 'organization.changed', body: expect.stringContaining('老板创建了世界') }]);
+      expect(initialSysLive.messages).toMatchObject([
+        { kind: 'organization.changed', body: expect.stringContaining('老板创建了世界') },
+        { kind: 'organization.changed', body: expect.stringContaining('老板新增了组织') },
+      ]);
       const pendingInboxAlert = nextWithin(inboxSub as AsyncIterator<InboxUpdate>, 'inbox.subscribe pm ask');
       void pendingInboxAlert.catch(() => {});
 
@@ -188,7 +196,7 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
 
       // U18 default node creation ("Skill实验室"). Consume its system notice so beforeRestartSysWatermark sits after 'lab'.
       expect(await client.command(req('organization.create', {
-        kind: 'node', id: 'lab', displayName: 'Skill实验室',
+        kind: 'node', id: 'lab', carriesBudget: true, carriesCredentials: true, displayName: 'Skill实验室',
         executionScope: { scope: 'node', worldId: world.worldId, scopeId: 'lab' },
       }, world, { expectedVersion: 0 }) as Parameters<typeof client.command>[0])).toMatchObject({ status: 'applied', result: { kind: 'node', id: 'lab', version: 1 } });
       const labSysUpdate = await nextWithin(sysSub as AsyncIterator<SystemMessageUpdate>, 'system.subscribe lab');
@@ -251,7 +259,7 @@ it('serves default queries, concise org summaries with revisions, avatars, notif
     firstEngine = undefined;
 
     // ── Phase 2: Restarted Engine on SAME root ──────────────────────────────────
-    secondEngine = await bootEngine(root, instance, endpoint, 'slice-3f-08-b', presets, [
+    secondEngine = await bootEngine(root, instance, endpoint, 'slice-3f-08-b', [
       { world, build: { buildId: '3f08', artifactDigest: '1'.repeat(64) }, engineLaunchId: 'slice-3f-08-a', writerEpoch: 1 },
     ]);
     const client2 = secondEngine.client;

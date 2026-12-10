@@ -1,0 +1,8 @@
+{
+  "id": "bad-template-content",
+  "version": "0.1.0",
+  "name": "Bad Template Fixture",
+  "description": "Valid manifest with invalid template.json",
+  "kind": "template",
+  "requires": ["test-runner@1"]
+}

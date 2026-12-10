@@ -117,21 +117,23 @@ function receivedKey(asset: ScopedArtifactRef) {
 function locate(db: DatabaseSync, tx: Reader, asset: ScopedArtifactRef, caller: AuthenticatedCaller): FileRef {
   const session = currentSession(tx, caller);
   const version = asset.version;
+  let activityView: ReturnType<typeof visible> | undefined;
+  const view = () => (activityView ??= visible(db, tx.world, caller));
   if (sameInstance(version.holder, tx.world)) {
-    const attached = locateMessageAttachment(tx, asset, session, id => visible(db, tx.world, caller).mailIsVisible(id));
+    const attached = locateMessageAttachment(tx, asset, session, id => view().mailIsVisible(id));
     if (attached) return attached;
     const received = tx.readRow(executionFileRef(asset))?.value as ExecutionFile | undefined;
     if (received) {
       const a = value<Assignment>(tx, 'assignments.assignment', received.assignmentId);
       if (!a || !equal(received.asset, asset) || !equal(asset.scope, readExecutionScope(tx.world.worldId, a)) ||
           (session && session.scope !== 'world' && (a.scope !== 'node' || session.scopeId !== a.scopeId))) denied();
-      const view = visible(db, tx.world, caller);
-      if (!view.canReadId(version.artifactId) || !view.canReadId(a.assignmentId) || !view.mailIsVisible(a.origin.messageId)) denied();
+      const v = view();
+      if (!v.canReadId(version.artifactId) || !v.canReadId(a.assignmentId) || !v.mailIsVisible(a.origin.messageId)) denied();
       for (const r of db.prepare("SELECT value_json FROM current_rows WHERE domain='artifacts.deliveryReceipt' AND value_json->>'$.assignmentId'=?").iterate(a.assignmentId)) {
         const link = JSON.parse(String(r.value_json));
         if (!link.attachments?.some((item: ScopedArtifactRef) => equal(item, asset))) continue;
         const delivery = value<Delivery>(tx, 'assignments.delivery', link.deliveryId);
-        if (!delivery || !view.canReadId(delivery.deliveryId) || !view.mailIsVisible(delivery.mail.messageId)) denied();
+        if (!delivery || !v.canReadId(delivery.deliveryId) || !v.mailIsVisible(delivery.mail.messageId)) denied();
       }
       return { contentRef: received.contentRef, byteLength: received.byteLength, peers: [] };
     }
@@ -140,14 +142,14 @@ function locate(db: DatabaseSync, tx: Reader, asset: ScopedArtifactRef, caller: 
     const assignment = value<Assignment>(tx, 'assignments.assignment', artifact.assignmentId);
     if (!assignment || !equal(asset.scope, readExecutionScope(tx.world.worldId, assignment)) ||
         (session && session.scope !== 'world' && (assignment.scope !== 'node' || session.scopeId !== assignment.scopeId))) denied();
-    const view = visible(db, tx.world, caller);
+    const v = view();
     const id = JSON.stringify([version.holder.deviceId, version.holder.instanceId, version.artifactId, version.version]);
-    if (!view.canReadId(id) || !view.canReadId(version.artifactId) || !view.canReadId(artifact.assignmentId) ||
-        !view.mailIsVisible(assignment.origin.messageId)) denied();
+    if (!v.canReadId(id) || !v.canReadId(version.artifactId) || !v.canReadId(artifact.assignmentId) ||
+        !v.mailIsVisible(assignment.origin.messageId)) denied();
     for (const row of db.prepare("SELECT value_json FROM current_rows WHERE domain='assignments.delivery' AND value_json->>'$.assignmentId'=?").iterate(artifact.assignmentId)) {
       const delivery = JSON.parse(String(row.value_json)) as Delivery;
       if (delivery.artifacts.some(ref => equal(ref, version)) &&
-          (!view.canReadId(delivery.deliveryId) || !view.mailIsVisible(delivery.mail.messageId))) denied();
+          (!v.canReadId(delivery.deliveryId) || !v.mailIsVisible(delivery.mail.messageId))) denied();
     }
     return { contentRef: artifact.contentRef, byteLength: artifact.byteLength, peers: [] };
   }
@@ -230,6 +232,46 @@ async function readRange(file: string, offset: number, count: number) {
     return bytes;
   } finally { await fd.close(); }
 }
+function removeTreeAttachmentEntry(path: string) {
+  if (!existsSync(path)) return;
+  const walk = (entry: string) => {
+    let entries: string[] | undefined;
+    try { entries = readdirSync(entry); }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOTDIR') {
+        try { chmodSync(entry, 0o600); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+        return;
+      }
+      if (code !== 'ENOENT') throw error;
+      return;
+    }
+    try { chmodSync(entry, 0o700); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+    for (const child of entries) walk(join(entry, child));
+  };
+  walk(path);
+  rmSync(path, { recursive: true, force: true });
+}
+function cleanTreeLeases(instanceRoot: string, remove: (tokenDigest: string | undefined, expiresAtMs: number) => boolean) {
+  const treesDir = join(instanceRoot, 'trees');
+  if (!existsSync(treesDir)) return;
+  for (const launchId of readdirSync(treesDir)) {
+    const dir = join(treesDir, launchId, 'attachments');
+    if (!existsSync(dir)) continue;
+    for (const name of readdirSync(dir)) {
+      if (!name.endsWith('.json')) continue;
+      try {
+        const lease = JSON.parse(readFileSync(join(dir, name), 'utf8')) as { tokenDigest?: string; expiresAtMs?: number };
+        const id = name.slice(0, -5);
+        if ((typeof lease.expiresAtMs === 'number' && lease.expiresAtMs <= Date.now()) ||
+            remove(lease.tokenDigest, lease.expiresAtMs ?? 0)) {
+          removeTreeAttachmentEntry(join(dir, id));
+          rmSync(join(dir, name), { force: true });
+        }
+      } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+    }
+  }
+}
 function removeLease(dir: string, id: string) {
   const file = join(dir, id);
   try { chmodSync(file, 0o600); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
@@ -250,11 +292,15 @@ export function artifactLeaseCommits(writer: TransactionPort, options: Start, wo
   onUnpair: (peer: InstanceAddress) => void): TransactionPort {
   const dir = join(assetRoot(options, world), 'leases');
   return { commit(command, caller, run) {
-    const tokens = new Set<string>(), peers = new Map<string, InstanceAddress>();
+    const tokens = new Set<string>(), peers = new Map<string, InstanceAddress>(), trees = new Set<string>();
     const result = writer.commit(command, caller, tx => run({ ...tx, apply(changes) {
       tx.apply(changes);
       for (const { ref, next } of changes.rows ?? []) {
-        if (ref.domain === 'session.token' && next.value.revoked) tokens.add(ref.id);
+        if (ref.domain === 'session.token' && next.value.revoked) {
+          tokens.add(ref.id);
+          const launchId = (next.value as Partial<SessionToken>).tree?.launchId;
+          if (launchId) trees.add(launchId);
+        }
         if (ref.domain === 'devices.trust' && next.value.paired === false)
           peers.set(ref.id, (next.value.peer as DeviceObservation['peer']).address);
       }
@@ -263,6 +309,7 @@ export function artifactLeaseCommits(writer: TransactionPort, options: Start, wo
     for (const peer of peers.values()) onUnpair(peer);
     if (tokens.size || peers.size) cleanLeases(dir, lease => tokens.has(lease.token) ||
       lease.peers.some(p => peers.has(JSON.stringify([p.deviceId, p.instanceId]))));
+    for (const launchId of trees) removeTreeAttachmentEntry(join(options.endpoint.instanceRoot, 'trees', launchId, 'attachments'));
     return result;
   } };
 }
@@ -619,6 +666,8 @@ export function worldArtifacts(options: Start, world: WorldAddress, db: Database
   function recover() {
     cleanLeases(leases, lease => value<SessionToken>(tx, 'session.token', lease.token)?.revoked !== false ||
       lease.peers.some(peer => !readWorldTrust(tx, peer)?.paired), true);
+    cleanTreeLeases(options.endpoint.instanceRoot, tokenDigest =>
+      !tokenDigest || value<SessionToken>(tx, 'session.token', tokenDigest)?.revoked !== false);
     reset(); scan();
   }
   return { manifest, prepare, register, incoming, scan, recover, unpaired: (peer: InstanceAddress) => reset(peer), close: () => reset(),

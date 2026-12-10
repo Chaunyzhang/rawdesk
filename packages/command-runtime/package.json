@@ -107,6 +107,10 @@
     "./pricing-commands": {
       "types": "./target/src/pricing-commands.d.ts",
       "default": "./target/src/pricing-commands.js"
+    },
+    "./constraint-port": {
+      "types": "./target/src/constraint-port.d.ts",
+      "default": "./target/src/constraint-port.js"
     }
   },
   "dependencies": {

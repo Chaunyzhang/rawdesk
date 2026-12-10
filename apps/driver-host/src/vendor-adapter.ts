@@ -1,4 +1,4 @@
-import type { PreparedInputs } from './attachments.js';
+import type { PreparedInputs } from '@rawdesk/contracts/driver';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { codexAccountStatus } from './account-probe.js';
 import { randomUUID } from 'node:crypto';

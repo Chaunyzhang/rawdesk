@@ -2,7 +2,7 @@ import { codexAsksOwner, codexSandbox, codexThreadPolicy } from './capabilities.
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { canonicalJson } from '@rawdesk/contracts/base';
-import type { AccountReport, ApprovalPending, FormPending, HostSession, RequestedField, VendorRoundRef } from '@rawdesk/contracts/driver';
+import type { AccountReport, ApprovalPending, FormPending, HostSession, PreparedInputs, RequestedField, VendorRoundRef } from '@rawdesk/contracts/driver';
 import { checkExecutionFrame, type AuthenticatedRoundLink, type ExecutionFrame, type LiveExecution,
   type SendEvidence, type SessionObservation, type TrustedExecutionPort } from '@rawdesk/contracts/harness';
 import { accountSnapshot, CodexMeter, fields, string, turnObservations, vendorEvent, windowReadings,
@@ -44,7 +44,11 @@ export async function openCodexThread(io: CodexStdio, settings: ThreadSettings, 
   const { result, evidence } = await io.request(resumeId ? 'thread/resume' : 'thread/start', {
     ...(resumeId && { threadId: resumeId }), cwd: settings.cwd, ...(settings.model && { model: settings.model }),
     ...codexThreadPolicy, sandbox: codexSandbox(settings.permissionMode), baseInstructions,
-    config: { ['mcp_servers.' + roleMcp.name]: { url: roleMcp.url, enabled: true } },
+    config: {
+      ['mcp_servers.' + roleMcp.name]: { url: roleMcp.url, enabled: true },
+      'features.default_mode_request_user_input': false,
+      'tools.experimental_request_user_input': { enabled: false },
+    },
   });
   const thread = fields(result.thread);
   const threadId = string(thread.id);
@@ -292,7 +296,7 @@ export class CodexAppServer implements TrustedExecutionPort {
 
   // media carries the inputs as the vendor should read them (attachments with their read-only paths) and the
   // images to show; without it the inputs go exactly as before.
-  async execute(frame: ExecutionFrame, media?: { inputs: unknown[]; images: { mediaType: string; data: string }[] }): Promise<SendEvidence> {
+  async execute(frame: ExecutionFrame, media?: PreparedInputs): Promise<SendEvidence> {
     const { link, execution } = this.host.live(frame);
     const error = checkExecutionFrame(link, frame, execution);
     if (error) throw Error(error);
@@ -328,7 +332,7 @@ export class CodexAppServer implements TrustedExecutionPort {
     const text = intent.kind === 'submit' ? JSON.stringify({ self: target.round.role, inputs })
       : '以下为轮中来信。\n' + JSON.stringify(inputs);
     const input = [{ type: 'text', text, text_elements: [] },
-      ...(media?.images ?? []).map(image => ({ type: 'image', url: `data:${image.mediaType};base64,${image.data}` }))];
+      ...(media?.images ?? []).map(image => ({ type: 'localImage', path: image.path }))];
     if (intent.kind === 'submit') {
       this.starting++;
       try {

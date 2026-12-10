@@ -21,7 +21,7 @@ type InputBatch = {
 
 // media: the inputs as the Agent should read them (attachments with read-only paths) and the images to show.
 export async function sendClaudeMail(store: HostCheckpoint, handleFor: MailHandleFor, header: D.FrameHeader, batch: InputBatch,
-  media?: { inputs: unknown[]; images: { mediaType: string; data: string }[] }) {
+  media?: D.PreparedInputs) {
   const [first, ...rest] = batch.inputs;
   if (!first) throw new Error('Empty intervention batch');
   const shown = (media?.inputs ?? batch.inputs) as InputBatch['inputs'];

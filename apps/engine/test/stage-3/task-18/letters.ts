@@ -31,7 +31,7 @@ export function letters(store: ReturnType<typeof proofWorld>, peer: PeerIdentity
   });
   const assignments = assignmentHandlers({ peerMail: mailbox.services, sessions: worldSessions(db), artifacts: { registered: () => undefined },
     settingsFor() { throw Error('Unexpected placement'); } });
-  const commands = { ...assignments, ...worldMutations(db, mailHandlers(presets, world), () => true, mailbox.services) };
+  const commands = { ...assignments, ...worldMutations(db, mailHandlers(world), () => true, mailbox.services) };
   const handlers = new Map(Object.entries(commands).map(([name, handler]) => [name,
     async (request: WireCommandEnvelope, caller: AuthenticatedCaller) => execute(writer, request, caller, handler)]));
   const ports = { operations, async *deliver(_kind, wire, hello) {
@@ -42,7 +42,7 @@ export function letters(store: ReturnType<typeof proofWorld>, peer: PeerIdentity
     async assignTo(destination: WorldAddress) {
       const source = editor(world);
       const session = commit('test.group', tx => {
-        put(tx, { domain: 'organization.business', id: 'editorial' },
+        put(tx, { domain: 'organization.node', id: 'editorial' },
           { organization: { archived: false, values: { executionScope: { scope: 'world', worldId: world.worldId },
             relations: [{ relationId: 'member', kind: 'member', from: { kind: 'role', id: 'editor' }, to: { kind: 'node', id: 'editorial' } }] } } });
         const binding = { scope: 'world' as const, worldId: world.worldId, role: source, execution: owner.source,

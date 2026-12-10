@@ -20,8 +20,8 @@ import {
 import { operations as baseOperations } from '@rawdesk/contracts/base/operations';
 import { getValidator as getBaseValidator } from '@rawdesk/contracts/base/validate';
 import { connectLocal, listenLocal, localFailure } from '@rawdesk/device-transport/local';
-import { worldAddressFor } from '@rawdesk/organization/preset';
-import { BUILTIN_RAW_ROLE_ID, stablePresetObjectId } from '@rawdesk/organization/world-preset';
+import { companyLikeApplySteps, companyLikeIds } from '@rawdesk/organization/fixtures/company-like';
+import { BUILTIN_RAW_ROLE_ID, worldAddressFor } from '@rawdesk/organization/world';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
@@ -36,7 +36,6 @@ import { readWorldView } from '../../../src/runtime/world-views.js';
 const execFileAsync = promisify(execFile);
 const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
 const cliEntry = join(repoRoot, 'apps/cli/target/src/main.js');
-const presetsDir = join(repoRoot, 'presets');
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -107,18 +106,27 @@ describe('Task-org1 public CLI & desktop local-socket IPC proofs (#20 & #22)', (
       commandId: 'cli-create',
       method: 'organization.create',
       target: instance,
-      params: { presetId: 'default', workspace: office },
+      params: { workspace: office },
     };
     const world = worldAddressFor(createReq, owner);
     const db = openWorldDatabase({ path: ':memory:', world });
     cleanups.push(() => db.close());
     const writer = worldTransactions(db, world, checkSessionWrite);
-    const mail = mailHandlers(presetsDir, world, endpoint.instanceRoot);
+    const mail = mailHandlers(world, endpoint.instanceRoot);
     const mutations = { ...worldMutations(db, mail, c => c.principal === 'owner'), ...accountHandlers({}) };
     expect(execute(writer, createReq, owner, mail('organization.create')).status).toBe('applied');
+    const applyRequestId = 'cli-company-like';
+    expect(execute(writer, {
+      protocolMajor: 1,
+      commandId: 'cli-apply',
+      method: 'organization.apply',
+      target: world,
+      params: { requestId: applyRequestId, steps: companyLikeApplySteps() },
+    }, owner, mail('organization.apply')).status).toBe('applied');
 
-    const businessNodeId = stablePresetObjectId(world.worldId, 'default', 'node', 'business');
-    const leaderId = stablePresetObjectId(world.worldId, 'default', 'role', 'leader');
+    const ids = companyLikeIds(world.worldId, applyRequestId);
+    const businessNodeId = ids.nodeId;
+    const leaderId = ids.leadId;
     const rawAddr = { ...world, roleId: BUILTIN_RAW_ROLE_ID };
 
     // Set node roots and role defaultRoot before CLI tests.
@@ -240,32 +248,34 @@ describe('Task-org1 public CLI & desktop local-socket IPC proofs (#20 & #22)', (
     });
     cleanups.push(() => supervisorListener.close());
 
-    // 1. Session CLI rejects role businessRules (standalone & mixed) with INVALID_ARGUMENT and /params/settings/businessRules + zero DB writes.
+    // 1. Session CLI rejects role rules & retired businessRules with INVALID_ARGUMENT + zero DB writes.
     const seqBeforeSessionCli = watermark(db);
-    for (const badSettings of [{ businessRules: '禁止' }, { prompt: '合法', businessRules: '禁止' }]) {
-      const sessionCliErr = await runCliProcess(
-        [
-          'organization',
-          'revise-settings',
-          '--instance=' + instance.instanceId,
-          '--target=' + JSON.stringify(world),
-          '--expected-version=2',
-          '--params=' + JSON.stringify({ subject: { kind: 'role', id: leaderId }, settings: badSettings }),
-        ],
-        tempHome,
-        {
-          RAWDESK_INSTANCE_ROOT: endpoint.instanceRoot,
-          RAWDESK_SESSION_TOKEN: rawToken.secret,
-          RAWDESK_ROLE: JSON.stringify(rawAddr),
-        },
-      );
-      expect(sessionCliErr.code).not.toBe(0);
-      expect(sessionCliErr.stderr + sessionCliErr.stdout).toContain('INVALID_ARGUMENT');
-      expect(sessionCliErr.stderr + sessionCliErr.stdout).toContain('/params/settings/businessRules');
+    for (const badField of ['rules', 'businessRules'] as const) {
+      for (const badSettings of [{ [badField]: '禁止' }, { prompt: '合法', [badField]: '禁止' }]) {
+        const sessionCliErr = await runCliProcess(
+          [
+            'organization',
+            'revise-settings',
+            '--instance=' + instance.instanceId,
+            '--target=' + JSON.stringify(world),
+            '--expected-version=2',
+            '--params=' + JSON.stringify({ subject: { kind: 'role', id: leaderId }, settings: badSettings }),
+          ],
+          tempHome,
+          {
+            RAWDESK_INSTANCE_ROOT: endpoint.instanceRoot,
+            RAWDESK_SESSION_TOKEN: rawToken.secret,
+            RAWDESK_ROLE: JSON.stringify(rawAddr),
+          },
+        );
+        expect(sessionCliErr.code).not.toBe(0);
+        expect(sessionCliErr.stderr + sessionCliErr.stdout).toContain('INVALID_ARGUMENT');
+        expect(sessionCliErr.stderr + sessionCliErr.stdout).toContain(`/params/settings/${badField}`);
+      }
     }
     expect(watermark(db)).toBe(seqBeforeSessionCli);
 
-    // 2. Owner CLI rejects role businessRules with INVALID_ARGUMENT and zero DB writes.
+    // 2. Owner CLI rejects role rules & retired businessRules with INVALID_ARGUMENT and zero DB writes.
     const ownerCliErr = await runCliProcess(
       [
         'organization',
@@ -273,7 +283,7 @@ describe('Task-org1 public CLI & desktop local-socket IPC proofs (#20 & #22)', (
         '--instance=' + instance.instanceId,
         '--target=' + JSON.stringify(world),
         '--expected-version=2',
-        '--params=' + JSON.stringify({ subject: { kind: 'role', id: leaderId }, settings: { businessRules: '禁止' } }),
+        '--params=' + JSON.stringify({ subject: { kind: 'role', id: leaderId }, settings: { rules: '禁止' } }),
       ],
       tempHome,
       {
@@ -284,7 +294,7 @@ describe('Task-org1 public CLI & desktop local-socket IPC proofs (#20 & #22)', (
     expect(ownerCliErr.stderr + ownerCliErr.stdout).toContain('INVALID_ARGUMENT');
     expect(watermark(db)).toBe(seqBeforeSessionCli);
 
-    // 3. Owner CLI sets node businessRules and clears defaultRoot -> roots -> office with null, then organization read omits workspace cleanly.
+    // 3. Owner CLI sets node rules and clears defaultRoot -> roots -> office with null, then organization read omits workspace cleanly.
     const ownerNodeRule = await runCliProcess(
       [
         'organization',
@@ -292,7 +302,7 @@ describe('Task-org1 public CLI & desktop local-socket IPC proofs (#20 & #22)', (
         '--instance=' + instance.instanceId,
         '--target=' + JSON.stringify(world),
         '--expected-version=2',
-        '--params=' + JSON.stringify({ subject: { kind: 'node', id: businessNodeId }, settings: { businessRules: 'CLI写入的节点规则' } }),
+        '--params=' + JSON.stringify({ subject: { kind: 'node', id: businessNodeId }, settings: { rules: 'CLI写入的节点规则' } }),
       ],
       tempHome,
       { RAWDESK_INSTANCE_ROOT: endpoint.instanceRoot },

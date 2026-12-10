@@ -17,10 +17,10 @@ const imageFormats: Record<string, (head: Buffer) => boolean> = {
   'image/gif': head => ['GIF87a', 'GIF89a'].includes(head.toString('latin1', 0, 6)),
   'image/webp': head => head.toString('latin1', 0, 4) === 'RIFF' && head.toString('latin1', 8, 12) === 'WEBP',
 };
-export const inlineImageTypes: readonly string[] = Object.keys(imageFormats);
 
 export const attachmentArtifactId = (digest: string) => 'attachment/' + digest;
 export const attachmentDigest = (artifactId: string) => /^attachment\/([a-f0-9]{64})$/.exec(artifactId)?.[1];
+export const attachmentContentRef = (digest: string) => 'attachments/' + digest;
 
 function invalid(field: string): never {
   throw Object.assign(new Error('Invalid attachment upload'), {
@@ -65,9 +65,16 @@ export function messageAttachments(worldDirectory: string) {
   const queues = new Map<string, Promise<unknown>>();
 
   async function dropStale(now: number) {
-    for (const name of await readdir(uploads).catch(() => [] as string[])) {
+    const entries = await readdir(uploads).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return [] as string[];
+      throw error;
+    });
+    for (const name of entries) {
       const path = join(uploads, name);
-      const at = await stat(path).then(s => s.mtimeMs, () => now);
+      const at = await stat(path).then(s => s.mtimeMs, (error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return now;
+        throw error;
+      });
       if (now - at > staleUploadMs) await rm(path, { force: true });
     }
   }
@@ -99,13 +106,21 @@ export function messageAttachments(worldDirectory: string) {
     if (bytes.length > attachmentPieceLimit || (!bytes.length && p.byteLength > 0)) invalid('bytesBase64');
     if (!Number.isSafeInteger(p.offset) || p.offset < 0 || p.offset + bytes.length > p.byteLength) invalid('offset');
     // The same content uploaded again (or a retried last piece) is already here.
-    if (await size(join(kept, p.digest)) === p.byteLength) return { received: p.byteLength, complete: true };
+    const existingFile = join(kept, p.digest);
+    if (await size(existingFile) === p.byteLength) {
+      const format = imageFormats[p.mediaType];
+      if (format && !format(await readRange(existingFile, 0, 16))) invalid('mediaType');
+      return { received: p.byteLength, complete: true };
+    }
 
     const name = createHash('sha256').update(p.uploadId).digest('hex');
     const part = join(uploads, name + '.part');
     const meta = join(uploads, name + '.json');
     const wanted: Meta = { mediaType: p.mediaType, byteLength: p.byteLength, digest: p.digest };
-    const existing = await readFile(meta, 'utf8').then(text => JSON.parse(text) as Meta, () => undefined);
+    const existing = await readFile(meta, 'utf8').then(text => JSON.parse(text) as Meta, (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return undefined;
+      throw error;
+    });
     if (existing && (existing.mediaType !== wanted.mediaType || existing.byteLength !== wanted.byteLength || existing.digest !== wanted.digest)) {
       invalid('uploadId');
     }
@@ -131,7 +146,7 @@ export function messageAttachments(worldDirectory: string) {
 
   return {
     /** Path relative to the world's artifacts directory, as artifacts.read expects. */
-    contentRef: (digest: string) => 'attachments/' + digest,
+    contentRef: attachmentContentRef,
     /** One piece at a time per upload; pieces of different uploads may interleave. */
     write(p: UploadAttachmentParams): Promise<UploadProgress> {
       const previous = queues.get(p.uploadId) ?? Promise.resolve();

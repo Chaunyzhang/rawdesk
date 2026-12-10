@@ -243,8 +243,14 @@ function buildStatements(db: DatabaseSync) {
   const putRow = db.prepare(`INSERT INTO current_rows (domain, id, version, value_json, commit_sequence)
     VALUES (?, ?, ?, ?, ?) ON CONFLICT(domain, id) DO UPDATE SET version=excluded.version,
     value_json=excluded.value_json, commit_sequence=excluded.commit_sequence`);
+  const insertNewRow = db.prepare(`INSERT INTO current_rows (domain, id, version, value_json, commit_sequence)
+    VALUES (?, ?, ?, ?, ?) ON CONFLICT(domain, id) DO NOTHING`);
   return {
     putRow,
+    insertNewRow,
+    readRow: lazy(db, 'SELECT version, value_json FROM current_rows WHERE domain=? AND id=?'),
+    hasPendingAny: lazy(db, 'SELECT 1 FROM memory_pending_sources LIMIT 1'),
+    hasDomainRow: lazy(db, 'SELECT 1 FROM current_rows WHERE domain=? LIMIT 1'),
     hasBlindCommitted: lazy(db, 'SELECT 1 FROM memory_blind_originals WHERE conversation_id=? AND reply_id=?'),
     hasBlindPending: lazy(db, 'SELECT 1 FROM memory_pending_blind_replies WHERE conversation_id=? AND reply_id=?'),
     findMappedMessage: lazy(db, `SELECT world_id, command_id, holder_device_id, holder_instance_id, source_id, record_id, occurred_at_ms

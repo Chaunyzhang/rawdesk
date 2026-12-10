@@ -16,6 +16,7 @@ it.each(['peerManagedTool', 'managedTool'])('keeps disconnect available during a
   serveWriterCommands(new Map([['runtime.writerControl', handler]]), () => undefined, {
     db: new DatabaseSync(':memory:'), committed: new BroadcastChannel(randomUUID()), sockets: new Set(), pending: new Map(),
     state: { closing: false, active: true, relinquished: false }, collection: { async close() { closed.resolve(); } },
+    walMaintenance: { async close() {} },
   }, port1);
   const post = (id: number, name: string) => port2.postMessage({ id, input: { command: {
     commandId: String(id), method: 'runtime.writerControl', params: { action: name },

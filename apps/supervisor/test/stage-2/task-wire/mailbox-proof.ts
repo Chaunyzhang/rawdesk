@@ -154,8 +154,25 @@ vi.mock('node:child_process', async original => {
   } };
 });
 
+const MAILBOX_ORG_APPLY_ID = 'mailbox-proof-org';
+const requireEngineOrg = createRequire(join(fixtureRoot, 'apps/engine/package.json'));
+const { stableOrgEntityId, stableOrgObjectId } = requireEngineOrg('@rawdesk/organization/org') as {
+  stableOrgEntityId(worldId: string, requestId: string, localKey: string): string;
+  stableOrgObjectId(worldId: string, orgId: string, kind: 'node' | 'role' | 'relation', localKey: string): string;
+};
+const { companyLikeApplySteps, companyLikeIds } = requireEngineOrg('@rawdesk/organization/fixtures/company-like') as {
+  companyLikeApplySteps(options?: { includeRawLink?: boolean }): unknown[];
+  companyLikeIds(worldId: string, applyRequestId: string): { orgId: string; nodeId: string; leadId: string; coordinatorId: string; executorId: string };
+};
+const MAILBOX_ORG_KEY_MAP: Record<string, string> = {
+  leader: 'lead',
+  pm: 'coordinator',
+  worker: 'executor',
+  business: 'main',
+};
+export const mailboxCompanyIds = (worldId: string) => companyLikeIds(worldId, MAILBOX_ORG_APPLY_ID);
 const presetObjectId = (worldId: string, kind: 'node' | 'role', key: string) =>
-  createHash('sha256').update(JSON.stringify([worldId, 'default', kind, key])).digest('hex');
+  stableOrgObjectId(worldId, stableOrgEntityId(worldId, MAILBOX_ORG_APPLY_ID, 'company'), kind, MAILBOX_ORG_KEY_MAP[key] ?? key);
 const presetRoleId = (worldId: string, key: string) =>
   key === 'raw' ? 'raw' : presetObjectId(worldId, 'role', key);
 
@@ -453,7 +470,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
         }),
       ]);
       try {
-        engine.send({ instance: local, endpoint, launch, presets: join(checkout, 'presets'), previous: [], initial, buildId: basename(root),
+        engine.send({ instance: local, endpoint, launch, presets: '', previous: [], initial, buildId: basename(root),
           build: { buildId: 'test', artifactDigest: '1'.repeat(64) } });
         await wait('engine registration', ready);
       } finally { abort.abort(); }
@@ -474,7 +491,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       .catch(commandFailure(method)) as Promise<any>;
     const createStarted = controlClockMs();
     const creation = await client.command({ protocolMajor: 1, commandId: createCommandId, method: 'organization.create', target: local,
-      params: { presetId: 'default', workspace } } as any).catch(commandFailure('organization.create')) as any;
+      params: { workspace } } as any).catch(commandFailure('organization.create')) as any;
     expect(creation.error).toBeUndefined();
     const { world } = creation.result;
     expect(world.worldId).toBe(predictedWorldId);
@@ -484,6 +501,10 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       expect(errors).toEqual([]);
       return;
     }
+    await cmd('organization.apply', world, {
+      requestId: MAILBOX_ORG_APPLY_ID,
+      steps: companyLikeApplySteps({ includeRawLink: true }),
+    });
     db = new DatabaseSync(layout.worldDatabase(root, world.worldId), { readOnly: true });
     const role = (key: string) => ({ ...world, roleId: presetRoleId(world.worldId, key) });
     const scope = { scope: 'node', worldId: world.worldId, scopeId: businessId };

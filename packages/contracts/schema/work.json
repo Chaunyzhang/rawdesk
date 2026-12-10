@@ -20,7 +20,7 @@
           "x-result": {"$ref": "#/definitions/WorkerList"}
         },
         {
-          "description": "Spawn a worker of the addressed parent using the selected preset role.",
+          "description": "Spawn a temporary role of the addressed initiator using the selected base role.",
           "properties": {
             "method": {"const": "organization.spawnWorker"},
             "target": {"$ref": "base.json#/definitions/RoleAddress"},
@@ -94,7 +94,7 @@
           "x-result": {"$ref": "#/definitions/AssignmentView"}
         },
         {
-          "description": "Hand a task to a worker in one step: create a temporary worker of the caller's business unless params.to names an existing role, dispatch the task to it, and record the claim for a worker created here.",
+          "description": "Hand a task to a role in one step: create a temporary role of the caller's execution scope unless params.to names an existing role, dispatch the task to it, and record the claim for a role created here.",
           "properties": {
             "method": {"const": "assignments.delegate"},
             "target": {"$ref": "base.json#/definitions/RoleAddress"},
@@ -360,10 +360,10 @@
         "commandId": {"type": "string", "minLength": 1},
         "initiatorRole": {"$ref": "base.json#/definitions/RoleAddress"},
         "scopeId": {"type": "string", "minLength": 1},
-        "presetRoleKey": {"type": "string", "minLength": 1},
+        "baseRoleId": {"type": "string", "minLength": 1},
         "archived": {"type": "boolean"}
       },
-      "required": ["scope", "worldId", "role", "version", "commandId", "initiatorRole", "presetRoleKey", "archived"],
+      "required": ["scope", "worldId", "role", "version", "commandId", "initiatorRole", "baseRoleId", "archived"],
       "allOf": [{"$ref": "base.json#/definitions/ScopeOwnership"}]
     },
     "KindEnum": {"$ref": "driver.json#/definitions/LiveResource/properties/kind"},
@@ -401,24 +401,24 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "presetRoleKey": {"type": "string", "minLength": 1},
+        "baseRoleId": {"type": "string", "minLength": 1},
         "displayName": {"type": "string", "minLength": 1},
         "deviceId": {"type": "string", "minLength": 1}
       },
-      "required": ["presetRoleKey", "displayName"]
+      "required": ["baseRoleId", "displayName"]
     },
     "DelegateParams": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "task": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Short title. Names a worker created for it and heads the dispatch."},
-        "prompt": {"type": "string", "minLength": 1, "description": "The task the worker receives."},
-        "to": {"type": "string", "minLength": 1, "description": "An existing role in this world: its roleId or an installed preset role key. Omit to create a temporary worker."},
-        "preset": {"type": "string", "minLength": 1, "description": "Preset role key for a created worker. Defaults to worker."},
+        "task": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Short title. Names a temporary role created for it and heads the dispatch."},
+        "prompt": {"type": "string", "minLength": 1, "description": "The task the recipient role receives."},
+        "to": {"type": "string", "minLength": 1, "description": "An existing role ID in this world. Omit to create a temporary role."},
+        "baseRoleId": {"type": "string", "minLength": 1, "description": "Optional base role ID for a created temporary role. Defaults to the initiator's defaultHelperRoleId."},
         "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"}
       },
       "required": ["task", "prompt"],
-      "not": {"required": ["to", "preset"]}
+      "not": {"required": ["to", "baseRoleId"]}
     },
     "DelegateResult": {
       "type": "object",

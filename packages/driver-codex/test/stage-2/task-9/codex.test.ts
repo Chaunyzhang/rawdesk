@@ -253,8 +253,8 @@ it('binds the original submitted batch and enables interrupt only after receivin
 it('appends owner images after the round text on turn start and on steer', async () => {
   const { driver, io, grant } = rig('t');
   const shown = { ...mail, attachments: [{ name: 'a.png', mediaType: 'image/png', byteLength: 3, path: '/copy/a.png', shownAsImage: true }] };
-  const media = { inputs: [shown], images: [{ mediaType: 'image/png', data: 'AAAA' }] };
-  const image = { type: 'image', url: 'data:image/png;base64,AAAA' };
+  const media = { inputs: [shown], images: [{ mediaType: 'image/png', path: '/copy/a.png' }] };
+  const image = { type: 'localImage', path: '/copy/a.png' };
   const t = target('t', 'placeholder');
   delete t.vendorRoundId;
   const submit = frame(t, { kind: 'submit', inputs: [mail] });

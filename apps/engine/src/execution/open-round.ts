@@ -21,7 +21,7 @@ import type { WorldAddress, RoleAddress } from '@rawdesk/contracts/base';
 import type { HostOpen } from '@rawdesk/contracts/harness';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
 import type { MCPRequest, StreamACK, StreamPosition, TreeChallenge } from '@rawdesk/contracts/tree';
-import { socketDirectory, localIpcPath } from '@rawdesk/device-transport/local';
+import { connectWithSignal, socketDirectory, localIpcPath } from '@rawdesk/device-transport/local';
 import type { createSessionIdentity } from '../mcp/identity.js';
 import { createSessionServer, type createSessionTools } from '../mcp/server.js';
 import type { Commit, WriterState } from '../runtime/writer-commands.js';
@@ -29,6 +29,7 @@ import type { Start } from '../runtime/writer-config.js';
 import type { worldAccountProbes } from './account-probes.js';
 import { holder, broker } from './broker.js';
 import { dispatchWake, markUnconfirmed, prepareDispatch } from './dispatch.js';
+import { handOverAttempt, type ReleaseTreePort } from './hand-over.js';
 import { ingestInterventionReport } from './intervene.js';
 import { InvalidDriverReport } from './ingest.js';
 import { type IdleRound, prepareRound } from './prepare-round.js';
@@ -68,6 +69,7 @@ export async function wake(deps: {
   idle: Map<string, IdleRound>; sockets: Set<Socket>; liveControls: Map<string, LiveControl>;
   tools: ReturnType<typeof createSessionTools>; sessions: ReturnType<typeof createSessionIdentity>;
   committed: BroadcastChannel; controlForRound: ReturnType<typeof roundControls>; schedule(): void;
+  releaseTree?: ReleaseTreePort;
   peer?: PeerExecutionPort; probes: ReturnType<typeof worldAccountProbes>; prepareWake: typeof prepareMailWake; messages: ReadonlyMap<string, RoundMessageHandler>;
 }, role: RoleAddress, unsent?: MailIntent, occurrence?: Omit<NonNullable<WakeRequest['occurrence']>, 'boundary'>) {
   const { options, world, db, commit, state, idle, sockets, liveControls, tools, sessions, committed, controlForRound, schedule } = deps;
@@ -157,7 +159,7 @@ export async function wake(deps: {
     }
     async function rawBoundary(sealTail: boolean, signal?: AbortSignal) {
       if (state.closing) throw new Error('World writer closing');
-      const boundary = createConnection({ path: localIpcPath(treeSockets, 'seal.sock'), signal });
+      const boundary = connectWithSignal({ path: localIpcPath(treeSockets, 'seal.sock') }, signal);
       sockets.add(boundary);
       let data = '';
       try {
@@ -384,6 +386,16 @@ export async function wake(deps: {
     }
   };
   await dispatchWake(dispatch, { open,
-    unconfirmed: async attempt => { if (!state.closing && !state.relinquished) commit('execution.unconfirmed', tx => markUnconfirmed(tx, attempt)); }
+    unconfirmed: async attempt => {
+      if (state.closing || state.relinquished) return;
+      const unknown = commit('execution.unconfirmed', tx => {
+        markUnconfirmed(tx, attempt);
+        return tx.readRow(attemptRef(id))?.value.state === 'needsReconciliation';
+      });
+      if (!unknown) return;
+      // The connection to this round is gone and its result unknown. Stop its process, then the role's own Agent
+      // takes its letters over in the next round (boss 2026-12-09: 待核对交给岗位 Agent).
+      await handOverAttempt({ db, options, state, commit, schedule, releaseTree: deps.releaseTree }, id);
+    }
   });
 }

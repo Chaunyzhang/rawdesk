@@ -63,6 +63,16 @@ export function fixture() {
     });
     return value;
   }
+  write(tx => tx.apply({ rows: [
+    rowChange('organization.world', world.worldId, 0, {
+      world,
+      organization: { archived: false, values: { executionScope: scope, relations: [] } },
+    }),
+    rowChange('organization.node', business.scopeId, 0, {
+      organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
+        values: { executionScope: { scope: 'node', worldId: world.worldId, scopeId: business.scopeId } } },
+    }),
+  ] }));
   const history: PricingHistory = (_tx, domain, id) => {
     const path = domain === 'budget.usage' ? '$.reading.consumptionId' : '$.consumptionId';
     const rows = id === undefined ? db.prepare('SELECT value_json FROM current_rows WHERE domain=?').all(domain) :

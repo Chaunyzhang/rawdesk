@@ -30,9 +30,9 @@ export function proofWorld(root: string, world: WorldAddress) {
   const seed = worldCommit(transactions, world, owner);
   seed('fixture.organization', tx => tx.apply({ rows: [
     { ref: { domain: 'organization.world', id: world.worldId }, expectedVersion: 0, next: { version: 1,
-      value: { office: workspace, roleIds: ['editor'] } } },
+      value: { office: workspace, roleIds: ['editor'], organization: { archived: false, values: { executionScope: { scope: 'world', worldId: world.worldId }, office: workspace } } } } },
     { ref: { domain: 'organization.role', id: 'editor' }, expectedVersion: 0, next: { version: 1,
-      value: { displayName: 'Editor', scope: 'world' } } },
+      value: { displayName: 'Editor', scope: 'world', organization: { archived: false, values: { displayName: 'Editor', executionScope: { scope: 'world', worldId: world.worldId } } } } } },
     { ref: { domain: 'occupancy.current', id: 'editor' }, expectedVersion: 0, next: { version: 1,
       value: { occupancyGeneration: 1 } } },
   ] }));

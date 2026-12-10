@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { orderedUuid } from '@rawdesk/command-runtime/round-ports';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { canonicalOwnerJSON } from '@rawdesk/command-runtime/owner-authorize';
@@ -8,7 +8,7 @@ import type { OpenRoundV2 } from '@rawdesk/contracts/driver';
 import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import { currentRef, type Occupant } from '@rawdesk/occupancy/attempt';
 import { claimHandoffInput, type SummaryHandoff } from '@rawdesk/occupancy/handoff';
-import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
+import { scopeCarriesCredentials } from '@rawdesk/organization/world';
 import { clearAgentMissing } from '@rawdesk/owner-inbox/system-messages';
 import { grantRef } from '@rawdesk/privacy/grant';
 import { explicitProfile, missingAccountNotice, type LaunchProfile } from './account-config.js';
@@ -55,11 +55,8 @@ function prepareSummaryInput({ options, db, idle, now = Date.now }: Pick<LocalRo
     settleSummary(tx, summary, { reason: 'sessionUnavailable' });
     return;
   }
-  const round = { role, attemptId: randomUUID(), roundId: randomUUID(), sessionId: seat.sessionId, occupancyGeneration: seat.occupancyGeneration };
-  const installed = readInstalledPresets(tx);
-  const canCarryCredentials = installed.length > 0
-    ? (scope.scope === 'world' ? canCarryCredentialGrant(installed, { kind: 'world' }) : readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryCredential ?? false)
-    : scope.scope === 'node';
+  const round = { role, attemptId: orderedUuid(), roundId: orderedUuid(), sessionId: seat.sessionId, occupancyGeneration: seat.occupancyGeneration };
+  const canCarryCredentials = scopeCarriesCredentials(tx, scope);
   const credentials = canCarryCredentials ? config.credentials?.[scope.scope === 'world' ? 'world' : scope.scopeId] ?? {} : {};
   const grants = canCarryCredentials ? Object.keys(credentials).map(credentialRef =>
     tx.readRow(grantRef({ ...scope, execution: options.instance, credentialRef }))?.version ?? 0) : [];
@@ -77,9 +74,9 @@ function prepareSummaryInput({ options, db, idle, now = Date.now }: Pick<LocalRo
   const input = appointedInput(settingsFor(tx, role, selected), account);
   const request: WakeRequest = {
     round, ...(resume && { resume }), summary: { handoffId: summary.handoffId, nowMs: now() },
-    tree: reuse?.tree ?? { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 },
+    tree: reuse?.tree ?? { treeId: orderedUuid(), launchId: orderedUuid(), treeGeneration: 1 },
     workspace, ...(config.account && { launchProfile: config }), credentialRefs: Object.keys(credentials), estimate: {
-      intentId: randomUUID(), currency: config.currency,
+      intentId: orderedUuid(), currency: config.currency,
       estimatedMicros: config.estimatedMicros, ...(config.estimatedCredits && { estimatedCredits: config.estimatedCredits }), windows: config.windows, basis: {
         kind: 'estimated', observedAtMs: Date.now(), confidence: 'low',
         reason: '本机 Agent 的轮前用量预估', sourceRef: config.estimateSource,
@@ -158,16 +155,13 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
     driverVersion: config.driverVersion, grantVersion: 0, ruleVersion: 0,
   }, { hotReload: false, ...(appointed && !config.officialDefaultModel && { selectedModel: model }) });
   if (!holder) return;
-  const round = unsent?.round ?? { role, attemptId: randomUUID(), roundId: randomUUID(),
+  const round = unsent?.round ?? { role, attemptId: orderedUuid(), roundId: orderedUuid(),
     sessionId: holder.sessionId, occupancyGeneration: holder.occupancyGeneration };
   const bound = prior?.binding ?? tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value;
   if (!bound || typeof bound.model !== 'string' || bound.accountRef !== config.accountRef || bound.accountConfigVersion !== config.accountConfigVersion ||
     bound.driverVersion !== config.driverVersion) return;
   const boundModel = bound.model;
-  const installed = readInstalledPresets(tx);
-  const canCarryCredentials = installed.length > 0
-    ? (scope.scope === 'world' ? canCarryCredentialGrant(installed, { kind: 'world' }) : readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryCredential ?? false)
-    : scope.scope === 'node';
+  const canCarryCredentials = scopeCarriesCredentials(tx, scope);
   const scopeKey = scope.scope === 'world' ? 'world' : scope.scopeId;
   const credentials = canCarryCredentials ? config.credentials?.[scopeKey] ?? {} : {};
   const grants = canCarryCredentials ? Object.keys(credentials).map(credentialRef =>
@@ -187,9 +181,9 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
   }
   const request: WakeRequest = {
     round, ...(resume && { resume }), ...(trigger && { occurrence: trigger }), ...(mailWake && { mailSelection: mailWake }),
-    tree: unsent?.tree ?? reuse?.tree ?? { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 },
+    tree: unsent?.tree ?? reuse?.tree ?? { treeId: orderedUuid(), launchId: orderedUuid(), treeGeneration: 1 },
     workspace, roleInput: input, ...(appointed && { launchProfile: config }), credentialRefs: Object.keys(credentials), estimate: {
-      intentId: unsent?.intentId ?? randomUUID(), currency: config.currency,
+      intentId: unsent?.intentId ?? orderedUuid(), currency: config.currency,
       estimatedMicros: config.estimatedMicros, ...(config.estimatedCredits && { estimatedCredits: config.estimatedCredits }), windows: config.windows, basis: {
         kind: 'estimated', observedAtMs: Date.now(), confidence: 'low',
         reason: '本机 Agent 的轮前用量预估', sourceRef: config.estimateSource,
@@ -243,7 +237,7 @@ export function preparePeerInput(db: DatabaseSync, tx: WriteTransaction, role: R
   if (!holder || holder.occupancyGeneration !== seat.occupancyGeneration ||
       bound?.accountConfigVersion !== (unsent ? seat.accountConfigVersion : profile.accountConfigVersion)) return;
   const round = unsent?.round ?? { role, sessionId: holder.sessionId, occupancyGeneration: holder.occupancyGeneration,
-    roundId: randomUUID(), attemptId: randomUUID() };
-  const tree = unsent?.tree ?? { launchId: randomUUID(), treeId: randomUUID(), treeGeneration: 1 };
+    roundId: orderedUuid(), attemptId: orderedUuid() };
+  const tree = unsent?.tree ?? { launchId: orderedUuid(), treeId: orderedUuid(), treeGeneration: 1 };
   return { account, profile, estimate, windows, input, round, tree };
 }

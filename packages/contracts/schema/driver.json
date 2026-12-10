@@ -31,6 +31,27 @@
     {"$ref": "#/definitions/DeclineVendorTurn"}
   ],
   "definitions": {
+    "PreparedImage": {
+      "description": "Host-prepared inline image for a driver turn. Base64 data is omitted when the driver reads by path.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mediaType": {"type": "string", "minLength": 1},
+        "path": {"type": "string", "minLength": 1},
+        "data": {"type": "string"}
+      },
+      "required": ["mediaType", "path"]
+    },
+    "PreparedInputs": {
+      "description": "Prepared round inputs with local read-only attachment paths and inline images handed to a driver.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "inputs": {"type": "array", "items": {}},
+        "images": {"type": "array", "items": {"$ref": "#/definitions/PreparedImage"}}
+      },
+      "required": ["inputs", "images"]
+    },
     "RoundInput": {
       "type": "object",
       "additionalProperties": false,

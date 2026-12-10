@@ -22,7 +22,7 @@ import type { BudgetPort } from '@rawdesk/command-runtime/round-ports';
 import { dispatchStatus, occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { bind } from '@rawdesk/occupancy/attempt';
 import { grantRef } from '@rawdesk/privacy/grant';
-import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
+import { scopeCarriesCredentials } from '@rawdesk/organization/world';
 import { isClosedWorker } from '@rawdesk/organization/workers';
 import { withinWorkspace } from '@rawdesk/conversations/mailbox';
 import { requestsWake } from '@rawdesk/conversations/members';
@@ -84,11 +84,42 @@ export type MailIntent = {
   resume?: { vendorSessionId: string; generation: number; sourceTree?: TreeRef };
   launchProfile?: import('./account-config.js').LaunchProfile;
   occurrence?: WakeOccurrence;
+  // Letters taken over from a round whose outcome is unknown. The round opens with this note before them.
+  notice?: { noticeId: string; prompt: string };
   // The summary round of this handoff. Its only input is the writing request; it takes no mail.
   summary?: { handoffId: string; prompt: string };
   // A turn the vendor started on its own after round parentRound ended. The round takes no mail; the turn is its input.
   vendorTurn?: { id: string; parentRound: RoundRef };
 };
+
+// A letter the role's Agent took over from a round whose outcome is unknown (boss 2026-12-09: 待核对交给岗位 Agent).
+// Keyed like its delivery. notedIn is the round that carried the note.
+export const handOverRef = (deliveryId: string) => ({ domain: 'execution.handOver', id: deliveryId });
+export type HandOver = { fromAttemptId: string; atMs: number; count: number; notedIn?: string };
+
+const excerpt = (body: string) => {
+  const line = body.replace(/\s+/g, ' ').trim();
+  return line.length > 60 ? line.slice(0, 60) + '…' : line;
+};
+
+// The note goes with the first round that carries a taken-over letter. A round that never went out tells nobody.
+function handOverNotice(tx: WriteTransaction, round: RoundRef, mail: Message[]): MailIntent['notice'] {
+  const taken: Message[] = [];
+  for (const message of mail) {
+    const ref = handOverRef(deliveryRef(message.messageId, round.role.roleId).id);
+    const row = tx.readRow(ref)?.value as HandOver | undefined;
+    if (!row) continue;
+    if (row.notedIn && tx.readRow(attemptRef(row.notedIn))?.value.state !== 'released') continue;
+    taken.push(message);
+    put(tx, ref, { ...row, notedIn: round.attemptId });
+  }
+  if (!taken.length) return;
+  const prompt = 'RawDesk 提示：下面' + (taken.length > 1 ? '这 ' + taken.length + ' 条消息' : '这条消息') +
+    '之前已经交给过这个岗位，但那一轮中途断了，没能确认处理到哪一步：\n' +
+    taken.map(message => '- ' + excerpt(message.body)).join('\n') +
+    '\n可能已经做完、做了一半，也可能还没开始。先核对（看文件、看记录），做过的不要重做，没做完的接着做。';
+  return { noticeId: JSON.stringify(['execution.handOver', round.attemptId]), prompt };
+}
 
 export const intentRef = (attemptId: string) => ({ domain: 'execution.mailIntent', id: attemptId });
 export const attemptRef = (attemptId: string) => ({ domain: 'occupancy.attempt', id: attemptId });
@@ -132,6 +163,25 @@ export function returnUnsentOccurrence(tx: TransactionReader, intent: MailIntent
   return { ref, expectedVersion: row.version, next: { version: row.version + 1, value: { ...original, status: 'pending' } } };
 }
 
+// Wake the role when at least one returned letter requests a wake and the worker is still active.
+export function wakeReturnedMail(tx: WriteTransaction, role: RoleAddress, messageIds: Iterable<string>) {
+  if (isClosedWorker(tx, role)) return;
+  let wakes = false;
+  for (const messageId of messageIds) {
+    const mail = tx.readRow({ domain: 'conversations.message', id: messageId })?.value as Message | undefined;
+    if (!mail || tx.readRow({ domain: 'execution.mailSource', id: messageId })) continue;
+    const membership = tx.readRow(membershipVersionRef(mail.conversationId, mail.memberVersion))?.value as MembershipSnapshot | undefined;
+    if (requestsWake(mail, role, membership)) {
+      wakes = true;
+      break;
+    }
+  }
+  if (!wakes) return;
+  const ref = mailWakeupRef(role);
+  const marker = tx.readRow(ref)?.value;
+  if (marker && marker.status !== 'pending') put(tx, ref, { ...marker, status: 'pending' });
+}
+
 // Return just the letters still owned by this send. Preserve the latest mail watermark.
 export function requeueUnsentMail(tx: WriteTransaction, intent: MailIntent) {
   const { role, attemptId } = intent.round;
@@ -139,7 +189,7 @@ export function requeueUnsentMail(tx: WriteTransaction, intent: MailIntent) {
     const change = returnUnsentOccurrence(tx, intent);
     if (change) tx.apply({ rows: [change] });
   }
-  let returned = false;
+  const returned: string[] = [];
   const open = tx.readRow(openInputRef(attemptId))?.value as RoundBatch | undefined;
   for (const messageId of intent.messageIds) {
     const receiptRef = deliveryRef(messageId, role.roleId);
@@ -149,17 +199,9 @@ export function requeueUnsentMail(tx: WriteTransaction, intent: MailIntent) {
     const ref = inputRef(receiptRef);
     if (tx.readRow(ref)?.value.attemptId !== attemptId) continue;
     put(tx, ref, { attemptId: null });
-    const mail = tx.readRow({ domain: 'conversations.message', id: messageId })?.value as Message | undefined;
-    if (mail && !tx.readRow({ domain: 'execution.mailSource', id: messageId })) {
-      const membership = tx.readRow(membershipVersionRef(mail.conversationId, mail.memberVersion))?.value as MembershipSnapshot | undefined;
-      returned ||= requestsWake(mail, role, membership);
-    }
+    returned.push(messageId);
   }
-  if (returned && !isClosedWorker(tx, role)) {
-    const ref = mailWakeupRef(role);
-    const marker = tx.readRow(ref)?.value;
-    if (marker && marker.status !== 'pending') put(tx, ref, { ...marker, status: 'pending' });
-  }
+  wakeReturnedMail(tx, role, returned);
 }
 
 // Use the same SQLite connection as the active world write transaction. Message
@@ -569,10 +611,7 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   if (workspace.ownerDeviceId !== execution.deviceId) throw new Error('Workspace differs from the execution device');
   const versions = new Map<string, number>();
   let grantVersion = 0;
-  const installed = readInstalledPresets(tx);
-  const canCarryCredentials = installed.length > 0
-    ? (scope.scope === 'world' ? canCarryCredentialGrant(installed, { kind: 'world' }) : readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryCredential ?? false)
-    : scope.scope === 'node';
+  const canCarryCredentials = scopeCarriesCredentials(tx, scope);
   const credentialOwner = request.credentialScope ?? readExecutionScope(tx.world.worldId, binding);
   for (const credentialRef of new Set(canCarryCredentials && isDeepStrictEqual(scope, credentialOwner) ? request.credentialRefs : [])) {
     const grant = tx.readRow(grantRef({ ...scope, execution, credentialRef }));
@@ -617,20 +656,29 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
     conversationId: trigger.conversationId, occurrence: trigger.occurrence } : {
     causeId: mailWake!.first.messageId, commandId: mailWake!.first.commandId, conversationId: mailWake!.first.conversationId,
   };
+  const notice = handOverNotice(tx, round, mail);
   const intent: MailIntent = { round, tree, ...(request.resume && { resume: request.resume }), execution, workspace, scope, ...(roleInput && { roleInput }), ...(request.launchProfile && { launchProfile: request.launchProfile }), ...origin,
-    credentials: [...versions], intentId: estimate.intentId, messageIds: mail.map(message => message.messageId) };
-  put(tx, intentRef(round.attemptId), intent);
-  const kind = trigger ? 'execution.openOccurrence' : 'execution.openRound';
-  tx.apply({ outbox: [{ actionId: JSON.stringify([kind, round.attemptId]), kind,
-    commandId: origin.commandId, payload: { attemptId: round.attemptId, launchId: tree.launchId } }] });
-  if (trigger) put(tx, occurrenceRef(trigger.occurrence.occurrenceId), { ...trigger.occurrence, round, inputPosition: 0 });
-  if (summary) put(tx, summaryRef(round.role), { ...summary, phase: 'opening', attemptId: round.attemptId,
-    writeUntil: request.summary!.nowMs + summaryWriteMs });
+    ...(notice && { notice }), credentials: [...versions], intentId: estimate.intentId, messageIds: mail.map(message => message.messageId) };
+  const rowWrite = (ref: RowRef, value: Record<string, unknown>) => {
+    const version = tx.readRow(ref)?.version ?? 0;
+    return { ref, expectedVersion: version, next: { version: version + 1, value } };
+  };
+  const rowsToWrite = [rowWrite(intentRef(round.attemptId), intent)];
+  if (trigger) rowsToWrite.push(rowWrite(occurrenceRef(trigger.occurrence.occurrenceId), { ...trigger.occurrence, round, inputPosition: 0 }));
+  if (summary) rowsToWrite.push(rowWrite(summaryRef(round.role), { ...summary, phase: 'opening', attemptId: round.attemptId,
+    writeUntil: request.summary!.nowMs + summaryWriteMs }));
   for (const message of mail) {
-    put(tx, inputRef(deliveryRef(message.messageId, round.role.roleId)), { attemptId: round.attemptId });
+    rowsToWrite.push(rowWrite(inputRef(deliveryRef(message.messageId, round.role.roleId)), { attemptId: round.attemptId }));
   }
-  if (marker && selectedEntries.some(entry => entry.wakes))
-    put(tx, mailWakeupRef(round.role), { ...marker.value, status: 'inRound' });
+  if (marker && selectedEntries.some(entry => entry.wakes)) {
+    rowsToWrite.push(rowWrite(mailWakeupRef(round.role), { ...marker.value, status: 'inRound' }));
+  }
+  const kind = trigger ? 'execution.openOccurrence' : 'execution.openRound';
+  tx.apply({
+    rows: rowsToWrite,
+    outbox: [{ actionId: JSON.stringify([kind, round.attemptId]), kind,
+      commandId: origin.commandId, payload: { attemptId: round.attemptId, launchId: tree.launchId } }],
+  });
   return intent;
 }
 

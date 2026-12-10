@@ -28,6 +28,14 @@ export function withinWorkspace(root: WorkspaceRef, selected: WorkspaceRef): boo
   return path !== '..' && !path.startsWith('../');
 }
 
+const boundMessageAttachments = new WeakSet<readonly unknown[]>();
+
+export function bindMessageAttachments<T extends NonNullable<Message['attachments']>[number]>(attachments: readonly T[]): T[] {
+  const copy = attachments.map(item => ({ ...item }));
+  boundMessageAttachments.add(copy);
+  return copy;
+}
+
 // The writer supplies the authenticated sender, business binding, allocated
 // commit sequence and current membership from the same transaction.
 export function sendMessage(command: CommandEnvelope<'conversation.send'>, context: MailContext) {
@@ -36,7 +44,10 @@ export function sendMessage(command: CommandEnvelope<'conversation.send'>, conte
   const invalidArgument = (location: string, message: string) => Object.assign(new Error(message), {
     code: 'INVALID_ARGUMENT', location, retry: 'correctInput', correlationId: command.commandId,
   } satisfies CommandError);
-  const { workspace: _requestedWorkspace, ...fields } = params;
+  const { workspace: _requestedWorkspace, attachments, ...fields } = params as typeof params & { attachments?: Message['attachments'] };
+  if (attachments !== undefined && (!Array.isArray(attachments) || (attachments.length > 0 && !boundMessageAttachments.has(attachments)))) {
+    throw invalidArgument('params.attachments', 'Message attachments must be bound by the mail route');
+  }
   const selected = params.workspace ?? workspace;
   const peer = context.peer;
   const peerWorkspace = peer?.workspace && withinWorkspace(peer.workspace, selected);
@@ -73,8 +84,7 @@ export function sendMessage(command: CommandEnvelope<'conversation.send'>, conte
   const memberVersion = expanded ? previousVersion + 1 : previousVersion;
   let owner: ReturnType<typeof readExecutionScope>;
   try {
-    owner = params.scope !== undefined || params.worldId !== undefined || params.scopeId !== undefined ||
-        ('businessId' in params && (params as { businessId?: unknown }).businessId !== undefined)
+    owner = params.scope !== undefined || params.worldId !== undefined || params.scopeId !== undefined
       ? readExecutionScope(command.target.worldId, params)
       : { scope: 'world', worldId: command.target.worldId };
   } catch {
@@ -83,6 +93,7 @@ export function sendMessage(command: CommandEnvelope<'conversation.send'>, conte
   const localWorkspace = peerWorkspace ? undefined : params.workspace;
   const message = {
     ...fields, ...owner, ...(localWorkspace && { workspace: localWorkspace }),
+    ...(attachments?.length ? { attachments: [...attachments] } : {}),
     sender, commandId: command.commandId, commitSequence, memberVersion,
   } satisfies Message;
   const deliveries: RecipientReceipt[] = localRecipients.map(recipient => ({

@@ -16,12 +16,13 @@ import { checkInboundHeader, type AuthenticatedRoundLink, type BudgetPort, type 
 import { grantRef } from '@rawdesk/privacy/grant';
 import { injectCredentials, type AuthenticatedExecution } from '@rawdesk/privacy/injection';
 import { releaseUnsentAttempt } from '@rawdesk/occupancy/attempt';
-import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
+import { scopeCarriesCredentials } from '@rawdesk/organization/world';
 import { detailsRef, organizationName } from '@rawdesk/owner-inbox/system-messages';
 import { record } from '@rawdesk/owner-inbox/item';
 import { reconcileReservation } from '@rawdesk/budget/settle';
 import { occurrenceRef } from '@rawdesk/wakeups/occurrences';
 import { InvalidDriverReport, invalidReportItemId } from './ingest.js';
+import { lostRoundRef } from './hand-over.js';
 import { rememberProviderHost } from './provider-requests.js';
 import { attemptRef, intentRef, put, reconnectRef, requeueUnsentMail, type MailIntent } from './wake.js';
 
@@ -50,11 +51,7 @@ export function injectForOpen(tx: WriteTransaction, connection: AuthenticatedExe
   if (!intent) throw new Error('Missing credential binding');
   if (!attempt) return [];
   const scope = readExecutionScope(tx.world.worldId, attempt.binding);
-  const installed = readInstalledPresets(tx);
-  const allowed = installed.length > 0
-    ? (scope.scope === 'world' ? canCarryCredentialGrant(installed, { kind: 'world' }) : readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryCredential ?? false)
-    : scope.scope === 'node';
-  if (!allowed) return [];
+  if (!scopeCarriesCredentials(tx, scope)) return [];
   const result = injectCredentials(tx, attempt, connection, new Map(intent.credentials), resolve);
   if (result.changes.rows.length) tx.apply(result.changes);
   return result.outcomes;
@@ -79,9 +76,12 @@ function takeSend<F extends HostOpen>(tx: WriteTransaction, attemptId: string, l
   const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value.permit as RoundPermit;
   const header = { ...request.header, requestId: permit.intentId };
   const open = frame(intent, { tree: intent.tree, workspace: intent.workspace, header, permit });
-  put(tx, { domain: 'execution.send', id: attemptId }, { header, challenge: request, buildId, parameterDigest: hostOpenDigest(open) });
-  tx.apply({ events: [{ eventId: JSON.stringify(['round.dispatch', attemptId]), kind: 'round.dispatch',
-    target: intent.round.role, commandId: intent.commandId, causeId: intent.causeId, data: { attemptId, buildId } }] });
+  tx.apply({
+    rows: [{ ref: { domain: 'execution.send', id: attemptId }, expectedVersion: 0,
+      next: { version: 1, value: { header, challenge: request, buildId, parameterDigest: hostOpenDigest(open) } } }],
+    events: [{ eventId: JSON.stringify(['round.dispatch', attemptId]), kind: 'round.dispatch',
+      target: intent.round.role, commandId: intent.commandId, causeId: intent.causeId, data: { attemptId, buildId } }],
+  });
   put(tx, attemptRef(attemptId), { ...attempt, tree: intent.tree, inputState: 'possiblySent' });
   return open;
 }
@@ -97,6 +97,9 @@ export function takeOpen(tx: WriteTransaction, attemptId: string, link: Authenti
         ...(attachments?.length && { attachments }) };
     });
     let roundInputs: HarnessOpen['inputs'];
+    // Letters taken over from a round whose outcome is unknown come after a note telling the Agent to check them first.
+    const notice: OccurrenceInput[] = intent.notice ? [{ kind: 'occurrence', occurrenceId: intent.notice.noticeId,
+      scope: readExecutionScope(intent.round.role.worldId, intent.scope!), prompt: intent.notice.prompt }] : [];
     if (intent.summary) {
       // The writing request reuses the occurrence input, identified by the handoff ID. The round takes no mail.
       roundInputs = [{ kind: 'occurrence', occurrenceId: intent.summary.handoffId,
@@ -112,11 +115,11 @@ export function takeOpen(tx: WriteTransaction, attemptId: string, link: Authenti
       if (!isDeepStrictEqual(occurrence?.round, intent.round) || occurrence?.status !== 'pending')
         throw new Error('Occurrence does not belong to this send');
       put(tx, ref, { ...occurrence, status: 'dispatched' });
-      roundInputs = [input, ...inputs];
+      roundInputs = [input, ...notice, ...inputs];
     } else {
       const first = inputs.shift();
       if (!first) throw new Error('Empty mail intent');
-      roundInputs = [first, ...inputs];
+      roundInputs = notice[0] ? [notice[0], first, ...inputs] : [first, ...inputs];
     }
     return { kind: 'driver.openRoundV2', ...common, inputs: roundInputs, parameterDigest: openRoundDigest({ ...common, inputs: roundInputs }) };
   });
@@ -296,6 +299,13 @@ export function markUnconfirmed(tx: WriteTransaction, send: UnconfirmedSend & { 
     const connection = reconnectRef(attemptId);
     const state = tx.readRow(connection)?.value;
     if (!state?.hostLost) put(tx, connection, { ...state, hostLost: true });
+  }
+  // A local round whose result went unrecorded is not the boss's to-do, and the boss can do nothing about it
+  // (boss 2026-12-09: 待核对交给岗位 Agent). Once its process is gone the role's own Agent takes its letters over
+  // (hand-over.ts). Only the reason is kept.
+  if (!remote && !unsent) {
+    put(tx, lostRoundRef(attemptId), { reason, hostLost: send.hostLost === true, invalidFormat: send.invalidFormat === true });
+    return;
   }
   const roleName = organizationName(tx, 'role', intent.round.role.roleId) ?? '这个岗位';
   const body = send.invalidFormat ? roleName + ' 交回的汇报格式不对，没能记下。' : unsent ? roleName + ' 这一轮没能发出去，已放回队列。' :

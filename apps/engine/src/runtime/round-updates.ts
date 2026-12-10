@@ -96,8 +96,15 @@ export class RoundUpdates {
   private readonly drafts = new Map<string, LiveDraft>();
   private readonly lastDelta = new Map<string, { attemptId: string; sequence: number; publishedAt?: number }>();
   private readonly lastCommit = new Map<string, Pick<RoundCommit, 'commitSequence' | 'committedAtMs'>>();
+  private preparedDrafts = false;
 
-  constructor(private readonly notify: (signal: Signal) => void) { prepareSpeechDrafts(); }
+  constructor(private readonly notify: (signal: Signal) => void) {}
+
+  private ensureDraftsPrepared(): void {
+    if (this.preparedDrafts) return;
+    this.preparedDrafts = true;
+    prepareSpeechDrafts();
+  }
 
   private clear(draft: LiveDraft) {
     const roleId = draft.round.role.roleId;
@@ -119,6 +126,7 @@ export class RoundUpdates {
   }
 
   receive(tx: TransactionReader, input: DraftInput) {
+    this.ensureDraftsPrepared();
     const { report, link, tree, attemptId, peer, launch } = input;
     if (!isSpeechDraft(report) || checkInboundHeader(link, report.header) || !sameInstance(tx.world, link.local))
       throw new InvalidDriverReport('Invalid draft header');

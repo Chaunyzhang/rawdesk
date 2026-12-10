@@ -7,7 +7,7 @@ import { PassThrough, Readable, Writable } from 'node:stream';
 import type { EventEmitter } from 'node:events';
 import { query, type EffortLevel, type PermissionMode, type SDKUserMessage, type SpawnedProcess, type SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
 import type * as Tree from '@rawdesk/contracts/tree';
-import type { ResolvedWorkspace } from '@rawdesk/contracts/driver';
+import type { PreparedImage, ResolvedWorkspace } from '@rawdesk/contracts/driver';
 import { claudeMaxBudgetUsd, claudePromptDigest, type ClaudeApiBudget, type ClaudeLaunchEvidence } from './capabilities.js';
 import type { PreToolUseHooks } from './pre-tool.js';
 
@@ -132,10 +132,13 @@ function proxyProcess(options: SpawnOptions, port: TreeProcessPort, callbacks: S
 export type ClaudeContent = SDKUserMessage['message']['content'];
 
 // The round text first, then the owner's images as base64 image blocks. Without images the content stays the plain string.
-export function claudeContent(text: string, images: readonly { mediaType: string; data: string }[] = []): ClaudeContent {
+export function claudeContent(text: string, images: readonly PreparedImage[] = []): ClaudeContent {
   if (!images.length) return text;
-  return [{ type: 'text', text }, ...images.map(image => ({ type: 'image' as const,
-    source: { type: 'base64' as const, media_type: image.mediaType as 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp', data: image.data } }))];
+  return [{ type: 'text', text }, ...images.map(image => {
+    if (image.data === undefined) throw new Error('Claude image input requires base64 data');
+    return { type: 'image' as const,
+      source: { type: 'base64' as const, media_type: image.mediaType as 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp', data: image.data } };
+  })];
 }
 
 export function startClaude(config: SessionConfig, sessionId: string, port: TreeProcessPort, callbacks: SessionCallbacks): {
@@ -169,7 +172,7 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
     ...(config.permissionMode && { permissionMode: config.permissionMode as PermissionMode }),
     ...(config.permissionMode === 'bypassPermissions' && { allowDangerouslySkipPermissions: true }),
     systemPrompt: { type: 'preset', preset: 'claude_code', append: config.systemPrompt },
-    tools: { type: 'preset', preset: 'claude_code' }, mcpServers: {}, strictMcpConfig: true, settingSources: [],
+    tools: { type: 'preset', preset: 'claude_code' }, disallowedTools: ['AskUserQuestion'], mcpServers: {}, strictMcpConfig: true, settingSources: [],
     settings: { autoMemoryEnabled: false }, includePartialMessages: true,
     ...(maxBudgetUsd !== undefined && { maxBudgetUsd }),
     extraArgs: { 'system-prompt-snapshot': 'off', 'replay-user-messages': null },
@@ -188,7 +191,7 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
       // setting switches from this spawn and refer to the prompt by digest.
       const args = options.args.flatMap((arg, index) => {
         if (['--strict-mcp-config', '--replay-user-messages', '--allow-dangerously-skip-permissions'].includes(arg)) return [arg];
-        if (['--setting-sources=', '--max-budget-usd=', '--effort=', '--permission-mode='].some(flag => arg.startsWith(flag))) return [arg];
+        if (['--setting-sources=', '--max-budget-usd=', '--effort=', '--permission-mode=', '--disallowedTools='].some(flag => arg.startsWith(flag))) return [arg];
         if (['--setting-sources', '--system-prompt-snapshot', '--max-budget-usd', '--settings', '--permission-mode'].includes(arg))
           return [arg, options.args[index + 1] ?? ''];
         return [];
