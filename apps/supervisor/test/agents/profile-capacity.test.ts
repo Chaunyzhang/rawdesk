@@ -2,8 +2,9 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
-import type { AgentModel, LocalAgent } from '@rawdesk/contracts/harness';
-import { startAgentInventory } from '../../src/agent-inventory.js';
+import { resolveProfileCapacity, type AgentModel, type AgentModelTable, type LocalAgent, type RegisteredAccount } from '@rawdesk/contracts/harness';
+import { agentModelsPath, startAgentInventory } from '../../src/agent-inventory.js';
+import { officialPeerHost } from '../../src/peer-host.js';
 
 const execution = { deviceId: 'device', instanceId: 'main' };
 const claudeModelCapacities = {
@@ -91,4 +92,76 @@ it('publishes declared capacities, resolves official-default via agent-models, u
   const refreshed = readExec();
   expect(refreshed.accounts['claude-local'].contextCapacities.sonnet).toBeUndefined();
   expect(refreshed.accounts['claude-local'].contextCapacities['claude-opus-5-5']).toBeDefined();
+});
+
+it('ignores stale execution.json alias capacity after agent-models remaps alias or file is malformed', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'rd-sup-peer-cap-'));
+  const peer = officialPeerHost(root, execution, root, root);
+  onTestFinished(() => {
+    peer.detach();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const staleCapacities = {
+    sonnet: { contextTokens: 1_000_000, outputReserveTokens: 128_000, estimateMarginTokens: 10_000 },
+    haiku: { contextTokens: 1_000_000, outputReserveTokens: 128_000, estimateMarginTokens: 10_000 },
+    'claude-sonnet-4-6': { contextTokens: 200_000, outputReserveTokens: 32_000, estimateMarginTokens: 4_000 },
+  };
+  const remappedTable: AgentModelTable = {
+    state: 'listed',
+    observedAtMs: 200,
+    sourceRef: 'claude/session/remapped',
+    models: [
+      { model: 'claude-sonnet-4-6', aliases: ['sonnet'], efforts: [], isDefault: true },
+      { model: 'claude-sonnet-6-unverified', aliases: ['haiku'], efforts: [] },
+    ],
+  };
+
+  expect(resolveProfileCapacity({
+    model: 'sonnet',
+    contextCapacity: { model: 'sonnet', contextTokens: 1_000_000, outputReserveTokens: 128_000, estimateMarginTokens: 10_000 },
+    contextCapacities: staleCapacities,
+  }, remappedTable)).toEqual({
+    targetModel: 'sonnet',
+    canonicalModel: 'claude-sonnet-4-6',
+    capacity: { model: 'sonnet', contextTokens: 200_000, outputReserveTokens: 32_000, estimateMarginTokens: 4_000 },
+  });
+  expect(resolveProfileCapacity({
+    model: 'haiku',
+    contextCapacity: { model: 'haiku', contextTokens: 1_000_000, outputReserveTokens: 128_000, estimateMarginTokens: 10_000 },
+    contextCapacities: staleCapacities,
+  }, remappedTable)).toEqual({
+    targetModel: 'haiku',
+    canonicalModel: 'claude-sonnet-6-unverified',
+  });
+
+  writeFileSync(join(root, 'execution.json'), JSON.stringify({
+    accounts: {
+      'claude-local': {
+        driverId: 'claude', authMode: 'subscription', executable: '/bin/claude', configDir: join(root, '.claude'),
+        model: 'sonnet', driverVersion: '0.3.316', estimatedMicros: 5, windows: [],
+        contextCapacity: { model: 'sonnet', contextTokens: 1_000_000, outputReserveTokens: 128_000, estimateMarginTokens: 10_000 },
+        contextCapacities: staleCapacities,
+      },
+    },
+  }));
+  const account: RegisteredAccount = {
+    accountRef: 'acc-1', version: 1,
+    registration: { execution, driverId: 'claude', configRef: 'claude-local', authMode: 'subscription' },
+  };
+  writeFileSync(agentModelsPath(root), JSON.stringify({
+    entries: { 'claude-local': { driverId: 'claude', table: remappedTable } },
+  }));
+  expect((await peer.describe(account, 'sonnet')).contextCapacity).toEqual({
+    model: 'sonnet', contextTokens: 200_000, outputReserveTokens: 32_000, estimateMarginTokens: 4_000,
+  });
+  expect((await peer.describe(account, 'official-default')).contextCapacity).toEqual({
+    model: 'claude-sonnet-4-6', contextTokens: 200_000, outputReserveTokens: 32_000, estimateMarginTokens: 4_000,
+  });
+
+  // Malformed listed entry (missing required models array) fails validTable cleanly instead of throwing.
+  writeFileSync(agentModelsPath(root), JSON.stringify({
+    entries: { 'claude-local': { driverId: 'claude', table: { state: 'listed' } } },
+  }));
+  expect((await peer.describe(account, 'official-default')).contextCapacity).toBeUndefined();
 });

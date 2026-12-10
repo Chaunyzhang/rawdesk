@@ -2,7 +2,7 @@ import { lstat, mkdir, readlink, symlink, unlink } from 'node:fs/promises';
 import { homedir, tmpdir, userInfo } from 'node:os';
 import { posix, win32 } from 'node:path';
 import type { AccountState } from '../generated/driver/types.js';
-import type { AgentLoginLaunch, LocalAgent } from '../generated/harness/types.js';
+import type { AgentLoginLaunch, AgentModelTable, LocalAgent } from '../generated/harness/types.js';
 import type { UsageBasis } from '../generated/round/types.js';
 
 // Private probe IPC. A bound usage sample can identify a verified local login
@@ -133,4 +133,52 @@ export async function officialLogin(agent: Pick<LocalAgent, 'registration' | 'ex
   const env = await officialEnvironment(driverId, agent.configDir, cwd, true);
   const args = driverId === 'claude' ? ['auth', 'login'] : driverId === 'codex' ? ['login'] : ['acp', '--login', ...agyDataArguments(env, agent.configDir)];
   return { execution, executable: agent.executable, args, cwd, env };
+}
+
+export interface ProfileCapacitySpec {
+  contextTokens: number;
+  outputReserveTokens: number;
+  estimateMarginTokens: number;
+}
+
+export interface ProfileCapacity extends ProfileCapacitySpec {
+  model: string;
+}
+
+export function validCapacitySpec(value: unknown): value is ProfileCapacitySpec {
+  if (!value || typeof value !== 'object') return false;
+  const { contextTokens, outputReserveTokens, estimateMarginTokens } = value as ProfileCapacitySpec;
+  return [contextTokens, outputReserveTokens, estimateMarginTokens].every(n => Number.isSafeInteger(n) && n >= 0);
+}
+
+// Resolve the target model, canonical model, and context capacity from execution.json and agent-models.json.
+// When listed in agent-models.json, aliases resolve strictly through their canonical model so stale alias entries
+// in execution.json are ignored after a model-list update without profile republication.
+export function resolveProfileCapacity(
+  profile: {
+    model?: string | undefined;
+    officialDefaultModel?: boolean | undefined;
+    contextCapacity?: ProfileCapacity | undefined;
+    contextCapacities?: Record<string, ProfileCapacitySpec> | undefined;
+  },
+  table?: AgentModelTable,
+): { targetModel?: string; canonicalModel?: string; capacity?: ProfileCapacity } {
+  const listedTable = table?.state === 'listed' ? table : undefined;
+  const targetModel = profile.officialDefaultModel ? listedTable?.models.find(m => m.isDefault)?.model : profile.model;
+  if (!targetModel) return {};
+  const canonical = listedTable?.models.find(m => m.model === targetModel || m.aliases?.includes(targetModel))?.model;
+  const canonicalModel = canonical ?? targetModel;
+  const direct = profile.contextCapacity;
+  if (direct && (canonical ? direct.model === canonical : direct.model === targetModel) && validCapacitySpec(direct)) {
+    return { targetModel, canonicalModel, capacity: { ...direct, model: targetModel } };
+  }
+  const map = profile.contextCapacities;
+  if (!map) return { targetModel, canonicalModel };
+  const lower = canonicalModel.toLowerCase();
+  const key = Object.keys(map).find(k => k.toLowerCase() === lower);
+  const spec = key ? map[key] : undefined;
+  if (spec && validCapacitySpec(spec)) {
+    return { targetModel, canonicalModel, capacity: { model: targetModel, ...spec } };
+  }
+  return { targetModel, canonicalModel };
 }

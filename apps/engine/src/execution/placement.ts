@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { BroadcastChannel } from 'node:worker_threads';
 import type { AccountCommandPorts } from '@rawdesk/command-runtime/account-commands';
-import type { RegisteredAccount } from '@rawdesk/contracts/harness';
+import { resolveProfileCapacity, validCapacitySpec, type RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { TransactionPort } from '@rawdesk/command-runtime/ports';
 import { sameInstance } from '@rawdesk/command-runtime/session-caller';
@@ -23,7 +23,7 @@ import type { IdleRound } from './prepare-round.js';
 import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { explicitProfile, refreshExecutionConfig, registeredLogin, selectLocalLogin, type ExecutionConfig } from './account-config.js';
-import { listedModelTable, loginModelFacts, resolveProfileCapacity } from './agent-models.js';
+import { listedModelTable, loginModelFacts } from './agent-models.js';
 import { placementExecution, supervisorPlacementRelease } from './handoff-worker.js';
 
 export function worldPlacement({ db, writer, commit, options, peer, closeWorker, committed, schedule, toolDescriptions, liveControls, idle, profilesChanged, now }: {
@@ -36,15 +36,14 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
   const root = options.endpoint.instanceRoot;
   const observed = new AsyncLocalStorage<PeerLink>();
   function carrySettings(profile: { accountRef: string; accountConfigVersion: string; driverVersion: string; model: string },
-    driverId: string, capacity: ExecutionConfig['contextCapacity'], targetModel = profile.model) {
-    if (!capacity || capacity.model !== targetModel || ![capacity.contextTokens, capacity.outputReserveTokens,
-      capacity.estimateMarginTokens].every(n => Number.isSafeInteger(n) && n >= 0)) return {};
+    driverId: string, capacity: ExecutionConfig['contextCapacity'], targetModel = profile.model, calibrationModel = targetModel) {
+    if (!capacity || capacity.model !== targetModel || !validCapacitySpec(capacity)) return {};
     const digestParts = targetModel === profile.model
       ? [profile.accountRef, profile.accountConfigVersion, driverId, profile.driverVersion, profile.model, capacity]
       : [profile.accountRef, profile.accountConfigVersion, driverId, profile.driverVersion, profile.model, targetModel, capacity];
     const configurationDigest = createHash('sha256').update(canonicalJson(digestParts)).digest('hex');
     // Calibrated estimates for this driver and model, when measured. Without an entry the handoff counts UTF-8 bytes.
-    const calibration = calibrationFor(driverId, targetModel) ?? calibrationFor(driverId, profile.model);
+    const calibration = calibrationFor(driverId, calibrationModel);
     return { carry: { ...capacity, configurationDigest, toolDescriptions: toolDescriptions(), ...(calibration && { calibration }) } };
   }
   const release = supervisorPlacementRelease(options, async seat => {
@@ -99,10 +98,10 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
       const { accountRef, accountConfigVersion, model, driverVersion } = profile;
       const driverId = account.registration.driverId;
       const table = listedModelTable(root, options.instance, account);
-      const { targetModel, capacity } = resolveProfileCapacity(profile, table);
+      const { targetModel, canonicalModel, capacity } = resolveProfileCapacity(profile, table);
       return { ...(workspace && { workspace }), accountRef, accountConfigVersion, driverId, driverVersion, model, execution: options.instance,
         accountWindowIds: profile.windows.map(w => w.windowId),
-        ...carrySettings(profile, driverId, capacity, targetModel) };
+        ...carrySettings(profile, driverId, capacity, targetModel, canonicalModel) };
     },
     canReadArtifact: (tx, target, assignment) => target.role.worldId === tx.world.worldId &&
       (target.scope.scope === 'world' || (assignment.scope === 'node' && target.scope.scopeId === assignment.scopeId)),
@@ -113,7 +112,7 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
       const execution = successor!.settings.execution;
       const link = peer && account && !sameInstance(execution, options.instance) ? await peer.connect(
         { deviceId: role.deviceId, instanceId: role.instanceId, worldId: role.worldId }, execution, account.accountRef,
-        typeof selection.model === 'string' ? selection.model : undefined, account).catch(() => undefined) : undefined;
+        typeof selection.model === 'string' ? selection.model : 'official-default', account).catch(() => undefined) : undefined;
       const before = watermark(db);
       try { return link ? observed.run(link, check) : check(); }
       finally { if (watermark(db) !== before) changed(); }
@@ -155,7 +154,7 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
           const selectedModel = 'selection' in params ? params.selection.model : params.model;
           const model = selectedModel === undefined && prior?.account.registration.driverId === driverId ? seat.model : selectedModel;
           return { world: tx.world, execution, account: account.account,
-            model: typeof model === 'string' ? model : selectedModel === null ? 'official-default' : undefined };
+            model: typeof model === 'string' ? model : 'official-default' };
         });
         if (target) link = await peer.connect(target.world, target.execution, target.account.accountRef, target.model, target.account).catch(() => undefined);
       }

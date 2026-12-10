@@ -3,7 +3,8 @@ import { readFile, rename } from 'node:fs/promises';
 import { join, win32 } from 'node:path';
 import { localFailure } from '@rawdesk/device-transport/local';
 import type { InstanceAddress } from '@rawdesk/contracts/base';
-import type { AgentModel, AgentModelTable, AgentPermissionMode, LocalAgentList } from '@rawdesk/contracts/harness';
+import type { AgentModel, AgentModelTable, AgentPermissionMode, LocalAgentList, ProfileCapacity, ProfileCapacitySpec } from '@rawdesk/contracts/harness';
+import { resolveProfileCapacity } from '@rawdesk/contracts/harness';
 import { getValidator } from '@rawdesk/contracts/harness/validate';
 import { installedModels } from './account-probe.js';
 import { discoverAgents } from './agent-discovery.js';
@@ -17,7 +18,6 @@ type FoundItem = Omit<Awaited<ReturnType<typeof discoverAgents>>[number], 'model
 type Found = FoundItem[];
 type Inventory = Omit<LocalAgentList, 'registered'>;
 type Profile = Record<string, unknown>;
-type CapacitySpec = { contextTokens: number; outputReserveTokens: number; estimateMarginTokens: number };
 
 type Defaults = { models: Record<string, string>; currency: string; estimatedMicros: number; estimateSource: string; reservedBps: number };
 
@@ -27,13 +27,13 @@ function sameInstalledPath(a: unknown, b: string) {
 }
 
 function buildModelCapacities(declared: Record<string, DeclaredModelCapacity>, table?: AgentModelTable, allowDeclaredAliases = true) {
-  const byLower = new Map<string, { spec: CapacitySpec; aliases?: readonly string[] }>();
+  const byLower = new Map<string, { spec: ProfileCapacitySpec; aliases?: readonly string[] }>();
   for (const [model, entry] of Object.entries(declared)) {
-    const spec: CapacitySpec = { contextTokens: entry.contextTokens, outputReserveTokens: entry.outputReserveTokens,
+    const spec: ProfileCapacitySpec = { contextTokens: entry.contextTokens, outputReserveTokens: entry.outputReserveTokens,
       estimateMarginTokens: entry.estimateMarginTokens };
     byLower.set(model.toLowerCase(), { spec, ...(entry.aliases && { aliases: entry.aliases }) });
   }
-  const map: Record<string, CapacitySpec> = {};
+  const map: Record<string, ProfileCapacitySpec> = {};
   const aliasedInTable = new Set<string>();
   if (table?.state === 'listed') {
     for (const row of table.models) {
@@ -45,7 +45,7 @@ function buildModelCapacities(declared: Record<string, DeclaredModelCapacity>, t
     }
   }
   for (const [model, entry] of Object.entries(declared)) {
-    const spec: CapacitySpec = { contextTokens: entry.contextTokens, outputReserveTokens: entry.outputReserveTokens,
+    const spec: ProfileCapacitySpec = { contextTokens: entry.contextTokens, outputReserveTokens: entry.outputReserveTokens,
       estimateMarginTokens: entry.estimateMarginTokens };
     map[model] ??= spec;
     if (allowDeclaredAliases) {
@@ -55,35 +55,6 @@ function buildModelCapacities(declared: Record<string, DeclaredModelCapacity>, t
     }
   }
   return map;
-}
-
-function capacityForModel(map: Record<string, CapacitySpec>, model: string) {
-  const lower = model.toLowerCase();
-  const key = Object.keys(map).find(candidate => candidate.toLowerCase() === lower);
-  return key ? map[key] : undefined;
-}
-
-export function resolveProfileCapacity(options: {
-  table?: AgentModelTable | undefined;
-  model?: string | undefined;
-  officialDefaultModel?: boolean | undefined;
-  contextCapacity?: ({ model: string } & CapacitySpec) | undefined;
-  contextCapacities?: Record<string, CapacitySpec> | undefined;
-}): ({ model: string } & CapacitySpec) | undefined {
-  const { table, officialDefaultModel, contextCapacity, contextCapacities } = options;
-  const listedTable = table?.state === 'listed' ? table : undefined;
-  const targetModel = officialDefaultModel ? listedTable?.models.find(m => m.isDefault)?.model : options.model;
-  if (!targetModel) return;
-  const canonical = listedTable?.models.find(m => m.model === targetModel || m.aliases?.includes(targetModel))?.model;
-  if (contextCapacity && (contextCapacity.model === targetModel || (canonical && contextCapacity.model === canonical))) {
-    return { ...contextCapacity, model: targetModel };
-  }
-  if (!contextCapacities) return;
-  for (const candidate of [canonical, targetModel]) {
-    if (!candidate) continue;
-    const spec = capacityForModel(contextCapacities, candidate);
-    if (spec) return { model: targetModel, ...spec };
-  }
 }
 
 async function publishProfiles(root: string, versionRoot: string, found: Found) {
@@ -130,18 +101,20 @@ async function publishProfiles(root: string, versionRoot: string, found: Found) 
     const model = typeof existing?.model === 'string' && existing.model ? existing.model : defaults!.models[driverId]!;
     const modelEntry = modelRecord.entries[configRef];
     const table = modelEntry?.driverId === driverId && modelEntry.table.state === 'listed' ? modelEntry.table : undefined;
-    let capacityFields: { contextCapacity?: { model: string } & CapacitySpec; contextCapacities?: Record<string, CapacitySpec> } = {};
+    let capacityFields: { contextCapacity?: ProfileCapacity; contextCapacities?: Record<string, ProfileCapacitySpec> } = {};
     if (modelCapacities) {
       const map = buildModelCapacities(modelCapacities, table, table?.state === 'listed' || agent.state !== 'loginRequired');
-      const resolvedModel = model === 'official-default' ? table?.models.find(m => m.isDefault)?.model : model;
-      const matched = resolvedModel ? capacityForModel(map, resolvedModel) : undefined;
+      const { capacity: contextCapacity } = resolveProfileCapacity(
+        { model, officialDefaultModel: model === 'official-default', contextCapacities: map },
+        table,
+      );
       capacityFields = {
-        ...(resolvedModel && matched && { contextCapacity: { model: resolvedModel, ...matched } }),
+        ...(contextCapacity && { contextCapacity }),
         ...(Object.keys(map).length && { contextCapacities: map }),
       };
     } else {
-      const existingCap = existing?.contextCapacity as ({ model: string } & CapacitySpec) | undefined;
-      const existingCaps = existing?.contextCapacities as Record<string, CapacitySpec> | undefined;
+      const existingCap = existing?.contextCapacity as ProfileCapacity | undefined;
+      const existingCaps = existing?.contextCapacities as Record<string, ProfileCapacitySpec> | undefined;
       capacityFields = { ...(existingCap && { contextCapacity: existingCap }), ...(existingCaps && { contextCapacities: existingCaps }) };
     }
     const baseProfile = { ...existing };
