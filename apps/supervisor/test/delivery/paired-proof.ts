@@ -42,6 +42,7 @@ export function readCurrentRow(db: DatabaseSync, domain: string, id: string) {
 
 export function queryDeliveryStatus(store: ReturnType<typeof proofWorld>, role: RoleAddress, lookup: Record<string, unknown>) {
   store.db.exec('BEGIN');
+  const stop = new AbortController();
   try {
     const stmt = store.db.prepare('SELECT version,value_json FROM current_rows WHERE domain=? AND id=?');
     const tx = {
@@ -94,6 +95,7 @@ export async function runPairedDeliveryCycle(
     return c;
   });
 
+  const stop = new AbortController();
   try {
     await right.connect('wss://pair-g16.invalid', from, 2);
     const original = await am.assignTo(worldB);
@@ -150,7 +152,7 @@ export async function runPairedDeliveryCycle(
     await expect(right.requestOnControl(from, 2, 'command', {
       protocolMajor: 1, commandId: received.commandId, method: 'devices.acknowledgeMail', target: worldA,
       params: { payload: { ...common, state: 'inFlight', roles: inFlightSendState.roles } },
-    }, AbortSignal.timeout(5_000))).resolves.toEqual({ received: true });
+    }, stop.signal)).resolves.toEqual({ received: true });
     expect(readCurrentRow(a.db, 'devices.peerSendState', outboxKey)).toMatchObject({
       status: 'confirmed', completedPosition: bDone[0]!.position,
     });
@@ -166,10 +168,11 @@ export async function runPairedDeliveryCycle(
     });
     await expect(left.requestOnControl(to, 2, 'query', {
       protocolMajor: 1, commandId: randomUUID(), method: 'devices.lookupMail', target: worldB, params: { lookup },
-    }, AbortSignal.timeout(5_000))).rejects.toBeDefined();
+    }, stop.signal)).rejects.toBeDefined();
 
     await options?.beforeClose?.({ a, b, lookup, bCompletedPosition: bDone[0]!.position });
   } finally {
+    stop.abort();
     am.close();
     bm.close();
     await Promise.allSettled([left?.close(), right?.close(), a.close(), b.close()]);

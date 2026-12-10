@@ -97,17 +97,20 @@ it('an executor neither advertises nor accepts world artifact operations after a
     const caps = await pairing.engine({ ...wire, method: 'devices.capabilities' });
     expect(caps).toMatchObject({ commandVersions: { 'devices.capabilities': 1 } });
     expect(caps).not.toHaveProperty(['commandVersions', 'artifacts.chunk.open']);
-    const socket = await openPairSocket('wss://127.0.0.1', deviceTls(left.keys), AbortSignal.timeout(2000), dial(node));
+    const stop = new AbortController();
     try {
-      expect((await socket.read()).frame.peer).toEqual(executor);
-      await socket.send({ type: 'link', hello: { source: left.peer, target: executor, protocolMajors: [1], channel: 'control',
-        sourceGeneration: 1, connectionGeneration: 2 } });
-      const negotiated = (await socket.read()).frame.hello;
-      expect(negotiated.connectionGeneration).toBe(2);
-      expect(negotiated).not.toHaveProperty(['commandVersions', 'artifacts.chunk.finish']);
-      await socket.send({ type: 'call', id: 'forced', kind: 'chunk', version: 1, wire });
-      expect((await socket.read()).frame).toMatchObject({ type: 'failure', id: 'forced', problem: { code: 'PROTOCOL_UNSUPPORTED' } });
-      expect(delivered).not.toHaveBeenCalled();
-    } finally { socket.close(); }
+      const socket = await openPairSocket('wss://127.0.0.1', deviceTls(left.keys), stop.signal, dial(node));
+      try {
+        expect((await socket.read()).frame.peer).toEqual(executor);
+        await socket.send({ type: 'link', hello: { source: left.peer, target: executor, protocolMajors: [1], channel: 'control',
+          sourceGeneration: 1, connectionGeneration: 2 } });
+        const negotiated = (await socket.read()).frame.hello;
+        expect(negotiated.connectionGeneration).toBe(2);
+        expect(negotiated).not.toHaveProperty(['commandVersions', 'artifacts.chunk.finish']);
+        await socket.send({ type: 'call', id: 'forced', kind: 'chunk', version: 1, wire });
+        expect((await socket.read()).frame).toMatchObject({ type: 'failure', id: 'forced', problem: { code: 'PROTOCOL_UNSUPPORTED' } });
+        expect(delivered).not.toHaveBeenCalled();
+      } finally { socket.close(); }
+    } finally { stop.abort(); }
   } finally { try { await pairing?.close(); } finally { rmSync(root, { recursive: true, force: true }); } }
 }, 4900);

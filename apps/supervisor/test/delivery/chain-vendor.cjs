@@ -42,7 +42,7 @@ createInterface({ input: process.stdin }).on('line', line => {
           response = { status: 200, body: bytes.toString('utf8'), digest: createHash('sha256').update(bytes).digest('hex') };
         } else {
           const result = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', connection: 'close' },
-            body: JSON.stringify(rpc), signal: AbortSignal.timeout(5000) });
+            body: JSON.stringify(rpc) });
           response = { status: result.status, rpc: await result.json() };
         }
       } catch (error) { response = { error: String(error) }; }

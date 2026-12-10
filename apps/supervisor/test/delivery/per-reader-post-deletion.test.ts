@@ -273,7 +273,7 @@ async function createDeletedWorld() {
       mailbox: { role: leader, conversationId: 'owner/' + leader.roleId, messageId: 'approval.mail/act-pending' },
       parameterDigest: 'd'.repeat(64),
       request: { kind: 'session' as const, requestId: 'req-pend', connectionId: 'c1' },
-      expiresAtMs: Date.now() + 300_000,
+      expiresAtMs: Number.MAX_SAFE_INTEGER,
     },
     parameters: {}, coverage: [],
   };

@@ -36,7 +36,7 @@ function setup(gate: (method: string) => unknown = () => ({ kind: 'unlisted' }),
   async function hook(actionId: string, fields: Record<string, unknown> = {}, round: object = roundA) {
     await tools.permission(host as never, { method: 'permission', id: 'p-' + actionId, params: {
       tool: 'Read', input: { file_path: '/repo/a' }, cwd: tmpdir(), generation: 1, coverage: [],
-      binding: { actionId, parameterDigest: 'digest', expiresAtMs: Date.now() + 60_000,
+      binding: { actionId, parameterDigest: 'digest', expiresAtMs: Number.MAX_SAFE_INTEGER,
         request: { kind: 'vendor', target: { round, vendorSessionId: 'v', vendorConnectionGeneration: 1 }, vendorRequestId: 'r-' + actionId, toolCallId: 't-' + actionId } },
       ...fields } } as never);
     return replies.get('p-' + actionId)!;
@@ -75,7 +75,7 @@ it('forgets a call the engine refused, and keeps a background subagent call past
 });
 
 it('keeps an allowed direct git call when the hook reply is acknowledged before the wrapper starts', async () => {
-  const dispatch = { binding: { actionId: 'direct', expiresAtMs: Date.now() + 60_000 }, consumption: { consumptionId: 'c' } };
+  const dispatch = { binding: { actionId: 'direct', expiresAtMs: Number.MAX_SAFE_INTEGER }, consumption: { consumptionId: 'c' } };
   const f = setup(method => method === 'admit' ? { kind: 'dispatch', dispatch } : {});
   expect(await f.hook('direct', { tool: 'Bash', input: { command: 'git push origin main' }, child: true }))
     .toMatchObject({ result: { kind: 'dispatch' } });
@@ -92,7 +92,7 @@ it('keeps an allowed direct git call when the hook reply is acknowledged before 
 async function refusedAtWrapper(record: () => unknown = () => ({})) {
   const dir = await mkdtemp(join(tmpdir(), 'i27-tool-'));
   const cwd = await realpath(dir);
-  const dispatch = { binding: { actionId: 'direct', expiresAtMs: Date.now() + 60_000 }, consumption: { consumptionId: 'c' } };
+  const dispatch = { binding: { actionId: 'direct', expiresAtMs: Number.MAX_SAFE_INTEGER }, consumption: { consumptionId: 'c' } };
   let admits = 0;
   const f = setup(method => method === 'record' ? record() : method !== 'admit' ? {} :
     ++admits === 1 ? { kind: 'dispatch', dispatch } : { kind: 'denied', reason: 'childStopped' });

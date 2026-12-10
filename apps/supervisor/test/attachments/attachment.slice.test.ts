@@ -23,24 +23,25 @@ function worldProcess(world: WorldAddress, other: PeerIdentity, selected: () => 
   const child = fork(join(repo, 'apps/supervisor/target/test/attachments/world.js'), [repo], {
     execArgv: [], serialization: 'advanced', stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
   const exit = once(child, 'exit');
+  const stop = new AbortController();
   const link = rpc(packet => child.send(packet), async (method, { target, gen, wire, bytes }) => {
     const site = selected();
     const current = await site.pairing.worldControl(world, target);
     if (method === 'control') return current;
     if (current.connectionGeneration !== gen) throw localFailure('WRITE_CONFLICT');
-    const signal = AbortSignal.timeout(10_000);
-    if (method === 'send') return site.pairing.requestOnControl(other, gen, 'command', wire, signal);
+    if (method === 'send') return site.pairing.requestOnControl(other, gen, 'command', wire, stop.signal);
     if (method === 'chunk') {
-      const progress = await site.pairing.requestOnChunks(other, gen, wire, Buffer.from(bytes ?? []), signal);
+      const progress = await site.pairing.requestOnChunks(other, gen, wire, Buffer.from(bytes ?? []), stop.signal);
       if (wire.method === 'artifacts.chunk.write') await onWrite?.(wire.params.payload.chunk.offset);
       return progress;
     }
     throw Error('Unexpected transport method');
   });
   child.on('message', packet => void link.receive(packet as Parameters<typeof link.receive>[0]));
-  child.once('exit', () => link.close());
+  child.once('exit', () => { stop.abort(Error('World process exited')); link.close(); });
   return { call: link.request, async close() {
-    const deadline = setTimeout(() => child.kill('SIGKILL'), 1_500).unref(); // test-rules: allow 清理阶段子进程未响应 close 请求时的兜底 SIGKILL 超时
+    stop.abort();
+    const deadline = setTimeout(() => child.kill('SIGKILL'), 1_500).unref(); // test-rules: allow 收尾兜底：清理阶段子进程未响应 close 请求时强杀
     try { if (child.connected) await link.request('close'); } finally {
       clearTimeout(deadline);
       if (child.exitCode === null && child.signalCode === null) child.kill();

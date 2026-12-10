@@ -68,10 +68,7 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
         // The whole conversation from its start, so a letter deleted before this point still arrives as processed.
         const chat = client.subscribe(wire('conversation.subscribe', who, { conversationId: received.conversationId,
           after: { commitSequence: 0, atCommitEnd: true } }) as any)[Symbol.asyncIterator]();
-        const deadline = AbortSignal.timeout(5000);
-        const cancel = () => { void stream.return?.(); void chat.return?.(); };
-        deadline.addEventListener('abort', cancel);
-        // Names the dependency that still holds the letter when the deadline passes.
+        // Names the dependency that still holds the letter when the stream closes early.
         async function missing() {
           const status = await query('conversation.deliveryStatus', who, { commandId: received.commandId });
           const live = status.messages.find((m: any) => m.message.messageId === input.messageId);
@@ -84,15 +81,15 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
           for (;;) {
             const rounds = await query('conversation.readRounds', who);
             if (rounds.rounds.some((r: any) => r.round.attemptId === current.round.attemptId && r.terminalSourceId)) break;
-            if (deadline.aborted || (await stream.next()).done) throw Error('缺少轮次终态 ' + who.roleId);
+            if ((await stream.next()).done) throw Error('缺少轮次终态 ' + who.roleId);
           }
           for (;;) {
-            const update = deadline.aborted ? undefined : await chat.next();
-            if (!update || update.done) throw Error(await missing());
+            const update = await chat.next();
+            if (update.done) throw Error(await missing());
             if (update.value.entries.some((e: any) => e.kind === 'message' && e.value.messageId === input.messageId &&
               e.mailState === 'processed')) break;
           }
-        } finally { deadline.removeEventListener('abort', cancel); await stream.return?.(); await chat.return?.(); }
+        } finally { await stream.return?.(); await chat.return?.(); }
         const status = await query('conversation.deliveryStatus', who, { commandId: received.commandId });
         expect(status.processed).toContainEqual({ messageId: input.messageId, conversationId: received.conversationId,
           completedPosition: { commitSequence: expect.any(Number), ordinal: expect.any(Number) } });

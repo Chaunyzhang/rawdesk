@@ -41,14 +41,13 @@ function startRequest(local: LocalInventory, ref: TreeRef, requestId = ref.launc
   } };
 }
 
-async function waitOnDir<T>(dir: string, label: string, read: () => Promise<T | undefined>, timeoutMs = 6_000): Promise<T> {
+async function waitOnDir<T>(dir: string, read: () => Promise<T | undefined>): Promise<T> {
   const initial = await read();
   if (initial !== undefined) return initial;
   return await new Promise<T>((resolve, reject) => {
     let checking = false;
     let queued = false;
     const finish = (fn: () => void) => {
-      clearTimeout(timer);
       watcher.close();
       fn();
     };
@@ -69,8 +68,6 @@ async function waitOnDir<T>(dir: string, label: string, read: () => Promise<T | 
     };
     const watcher = watch(dir, { persistent: false }, () => { void check(); });
     watcher.on('error', err => finish(() => reject(err)));
-    const timer = setTimeout(() => finish(() => reject(new Error(label))), timeoutMs);
-    timer.unref();
     void check();
   });
 }
@@ -98,10 +95,12 @@ function nativeLaunches(root: string, identityTool: string, bootId: string,
     try { process.kill(identity.pid); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
     const marker = stopFiles.get(identity.pid);
-    await waitOnDir(root, 'Process did not stop: ' + identity.pid, async () => {
-      if (marker && !existsSync(marker) && processIsLive(await processes(), identity)) return undefined;
-      return !processIsLive(await processes(), identity) ? true : undefined;
-    });
+    if (marker && !existsSync(marker)) {
+      await waitOnDir(root, async () => (existsSync(marker) || !processIsLive(await processes(), identity)) ? true : undefined);
+    }
+    while (processIsLive(await processes(), identity)) {
+      await new Promise<void>(resolve => { setTimeout(resolve, 25).unref(); }); // test-rules: allow 外部状态轮询：等待内核进程表确认已停进程退出
+    }
   };
   return {
     launch(local: LocalInventory, ref: TreeRef, earlyExit = false) {
@@ -121,10 +120,14 @@ function nativeLaunches(root: string, identityTool: string, bootId: string,
           ready: async (pid: number) => {
             const proxy = (await processes()).get(pid);
             if (proxy) { proxies.set(pid, proxy); stopFiles.set(pid, readyFile + '.stopped'); }
-            const ready = await waitOnDir(root, 'Disposable process did not write ready file', () => readySnapshot().catch(error => {
-              if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
-              return undefined;
-            }));
+            const ready = await waitOnDir(root, async () => {
+              try { return await readySnapshot(); }
+              catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
+                if (proxy && !processIsLive(await processes(), proxy)) throw Error('Disposable process exited before writing ready file');
+                return undefined;
+              }
+            });
             if (ready.agent) { agents.set(ready.agent.pid, ready.agent); stopFiles.set(ready.agent.pid, readyFile + '.stopped'); }
           },
         },
