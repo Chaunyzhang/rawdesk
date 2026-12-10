@@ -92,6 +92,8 @@ function buildCachedProgram(name, sourceRel, key, compile) {
   }
 }
 
+export const fixtureNames = Object.keys(fixtures);
+
 // Tests read fixtures through here so a missing one names the command that builds it.
 export function testFixture(name) {
   const path = fixtures[name];
@@ -142,7 +144,10 @@ function updaterSwift(command, ...args) {
 }
 
 // Tests build these fixtures before they run. Product builds never need them.
-export function buildTestFixtures() {
+// only：要准备的夹具名（fixtures 的键）。不传就全部准备（整仓全量）；门槛只传选中测试用到的。
+export function buildTestFixtures(only) {
+  const want = (...names) => !only || names.some(name => only.has(name));
+  if (want('task6-wire-proof')) {
   const wireOutput = execFileSync('cargo', ['build', '--locked', '--manifest-path',
     'packages/contracts/test/wire/wire-peer/Cargo.toml', '--message-format=json'], {
     cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'],
@@ -152,8 +157,9 @@ export function buildTestFixtures() {
   if (!wireExe) throw Error('Cargo did not emit the task6-wire-proof executable');
   mkdirSync(wireFixture, { recursive: true });
   publishFixtureExecutable(wireExe, fixtures['task6-wire-proof']);
+  }
 
-  if (process.platform === 'win32') {
+  if (process.platform === 'win32' && want('vendor.exe')) {
     buildCachedProgram('vendor.exe', 'apps/supervisor/test/approvals/vendor-launcher.rs',
       `rustc:${process.execPath}`, (source, temp) => {
         execFileSync('rustc', [source, '-o', temp], { env: { ...process.env, RAWDESK_FIXTURE_NODE: process.execPath }, stdio: 'inherit' });
@@ -167,14 +173,17 @@ export function buildTestFixtures() {
     ['rawdesk-launcher', 'apps/supervisor/native/launcher.c', ['-std=c17', '-Wall', '-Wextra', '-Werror']],
     ['rawdesk-launcher-cold-start', 'apps/supervisor/native/launcher.c', ['-std=c17', '-Wall', '-Wextra', '-Werror', '-DCOLD_START_OBSERVATION_MS=800']],
     ['cold-start-probe', 'apps/supervisor/test/install/cold-start-probe.c', ['-std=c17', '-Wall', '-Wextra', '-Werror']],
-  ]) {
+  ].filter(([name]) => want(name))) {
     buildCachedProgram(name, sourceRel, flags.join('\0'), (source, temp) => {
       execFileSync('xcrun', ['clang', source, ...flags, '-o', temp], { stdio: 'inherit' });
     });
   }
   const pkg = join(root, 'packages/system-integrations');
-  const [swift, updater, updaterOptions] = updaterSwift('build', '--build-tests');
-  execFileSync(swift, updater, { ...updaterOptions, stdio: 'inherit' });
+  if (want('updater-build', 'updater-tests')) {
+    const [swift, updater, updaterOptions] = updaterSwift('build', '--build-tests');
+    execFileSync(swift, updater, { ...updaterOptions, stdio: 'inherit' });
+  }
+  if (want('confirmation-proof', 'key-agent-build', 'device-protocol-proof', 'mac-device-addon')) {
   const source = join(pkg, 'native/macos/key-agent');
   const fixture = keyAgentFixture;
   const entry = 'Sources/RawDeskKeyAgent/main.swift';
@@ -193,8 +202,10 @@ export function buildTestFixtures() {
   execFileSync('/usr/bin/swift', args, { ...options, stdio: 'inherit' });
   const bin = execFileSync('/usr/bin/swift', [...args, '--show-bin-path'], { ...options, encoding: 'utf8' }).trim();
   publishFixtureExecutable(join(bin, 'RawDeskKeyAgent'), fixtures['confirmation-proof']);
+  }
 
   const buildIfChanged = (name, outputs, inputs, build, extra = '') => {
+    if (!want(name, ...(name === 'owner-test-vault' ? ['owner-review-header'] : []))) return;
     const stamp = join(dirname(outputs[0]), '.' + name + '.stamp');
     const hash = createHash('sha256').update(process.version + '\0' + process.arch + '\0' + extra);
     for (const item of inputs) {
@@ -208,6 +219,8 @@ export function buildTestFixtures() {
     writeFileSync(stamp, digest);
   };
 
+  if (!want('dev-owner-proof', 'owner-proof-wire', 'owner-test-vault', 'owner-review-header', 'owner-reply-addon',
+    'device-protocol-proof', 'mac-device-addon', 'open-source-package', 'process-identity')) return;
   if (['engine', 'supervisor', 'cli', 'driver-host'].some(app => !existsSync(join(root, 'apps', app, 'target/src/main.js'))) ||
       !existsSync(join(pkg, 'target/src/native-owner/review.js'))) {
     buildTypeScript(activeProjects());
@@ -290,7 +303,7 @@ export function buildTestFixtures() {
   const openSourceRoot = join(installFixture, 'open-source-root');
   mkdirSync(openSourceRoot, { recursive: true });
   const canonicalInstallRoot = realpathSync.native(openSourceRoot);
-  const pkgInputs = [
+  const pkgInputs = !want('open-source-package') ? [] : [
     'package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml',
     'scripts/package-macos.mjs', 'scripts/build.mjs',
     'apps/tree-proxy/target/release/rawdesk-tree-proxy',
@@ -328,7 +341,7 @@ export function buildTestFixtures() {
   const identityFlags = ['-std=c17', '-O2', '-lproc'];
   const identityStamp = join(processIdentityFixture, 'process-identity.sha256');
   const identityHash = createHash('sha256').update(JSON.stringify(identityFlags)).update(readFileSync(identitySource)).digest('hex');
-  if (!existsSync(fixtures['process-identity']) || !existsSync(identityStamp) || readFileSync(identityStamp, 'utf8') !== identityHash) {
+  if (want('process-identity') && (!existsSync(fixtures['process-identity']) || !existsSync(identityStamp) || readFileSync(identityStamp, 'utf8') !== identityHash)) {
     mkdirSync(processIdentityFixture, { recursive: true });
     const tmp = fixtures['process-identity'] + '.build.' + process.pid;
     try {

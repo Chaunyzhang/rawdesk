@@ -675,7 +675,7 @@ function runAll() {
   for (const [rule, count] of Object.entries(fileCounts)) {
     console.log(`  ${rule}: ${count} 个文件`);
   }
-  return 0;
+  return Object.values(fileCounts).some(count => count > 0) ? 1 : 0;
 }
 
 function main() {

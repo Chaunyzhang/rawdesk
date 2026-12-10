@@ -1,10 +1,10 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { isAbsolute, join, posix, relative, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { configDefaults } from 'vitest/config';
 import { createVitest, startVitest } from 'vitest/node';
-import { activeProjects, buildTestFixtures, buildTypeScript, cargo, root, run } from './build.mjs';
+import { activeProjects, buildTestFixtures, buildTypeScript, cargo, fixtureNames, root, run } from './build.mjs';
 import {
   allPureLogicTests, buildReverseImportGraph, commonChecks, commonTests, isDocFile, isProcessSliceTest,
   isPureLogicTest, isRootBuildConfig, isStageTest, isWorkspaceTestFile, mailboxSliceTest, selectProjects,
@@ -64,6 +64,32 @@ function ownerProjectDir(file, projectDirs) {
   }
 }
 
+// 选中的测试和它们引到的测试辅助文件里点名了哪些夹具：只准备这些（老板 12-10「不要把复杂性从测试转移到构建」）
+function fixturesUsedBy(paths, projectDirs) {
+  const names = new Set();
+  const seen = new Set();
+  const queue = [...paths];
+  const reference = /['"`]((?:\.{1,2}\/|(?:apps|packages|plugins|scripts)\/|test\/)[^'"`\n]+?)['"`]/g;
+  const isFile = path => existsSync(join(root, path)) && statSync(join(root, path)).isFile();
+  for (const file of queue) {
+    if (seen.has(file) || !isFile(file)) continue;
+    seen.add(file);
+    const source = readFileSync(join(root, file), 'utf8');
+    for (const name of fixtureNames) if (source.includes("'" + name + "'")) names.add(name);
+    if (source.includes('updaterTest(')) names.add('updater-tests');
+    for (const [, raw] of source.matchAll(reference)) {
+      const bases = raw.startsWith('.') ? [posix.join(posix.dirname(file), raw)]
+        : raw.startsWith('test/') ? projectDirs.map(dir => dir + '/' + raw) : [raw];
+      for (const base of bases) {
+        for (const path of [base, base.replace(/\.js$/, '.ts'), base + '.ts']) {
+          if (path.includes('/test/') && !seen.has(path) && isFile(path)) queue.push(path);
+        }
+      }
+    }
+  }
+  return names;
+}
+
 function reachableFiles(reverse, seed) {
   const seen = new Set([seed]);
   const queue = [seed];
@@ -93,10 +119,8 @@ function selectGateTests({ files, proofs, workspace, projectDirs, commonSet, fie
   };
 
   for (const path of commonSet) entry(path).common = true;
-  for (const { id, b } of fields) entry(b.path).fieldIds.push(id);
 
   let cargoFiles = [];
-  let needsFixtures = fields.some(row => row.b.fixture === 'macos-updater-xctest');
   const selectedSet = new Set();
 
   if (noSlice) {
@@ -111,9 +135,6 @@ function selectGateTests({ files, proofs, workspace, projectDirs, commonSet, fie
       for (const why of selected.get(ownerDir) ?? []) entry(testFile).projectWhy.add(ownerDir + ': ' + why);
     }
     if (selected.has(proxy)) cargoFiles = [proxy];
-    if (cargoFiles.length || ['apps/supervisor', 'packages/system-integrations', 'packages/contracts'].some(dir => selected.has(dir))) {
-      needsFixtures = true;
-    }
   } else {
     for (const path of proofs) {
       entry(path).proof = true;
@@ -135,7 +156,6 @@ function selectGateTests({ files, proofs, workspace, projectDirs, commonSet, fie
           selectedSet.add(testFile);
           for (const cfg of rootConfigs) entry(testFile).rootConfig.add(cfg);
         }
-        needsFixtures = true;
       } else {
         const { reverse } = buildReverseImportGraph(root, workspace);
         let pureLogic;
@@ -160,23 +180,12 @@ function selectGateTests({ files, proofs, workspace, projectDirs, commonSet, fie
             }
           }
         }
-        if (!needsFixtures) {
-          if ([...selectedSet].some(isProcessSliceTest)) needsFixtures = true;
-          else {
-            const fixtureConsumers = reachableFiles(reverse, 'scripts/build.mjs');
-            for (const testFile of entries.keys()) {
-              if (fixtureConsumers.has(testFile)) {
-                needsFixtures = true;
-                break;
-              }
-            }
-          }
-        }
       }
     }
   }
 
-  return { entries, selectedSet, runCargo: cargoFiles.length > 0, cargoFiles, needsFixtures };
+  for (const { id, b } of fields) if (selectedSet.has(b.path)) entry(b.path).fieldIds.push(id);
+  return { entries, selectedSet, runCargo: cargoFiles.length > 0, cargoFiles };
 }
 
 function formatSelectionReasons(info) {
@@ -266,7 +275,7 @@ async function runB(values) {
   const noSlice = Boolean(values['no-slice']);
   try {
     const commonSet = new Set([...commonTests, localProof]);
-    const { projects, fields, selectedSet, runCargo, needsFixtures } = await timed('summary', () => {
+    const { projects, fields, selectedSet, runCargo, fixtureNeeds } = await timed('summary', () => {
       const tree = git(['rev-parse', '--verify', '--end-of-options', values.changed + '^{tree}']).trim();
       const files = changedFiles(tree);
       const workspace = workspaceProjects();
@@ -283,11 +292,20 @@ async function runB(values) {
       console.log((noSlice ? 'C' : 'B') + ' revision=' + revision + ' platform=' + process.platform + ' owner=' + (owner ?? '—'));
       const selection = selectGateTests({ files, proofs, workspace, projectDirs, commonSet, fields: catalog.fields, noSlice });
       logSelectedFiles(selection.entries, selection.cargoFiles);
-      return { projects: projectList, ...catalog, ...selection };
+      // 问题表上的测试和别的测试一样：改到相关代码（选中）、改了它自己的登记、或本单是它的责任单时才跑（老板 12-10「测试数量不应该跟着 Bug 数量线性增长」）
+      const registryChanged = files.some(path => path === 'scripts/test-field-regressions.mjs'
+        || (path.startsWith(catalogDir + '/') && !/\/U[^/]*\.json$/.test(path)));
+      const fields = catalog.fields.filter(row => registryChanged || selection.selectedSet.has(row.b.path)
+        || files.includes(catalogDir + '/' + row.id + '.json') || (owner !== undefined && row.owner === owner));
+      console.log('Field entries: ' + fields.length + ' of ' + catalog.fields.length + (fields.length ? ' · ' + fields.map(row => row.id).join(', ') : ''));
+      const fixtureNeeds = fixturesUsedBy([...selection.selectedSet, ...fields.map(row => row.b.path)], projectDirs);
+      if (fields.some(row => row.b.fixture === 'macos-updater-xctest')) fixtureNeeds.add('updater-tests');
+      return { projects: projectList, ...catalog, ...selection, fields, fixtureNeeds };
     });
     if (!values.built) buildTypeScript(projects);
-    // pnpm build does not make test fixtures, so --built still needs them here when selected tests or field entries use them.
-    if (needsFixtures) buildTestFixtures();
+    // pnpm build does not make test fixtures; build only the ones the selected tests and field entries name.
+    console.log('Test fixtures: ' + ([...fixtureNeeds].join(', ') || 'none'));
+    if (fixtureNeeds.size) buildTestFixtures(fixtureNeeds);
 
     const selectedPaths = [...selectedSet].filter(path => !commonSet.has(path));
     const selectedSlices = noSlice ? [] : selectedPaths.filter(isProcessSliceTest);
