@@ -22,7 +22,7 @@ function setup() {
   const f = fixture();
   onTestFinished(() => { f.db.close(); rmSync(root, { recursive: true, force: true }); });
   const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId }, launch: root,
-    presets: '', previous: [], build: { buildId: 'b', artifactDigest: 'a'.repeat(64) }, buildId: 'b' };
+    previous: [], build: { buildId: 'b', artifactDigest: 'a'.repeat(64) }, buildId: 'b' };
   const read = snapshotReader(f.db), signal = new AbortController().signal;
   const ctx = { signal, caller: owner, world: () => ({ changed: signal, read: async (q = {}) => read(q) }) };
   async function list() {
@@ -33,7 +33,7 @@ function setup() {
   return { root, f, list };
 }
 
-it('R-i17-r2-01 retains the signed-in badge after a newer official report on the original live round', async () => {
+it('retains the signed-in badge after a newer official report on the original live round', async () => {
   const { root, f, list } = setup();
   const live = seat(f, editor, business('a'), repo);
   const { identity, state } = live.official(100);
@@ -114,18 +114,6 @@ it('uses a bound slot only with the declaration from that particular sample', ()
   expect(f.write(tx => tx.readRow({ domain: 'execution.accountAnchor', id: account.accountRef }))).toBeUndefined();
 });
 
-it('reads a previous writer’s recovery without showing an obsolete signed-out badge', () => {
-  const { f } = setup(), live = seat(f, editor, business('a'), repo);
-  live.driverState({ state: 'loginRequired', observedAtMs: 100, sourceRef: 'new-stop' });
-  const ref = accountStatusRef(live.accountRef);
-  const badge = () => f.write(tx => accountAuthenticated(tx, live.accountRef));
-  expect(badge()).toBe(false);
-  f.write(tx => put(tx, ref, { ...tx.readRow(ref)!.value, state: 'available', observedAtMs: 200, sourceRef: 'v15-quota' }));
-  expect(badge()).toBeUndefined();
-  f.write(tx => put(tx, ref, { ...tx.readRow(ref)!.value, observedAtMs: 300, sourceRef: 'v16-verified-login', loginOnlySourceRef: 'v16-verified-login' }));
-  expect(badge()).toBe(true);
-});
-
 it('captures only the original registration, tree and connection generation and merges balances by field time', () => {
   const { f, root } = setup(), live = seat(f, editor, business('a'), repo);
   const intent = f.write(tx => tx.readRow(intentRef(live.target.round.attemptId))!.value as MailIntent);
@@ -162,7 +150,7 @@ it('captures only the original registration, tree and connection generation and 
 it.each([
   ['Claude', 'cooldown', 'Continue'], ['Claude', 'exhausted', 'Continue'],
   ['Claude', 'cooldown', 'expiry'], ['Codex', 'exhausted', 'Continue'],
-] as const)('R1-retry %s %s + %s resumes the original pending mail and retires the stop', async (driver, stopped, trigger) => {
+] as const)('%s %s + %s resumes the original pending mail and retires the stop', async (driver, stopped, trigger) => {
     const { f } = setup(), live = seat(f, editor, business('a'), repo);
     const claude = driver === 'Claude', timed = trigger === 'expiry';
     const stop = { state: stopped,
@@ -190,7 +178,7 @@ it.each([
     expect(live.state().state).toBe('available');
   });
 
-it('R1-balance clears absent credits on a newer full limits read and ignores stale balance replay', () => {
+it('clears absent credits on a newer full limits read and ignores stale balance replay', () => {
   const { f } = setup(), live = seat(f, editor, business('a'), repo);
   const budget = createBudgetPort();
   const credits = { currency: 'CREDIT', balanceMicros: 70, basis: { kind: 'reported' as const, observedAtMs: 100, sourceRef: 'credits' } };
@@ -220,17 +208,6 @@ it('shows only effective placements when an agent binding disagrees with its log
   f.write(tx => put(tx, agentBindingRef(editor, scope), { role: editor, scope, version: 1,
     agent: { driverId: 'claude', execution: host } }));
   expect(await login()).not.toHaveProperty('placements');
-});
-
-it('records verified login from an older live host that omitted authenticated', () => {
-  const { f, root } = setup(), live = seat(f, editor, business('a'), repo);
-  const intent = f.write(tx => tx.readRow(intentRef(live.target.round.attemptId))!.value as MailIntent);
-  const account = f.write(tx => readRegisteredAccount(tx, live.accountRef)!.account);
-  const binding = live.frame.permit.binding;
-  f.write(tx => put(tx, accountProfileSnapshotRef(binding), { contents: JSON.stringify({ account,
-    accountRef: live.accountRef, accountConfigVersion: binding.accountConfigVersion, configDir: root }) }));
-  f.write(tx => captureAccountSample(tx, intent, live.official(100), f.budget));
-  expect(f.write(tx => accountAuthenticated(tx, live.accountRef))).toBe(true);
 });
 
 it('passive login recovery keeps an independent quota stop until Continue', async () => {

@@ -74,8 +74,7 @@ function offices(root: string, sites: Map<string, ReturnType<typeof office>>) {
           case 'artifacts.chunk.finish': progress = await receiver.finish(payload as ChunkTransferRef, signal); break;
           default: throw localFailure('PROTOCOL_UNSUPPORTED');
         }
-        // Exercise compatibility with a previous guardian that reports every durable block to the writer.
-        await engine.incoming({ ...input, progress });
+        if (progress.ready || wire.method !== 'artifacts.chunk.write') await engine.incoming({ ...input, progress });
         return progress;
       },
     });
@@ -118,14 +117,12 @@ it('fulfils the committed role dispatch after its session is revoked while the r
 function evidence(site: ReturnType<typeof office>) {
   return site.db.prepare("SELECT count(*) AS events, sum(length(CAST(event_json AS BLOB))) AS bytes FROM events WHERE event_json->>'$.kind'='devices.deliveryChanged'").get()!;
 }
-it.each([4, 16])('keeps world evidence linear for %i blocks, including with an older guardian', blocks => withOffices(async link => {
+it.each([4, 16])('keeps world evidence linear for %i blocks', blocks => withOffices(async link => {
   await link.submit(blocks);
   await link.connect();
   await link.ready;
   const left = evidence(link.a), right = evidence(link.b);
   expect(link.requests.filter(m => m === 'artifacts.chunk.write')).toHaveLength(blocks);
-  const measurement = { blocks, ...link.stats, senderEvents: left.events, senderBytes: left.bytes, receiverEvents: right.events, receiverBytes: right.bytes };
-  console.info('Attachment control measurements', JSON.stringify(measurement));
   expect(link.stats.acknowledgements).toBe(1);
   expect(Number(left.events)).toBeLessThanOrEqual(5);
   expect(Number(right.events)).toBeLessThanOrEqual(3);

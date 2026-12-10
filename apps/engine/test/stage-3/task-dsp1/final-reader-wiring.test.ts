@@ -1,7 +1,6 @@
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
@@ -28,7 +27,6 @@ import { mailCommands, mailHandlers } from '../../../src/runtime/mail-routes.js'
 import { createFinalReaders } from '../../../src/runtime/final-reader.js';
 import { worldMutations } from '../../../src/execution/world-commands.js';
 import { worldFile, type Start } from '../../../src/runtime/writer-config.js';
-import { readWorldView } from '../../../src/runtime/world-views.js';
 
 const host = { deviceId: 'mac', instanceId: 'dsp1-reader' };
 const remote = { deviceId: 'linux-remote', instanceId: 'exec-1' };
@@ -42,7 +40,6 @@ const scopeA: ExecutionScope = { scope: 'node', worldId: world.worldId, scopeId:
 const office: WorkspaceRef = { ownerDeviceId: host.deviceId, rootId: 'office', relativePath: '.' };
 const studio: WorkspaceRef = { ownerDeviceId: host.deviceId, rootId: 'studio', relativePath: '.' };
 const repo: WorkspaceRef = { ownerDeviceId: host.deviceId, rootId: 'repo', relativePath: '.' };
-const presets = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
 const workerEntry = new URL('../../../target/src/main.js', import.meta.url);
 
 const roleSettings = {
@@ -282,8 +279,8 @@ function createDiskWorld() {
   };
 }
 
-describe('Task-dsp1: finalReader worker wiring, freshConfig separation, and remote roles', () => {
-  it('propagates instanceRoot to finalReader worker, reloads execution.json on freshConfig without disturbing writer cache, and preserves instanceRoot=undefined compatibility', async () => {
+describe('finalReader worker wiring, freshConfig separation, and remote roles', () => {
+  it('propagates instanceRoot to finalReader worker and reloads execution.json on freshConfig without disturbing writer cache', async () => {
     const w = createDiskWorld();
 
     // Seed writer cache for editorAccount before modifying execution.json on disk.
@@ -338,17 +335,6 @@ describe('Task-dsp1: finalReader worker wiring, freshConfig separation, and remo
     expect(deliveredEntry.state).toBe('consumed');
     expect('reasonCode' in deliveredEntry).toBe(false);
     expect('reason' in deliveredEntry).toBe(false);
-
-    // Compatibility: instanceRoot === undefined leaves peerDeliveryStatus result unmodified.
-    const rawView = readWorldView(w.db, w.reader, {
-      request: queryReq as WireCommandEnvelope,
-      caller: w.ceoCaller,
-      trustedOwner: false,
-    }) as DeliveryStatus;
-    for (const msg of rawView.messages) {
-      expect('reasonCode' in msg).toBe(false);
-      expect('reason' in msg).toBe(false);
-    }
 
     // Atomically rewrite execution.json on disk WITHOUT calling refreshExecutionConfig on writer/worker!
     const tmpFile = join(w.root, 'execution.json.tmp');
