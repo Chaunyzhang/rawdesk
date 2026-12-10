@@ -373,9 +373,11 @@ export function createSessionServer(tools: ReturnType<typeof createSessionTools>
   identity: Pick<SessionCallPort, 'authenticate' | 'revoke'>, link: AuthenticatedRoundLink, verifyWorkspace?: SessionTargetCheck) {
   async function handleHttp(request: MCPRequest, treeSession: SessionToken | undefined) {
     return sessionHttpReply(tools, request, digest => {
-      const session = identity.authenticate(sessionDigest(digest), link.peer);
+      const incoming = sessionDigest(digest);
+      const session = identity.authenticate(incoming, link.peer);
       if (session?.tokenDigest === treeSession?.tokenDigest) return session;
-      if (treeSession && !session) tools.forgetSession(treeSession.tokenDigest);
+      // Only this tree's own revoked token clears its frozen tool list; a stray path must not.
+      if (treeSession && !session && incoming === treeSession.tokenDigest) tools.forgetSession(treeSession.tokenDigest);
     }, verifyWorkspace);
   }
 
