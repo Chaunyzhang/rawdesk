@@ -7,7 +7,7 @@ import { modelSourceId } from '@rawdesk/contracts/round';
 import { activityOwner, observeActivity, type ActivityOwners } from './activity.js';
 export type { ActivityOwners };
 import { assistantUsage, claudeInputEcho, claudeReceivedPrompt, translateLine, translateMessage, type ClaudeOutputRecord, type ClaudeRound, type RoundReport } from './events.js';
-import type { startClaude } from './sdk.js';
+import { claudeContent, type startClaude } from './sdk.js';
 
 // Bind HostedSession.handle(connection, header, target) at the authenticated endpoint.
 // Its methods recheck the same attempt immediately before touching the SDK.
@@ -16,15 +16,18 @@ type HostCheckpoint = { update<T>(change: (state: { active?: ClaudeRound }) => T
 type InputBatch = {
   promptId: UUID;
   target: D.VendorRoundRef;
-  inputs: Pick<Message, 'messageId' | 'body' | 'sender' | 'conversationId'>[];
+  inputs: Pick<Message, 'messageId' | 'body' | 'sender' | 'conversationId' | 'attachments'>[];
 };
 
-export async function sendClaudeMail(store: HostCheckpoint, handleFor: MailHandleFor, header: D.FrameHeader, batch: InputBatch) {
+// media: the inputs as the Agent should read them (attachments with read-only paths) and the images to show.
+export async function sendClaudeMail(store: HostCheckpoint, handleFor: MailHandleFor, header: D.FrameHeader, batch: InputBatch,
+  media?: D.PreparedInputs) {
   const [first, ...rest] = batch.inputs;
   if (!first) throw new Error('Empty intervention batch');
-  const body = '以下为轮中来信。\n' + JSON.stringify(batch.inputs.map(input => ({
+  const shown = (media?.inputs ?? batch.inputs) as InputBatch['inputs'];
+  const body = claudeContent('以下为轮中来信。\n' + JSON.stringify(shown.map(input => ({
     ...input, ...(input.sender.kind === 'owner' && { priority: '老板，优先' }),
-  })));
+  }))), media?.images);
   const handle = handleFor(header, batch.target);
   const messageIds: [string, ...string[]] = [first.messageId, ...rest.map(i => i.messageId)];
   if (await store.update(state => registerClaudeBatch(state.active, batch.target, batch.promptId, messageIds)))

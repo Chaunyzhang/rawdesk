@@ -58,6 +58,11 @@ export type WorldAddress = {
 }
 
 export type SendMessageParams = {
+    /**
+     * Owner uploads from artifacts.upload. Only the owner may attach; sending binds each one to
+     * this message's scope.
+     */
+    attachments?:   MessageAttachment[];
     body:           string;
     causeId?:       string;
     causeKind?:     MessageCauseKind;
@@ -76,6 +81,36 @@ export type SendMessageParams = {
     scopeId?:    string;
     workspace?:  WorkspaceRef;
     worldId?:    string;
+}
+
+/**
+ * A file the owner attached to a message. Read it with artifacts.read under the message's
+ * visibility; byteLength and asset.version.digest cover the whole file.
+ */
+export type MessageAttachment = {
+    asset:      AttachmentAsset;
+    byteLength: number;
+    mediaType:  string;
+    name:       string;
+}
+
+/**
+ * The same shape as work.json ScopedArtifactRef: one immutable version on its holder,
+ * opened under the current authorization for scope.
+ */
+export type AttachmentAsset = {
+    scope:   ExecutionScope;
+    version: AttachmentVersion;
+}
+
+/**
+ * The same shape as work.json ArtifactVersionRef. digest is SHA-256 of the whole file.
+ */
+export type AttachmentVersion = {
+    artifactId: string;
+    digest:     string;
+    holder:     InstanceAddress;
+    version:    number;
 }
 
 /**

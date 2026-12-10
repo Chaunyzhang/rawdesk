@@ -98,6 +98,10 @@ export function systemMessage(tx: Reader, item: Item, eventData?: Details): Syst
       category = 'reminder';
       if (!stored) body = role + ' 这一轮的进程停不下来';
       break;
+    case 'execution.unsent':
+      category = 'reminder';
+      if (!stored) body = role + ' 有消息没能发给 Agent。';
+      break;
     case 'execution.ACCOUNT_LOGIN_REQUIRED': case 'execution.ACCOUNT_QUOTA_EXHAUSTED': case 'execution.VENDOR_ERROR':
       category = kind === 'execution.VENDOR_ERROR' ? 'error' : 'reminder';
       if (!stored) {

@@ -27,6 +27,7 @@ import { isClosedWorker } from '@rawdesk/organization/workers';
 import { withinWorkspace } from '@rawdesk/conversations/mailbox';
 import { requestsWake } from '@rawdesk/conversations/members';
 import { membershipVersionRef } from '@rawdesk/command-runtime/collaboration-ports';
+import { clearUnsent } from './unsent-streak.js';
 import { mailWakeupRef } from '@rawdesk/wakeups/mail';
 import { occurrenceRef } from '@rawdesk/wakeups/occurrences';
 import type { EngineAssembly } from '../server.js';
@@ -279,6 +280,7 @@ export function hasPendingWake(db: DatabaseSync, role: RoleAddress): boolean {
 // A retired temporary Worker receives no further rounds; mark its mail wake idle and deactivate its
 // schedules/sources/loops and pending waits without deleting wakeups.occurrence or outbox history rows.
 export function clearRetiredWorkerWakes(db: DatabaseSync, tx: WriteTransaction, role: RoleAddress) {
+  clearUnsent(tx, role);
   const mailRef = mailWakeupRef(role);
   const marker = tx.readRow(mailRef);
   if (marker && marker.value.status !== 'idle') put(tx, mailRef, { ...marker.value, status: 'idle' });

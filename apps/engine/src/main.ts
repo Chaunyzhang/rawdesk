@@ -2,6 +2,8 @@ import { worldBinding, firstWorldThreads } from './runtime/world-threads.js';
 import { watchExecutionConfig } from './execution/account-config.js';
 import { worldAgentProfiles, rescanAgents } from './execution/agent-commands.js';
 import { artifactLeaseCommits, artifactTransport, worldArtifacts } from './execution/peer-artifacts.js';
+import { uploadAttachmentCommand } from './execution/message-attachments.js';
+import { messageAttachments } from '@rawdesk/artifact-store/attachments';
 import { peerRpcWriter, sessionWorkspaceAuthority } from './mcp/peer-rpc.js';
 import { once } from 'node:events';
 import { existsSync, realpathSync } from 'node:fs';
@@ -77,7 +79,7 @@ function assemble(options: Start): EngineAssembly {
 }
 
 async function worldWriter(options: Start, world: WorldAddress) {
-  const { db, identity, cut, bound, state, collection, committed, writer: inboxWriter, publish, recoverOnOpen } =
+  const { db, identity, cut, bound, state, collection, committed, writer: inboxWriter, publish, recoverOnOpen, walMaintenance } =
     startWorldCommits(options, world, binding, finalReaders);
   const writer = peerMailCommits(artifactLeaseCommits(inboxWriter, options, world, (peer): void => peerArtifacts.unpaired(peer)), (): void => peerMail.notify());
   const control = controls(options, binding.enrollment);
@@ -136,6 +138,7 @@ async function worldWriter(options: Start, world: WorldAddress) {
   writeHandlers.set('actions.reconcile', peerReconciliation(options, db, commit, mutations.get('actions.reconcile')!, work.handlers.get('actions.reconcile')!));
   writeHandlers.set('agents.rescan', rescanAgents(options, writer, commit, profiles.rescanned));
   writeHandlers.set('devices.attachVm', devices.attach);
+  writeHandlers.set('artifacts.upload', uploadAttachmentCommand(messageAttachments(dirname(binding.path)), writer));
   writeHandlers.set('organization.archive', archiveClosesWorker(db, mutations.get('organization.archive')!, placement.handlers,
     () => { committed.postMessage(watermark(db)); setImmediate(schedule); }));
   writeHandlers.set('approvals.request', approvalRequestCommand({ options, world, db, writer, committed, decisionsChanged }));
@@ -177,7 +180,7 @@ async function worldWriter(options: Start, world: WorldAddress) {
     options.instance, command.params.command as WireCommandEnvelope, sessionWorkspaceAuthority(commit)));
 
   serveWriterCommands(commands, control.forCaller, { state, sockets, close: () => { profiles.close(); peerMail.close(); mailWork.close(); },
-    pending: work.pending, collection, committed, db, instanceRoot: root });
+    pending: work.pending, collection, committed, db, instanceRoot: root, walMaintenance });
   if (recoverOnOpen) setImmediate(recover);
 }
 

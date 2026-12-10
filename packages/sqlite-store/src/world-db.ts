@@ -15,7 +15,7 @@ export interface WorldDatabase {
 
 export type PageSize = 4096 | 16384;
 export const worldPageSize: PageSize = 4096;
-export const worldSchemaVersion = 24;
+export const worldSchemaVersion = 25;
 
 let cachedWorldSchema: string | undefined;
 export function worldSchemaSql(): string {
@@ -92,10 +92,10 @@ export function watermark(db: DatabaseSync): number {
 }
 
 // Called by maintenance on a separate connection. SQLite reports active readers for TRUNCATE.
-export function checkpointWorld(path: string, mode: 'PASSIVE' | 'TRUNCATE' = 'PASSIVE') {
+export function checkpointWorld(path: string, mode: 'PASSIVE' | 'TRUNCATE' = 'PASSIVE', testSkipFullfsync?: boolean) {
   const db = new DatabaseSync(path);
   try {
-    db.exec('PRAGMA synchronous=FULL; PRAGMA fullfsync=ON');
+    db.exec(`PRAGMA synchronous=FULL; PRAGMA fullfsync=${testSkipFullfsync ? 'OFF' : 'ON'}`);
     return db.prepare(`PRAGMA wal_checkpoint(${mode})`).get()!;
   } finally {
     db.close();

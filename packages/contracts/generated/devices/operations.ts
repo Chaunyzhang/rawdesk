@@ -238,6 +238,20 @@ export const operations = {
     ],
     "mcp": "artifacts_register"
   },
+  "artifacts.upload": {
+    "description": "Upload one piece of a file the owner will attach to a message. The last piece returns the attachment.",
+    "kind": "command",
+    "owner": "artifact-store",
+    "callers": [
+      "owner"
+    ],
+    "target": "base.json#/definitions/WorldAddress",
+    "params": "#/definitions/UploadAttachmentParams",
+    "result": "#/definitions/UploadAttachmentResult",
+    "error": "base.json#/definitions/CommandError",
+    "cli": null,
+    "mcp": null
+  },
   "artifacts.read": {
     "description": "Read a local artifact or an authorized range of a scoped peer version.",
     "kind": "query",
@@ -532,6 +546,11 @@ export interface OperationTypes {
     target: import("../base/types.js").RoleAddress;
     params: import("./types.js").RegisterAssetParams;
     result: import("./types.js").RegisterAssetResult;
+  };
+  "artifacts.upload": {
+    target: import("../base/types.js").WorldAddress;
+    params: import("./types.js").UploadAttachmentParams;
+    result: import("./types.js").UploadAttachmentResult;
   };
   "artifacts.read": {
     target: import("../base/types.js").WorldAddress;

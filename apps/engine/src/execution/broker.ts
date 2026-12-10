@@ -1,5 +1,4 @@
 import { once } from 'node:events';
-import { createConnection } from 'node:net';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { isLocalOwner } from '@rawdesk/command-runtime/session-caller';
@@ -8,7 +7,7 @@ import { createDeliveryStore } from '@rawdesk/artifact-store/delivery';
 import type { sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import type { CommandError } from '@rawdesk/contracts/base';
 import type { TreeRef } from '@rawdesk/contracts/driver';
-import { localFailure, socketDirectory, localIpcPath } from '@rawdesk/device-transport/local';
+import { connectWithSignal, localFailure, socketDirectory, localIpcPath } from '@rawdesk/device-transport/local';
 import type { WorldRead, WorldSnapshot } from '@rawdesk/sqlite-store/read-worker';
 import type { createWorktreeHolder } from '@rawdesk/system-integrations/git/worktree';
 import type { Start } from '../runtime/writer-config.js';
@@ -33,7 +32,7 @@ export class BrokerNotConnected extends Error {}
 
 export async function broker<T>(options: Start, payload: object, signal?: AbortSignal): Promise<T> {
   if (signal?.aborted) throw new BrokerNotConnected('Dispatch was cancelled before connect', { cause: signal.reason });
-  const socket = createConnection({ path: localIpcPath(socketDirectory(options.endpoint), 'dispatch-' + options.launch + '.sock'), signal });
+  const socket = connectWithSignal({ path: localIpcPath(socketDirectory(options.endpoint), 'dispatch-' + options.launch + '.sock') }, signal);
   try {
     try { await once(socket, 'connect'); }
     catch (cause) { throw new BrokerNotConnected('Dispatch socket did not connect', { cause }); }

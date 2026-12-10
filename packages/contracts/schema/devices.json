@@ -82,6 +82,11 @@
         "x-kind": "command", "x-owner": "artifact-store", "x-callers": ["owner", "role"], "x-result": {"$ref": "#/definitions/RegisterAssetResult"}
       },
       {
+        "description": "Upload one piece of a file the owner will attach to a message. The last piece returns the attachment.",
+        "properties": {"method": {"const": "artifacts.upload"}, "target": {"$ref": "base.json#/definitions/WorldAddress"}, "params": {"$ref": "#/definitions/UploadAttachmentParams"}},
+        "x-kind": "command", "x-owner": "artifact-store", "x-callers": ["owner"], "x-result": {"$ref": "#/definitions/UploadAttachmentResult"}
+      },
+      {
         "description": "Read a local artifact or an authorized range of a scoped peer version.",
         "properties": {"method": {"const": "artifacts.read"}, "target": {"$ref": "base.json#/definitions/WorldAddress"}, "params": {"$ref": "#/definitions/ReadAssetParams"}},
         "x-kind": "query", "x-owner": "artifact-store", "x-callers": ["owner", "role"], "x-result": {"$ref": "#/definitions/ReadAssetResult"}
@@ -440,6 +445,30 @@
       "if": {"properties": {"state": {"const": "processed"}}},
       "then": {"required": ["completedPosition"], "not": {"required": ["roles"]}},
       "else": {"not": {"required": ["completedPosition"]}}
+    },
+    "UploadAttachmentParams": {
+      "description": "Pieces go in order from offset 0, at most 256 KiB each. A piece already received is accepted again unchanged. The last piece checks the whole-file digest and, for png, jpeg, gif and webp, that the bytes really are that image.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "uploadId": {"$ref": "#/definitions/Id"},
+        "name": {"$ref": "base.json#/definitions/MessageAttachment/properties/name"},
+        "mediaType": {"$ref": "base.json#/definitions/MessageAttachment/properties/mediaType"},
+        "byteLength": {"$ref": "base.json#/definitions/MessageAttachment/properties/byteLength"},
+        "digest": {"$ref": "#/definitions/Digest"},
+        "offset": {"$ref": "#/definitions/Sequence"},
+        "bytesBase64": {"type": "string", "maxLength": 349528}
+      },
+      "required": ["uploadId", "name", "mediaType", "byteLength", "digest", "offset", "bytesBase64"]
+    },
+    "UploadAttachmentResult": {
+      "description": "received counts the bytes kept so far. attachment is present once the whole file is verified and stored; its asset is world-scoped until a message binds it.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "uploadId": {"$ref": "#/definitions/Id"},
+        "received": {"$ref": "#/definitions/Sequence"},
+        "attachment": {"$ref": "base.json#/definitions/MessageAttachment"}
+      },
+      "required": ["uploadId", "received"]
     },
     "ChunkProgress": {
       "description": "Offsets and digests refer to the bound manifest. Only verified durable chunks count. ready requires a verified, readable version on the receiver.",
