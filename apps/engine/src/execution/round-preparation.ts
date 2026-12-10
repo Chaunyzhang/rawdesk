@@ -12,7 +12,7 @@ import { claimHandoffInput, type SummaryHandoff } from '@rawdesk/occupancy/hando
 import { scopeCarriesCredentials } from '@rawdesk/organization/world';
 import { clearAgentMissing } from '@rawdesk/owner-inbox/system-messages';
 import { grantRef } from '@rawdesk/privacy/grant';
-import { explicitProfile, missingAccountNotice, type LaunchProfile } from './account-config.js';
+import { explicitProfile, missingAccountNotice, windowsForAccount, windowsForIds, type LaunchProfile } from './account-config.js';
 import { accountProfileSnapshotRef, latestVendorRound, observeDiscoveredLogin, readOriginalAccountSnapshot } from './account-recovery.js';
 import { resumeRefusedRef } from './dispatch.js';
 import { handoffPrompt } from './handoff-material.js';
@@ -87,7 +87,8 @@ function prepareSummaryInput({ options, db, idle, now = Date.now }: Pick<LocalRo
     tree: reuse?.tree ?? { treeId: orderedUuid(), launchId: orderedUuid(), treeGeneration: 1 },
     workspace, ...(config.account && { launchProfile: config }), credentialRefs: Object.keys(credentials), estimate: {
       intentId: orderedUuid(), currency: config.currency,
-      estimatedMicros: config.estimatedMicros, ...(config.estimatedCredits && { estimatedCredits: config.estimatedCredits }), windows: config.windows, basis: {
+      estimatedMicros: config.estimatedMicros, ...(config.estimatedCredits && { estimatedCredits: config.estimatedCredits }),
+      windows: windowsForIds(seat.accountWindowIds, config.windows), basis: {
         kind: 'estimated', observedAtMs: Date.now(), confidence: 'low',
         reason: '本机 Agent 的轮前用量预估', sourceRef: config.estimateSource,
       },
@@ -159,9 +160,14 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
   const model = account?.source === 'explicit' ? account.binding.selection.model ?? config.model : config.model;
   const appointed = config.account || account?.provenance === 'inherited' || unsent?.launchProfile;
   const input = unsent?.roleInput ?? appointedInput(settingsFor(tx, role, selected), account);
+  const accountAuthMode = config.account?.registration.authMode ?? readRegisteredAccount(tx, config.accountRef)?.account.registration.authMode;
+  const seat = unsent ? tx.readRow(currentRef(role))?.value as Occupant | undefined : undefined;
+  const resolvedWindows = unsent
+    ? windowsForIds(seat?.accountWindowIds ?? config.windows.map(window => window.windowId), config.windows)
+    : windowsForAccount(tx, db, config.accountRef, config.windows, accountAuthMode);
   const holder = unsent ? unsent.round : prepareRoleSession(db, tx, role, input, {
     execution: options.instance, accountRef: config.accountRef, accountConfigVersion: config.accountConfigVersion,
-    accountWindowIds: config.windows.map(window => window.windowId), model,
+    accountWindowIds: resolvedWindows.map(window => window.windowId), model,
     ...(config.reasoningEffort && { reasoningEffort: config.reasoningEffort }),
     ...(config.permissionMode && { permissionMode: config.permissionMode }),
     driverVersion: config.driverVersion, grantVersion: 0, ruleVersion: 0,
@@ -218,7 +224,8 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
     tree: unsent?.tree ?? reuse?.tree ?? { treeId: orderedUuid(), launchId: orderedUuid(), treeGeneration: 1 },
     workspace, roleInput: input, ...(appointed && { launchProfile: config }), credentialRefs: Object.keys(credentials), estimate: {
       intentId: unsent?.intentId ?? orderedUuid(), currency: config.currency,
-      estimatedMicros: config.estimatedMicros, ...(config.estimatedCredits && { estimatedCredits: config.estimatedCredits }), windows: config.windows, basis: {
+      estimatedMicros: config.estimatedMicros, ...(config.estimatedCredits && { estimatedCredits: config.estimatedCredits }),
+      windows: resolvedWindows, basis: {
         kind: 'estimated', observedAtMs: Date.now(), confidence: 'low',
         reason: '本机 Agent 的轮前用量预估', sourceRef: config.estimateSource,
       },
@@ -259,8 +266,9 @@ export function preparePeerInput(db: DatabaseSync, tx: WriteTransaction, role: R
   if ('error' in profile) return;
   const estimate = link.estimate;
   if (!estimate || !Number.isSafeInteger(estimate.estimatedMicros) || estimate.estimatedMicros < 0) return;
-  const windows = profile.accountWindowIds.map(id => estimate.windows?.find(w => w.windowId === id));
-  if (windows.some(w => !w || !Number.isSafeInteger(w.reservedBps) || w.reservedBps < 0)) return;
+  if (estimate.windows !== undefined && (!Array.isArray(estimate.windows) ||
+      estimate.windows.some(w => !w || !Number.isSafeInteger(w.reservedBps) || w.reservedBps < 0))) return;
+  const windows = windowsForIds(unsent || summary ? seat.accountWindowIds : profile.accountWindowIds, estimate.windows ?? []);
   const input = unsent?.roleInput ?? appointedInput(settingsFor(tx, role, selected), appointed);
   // A summary round writes in the original session as it stands. It applies no new settings.
   const holder = unsent?.round ?? (summary ? seat : prepareRoleSession(db, tx, role, input, {

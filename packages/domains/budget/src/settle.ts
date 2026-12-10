@@ -7,8 +7,8 @@ import {
   budgetConflict, estimated, isPriorWindow, ledgerId, quantity, readLedger, resetWindow, rowChange, saveLedger, updateWindowReading,
   type BudgetChanges, type BudgetReader,
 } from './limits.js';
-import { budgetSource, closeCreditHold, moneyHold, moneyScopes, releaseReservationHolds, reservationFor, settlementEstimate,
-  windowScope, type StoredReservation } from './reserve.js';
+import { budgetSource, closeCreditHold, latestWindowReadings, moneyHold, moneyScopes, releaseReservationHolds, reservationFor,
+  settlementEstimate, windowScope, type StoredReservation } from './reserve.js';
 import { amendedPrice, chargeModelId, effectiveEvidence, isZeroUsage, priceUsage,
   type Evidence, type ModelCharge, type PriceLookup, type Quote } from './prices.js';
 
@@ -42,19 +42,47 @@ function usageKey(reading: UsageReading, version?: string) {
   return JSON.stringify(['usage', reading.sourceId, reading.sourceSequence ?? [input, output, cacheCreation, cacheRead], version ?? null]);
 }
 
+function recordWindowSample(
+  tx: BudgetReader, changes: BudgetChanges, reservation: StoredReservation,
+  ledger: ReturnType<typeof readLedger>, sample: WindowReading, reading: UsageReading,
+  remaining = 0, keepZeroEvidence = false,
+) {
+  const { permit } = reservation;
+  const balance = ledger.value;
+  const sourceId = usageKey(reading);
+  const previous = tx.readRow({ domain: 'budget.posting', id: JSON.stringify([permit.consumptionId, ledger.id, sourceId]) });
+  if (!previous && sample.basis.observedAtMs >= (balance.windowObservedAtMs ?? -1)) {
+    const previousUsed = balance.used;
+    const reset = updateWindowReading(balance, sample);
+    const delta = balance.used - previousUsed;
+    const kind = reservation.state === 'settled' || delta < 0 ? 'correction' : 'used';
+    if (kind === 'correction') balance.correction += delta;
+    let nextRemaining = remaining;
+    if (reservation.state === 'reserved') {
+      const covered = Math.min(remaining, Math.max(0, delta));
+      balance.reserved -= covered;
+      nextRemaining -= covered;
+    }
+    posting(changes, balance.scope, permit.consumptionId, sourceId, kind, delta, sample.basis, { reading });
+    return { recorded: true, reset, remaining: nextRemaining };
+  }
+  if (!previous && keepZeroEvidence && reservation.state === 'reserved') {
+    // A newer account-wide sample already covers this one. Keep the evidence on
+    // the original round so its terminal releases the hold without estimating it again.
+    posting(changes, balance.scope, permit.consumptionId, sourceId, 'used', 0, sample.basis, { reading });
+  }
+  return { recorded: false, reset: false, remaining };
+}
+
 function accountWindows(
   tx: BudgetReader, changes: BudgetChanges, reservation: StoredReservation,
   reading?: UsageReading, closingSource?: string, closingProblem?: string,
 ) {
   const { permit } = reservation;
-  const readings = new Map<string, WindowReading>();
-  for (const sample of reading?.accountWindows ?? []) {
-    const prior = readings.get(sample.windowId);
-    if (sample.accountRef === permit.binding.accountRef && (!prior || prior.basis.observedAtMs <= sample.basis.observedAtMs)) {
-      readings.set(sample.windowId, sample);
-    }
-  }
+  const readings = reading ? latestWindowReadings(permit.binding.accountRef, reading.accountWindows ?? []) : new Map<string, WindowReading>();
+  const reservedIds = new Set<string>();
   for (const window of reservation.windows) {
+    reservedIds.add(window.windowId);
     const sample = readings.get(window.windowId);
     if (!sample && !closingSource) continue;
     const scope = windowScope(permit.binding, window.windowId);
@@ -78,27 +106,11 @@ function accountWindows(
     let changed = false;
     if (sample && reading) {
       // The reading is absolute for this verified account/window, including use outside this world.
-      const sourceId = usageKey(reading);
-      const previous = tx.readRow({ domain: 'budget.posting', id: JSON.stringify([permit.consumptionId, ledger.id, sourceId]) });
-      if (!previous && sample.basis.observedAtMs >= (balance.windowObservedAtMs ?? -1)) {
-        const previousUsed = balance.used;
-        if (updateWindowReading(balance, sample)) reset = true;
-        const delta = balance.used - previousUsed;
-        const kind = reservation.state === 'settled' || delta < 0 ? 'correction' : 'used';
-        if (kind === 'correction') balance.correction += delta;
-        if (reservation.state === 'reserved') {
-          const covered = Math.min(remaining, Math.max(0, delta));
-          balance.reserved -= covered;
-          remaining -= covered;
-          window.remainingBps = remaining;
-        }
-        posting(changes, scope, permit.consumptionId, sourceId, kind, delta, sample.basis, { reading });
-        changed = true;
-      } else if (!previous && !window.observed && reservation.state === 'reserved') {
-        // A newer account-wide sample already covers this one. Keep the evidence on
-        // the original round so its terminal releases the hold without estimating it again.
-        posting(changes, scope, permit.consumptionId, sourceId, 'used', 0, sample.basis, { reading });
-      }
+      const applied = recordWindowSample(tx, changes, reservation, ledger, sample, reading, remaining, !window.observed);
+      reset = applied.reset;
+      changed = applied.recorded;
+      remaining = applied.remaining;
+      if (applied.recorded && reservation.state === 'reserved') window.remainingBps = remaining;
       window.observed = true;
     }
     if (closingSource && reservation.state === 'reserved') {
@@ -116,6 +128,16 @@ function accountWindows(
     if (changed) {
       if (reset) resetWindow(balance);
       saveLedger(changes, ledger, budgetSource(permit, reading?.sourceId ?? closingSource!));
+    }
+  }
+  if (reading) {
+    for (const [windowId, sample] of readings) {
+      if (reservedIds.has(windowId)) continue;
+      const ledger = readLedger(tx, windowScope(permit.binding, windowId));
+      const applied = recordWindowSample(tx, changes, reservation, ledger, sample, reading);
+      if (!applied.recorded) continue;
+      if (applied.reset) resetWindow(ledger.value);
+      saveLedger(changes, ledger, budgetSource(permit, reading.sourceId));
     }
   }
 }

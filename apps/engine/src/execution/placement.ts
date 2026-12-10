@@ -22,7 +22,7 @@ import type { LiveControl } from './round-control.js';
 import type { IdleRound } from './prepare-round.js';
 import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
-import { explicitProfile, refreshExecutionConfig, registeredLogin, selectLocalLogin, type ExecutionConfig } from './account-config.js';
+import { explicitProfile, refreshExecutionConfig, registeredLogin, selectLocalLogin, windowsForAccount, type ExecutionConfig } from './account-config.js';
 import { listedModelTable, loginModelFacts } from './agent-models.js';
 import { placementExecution, supervisorPlacementRelease } from './handoff-worker.js';
 
@@ -100,7 +100,7 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
       const table = listedModelTable(root, options.instance, account);
       const { targetModel, canonicalModel, capacity } = resolveProfileCapacity(profile, table);
       return { ...(workspace && { workspace }), accountRef, accountConfigVersion, driverId, driverVersion, model, execution: options.instance,
-        accountWindowIds: profile.windows.map(w => w.windowId),
+        accountWindowIds: windowsForAccount(tx, db, account.accountRef, profile.windows, account.registration.authMode).map(w => w.windowId),
         ...carrySettings(profile, driverId, capacity, targetModel, canonicalModel) };
     },
     canReadArtifact: (tx, target, assignment) => target.role.worldId === tx.world.worldId &&

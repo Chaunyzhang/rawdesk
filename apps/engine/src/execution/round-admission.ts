@@ -22,6 +22,7 @@ import { claimHandoffInput } from '@rawdesk/occupancy/handoff';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
 import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
+import { windowsForAccount, windowsForIds } from './account-config.js';
 import { accountRecheckRef, latestVendorRound, ownerRequestedRecheck, readOriginalAccountSnapshot } from './account-recovery.js';
 import { takeOpen, markUnconfirmed, resumeRefusedRef, isResumeRefusal, sourcePendingRef, recordResumeRefusal } from './dispatch.js';
 import { handoffPrompt } from './handoff-material.js';
@@ -240,7 +241,7 @@ function moneyLedgers(tx: TransactionReader, scope: ExecutionScope | undefined, 
 }
 
 // Let the budget writer publish a first threshold and apply any newer official reading.
-function knownPeerBrake(tx: TransactionReader, seat: Occupant, scope?: ExecutionScope) {
+function knownPeerBrake(tx: TransactionReader, db: DatabaseSync, seat: Occupant, scope?: ExecutionScope) {
   const registered = readRegisteredAccount(tx, seat.accountRef);
   if (!registered || registered.suspectedIdentitySourceRef) return true;
   const apiKey = registered.account.registration.authMode === 'apiKey';
@@ -263,7 +264,9 @@ function knownPeerBrake(tx: TransactionReader, seat: Occupant, scope?: Execution
     const limit = tx.readRow({ domain: 'budget.limit', id })?.value;
     return !limit?.creditsEnabled || stopped(limit.scope as LedgerScope, status?.credits?.basis.observedAtMs);
   }
-  return !apiKey && seat.accountWindowIds.some(windowId => stopped({ kind: 'accountWindow', scopeId: seat.accountRef, windowId },
+  const windowIds = apiKey ? [] : windowsForAccount(tx, db, seat.accountRef, windowsForIds(seat.accountWindowIds),
+    registered.account.registration.authMode).map(w => w.windowId);
+  return windowIds.some(windowId => stopped({ kind: 'accountWindow', scopeId: seat.accountRef, windowId },
     status?.windows?.find(w => w.windowId === windowId)?.basis.observedAtMs));
 }
 
@@ -528,7 +531,7 @@ export async function drivePeerRound(deps: PeerWake, role: RoleAddress, unsent?:
         if (!activeWriter(deps)) return 'handled';
       }
     }
-    if (!unsent && knownPeerBrake(tx, seat, selected.scope)) return 'handled';
+    if (!unsent && knownPeerBrake(tx, deps.db, seat, selected.scope)) return 'handled';
   }
   if (placementTrustError(tx, seat.execution)) {
     if (original && attempt?.state === 'starting') publish(deps, 'execution.unconfirmedPeer', writer =>

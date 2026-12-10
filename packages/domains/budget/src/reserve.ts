@@ -3,7 +3,7 @@ import { readExecutionScope } from '@rawdesk/contracts/base';
 import { isDeepStrictEqual } from 'node:util';
 import type { AccountState, AuthMode, OpenRoundRejected } from '@rawdesk/contracts/driver';
 import type {
-  BudgetLimit, BudgetReservation, LedgerScope, PermitUse, RoundBinding, RoundPermit, TokenUsage, UsageBasis, WindowReservation,
+  BudgetLimit, BudgetReservation, LedgerScope, PermitUse, RoundBinding, RoundPermit, TokenUsage, UsageBasis, WindowReading, WindowReservation,
 } from '@rawdesk/contracts/round';
 import {
   atLimit, budgetConflict, estimated, isPriorWindow, ledgerId, quantity, readLedger, resetWindow, rowChange, saveLedger, updateWindowReading,
@@ -111,6 +111,32 @@ export function observeCreditsBalance(tx: BudgetReader, accountRef: string, samp
   const changes: BudgetChanges = { rows: [], events: [] };
   const ledger = readLedger(tx, { kind: 'accountCredits', scopeId: accountRef, currency: sample.currency });
   if (applyCreditsBalance(ledger, sample)) saveLedger(changes, ledger);
+  return changes;
+}
+
+export function latestWindowReadings(accountRef: string, windows: readonly WindowReading[]): Map<string, WindowReading> {
+  const readings = new Map<string, WindowReading>();
+  for (const sample of windows) {
+    const prior = readings.get(sample.windowId);
+    if (sample.accountRef === accountRef && (!prior || prior.basis.observedAtMs <= sample.basis.observedAtMs)) {
+      readings.set(sample.windowId, sample);
+    }
+  }
+  return readings;
+}
+
+// Live rounds and probes can observe subscription windows before a limit or window reservation exists.
+export function observeAccountWindows(
+  tx: BudgetReader, accountRef: string, windows: readonly WindowReading[], source?: BudgetSource,
+): BudgetChanges {
+  const changes: BudgetChanges = { rows: [], events: [] };
+  if (!windows.length) return changes;
+  for (const sample of latestWindowReadings(accountRef, windows).values()) {
+    const ledger = readLedger(tx, { kind: 'accountWindow', scopeId: accountRef, windowId: sample.windowId });
+    if (sample.basis.observedAtMs <= (ledger.value.windowObservedAtMs ?? -1)) continue;
+    if (updateWindowReading(ledger.value, sample)) resetWindow(ledger.value);
+    saveLedger(changes, ledger, source);
+  }
   return changes;
 }
 
