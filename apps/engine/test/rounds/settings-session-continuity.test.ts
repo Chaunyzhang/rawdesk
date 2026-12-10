@@ -386,7 +386,7 @@ it('keeps sessionId across remote settings changes in preparePeerInput', () => {
   });
 });
 
-it('opens a new session on workspace change, account/version change, execution change, or placement handoff (clear/carry/summary)', async () => {
+it('keeps sessionId across workspace, accountConfigVersion, and driverVersion changes, and opens a new session on execution change or placement handoff (clear/carry/summary)', async () => {
   const e = engineEnv('claude');
   const raw: RoleAddress = { ...e.worldAddr, roleId: BUILTIN_RAW_ROLE_ID };
   const rawScope = { scope: 'world' as const, worldId: e.worldAddr.worldId };
@@ -396,7 +396,7 @@ it('opens a new session on workspace change, account/version change, execution c
   const r1 = e.runRound(raw, 'claude-vs-1', 1)!;
   const s1 = r1.round.sessionId;
 
-  // 1. Changing workspace (cwd) triggers reopen=true -> new sessionId, no resume, previous tree retired.
+  // 1. Changing workspace (cwd) preserves sessionId and resumes vendor session with new cwd.
   const worldVer = e.db.prepare("SELECT version FROM current_rows WHERE domain='organization.world' AND id=?").get(e.worldAddr.worldId)!;
   expect(execute(e.writer, {
     protocolMajor: 1, commandId: 'upd-office', method: 'organization.update', target: e.worldAddr, expectedVersion: Number(worldVer.version),
@@ -404,11 +404,11 @@ it('opens a new session on workspace change, account/version change, execution c
   }, owner, e.handlers('organization.update')).status).toBe('applied');
   e.post(raw, rawScope, 'm2', repo);
   const r2 = e.runRound(raw, 'claude-vs-2', 1)!;
-  expect(r2.round.sessionId).not.toBe(s1);
-  expect(r2.wake.request.resume).toBeUndefined();
+  expect(r2.round.sessionId).toBe(s1);
+  expect(r2.wake.request.resume?.vendorSessionId).toBe('claude-vs-1');
   expect(r2.wake.previous).toMatchObject({ tree: r1.dispatch.frame.tree, occupancyGeneration: 1 });
 
-  // 2. Bumping accountConfigVersion opens a new session.
+  // 2. Bumping accountConfigVersion keeps sessionId and resumes previous vendor session.
   e.commit('bump.acct', tx => {
     const registration = { execution: host, driverId: 'claude', authMode: 'subscription' as const, configRef: 'primary' };
     const reg = registerAccount(tx, { ...registration, identityEvidenceRef: 'verified/acct-v2' },
@@ -417,10 +417,10 @@ it('opens a new session on workspace change, account/version change, execution c
   });
   e.post(raw, rawScope, 'm3', repo);
   const r3 = e.runRound(raw, 'claude-vs-3', 1)!;
-  expect(r3.round.sessionId).not.toBe(r2.round.sessionId);
-  expect(r3.wake.request.resume).toBeUndefined();
+  expect(r3.round.sessionId).toBe(s1);
+  expect(r3.wake.request.resume?.vendorSessionId).toBe('claude-vs-2');
 
-  // 3. Changing execution host or driverVersion opens a new session in prepareRoleSession even with hotReload=true.
+  // 3. Changing driverVersion preserves sessionId; changing execution opens a new session with sessionReason='executionChanged'.
   const latestOcc = JSON.parse(String(e.db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.current' AND id=?").get(raw.roleId)!.value_json)) as {
     sessionId: string; accountRef: string; accountConfigVersion: string; accountWindowIds: string[]; model: string; driverVersion: string;
   };
@@ -428,8 +428,8 @@ it('opens a new session on workspace change, account/version change, execution c
     execution: host, accountRef: latestOcc.accountRef, accountConfigVersion: latestOcc.accountConfigVersion,
     accountWindowIds: latestOcc.accountWindowIds, model: latestOcc.model, driverVersion: 'drv-v2', grantVersion: 0, ruleVersion: 0,
   }, { hotReload: true }))!;
-  expect(switchedDriver.sessionId).not.toBe(latestOcc.sessionId);
-  expect(switchedDriver.retiredSessionId).toBe(latestOcc.sessionId);
+  expect(switchedDriver.sessionId).toBe(latestOcc.sessionId);
+  expect(switchedDriver.retiredSessionId).toBeUndefined();
 
   const remoteHost = { deviceId: 'peer-dev', instanceId: 'peer-inst' };
   const switchedExec = e.commit('exec.change', tx => prepareRoleSession(e.db, tx, raw, settingsFor(tx, raw, { scope: rawScope }), {
@@ -438,6 +438,10 @@ it('opens a new session on workspace change, account/version change, execution c
   }, { hotReload: true }))!;
   expect(switchedExec.sessionId).not.toBe(switchedDriver.sessionId);
   expect(switchedExec.retiredSessionId).toBe(switchedDriver.sessionId);
+  const execOcc = JSON.parse(String(e.db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.current' AND id=?").get(raw.roleId)!.value_json)) as {
+    sessionReason?: string;
+  };
+  expect(execOcc.sessionReason).toBe('executionChanged');
 
   // 4. Switching accountRef via occupancy.selectAgent handoff (clear / carry / summary) opens new occupancyGeneration & sessionId.
   for (const mode of ['clear', 'carry', 'summary'] as const) {

@@ -312,6 +312,7 @@ export function createTemplateRunner(): PluginModule {
             trees: [],
             nodes: snapshot.nodes,
             roles: snapshot.roles,
+            relations: snapshot.relations,
             otherLinks: snapshot.relations,
           };
         }

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { ErrorCode, ExecutionScope, FailedReceipt, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { readExecutionScope } from '@rawdesk/contracts/base';
 import { getValidator as getBaseValidator } from '@rawdesk/contracts/base/validate';
@@ -9,12 +10,14 @@ import {
   selectAccount, type AccountIdentityEvidence, type ModelFacts,
 } from '@rawdesk/occupancy/accounts';
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
+import { currentRef, decideSessionLifetime, placementRef, type Occupant } from '@rawdesk/occupancy/attempt';
 import { organizationObject } from '@rawdesk/organization/relations';
 import { canAppointRole } from '@rawdesk/organization/workers';
 import { readNodeScopeCapabilities } from '@rawdesk/organization/world';
 import type { CommandHandler } from './execute.js';
 import { checkHarnessCaller, type HarnessRequest } from './harness-ports.js';
 import type { AuthenticatedCaller, DomainChanges, TransactionReader } from './ports.js';
+import { sameInstance } from './session-caller.js';
 
 type AccountMethod = 'occupancy.registerAccount';
 
@@ -24,6 +27,7 @@ export interface AccountCommandPorts {
   identityEvidence?(tx: TransactionReader, sourceRef: string): AccountIdentityEvidence | undefined;
   // The model list and launch defaults of a login. Without it only checks that need no list apply.
   modelFacts?(tx: TransactionReader, account: RegisteredAccount): ModelFacts | undefined;
+  resolvedModel?(tx: TransactionReader, account: RegisteredAccount, selection: HarnessSelection): string | undefined;
   // Task-25 durably starts the handoff in the same command transaction and
   // publishes the new binding only when it publishes the new occupancy generation.
   handoff?(tx: TransactionReader, intent: {
@@ -108,13 +112,56 @@ export function accountHandlers(ports: AccountCommandPorts) {
     // Publishing the effective binding resolves its exact missing-Agent reminder in the same SQLite transaction (015).
     if (!occupied) return decision;
     const binding = decision.result;
-    if (!mode) return failure(commandId, 'INVALID_ARGUMENT', 'params.mode');
-    if (!ports.handoff) return failure(commandId, 'PROTOCOL_UNSUPPORTED', 'occupancy.handoff');
     const originalScope = readExecutionScope(target.worldId, current);
     const previousSelection = readAccountBinding(tx, target, originalScope)?.selection;
     const liveMode = previousSelection?.permissionMode ?? current.permissionMode;
     if (caller.principal === 'role' && typeof liveMode === 'string' && typeof binding.selection.permissionMode !== 'string')
       return failure(commandId, 'ACCESS_DENIED', 'params.agent');
+    const registered = readRegisteredAccount(tx, binding.selection.accountRef)?.account;
+    const placement = tx.readRow(placementRef(target))?.value;
+    const sameScope = isDeepStrictEqual(scope, originalScope);
+    const lifetime = registered && sameScope && placement?.state !== 'pendingHandoff'
+      ? decideSessionLifetime(
+          current as Occupant,
+          { accountRef: binding.selection.accountRef, execution: registered.registration.execution },
+        )
+      : undefined;
+    if (mode === undefined && lifetime?.action === 'keep' && registered) {
+      const attempt = typeof current.attemptId === 'string'
+        ? tx.readRow({ domain: 'occupancy.attempt', id: current.attemptId })?.value
+        : undefined;
+      const idle = !attempt || Boolean(attempt.terminalSourceId) || attempt.state === 'released' || attempt.state === 'terminated';
+      const extraRows: NonNullable<DomainChanges['rows']>[number][] = [];
+      if (idle) {
+        const row = tx.readRow(currentRef(target));
+        if (row) {
+          const next = { ...current } as Record<string, unknown>;
+          if (typeof binding.selection.model === 'string') {
+            next.model = binding.selection.model;
+          } else if (binding.selection.model === null) {
+            next.model = ports.resolvedModel?.(tx, registered, binding.selection) ?? 'official-default';
+          }
+          if ('reasoningEffort' in binding.selection) {
+            if (typeof binding.selection.reasoningEffort === 'string') next.reasoningEffort = binding.selection.reasoningEffort;
+            else delete next.reasoningEffort;
+          }
+          if ('permissionMode' in binding.selection) {
+            if (typeof binding.selection.permissionMode === 'string') next.permissionMode = binding.selection.permissionMode;
+            else delete next.permissionMode;
+          }
+          if (!isDeepStrictEqual(row.value, next)) {
+            extraRows.push({ ref: currentRef(target), expectedVersion: row.version, next: { version: row.version + 1, value: next } });
+          }
+        }
+      }
+      return {
+        changes: { ...decision.changes, rows: [...(decision.changes.rows ?? []), ...extraRows] },
+        result: { ...binding, sessionId: String(current.sessionId) },
+        status: 'applied' as const,
+      };
+    }
+    if (!mode) return failure(commandId, 'INVALID_ARGUMENT', 'params.mode');
+    if (!ports.handoff) return failure(commandId, 'PROTOCOL_UNSUPPORTED', 'occupancy.handoff');
     const handoff = ports.handoff(tx, { request, caller, binding, mode, originalOccupant: current,
       ...(previousSelection && { previousSelection }) });
     if ('error' in handoff) return handoff;
@@ -158,10 +205,11 @@ export function accountHandlers(ports: AccountCommandPorts) {
       if ('error' in decision) return decision.error.location === 'params.selection.reasoningEffort' ||
         decision.error.location === 'params.selection.permissionMode'
         ? failure(commandId, decision.error.code, decision.error.location.replace('selection.', ''), decision.hint) : decision;
-      const { handoffId } = decision.result;
+      const { handoffId, sessionId } = decision.result as AccountBinding & { handoffId?: string; sessionId?: string };
       return { changes: { ...decision.changes, rows: [...rows, ...(decision.changes.rows ?? [])] },
         status: decision.status, ...(handoffId && { actionId: handoffId }), result: { role: target, occupancyGeneration,
-          state: handoffId ? 'pendingHandoff' : 'selected', ...(handoffId && { handoffId }) } };
+          state: handoffId ? 'pendingHandoff' : sessionId ? 'active' : 'selected',
+          ...(sessionId && { sessionId }), ...(handoffId && { handoffId }) } };
     },
   };
   return { 'occupancy.registerAccount': register, 'occupancy.selectAgent': select };

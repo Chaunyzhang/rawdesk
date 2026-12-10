@@ -104,7 +104,7 @@ export function admitLocalRound(deps: LocalRoundDeps, tx: WriteTransaction, { cu
   const { round } = request;
   const { role } = round;
   if (!unsent) {
-    const readiness = checkRoleReadiness(tx, role, scope, {
+    const readiness = checkRoleReadiness(tx, role, role.roleId === 'raw' ? { scope: 'world', worldId: role.worldId } : scope, {
       instance: deps.options.instance,
       instanceRoot: deps.options.endpoint.instanceRoot,
     });

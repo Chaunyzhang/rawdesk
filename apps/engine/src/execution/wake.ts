@@ -22,7 +22,7 @@ import type { BudgetPort } from '@rawdesk/command-runtime/round-ports';
 import { dispatchStatus, occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { bind } from '@rawdesk/occupancy/attempt';
 import { grantRef } from '@rawdesk/privacy/grant';
-import { scopeCarriesCredentials } from '@rawdesk/organization/world';
+import { BUILTIN_RAW_ROLE_ID, scopeCarriesCredentials } from '@rawdesk/organization/world';
 import { isClosedWorker } from '@rawdesk/organization/workers';
 import { withinWorkspace } from '@rawdesk/conversations/mailbox';
 import { requestsWake } from '@rawdesk/conversations/members';
@@ -517,7 +517,8 @@ export function nextMail(db: DatabaseSync, tx: TransactionReader, role: RoleAddr
   const { mail: first, assignment } = firstEntry;
   const scope = mailScope(tx, role, first, assignment);
   const placed = currentPlacement(tx, role);
-  const workspace = placedMailWorkspace(db, tx, role, first, placed, assignment) ?? seatWorkspace(db, tx, role, scope);
+  const seatScope = role.roleId === BUILTIN_RAW_ROLE_ID ? { scope: 'world' as const, worldId: role.worldId } : scope;
+  const workspace = placedMailWorkspace(db, tx, role, first, placed, assignment) ?? seatWorkspace(db, tx, role, seatScope);
   const selection = first.groupId || first.relationId ? roleAssignmentRelations(tx, role, scope, first, 'mail') : {};
   return { role, first, selection: { scope, workspace, ...groupFields(selection) }, readWatermark, candidates };
 }
@@ -599,7 +600,10 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   if (!selected) return;
   const { scope, workspace } = selected;
   const { roleInput } = request;
-  if (roleInput && (!isDeepStrictEqual(roleInput.scope, scope) || !isDeepStrictEqual(roleInput.workspace, workspace))) {
+  const seatScope: ExecutionScope = round.role.roleId === BUILTIN_RAW_ROLE_ID
+    ? { scope: 'world', worldId: round.role.worldId }
+    : scope;
+  if (roleInput && (!isDeepStrictEqual(roleInput.scope, seatScope) || !isDeepStrictEqual(roleInput.workspace, workspace))) {
     throw new Error('Configured role input differs from the selected wake');
   }
   const currentRef = { domain: 'occupancy.current', id: round.role.roleId };
@@ -624,7 +628,7 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   // Occupancy.start includes the binding update in its admitted changes. A denied
   // reservation can still publish budget notices without changing the holder row.
   const { scope: _oldScope, worldId: _oldWorld, scopeId: _oldScopeId, ...holder } = current.value;
-  const value = { ...holder, ...scope, grantVersion, ...(roleInput && {
+  const value = { ...holder, ...seatScope, grantVersion, ...(roleInput && {
     relationVersion: roleInput.relationVersion, settingsVersion: roleInput.settingsVersion }) };
   const admission: TransactionReader = {
     world: tx.world, commitSequence: tx.commitSequence, findReceipt: key => tx.findReceipt(key),
@@ -633,8 +637,9 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   };
   // Ordinary dispatch is held during a summary handoff. Only its own round is admitted, on the original account and scope.
   // An adopted turn is already running: past the limits it is recorded with no hold rather than refused.
-  const decision = summary ? admitRound(admission, budget, round, estimate) :
-    adopting ? admitStartedRound(admission, budget, round, estimate) : admitWorkRound(admission, budget, round, estimate);
+  const roundScope = round.role.roleId === BUILTIN_RAW_ROLE_ID ? scope : undefined;
+  const decision = summary ? admitRound(admission, budget, round, estimate, roundScope) :
+    adopting ? admitStartedRound(admission, budget, round, estimate, roundScope) : admitWorkRound(admission, budget, round, estimate, roundScope);
   if ('paused' in decision) return;
   tx.apply(decision.changes);
   if (!decision.admitted) return;
@@ -645,7 +650,7 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
     if (!isDeepStrictEqual(mailScope(tx, round.role, message, assignment), scope)) return false;
     // A historical selector can be archived. Its own wake uses only current non-group duties.
     if (roleInput && message.messageId !== mailWake?.first.messageId && !matchesMailGroup(tx, round.role, scope, message, roleInput)) return false;
-    const picked = placedMailWorkspace(db, tx, round.role, message, placed, assignment) ?? (defaultWorkspace ??= seatWorkspace(db, tx, round.role, scope));
+    const picked = placedMailWorkspace(db, tx, round.role, message, placed, assignment) ?? (defaultWorkspace ??= seatWorkspace(db, tx, round.role, seatScope));
     return isDeepStrictEqual(picked, workspace);
   });
   const mail = selectedEntries.map(entry => entry.mail);

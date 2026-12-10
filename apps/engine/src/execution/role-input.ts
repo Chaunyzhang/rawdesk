@@ -21,7 +21,8 @@ export interface RoleSelection {
 
 // Only the relationships of this seat and selection enter its frozen input.
 export function settingsFor(tx: TransactionReader, role: RoleAddress, selection: RoleSelection) {
-  const { scope } = selection;
+  const isRaw = role.roleId === BUILTIN_RAW_ROLE_ID;
+  const scope: ExecutionScope = isRaw ? { scope: 'world', worldId: role.worldId } : selection.scope;
   const subject = { kind: 'role' as const, id: role.roleId };
   const seat = organizationObject(tx, subject);
   if (!seat || role.worldId !== tx.world.worldId || scope.worldId !== role.worldId ||
@@ -44,10 +45,8 @@ export function settingsFor(tx: TransactionReader, role: RoleAddress, selection:
     const { packageId, version, name, purpose, digest, installedPath } = installed;
     return { packageId, version, name, purpose, digest, installedPath };
   });
-  const isRaw = role.roleId === BUILTIN_RAW_ROLE_ID;
   const emptyWorldHint = isRaw ? BUILTIN_RAW_EMPTY_WORLD_PROMPT : undefined;
-  const responsibilities = isRaw ? [] : relations.map(edge => edge.responsibility);
-  const prompt = [seat.values.responsibility, ...responsibilities, settings?.soul, settings?.prompt,
+  const prompt = [seat.values.responsibility, settings?.soul, settings?.prompt,
     emptyWorldHint, rules, configuration?.roleDescription,
     ...skills.map(skill => `${skill.name}（${skill.packageId}，${skill.version}）\n${skill.purpose}\n${skill.installedPath}`),
   ].filter(Boolean).join('\n\n');
@@ -65,19 +64,20 @@ export type RoleInput = ReturnType<typeof settingsFor>;
 
 // Run at a round boundary on the world writer. The caller closes the retired
 // connection after commit, before handing the new session its first input.
-export function prepareRoleSession(db: DatabaseSync, tx: WriteTransaction, role: RoleAddress, input: RoleInput,
+export function prepareRoleSession(_db: DatabaseSync, tx: WriteTransaction, role: RoleAddress, input: RoleInput,
   account: Omit<OccupantSettings, 'sessionId' | 'scope' | 'worldId' | 'scopeId' | 'relationVersion' | 'settingsVersion'>,
-  options: { hotReload: boolean; reopen?: boolean; selectedModel?: string }) {
+  options: { hotReload?: boolean; reopen?: boolean; resumeRefused?: boolean; explicitSelection?: boolean; selectedModel?: string } = {}) {
   const seat = organizationObject(tx, { kind: 'role', id: role.roleId });
   if (!seat || seat.archived) return;
-  const desired = { ...account, ...input.scope, relationVersion: input.relationVersion, settingsVersion: input.settingsVersion,
+  const seatScope: ExecutionScope = role.roleId === BUILTIN_RAW_ROLE_ID
+    ? { scope: 'world', worldId: role.worldId }
+    : input.scope;
+  const desired = { ...account, ...seatScope, relationVersion: input.relationVersion, settingsVersion: input.settingsVersion,
     model: options.selectedModel ?? account.model };
-  const attemptId = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value.attemptId;
-  const previous = typeof attemptId === 'string' && tx.readRow({ domain: 'execution.mailIntent', id: attemptId })?.value;
-  const reopen = options.reopen === true || (previous && !isDeepStrictEqual(previous.workspace, input.workspace)) === true;
-  const holder = prepareOccupant(tx, role, desired, { ...options, reopen });
+  const holder = prepareOccupant(tx, role, desired, options);
   if (!holder) return;
   const { sessionId, occupancyGeneration, retiredSessionId } = holder;
+  const { db } = { db: _db };
   if (retiredSessionId) {
     const tokens = db.prepare(`SELECT id FROM current_rows WHERE domain='session.token' AND value_json ->> '$.role.roleId'=?
       AND value_json ->> '$.occupancyGeneration'=? AND value_json ->> '$.sessionId'=? AND value_json ->> '$.revoked'=0`)

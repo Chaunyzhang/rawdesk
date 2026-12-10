@@ -455,6 +455,7 @@ describe('template-runner, template-company, and constraints', () => {
     const chart1 = await instanceRunner.callTool('templates.orgChart', { orgId: org1.orgId }, host) as {
       templateInstalled: boolean;
       trees: Array<{ displayName: string; children: Array<{ displayName: string; children: Array<{ displayName: string }> }> }>;
+      relations: OrgRelationSnapshot[];
       otherLinks: OrgRelationSnapshot[];
     };
     const chart2 = await instanceRunner.callTool('templates.orgChart', { orgId: org2.orgId }, host) as typeof chart1;
@@ -465,6 +466,9 @@ describe('template-runner, template-company, and constraints', () => {
     expect(chart1.trees[0]!.children[0]!.children[0]!.displayName).toBe('Worker');
     expect(chart1.otherLinks).toHaveLength(1);
     expect(chart1.otherLinks[0]!.from).toEqual({ kind: 'role', id: 'raw' });
+    expect(chart1.relations).toHaveLength(3);
+    expect(chart1.relations.some(r => r.kind === 'link' && r.from.id === p1.leader && r.to.id === p1.pm && r.responsibility === '分解业务需求并组织交付')).toBe(true);
+    expect(chart1.relations.some(r => r.kind === 'link' && r.from.id === p1.pm && r.to.id === p1.worker && r.responsibility === '执行具体任务并提交成果')).toBe(true);
 
     expect(chart2.templateInstalled).toBe(true);
     expect(chart2.trees[0]!.displayName).toBe('Leader');
@@ -496,11 +500,13 @@ describe('template-runner, template-company, and constraints', () => {
       templateInstalled: boolean;
       trees: unknown[];
       roles: OrgRoleSnapshot[];
+      relations: OrgRelationSnapshot[];
       otherLinks: OrgRelationSnapshot[];
     };
     expect(chartAfterUninstall.templateInstalled).toBe(false);
     expect(chartAfterUninstall.trees).toEqual([]);
     expect(chartAfterUninstall.roles).toHaveLength(3);
+    expect(chartAfterUninstall.relations).toHaveLength(3);
     expect(chartAfterUninstall.otherLinks).toHaveLength(3);
     expect(() =>
       instanceRunner.check?.('template-company', { op: 'delegate', callerRoleId: 'r1', targetIds: ['r2'], orgId: org1.orgId }, orgs.get(org1.orgId)!),

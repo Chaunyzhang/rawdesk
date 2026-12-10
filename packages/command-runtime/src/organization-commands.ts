@@ -589,7 +589,13 @@ export function organizationHandlers(
       versionedRow: wire => organizationRef((wire as Mutation).params.subject),
       decide(tx, wire, caller) {
         if (wire.method !== method) throw new Error('Wrong organization handler');
-        return changeObject(tx, wire as Mutation, caller, prepareAvatar, constraints);
+        const request = wire as Mutation;
+        if (callerPlugin?.(caller) !== undefined &&
+            ((request.params.subject.kind === 'role' && request.params.subject.id === BUILTIN_RAW_ROLE_ID) ||
+             request.params.subject.kind === 'world')) {
+          return failure(wire.commandId, 'ACCESS_DENIED', 'params.subject');
+        }
+        return changeObject(tx, request, caller, prepareAvatar, constraints);
       },
     };
   }

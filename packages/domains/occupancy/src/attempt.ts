@@ -8,8 +8,38 @@ type Reader = {
   world: WorldAddress;
   readRow(ref: { domain: string; id: string }): { version: number; value: Record<string, unknown> } | undefined;
 };
+export type SessionEndReason = 'handoff' | 'accountChanged' | 'executionChanged' | 'resumeRefused';
+export type SessionReason = 'initial' | SessionEndReason;
+export type SessionLifetimeDecision =
+  | { action: 'keep'; sessionId: string; sessionReason: SessionReason }
+  | { action: 'reopen'; reason: SessionEndReason };
+
 export type OccupantSettings = Omit<RoundBinding, 'round'> & { sessionId: string };
-export type Occupant = OccupantSettings & { role: RoleAddress; occupancyGeneration: number; attemptId?: string };
+export type Occupant = OccupantSettings & {
+  role: RoleAddress;
+  occupancyGeneration: number;
+  attemptId?: string;
+  sessionReason?: SessionReason;
+};
+
+/**
+ * Single session-lifetime decision point across occupancy transitions.
+ * Only explicit handoff, account/execution changes, or confirmed vendor
+ * resume refusals end the current session; all other config/runtime/scope/
+ * workspace changes preserve sessionId for round-boundary resume.
+ */
+export function decideSessionLifetime(
+  current: Pick<Occupant, 'sessionId' | 'accountRef' | 'execution' | 'sessionReason'> | undefined,
+  desired: Pick<OccupantSettings, 'accountRef' | 'execution'>,
+  options: { explicitHandoff?: boolean; resumeRefused?: boolean } = {},
+): SessionLifetimeDecision {
+  if (!current?.sessionId) return { action: 'reopen', reason: 'handoff' };
+  if (options.resumeRefused) return { action: 'reopen', reason: 'resumeRefused' };
+  if (current.accountRef !== desired.accountRef) return { action: 'reopen', reason: 'accountChanged' };
+  if (!isDeepStrictEqual(current.execution, desired.execution)) return { action: 'reopen', reason: 'executionChanged' };
+  if (options.explicitHandoff) return { action: 'reopen', reason: 'handoff' };
+  return { action: 'keep', sessionId: current.sessionId, sessionReason: current.sessionReason ?? 'initial' };
+}
 export const currentRef = (role: RoleAddress) => ({ domain: 'occupancy.current', id: role.roleId });
 export const placementRef = (role: RoleAddress) => ({ domain: 'occupancy.placement', id: role.roleId });
 export const handoffInputRef = (id: string) => ({ domain: 'occupancy.handoffInput', id });
@@ -30,7 +60,7 @@ function change(domain: string, id: string, version: number, value: Record<strin
 // Called when assigning a holder. Organization supplies the execution scope, including
 // the inherited scope of a temporary worker. The admission request cannot override it.
 export function assignOccupant(tx: Reader, role: RoleAddress, settings: OccupantSettings, expectedGeneration: number,
-  authority?: 'start' | { handoffId: string }) {
+  authority?: 'start' | { handoffId: string }, sessionReason?: SessionReason) {
   checkRole(tx, role);
   const row = tx.readRow(currentRef(role));
   const current = row?.value as Occupant | undefined;
@@ -41,14 +71,19 @@ export function assignOccupant(tx: Reader, role: RoleAddress, settings: Occupant
     if (current?.sessionId || placement?.state === 'pendingHandoff') throw conflict('occupancy.placement');
   } else if (placement && (placement.state !== 'active' || placement.handoffId)) throw conflict('occupancy.placement');
   if ((current?.occupancyGeneration ?? 0) !== expectedGeneration) throw conflict('occupancy.generation');
-  const occupant: Occupant = { ...settings, role, occupancyGeneration: expectedGeneration + 1 };
+  const occupant: Occupant = {
+    ...settings,
+    role,
+    occupancyGeneration: expectedGeneration + 1,
+    sessionReason: sessionReason ?? (expectedGeneration === 0 ? 'initial' : 'handoff'),
+  };
   return { rows: [change('occupancy.current', role.roleId, row?.version ?? 0, occupant)] };
 }
 
 // A settings change belongs to the next round. Reopening a driver connection
-// replaces its session ID while the appointed occupant keeps its generation.
+// preserves the session ID unless occupancy transitions via handoff, account/execution switch, or resume refusal.
 export function prepareOccupant(tx: Reader, role: RoleAddress, desired: Omit<OccupantSettings, 'sessionId'>,
-  options: { hotReload: boolean; reopen?: boolean }) {
+  options: { hotReload?: boolean; reopen?: boolean; resumeRefused?: boolean; explicitSelection?: boolean } = {}) {
   checkRole(tx, role);
   const placement = tx.readRow(placementRef(role))?.value;
   if (placement?.state === 'pendingHandoff' || placement?.state === 'closed') return;
@@ -57,35 +92,66 @@ export function prepareOccupant(tx: Reader, role: RoleAddress, desired: Omit<Occ
   const current = row?.value as Occupant | undefined;
   if (!row) {
     const sessionId = randomUUID();
-    return { sessionId, occupancyGeneration: 1, changes: assignOccupant(tx, role, { ...desired, sessionId }, 0) };
+    return {
+      sessionId,
+      occupancyGeneration: 1,
+      sessionReason: 'initial' as const,
+      changes: assignOccupant(tx, role, { ...desired, sessionId }, 0, undefined, 'initial'),
+    };
   }
   if (!current?.sessionId) return;
   const appointed = placement?.handoffId !== undefined;
   if (appointed && (current.accountRef !== desired.accountRef || !isDeepStrictEqual(current.execution, desired.execution))) return;
-  // The appointed model, effort and permission mode belong to this placement across rounds. A role's
-  // inherited settings may still contain the previous harness's model, effort and mode.
-  if (appointed) {
+  // The appointed model, effort and permission mode belong to this placement across rounds unless
+  // explicitly updated by the caller's live selection.
+  if (appointed && !options.explicitSelection) {
     const { reasoningEffort: _inherited, permissionMode: _mode, ...rest } = desired;
     desired = { ...rest, model: current.model, ...(current.reasoningEffort !== undefined && { reasoningEffort: current.reasoningEffort }),
       ...(current.permissionMode !== undefined && { permissionMode: current.permissionMode }) };
   }
-  const { role: _role, attemptId, sessionId, occupancyGeneration, ...settings } = current;
+  const { role: _role, attemptId, sessionId, occupancyGeneration, sessionReason: _oldReason, ...settings } = current;
   const { grantVersion: _grant, ruleVersion: _rules, ...oldSettings } = settings;
-  const { grantVersion, ruleVersion, ...newSettings } = desired;
-  if (!options.reopen && isDeepStrictEqual(oldSettings, newSettings)) {
-    return { sessionId, occupancyGeneration, changes: { rows: [] } };
+  const { grantVersion, ruleVersion, sessionReason: _newReason, ...newSettings } =
+    desired as Omit<OccupantSettings, 'sessionId'> & { sessionReason?: SessionReason };
+  const explicitHandoff = options.reopen === true;
+  const resumeRefused = options.resumeRefused === true;
+  if (!explicitHandoff && !resumeRefused && isDeepStrictEqual(oldSettings, newSettings)) {
+    return { sessionId, occupancyGeneration, sessionReason: current.sessionReason ?? 'initial', changes: { rows: [] } };
   }
   const attempt = attemptId && tx.readRow({ domain: 'occupancy.attempt', id: attemptId })?.value;
   if (attempt && !attempt.terminalSourceId && attempt.state !== 'released' && attempt.state !== 'terminated') return;
-  // A new process environment or a different account cannot be applied to an existing connection.
-  const reusable = !options.reopen && options.hotReload &&
-    settings.scope === desired.scope && settings.worldId === desired.worldId && settings.scopeId === desired.scopeId &&
-    isDeepStrictEqual(settings.execution, desired.execution) && settings.accountRef === desired.accountRef &&
-    settings.accountConfigVersion === desired.accountConfigVersion && settings.driverVersion === desired.driverVersion;
-  const nextSession = reusable ? sessionId : randomUUID();
-  const next = { ...desired, role, attemptId, occupancyGeneration, sessionId: nextSession };
-  return { sessionId: nextSession, occupancyGeneration, ...(reusable ? {} : { retiredSessionId: sessionId }),
-    changes: { rows: [change(ref.domain, ref.id, row.version, next)] } };
+  const decision = decideSessionLifetime(current, desired, { explicitHandoff, resumeRefused });
+  const nextSession = decision.action === 'keep' ? decision.sessionId : randomUUID();
+  const sessionReason: SessionReason = decision.action === 'keep' ? decision.sessionReason : decision.reason;
+  const { sessionReason: _ignoredReason, ...desiredSettings } =
+    desired as Omit<OccupantSettings, 'sessionId'> & { sessionReason?: SessionReason };
+  const next: Occupant = {
+    ...desiredSettings,
+    role,
+    ...(attemptId !== undefined && { attemptId }),
+    occupancyGeneration,
+    sessionId: nextSession,
+    sessionReason,
+  };
+  return {
+    sessionId: nextSession,
+    occupancyGeneration,
+    sessionReason,
+    ...(decision.action === 'reopen' && { retiredSessionId: sessionId }),
+    changes: { rows: [change(ref.domain, ref.id, row.version, next)] },
+  };
+}
+
+export function bindingMatchesSeat(seat: RoundBinding, binding: RoundBinding): boolean {
+  if (isDeepStrictEqual(seat, binding)) return true;
+  // Builtin RAW seat remains fixed on world scope while its round budget/credentials follow initiating scope.
+  if (binding.round.role.roleId !== 'raw' || seat.scope !== 'world' || seat.worldId !== binding.worldId) {
+    return false;
+  }
+  const { scope: _seatScope, worldId: _seatWorld, scopeId: _seatScopeId, ...seatBase } = seat;
+  const { scope: _bScope, worldId: _bWorld, scopeId: _bScopeId, ...bindingBase } = binding;
+  return (binding.scope === 'world' || (binding.scope === 'node' && typeof binding.scopeId === 'string' && binding.scopeId.length > 0))
+    && isDeepStrictEqual(seatBase, bindingBase);
 }
 
 export function bind(tx: Reader, round: RoundRef): RoundBinding {
@@ -95,14 +161,28 @@ export function bind(tx: Reader, round: RoundRef): RoundBinding {
   if (!current || current.occupancyGeneration !== round.occupancyGeneration || current.sessionId !== round.sessionId) {
     throw conflict('occupancy.generation');
   }
-  const { role, occupancyGeneration, sessionId, attemptId, ...settings } = current;
+  const { role, occupancyGeneration, sessionId, attemptId, sessionReason: _reason, ...settings } = current;
   return { ...settings, round };
+}
+
+export function bindForRound(tx: Reader, round: RoundRef, roundScope?: { scope: 'world' | 'node'; worldId: string; scopeId?: string }): RoundBinding {
+  const seat = bind(tx, round);
+  if (!roundScope) return seat;
+  const { scopeId: _seatScopeId, ...rest } = seat;
+  const bound: RoundBinding = {
+    ...rest,
+    scope: roundScope.scope,
+    worldId: roundScope.worldId,
+    ...(roundScope.scope === 'node' && typeof roundScope.scopeId === 'string' && { scopeId: roundScope.scopeId }),
+  };
+  if (!bindingMatchesSeat(seat, bound)) throw conflict('occupancy.binding');
+  return bound;
 }
 
 export function checkHolder(tx: Reader, binding: RoundBinding): void {
   // Budget pins the applicable rule revision at admission. A later limit change keeps the issued round live.
   const current = { ...bind(tx, binding.round), ruleVersion: binding.ruleVersion };
-  if (!isDeepStrictEqual(current, binding)) throw conflict('occupancy.binding');
+  if (!bindingMatchesSeat(current, binding)) throw conflict('occupancy.binding');
 }
 
 function firstInputFor(tx: Reader, round: RoundRef) {

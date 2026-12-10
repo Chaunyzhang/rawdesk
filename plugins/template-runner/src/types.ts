@@ -75,6 +75,7 @@ export type OrgChartResult = {
   hierarchyLinkKinds: string[];
   trees: OrgChartRoleNode[];
   nodes: OrgNodeSnapshot[];
+  relations: OrgRelationSnapshot[];
   otherLinks: OrgRelationSnapshot[];
 };
 

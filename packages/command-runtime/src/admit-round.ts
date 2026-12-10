@@ -9,7 +9,7 @@ import { consumePermit, observeCreditsBalance, recordRunningConsumption, release
 import { localPrices } from '@rawdesk/budget/prices';
 import { correct, correctUnsentSettlement, priceUsage, recordMeter, settle, type BudgetMeter, type PriceLookup } from '@rawdesk/budget/settle';
 import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
-import { bind, checkHolder, finishAttempt, releaseUnsentAttempt, start } from '@rawdesk/occupancy/attempt';
+import { bind, bindForRound, bindingMatchesSeat, checkHolder, finishAttempt, releaseUnsentAttempt, start } from '@rawdesk/occupancy/attempt';
 import { readNodeScopeCapabilities } from '@rawdesk/organization/world';
 import { budgetAlert } from '@rawdesk/owner-inbox/budget-alert';
 import { record } from '@rawdesk/owner-inbox/item';
@@ -41,7 +41,7 @@ export function transactionPrices(tx: TransactionReader): PriceLookup {
 export function createBudgetPort(readState: ReadBudgetAccountState = committedAccountState) {
   // Both entries read the account registration, price table and node capabilities the same way.
   function estimateAndReserve(tx: TransactionReader, input: ReservationInput, mode: 'admit' | 'running'): ReservationDecision {
-    if (!isDeepStrictEqual(bind(tx, input.binding.round), input.binding)) throw budgetConflict('occupancy.binding');
+    if (!bindingMatchesSeat(bind(tx, input.binding.round), input.binding)) throw budgetConflict('occupancy.binding');
     const { binding, currency } = input;
     const registration = readRegisteredAccount(tx, binding.accountRef)?.account.registration;
     const status = readState(tx, binding.accountRef);
@@ -92,8 +92,9 @@ const occupancy: RoundOccupancyPort = { bind, start };
 // The caller adds its send intent and commits the returned changes before contacting the driver.
 export function admitRound(
   tx: TransactionReader, budget: BudgetPort, target: RoundRef, input: Omit<ReservationInput, 'binding'>,
+  roundScope?: Parameters<typeof bindForRound>[2],
 ): ReservationDecision {
-  const binding = occupancy.bind(tx, target);
+  const binding = roundScope ? bindForRound(tx, target, roundScope) : occupancy.bind(tx, target);
   const decision = budget.reserve(tx, {
     ...input,
     binding,
@@ -109,10 +110,11 @@ export function admitRound(
 // past them, recorded with no hold, because the turn is running whatever is decided here.
 export function admitStartedRound(
   tx: TransactionReader, budget: BudgetPort, target: RoundRef, input: Omit<ReservationInput, 'binding'>,
+  roundScope?: Parameters<typeof bindForRound>[2],
 ): ReservationDecision {
-  const admitted = admitRound(tx, budget, target, input);
+  const admitted = admitRound(tx, budget, target, input, roundScope);
   if (admitted.admitted || !budget.recordRunning) return admitted;
-  const binding = occupancy.bind(tx, target);
+  const binding = roundScope ? bindForRound(tx, target, roundScope) : occupancy.bind(tx, target);
   const decision = budget.recordRunning(tx, {
     ...input,
     binding,

@@ -333,6 +333,9 @@ export function applyOrganizationSteps(
 
   for (const [key, entry] of definedRoles) {
     const loc = `params.steps[${entry.index}]`;
+    if (plugin && key === BUILTIN_RAW_ROLE_ID) {
+      throw organizationError('INVALID_ARGUMENT', `${loc}.key`, 'Plugin cannot modify builtin RAW role');
+    }
     const { orgId, isNew } = resolveOrgRef(entry.step.org, `${loc}.org`);
     const roleId = stableOrgObjectId(worldId, orgId, 'role', key, isNew ? undefined : requestId);
     if (roleId === BUILTIN_RAW_ROLE_ID || tx.readRow(organizationRef({ kind: 'role', id: roleId }))) {
@@ -557,6 +560,9 @@ export function applyOrganizationSteps(
       const orgObj = pendingRoleRowById.get(pending.roleId)!.next.value.organization as { settings: RoleSettings };
       orgObj.settings = { ...orgObj.settings, defaultHelperRoleId: helperRoleId };
     } else {
+      if (plugin && parsedRole.id === BUILTIN_RAW_ROLE_ID) {
+        throw organizationError('INVALID_ARGUMENT', `${loc}.role.id`, 'Plugin cannot modify builtin RAW role');
+      }
       const ref = organizationRef({ kind: 'role', id: parsedRole.id });
       const row = tx.readRow(ref);
       const prevObj = organizationObject(tx, { kind: 'role', id: parsedRole.id });

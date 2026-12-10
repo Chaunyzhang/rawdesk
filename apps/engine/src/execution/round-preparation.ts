@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { canonicalOwnerJSON } from '@rawdesk/command-runtime/owner-authorize';
 import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
-import type { RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
+import type { ExecutionScope, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { OpenRoundV2 } from '@rawdesk/contracts/driver';
 import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import { currentRef, type Occupant } from '@rawdesk/occupancy/attempt';
@@ -113,12 +113,13 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
   if (source.summary) return prepareSummaryInput({ options, db, idle, ...(now && { now }) }, tx, role, { ...source, summary: source.summary });
   const { selected, mailWake, prior, currentId, wait, trigger } = source;
   const { scope, workspace } = selected;
+  const seatScope: ExecutionScope = role.roleId === 'raw' ? { scope: 'world', worldId: role.worldId } : scope;
   const original = unsent && readOriginalAccountSnapshot(tx, unsent.round);
   if (unsent && (!original || original.intent.intentId !== unsent.intentId || !isDeepStrictEqual(unsent.tree, original.intent.tree) ||
       !isDeepStrictEqual(selected.scope, original.scope) || !isDeepStrictEqual(selected.workspace, original.intent.workspace))) return;
   if (original) unsent = original.intent;
   const frozen = original?.profile;
-  const readiness = !unsent ? checkRoleReadiness(tx, role, scope, {
+  const readiness = !unsent ? checkRoleReadiness(tx, role, seatScope, {
     instance: options.instance,
     instanceRoot: options.endpoint.instanceRoot,
   }) : undefined;
@@ -128,22 +129,22 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
   const profile: LaunchProfile | undefined = unsent ? frozen : configured;
   if (!profile) {
     if (account?.source === 'missing' || account?.source === 'unavailable' || localBinding) {
-      const notice = missingAccountNotice(tx, role, scope, !!localBinding || account?.source === 'unavailable');
+      const notice = missingAccountNotice(tx, role, seatScope, !!localBinding || account?.source === 'unavailable');
       if (notice.rows.length) tx.apply(notice);
     }
     return;
   }
   if (configured) {
-    const scopeId = scope.scope === 'node' ? scope.scopeId : null;
+    const scopeId = seatScope.scope === 'node' ? seatScope.scopeId : null;
     const id = JSON.stringify(['execution.accountMissing', scopeId, role.roleId]);
     const version = tx.readRow({ domain: 'owner-inbox.item', id })?.version;
-    const rows = clearAgentMissing(tx, role, scope, version);
+    const rows = clearAgentMissing(tx, role, seatScope, version);
     if (rows.length) tx.apply({ rows });
   }
   if (!unsent && profile.account) {
-    const state = observeDiscoveredLogin(tx, options.endpoint.instanceRoot, profile.account, role, scope);
+    const state = observeDiscoveredLogin(tx, options.endpoint.instanceRoot, profile.account, role, seatScope);
     if (state === 'identityChanged') return;
-    const currentReadiness = checkRoleReadiness(tx, role, scope, {
+    const currentReadiness = checkRoleReadiness(tx, role, seatScope, {
       instance: options.instance,
       instanceRoot: options.endpoint.instanceRoot,
     });
@@ -165,7 +166,7 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
     ...(config.reasoningEffort && { reasoningEffort: config.reasoningEffort }),
     ...(config.permissionMode && { permissionMode: config.permissionMode }),
     driverVersion: config.driverVersion, grantVersion: 0, ruleVersion: 0,
-  }, { hotReload: true, ...(appointed && !config.officialDefaultModel && { selectedModel: model }) });
+  }, { hotReload: true, explicitSelection: true, ...(appointed && !config.officialDefaultModel && { selectedModel: model }) });
   if (!holder) return;
   const round = unsent?.round ?? { role, attemptId: orderedUuid(), roundId: orderedUuid(),
     sessionId: holder.sessionId, occupancyGeneration: holder.occupancyGeneration };
@@ -248,7 +249,8 @@ export function preparePeerInput(db: DatabaseSync, tx: WriteTransaction, role: R
   if (unsent && (!original?.account || original.intent.intentId !== unsent.intentId || !isDeepStrictEqual(unsent.tree, original.intent.tree) ||
       !isDeepStrictEqual(selected.scope, original.scope) || !isDeepStrictEqual(selected.workspace, original.intent.workspace))) return;
   if (original) unsent = original.intent;
-  const appointed = !unsent ? roleAgent(tx, role, selected.scope, true) : undefined;
+  const seatScope: ExecutionScope = role.roleId === 'raw' ? { scope: 'world', worldId: role.worldId } : selected.scope;
+  const appointed = !unsent ? roleAgent(tx, role, seatScope, true) : undefined;
   if (appointed && appointed.source !== 'missing' && appointed.source !== 'explicit') return;
   const account = original?.account ?? readRegisteredAccount(tx, seat.accountRef)?.account;
   const selection = appointed?.selection ?? { accountRef: seat.accountRef, model: seat.model };
@@ -262,13 +264,16 @@ export function preparePeerInput(db: DatabaseSync, tx: WriteTransaction, role: R
   const windows = profile.accountWindowIds.map(id => estimate.windows?.find(w => w.windowId === id));
   if (windows.some(w => !w || !Number.isSafeInteger(w.reservedBps) || w.reservedBps < 0)) return;
   const input = unsent?.roleInput ?? appointedInput(settingsFor(tx, role, selected), appointed);
+  const nextModel = typeof selection.model === 'string' ? selection.model : (selection.model === null ? 'official-default' : seat.model);
+  const nextEffort = 'reasoningEffort' in selection ? (selection.reasoningEffort ?? undefined) : seat.reasoningEffort;
+  const nextMode = 'permissionMode' in selection ? (selection.permissionMode ?? undefined) : seat.permissionMode;
   // A summary round writes in the original session as it stands. It applies no new settings.
   const holder = unsent?.round ?? (summary ? seat : prepareRoleSession(db, tx, role, input, {
     execution: profile.execution, accountRef: profile.accountRef, accountConfigVersion: profile.accountConfigVersion,
-    driverVersion: link.driverVersion ?? profile.driverVersion, model: seat.model, accountWindowIds: profile.accountWindowIds,
-    ...(seat.reasoningEffort && { reasoningEffort: seat.reasoningEffort }),
-    ...(seat.permissionMode && { permissionMode: seat.permissionMode }),
-    grantVersion: 0, ruleVersion: 0 }, { hotReload: true, selectedModel: seat.model }));
+    driverVersion: link.driverVersion ?? profile.driverVersion, model: nextModel, accountWindowIds: profile.accountWindowIds,
+    ...(nextEffort !== undefined && { reasoningEffort: nextEffort }),
+    ...(nextMode !== undefined && { permissionMode: nextMode }),
+    grantVersion: 0, ruleVersion: 0 }, { hotReload: true, explicitSelection: true, selectedModel: nextModel }));
   const bound = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value;
   if (!holder || holder.occupancyGeneration !== seat.occupancyGeneration ||
       bound?.accountConfigVersion !== (unsent ? seat.accountConfigVersion : profile.accountConfigVersion)) return;

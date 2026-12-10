@@ -11,6 +11,9 @@ import { resolveAccountConfig } from './account-config.js';
 // A supplied query scope is exact. Opening work may use a home appointment,
 // but the work itself always keeps the scope from its mail or occurrence.
 export function roleAgent(tx: TransactionReader, role: RoleAddress, scope?: ExecutionScope, useHomeScope = false) {
+  if (scope && role.roleId === 'raw') {
+    scope = { scope: 'world', worldId: role.worldId };
+  }
   function at(selectionScope: ExecutionScope) {
     const result = resolveAccountConfig(tx, role, selectionScope);
     const binding = 'binding' in result ? result.binding : undefined;
