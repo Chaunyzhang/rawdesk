@@ -39,6 +39,9 @@ pub struct ApplyNodeStep {
     pub org: ApplyRef,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<ApplyRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub responsibility: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -96,6 +99,12 @@ pub struct ApplyRoleStep {
 
     pub key: String,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node: Option<ApplyRef>,
+
     pub op: ApplyRoleStepOp,
 
     pub org: ApplyRef,
@@ -151,6 +160,21 @@ pub enum ApplyLinkStepOp {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApplyHelperStep {
+    pub helper: ApplyRef,
+
+    pub op: ApplyHelperStepOp,
+
+    pub role: ApplyRef,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApplyHelperStepOp {
+    Helper,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OrganizationApplyParams {
     pub request_id: String,
@@ -184,6 +208,9 @@ pub struct ApplyStep {
     pub org: Option<ApplyRef>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<ApplyRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub responsibility: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -191,6 +218,9 @@ pub struct ApplyStep {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_helper_role: Option<ApplyRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node: Option<ApplyRef>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permission_tags: Option<Vec<String>>,
@@ -209,11 +239,19 @@ pub struct ApplyStep {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<ApplyRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub helper: Option<ApplyRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<ApplyRef>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApplyStepOp {
+    Helper,
+
     Link,
 
     Node,
@@ -418,6 +456,9 @@ pub struct RoleSettings {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub soul: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -474,7 +515,13 @@ pub struct OrganizationObject {
     pub kind: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub org_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings: Option<ObjectSettings>,
@@ -537,6 +584,9 @@ pub struct ObjectSettings {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub soul: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<bool>,
 }
 
 /// Stable object inside the addressed world.

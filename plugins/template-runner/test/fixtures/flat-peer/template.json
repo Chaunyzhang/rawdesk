@@ -1,10 +1,9 @@
 {
   "displayName": "平级协作团队",
   "nodeKinds": {},
-  "nodes": [],
-  "roles": ["peer-a", "peer-b"],
+  "roleKinds": ["peer-a", "peer-b"],
   "hierarchyLinkKinds": [],
-  "relations": [],
+  "hierarchy": [],
   "constraints": [
     {
       "ops": ["delegate"],

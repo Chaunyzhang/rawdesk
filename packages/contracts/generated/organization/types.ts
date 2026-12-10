@@ -17,6 +17,7 @@ export type ApplyNodeStep = {
     kind:               string;
     op:                 ApplyNodeStepOp;
     org:                ApplyRef;
+    parent?:            ApplyRef;
     responsibility?:    string;
     rules?:             string;
 }
@@ -45,6 +46,8 @@ export type ApplyRoleStep = {
     displayName:        string;
     executionScope:     ApplyScopeRef;
     key:                string;
+    kind?:              string;
+    node?:              ApplyRef;
     op:                 ApplyRoleStepOp;
     org:                ApplyRef;
     permissionTags?:    string[];
@@ -67,6 +70,14 @@ export type ApplyLinkStep = {
 
 export type ApplyLinkStepOp = "link";
 
+export type ApplyHelperStep = {
+    helper: ApplyRef;
+    op:     ApplyHelperStepOp;
+    role:   ApplyRef;
+}
+
+export type ApplyHelperStepOp = "helper";
+
 export type OrganizationApplyParams = {
     requestId: string;
     steps:     [ApplyStep, ...ApplyStep[]];
@@ -81,18 +92,22 @@ export type ApplyStep = {
     executionScope?:     ApplyScopeRef;
     kind?:               string;
     org?:                ApplyRef;
+    parent?:             ApplyRef;
     responsibility?:     string;
     rules?:              string;
     defaultHelperRole?:  ApplyRef;
+    node?:               ApplyRef;
     permissionTags?:     string[];
     prompt?:             string;
     soul?:               string;
     terminal?:           boolean;
     from?:               ApplyRef;
     to?:                 ApplyRef;
+    helper?:             ApplyRef;
+    role?:               ApplyRef;
 }
 
-export type ApplyStepOp = "org" | "node" | "role" | "link";
+export type ApplyStepOp = "org" | "node" | "role" | "link" | "helper";
 
 export type OrganizationApplyResult = {
     keys:     { [key: string]: string };
@@ -213,6 +228,7 @@ export type RoleSettings = {
     selectedConfiguration?: string;
     skills?:                SkillRef[];
     soul?:                  string;
+    terminal?:              boolean;
 }
 
 export type NamedConfiguration = {
@@ -254,7 +270,9 @@ export type OrganizationObject = {
     carriesBudget?:      boolean;
     carriesCredentials?: boolean;
     kind?:               string;
+    nodeId?:             string;
     orgId?:              string;
+    parentId?:           string;
     settings?:           ObjectSettings;
     settingsVersion?:    number;
     subject:             OrganizationSubject;
@@ -285,6 +303,7 @@ export type ObjectSettings = {
     selectedConfiguration?: string;
     skills?:                SkillRef[];
     soul?:                  string;
+    terminal?:              boolean;
 }
 
 /**

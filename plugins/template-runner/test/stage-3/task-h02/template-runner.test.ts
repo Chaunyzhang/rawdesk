@@ -21,7 +21,9 @@ import runner, {
   loadTemplate,
   orgChart,
   TemplateValidationError,
-  toApplySteps,
+  toAddNodeSteps,
+  toAddRoleSteps,
+  toCreateOrgSteps,
 } from '../../../src/index.js';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
@@ -37,7 +39,7 @@ function createFakeHost(worldId: string, dependents: readonly InstalledPlugin[])
 } {
   const orgs = new Map<string, OrgSnapshot>();
   const pluginById = new Map(dependents.map(plugin => [plugin.manifest.id, plugin]));
-  let orgSeq = 0;
+  let applySeq = 0;
   let revision = 0;
 
   const host: PluginHost = {
@@ -47,17 +49,12 @@ function createFakeHost(worldId: string, dependents: readonly InstalledPlugin[])
         throw new Error(`Unauthorized or unknown plugin: ${asPlugin}`);
       }
 
-      orgSeq += 1;
+      applySeq += 1;
       revision += 1;
       const keys: Record<string, string> = {};
-      const nodeIds = new Set<string>();
-      const roleIds = new Set<string>(['raw']);
-
-      let orgId = '';
-      let orgDisplayName = '';
-      const nodes: OrgNodeSnapshot[] = [];
-      const roles: OrgRoleSnapshot[] = [];
-      const relations: OrgRelationSnapshot[] = [];
+      const pendingNodeIds = new Set<string>();
+      const pendingRoleIds = new Set<string>();
+      const pendingOrgSnapshots = new Map<string, OrgSnapshot>();
 
       const resolveRef = (ref: Ref): string => {
         if ('key' in ref) {
@@ -71,34 +68,67 @@ function createFakeHost(worldId: string, dependents: readonly InstalledPlugin[])
       };
 
       const deriveId = (localKey: string): string =>
-        createHash('sha256').update(JSON.stringify([worldId, orgSeq, localKey])).digest('hex').slice(0, 16);
+        createHash('sha256').update(JSON.stringify([worldId, applySeq, localKey])).digest('hex').slice(0, 16);
+
+      const getSnapshot = (orgId: string): OrgSnapshot => {
+        const pending = pendingOrgSnapshots.get(orgId);
+        if (pending) return pending;
+        const existing = orgs.get(orgId);
+        if (!existing) throw new Error(`Unknown org: ${orgId}`);
+        const clone = structuredClone(existing);
+        pendingOrgSnapshots.set(orgId, clone);
+        return clone;
+      };
 
       for (const step of steps) {
         if (step.op === 'org') {
-          if (orgId) throw new Error('Only one org step allowed');
-          orgId = deriveId(step.key);
-          orgDisplayName = step.displayName;
+          const orgId = deriveId(step.key);
           keys[step.key] = orgId;
+          pendingOrgSnapshots.set(orgId, {
+            org: {
+              id: orgId,
+              displayName: step.displayName,
+              plugin: { id: plugin.manifest.id, version: plugin.manifest.version },
+              version: 1,
+              archived: false,
+            },
+            nodes: [],
+            roles: [],
+            relations: [],
+          });
+          continue;
+        }
+
+        if (step.op === 'helper') {
+          const roleId = resolveRef(step.role);
+          const helperId = resolveRef(step.helper);
+          const targetRole = [...pendingOrgSnapshots.values(), ...orgs.values()]
+            .flatMap(snap => snap.roles)
+            .find(r => r.id === roleId);
+          if (!targetRole) throw new Error(`Unknown role for helper update: ${roleId}`);
+          const orgSnap = getSnapshot(targetRole.orgId!);
+          const roleObj = orgSnap.roles.find(r => r.id === roleId)!;
+          roleObj.defaultHelperRoleId = helperId;
           continue;
         }
 
         const stepOrgId = resolveRef(step.org);
-        if (stepOrgId !== orgId) {
-          throw new Error(`Step org mismatch: expected ${orgId}, got ${stepOrgId}`);
-        }
+        const orgSnap = getSnapshot(stepOrgId);
 
         if (step.op === 'node') {
           const id = deriveId(step.key);
           keys[step.key] = id;
-          nodeIds.add(id);
+          pendingNodeIds.add(id);
+          const parentId = step.parent ? resolveRef(step.parent) : undefined;
           const scopeRef = step.executionScope;
           const executionScope = scopeRef === undefined || scopeRef === 'world'
             ? { scope: 'world' as const, worldId }
             : { scope: 'node' as const, worldId, scopeId: resolveRef(scopeRef) };
-          nodes.push({
+          orgSnap.nodes.push({
             id,
             displayName: step.displayName,
-            orgId,
+            orgId: stepOrgId,
+            ...(parentId !== undefined && { parentId }),
             kind: step.kind,
             carriesBudget: step.carriesBudget,
             carriesCredentials: step.carriesCredentials,
@@ -110,17 +140,20 @@ function createFakeHost(worldId: string, dependents: readonly InstalledPlugin[])
         } else if (step.op === 'role') {
           const id = deriveId(step.key);
           keys[step.key] = id;
-          roleIds.add(id);
+          pendingRoleIds.add(id);
+          const nodeId = step.node ? resolveRef(step.node) : undefined;
           const executionScope = step.executionScope === 'world'
             ? { scope: 'world' as const, worldId }
             : { scope: 'node' as const, worldId, scopeId: resolveRef(step.executionScope) };
           const defaultHelperRoleId = step.defaultHelperRole
             ? resolveRef(step.defaultHelperRole)
             : undefined;
-          roles.push({
+          orgSnap.roles.push({
             id,
             displayName: step.displayName,
-            orgId,
+            orgId: stepOrgId,
+            ...(step.kind !== undefined && { kind: step.kind }),
+            ...(nodeId !== undefined && { nodeId }),
             executionScope,
             responsibility: step.responsibility,
             ...(step.permissionTags !== undefined && { permissionTags: step.permissionTags }),
@@ -131,37 +164,30 @@ function createFakeHost(worldId: string, dependents: readonly InstalledPlugin[])
         } else if (step.op === 'link') {
           const fromId = resolveRef(step.from);
           const toId = resolveRef(step.to);
+          const knownNode = (id: string) => pendingNodeIds.has(id) || orgSnap.nodes.some(n => n.id === id);
+          const knownRole = (id: string) => id === 'raw' || pendingRoleIds.has(id) || orgSnap.roles.some(r => r.id === id);
           const subjectFor = (id: string) =>
-            nodeIds.has(id)
+            knownNode(id)
               ? { kind: 'node' as const, id }
-              : roleIds.has(id)
+              : knownRole(id)
                 ? { kind: 'role' as const, id }
                 : (() => {
                     throw new Error(`Unknown link endpoint: ${id}`);
                   })();
-          relations.push({
-            relationId: deriveId(`link:${relations.length}:${fromId}->${toId}`),
+          orgSnap.relations.push({
+            relationId: deriveId(`link:${orgSnap.relations.length}:${fromId}->${toId}`),
             kind: step.kind,
             from: subjectFor(fromId),
             to: subjectFor(toId),
             ...(step.responsibility !== undefined && { responsibility: step.responsibility }),
-            orgId,
+            orgId: stepOrgId,
           });
         }
       }
 
-      orgs.set(orgId, {
-        org: {
-          id: orgId,
-          displayName: orgDisplayName,
-          plugin: { id: plugin.manifest.id, version: plugin.manifest.version },
-          version: 1,
-          archived: false,
-        },
-        nodes,
-        roles,
-        relations,
-      });
+      for (const [id, snap] of pendingOrgSnapshots) {
+        orgs.set(id, snap);
+      }
 
       return { keys, revision };
     },
@@ -178,23 +204,24 @@ function createFakeHost(worldId: string, dependents: readonly InstalledPlugin[])
   return { host, orgs };
 }
 
-describe('Task-H02 template-runner, template-company, and constraints', () => {
-  it('produces zero-link steps for flat-peer template and enforces sameLevel + RAW exception constraints', () => {
+describe('Task-H02 (adapted to H04) template-runner, template-company, and constraints', () => {
+  it('creates an empty org for flat-peer template, adds peers directly under org, and enforces sameLevel + RAW exception constraints', () => {
     const flat = loadTemplate(flatPeerDir);
-    const steps = toApplySteps(flat, '协作小组');
-    expect(steps.filter(s => s.op === 'node')).toEqual([]);
-    expect(steps.filter(s => s.op === 'link')).toEqual([]);
-    expect(steps.filter(s => s.op === 'role').map(s => s.key)).toEqual(['role:peer-a', 'role:peer-b']);
+    const steps = toCreateOrgSteps(flat, '协作小组');
+    expect(steps).toEqual([{ op: 'org', key: 'org', displayName: '协作小组' }]);
 
     const snapshot: OrgSnapshot = {
       org: { id: 'org-flat', displayName: '协作小组', plugin: { id: 'test-flat-peer', version: '0.1.0' } },
       nodes: [],
       roles: [
-        { id: 'r-peer-a', displayName: 'Peer A', orgId: 'org-flat' },
-        { id: 'r-peer-b', displayName: 'Peer B', orgId: 'org-flat' },
+        { id: 'r-peer-a', displayName: 'Peer A', orgId: 'org-flat', kind: 'peer-a' },
+        { id: 'r-peer-b', displayName: 'Peer B', orgId: 'org-flat', kind: 'peer-b' },
       ],
       relations: [],
     };
+    const addPeerA = toAddRoleSteps(flat, snapshot, { orgId: 'org-flat', kind: 'peer-a' });
+    expect(addPeerA.steps).toHaveLength(1);
+    expect(addPeerA.steps[0]).toMatchObject({ op: 'role', key: 'role', kind: 'peer-a', executionScope: 'world' });
 
     // Same-level peer delegate succeeds.
     expect(
@@ -262,8 +289,23 @@ describe('Task-H02 template-runner, template-company, and constraints', () => {
       writeFileSync(join(tmp, 'roles/leader.md'), leaderMd);
 
       const loaded = loadTemplate(tmp);
-      const leaderStep = toApplySteps(loaded, '实验组织').find(
-        (s): s is Extract<ApplyStep, { op: 'role' }> => s.op === 'role' && s.key === 'role:leader',
+      const bizSnap: OrgSnapshot = {
+        org: { id: 'org-1', displayName: '实验组织', plugin: { id: 'template-company', version: '0.1.0' } },
+        nodes: [{
+          id: 'n-biz',
+          displayName: '主业务',
+          orgId: 'org-1',
+          kind: 'business',
+          carriesBudget: true,
+          carriesCredentials: true,
+          archived: false,
+        }],
+        roles: [],
+        relations: [],
+      };
+      const leaderBuilt = toAddRoleSteps(loaded, bizSnap, { orgId: 'org-1', kind: 'leader', nodeId: 'n-biz' });
+      const leaderStep = leaderBuilt.steps.find(
+        (s): s is Extract<ApplyStep, { op: 'role' }> => s.op === 'role',
       );
       expect(leaderStep?.soul).toBe('沉稳果断');
 
@@ -296,10 +338,11 @@ describe('Task-H02 template-runner, template-company, and constraints', () => {
     }
   });
 
-  it('rejects the three invalid template fixtures with exact file and location details', () => {
+  it('rejects all four invalid template fixtures with exact file and location details', () => {
     const cases: Array<[string, string, string]> = [
-      ['invalid-key-mismatch', 'template.json', 'relations[0].to.key'],
-      ['invalid-hierarchy-cycle', 'template.json', 'relations[1]'],
+      ['invalid-key-mismatch', 'template.json', 'hierarchy[0].to'],
+      ['invalid-hierarchy-cycle', 'template.json', 'hierarchy[1]'],
+      ['invalid-node-cycle', 'template.json', 'nodeKinds.layer-b.parents'],
       ['invalid-constraint', 'template.json', 'constraints[0].direction'],
     ];
 
@@ -324,7 +367,7 @@ describe('Task-H02 template-runner, template-company, and constraints', () => {
       cpSync(flatPeerDir, tmp, { recursive: true });
       writeFileSync(
         join(tmp, 'roles/extra.md'),
-        '---\ndisplayName: Extra\nresponsibility: test\n---\nhello\n',
+        '---\ndisplayName: Extra\nresponsibility: test\nplacedIn: ["org"]\n---\nhello\n',
       );
       let caught: unknown;
       try {
@@ -334,13 +377,13 @@ describe('Task-H02 template-runner, template-company, and constraints', () => {
       }
       expect(caught).toBeInstanceOf(TemplateValidationError);
       expect((caught as TemplateValidationError).file).toBe('roles/extra.md');
-      expect((caught as TemplateValidationError).location).toBe('roles');
+      expect((caught as TemplateValidationError).location).toBe('roleKinds');
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
 
-  it('runs all three PluginModule tools with a fake host, creates two isolated orgs, builds org charts, and handles uninstall/restore', async () => {
+  it('runs all five PluginModule tools with a fake host, creates two empty isolated orgs, populates by kind, builds org charts, and handles uninstall/restore', async () => {
     const companyManifest = loadTemplate(companyDir).manifest;
     const flatManifest = loadTemplate(flatPeerDir).manifest;
     const dependents: InstalledPlugin[] = [
@@ -352,6 +395,8 @@ describe('Task-H02 template-runner, template-company, and constraints', () => {
     expect(runner.tools().map(t => t.name)).toEqual([
       'templates.list',
       'templates.createOrganization',
+      'templates.addNode',
+      'templates.addRole',
       'templates.orgChart',
     ]);
     instanceRunner.setDependents(dependents);
@@ -360,28 +405,52 @@ describe('Task-H02 template-runner, template-company, and constraints', () => {
 
     // 1. templates.list
     const listed = await instanceRunner.callTool('templates.list', {}, host) as {
-      templates: Array<{ id: string; defaultName: string; roles: Array<{ key: string }> }>;
+      templates: Array<{
+        id: string;
+        defaultName: string;
+        nodeKinds: Array<{ kind: string; parents: string[] }>;
+        roleKinds: Array<{ kind: string; placedIn: string[] }>;
+        hierarchy: Array<{ from: string; to: string }>;
+      }>;
     };
     expect(listed.templates.map(t => t.id)).toEqual(['template-company', 'test-flat-peer']);
     expect(listed.templates[0]!.defaultName).toBe('公司');
-    expect(listed.templates[0]!.roles.map(r => r.key)).toEqual(['leader', 'pm', 'worker']);
+    expect(listed.templates[0]!.roleKinds.map(r => r.kind)).toEqual(['leader', 'pm', 'worker']);
+    expect(listed.templates[0]!.nodeKinds.map(n => `${n.kind}:${n.parents.join(',')}`)).toEqual([
+      'business:org',
+      'department:business',
+    ]);
 
-    // 2. templates.createOrganization twice from template-company
+    // 2. templates.createOrganization twice from template-company -> empty orgs!
     const org1 = await instanceRunner.callTool(
       'templates.createOrganization',
       { templateId: 'template-company', name: '跨境电商' },
       host,
-    ) as { orgId: string; displayName: string; templateId: string; keys: Record<string, string> };
+    ) as { orgId: string; displayName: string; templateId: string };
     const org2 = await instanceRunner.callTool(
       'templates.createOrganization',
       { templateId: 'template-company', name: '内容' },
       host,
-    ) as { orgId: string; displayName: string; templateId: string; keys: Record<string, string> };
+    ) as { orgId: string; displayName: string; templateId: string };
 
     expect(org1.orgId).not.toBe(org2.orgId);
-    expect(org1.keys['role:leader']).not.toBe(org2.keys['role:leader']);
-    expect(orgs.get(org1.orgId)?.org.plugin).toEqual({ id: 'template-company', version: '0.1.0' });
-    expect(orgs.get(org2.orgId)?.org.plugin).toEqual({ id: 'template-company', version: '0.1.0' });
+    expect(orgs.get(org1.orgId)?.nodes).toEqual([]);
+    expect(orgs.get(org1.orgId)?.roles).toEqual([]);
+    expect(orgs.get(org2.orgId)?.nodes).toEqual([]);
+    expect(orgs.get(org2.orgId)?.roles).toEqual([]);
+
+    // Populate org1 & org2 with addNode + addRole.
+    const populate = async (orgId: string, bizName: string) => {
+      const biz = await instanceRunner.callTool('templates.addNode', { orgId, kind: 'business', name: bizName }, host) as { nodeId: string };
+      const dept = await instanceRunner.callTool('templates.addNode', { orgId, kind: 'department', name: '产研部', parentNodeId: biz.nodeId }, host) as { nodeId: string };
+      const leader = await instanceRunner.callTool('templates.addRole', { orgId, kind: 'leader', nodeId: biz.nodeId }, host) as { roleId: string };
+      const pm = await instanceRunner.callTool('templates.addRole', { orgId, kind: 'pm', nodeId: dept.nodeId }, host) as { roleId: string };
+      const worker = await instanceRunner.callTool('templates.addRole', { orgId, kind: 'worker', nodeId: dept.nodeId }, host) as { roleId: string };
+      return { biz: biz.nodeId, dept: dept.nodeId, leader: leader.roleId, pm: pm.roleId, worker: worker.roleId };
+    };
+    const p1 = await populate(org1.orgId, '美区业务');
+    const p2 = await populate(org2.orgId, '内容业务');
+    expect(p1.leader).not.toBe(p2.leader);
 
     // 3. templates.orgChart produces two independent Leader -> PM -> Worker trees (with raw -> Leader in otherLinks)
     const chart1 = await instanceRunner.callTool('templates.orgChart', { orgId: org1.orgId }, host) as {
@@ -408,16 +477,22 @@ describe('Task-H02 template-runner, template-company, and constraints', () => {
       { templateId: 'test-flat-peer', name: '平级组' },
       host,
     ) as { orgId: string };
+    await instanceRunner.callTool('templates.addRole', { orgId: flatOrg.orgId, kind: 'peer-a' }, host);
+    await instanceRunner.callTool('templates.addRole', { orgId: flatOrg.orgId, kind: 'peer-b' }, host);
     const flatChart = orgChart(await host.readOrg(flatOrg.orgId), loadTemplate(flatPeerDir));
     expect(flatChart.trees.map(t => t.displayName)).toEqual(['Peer A', 'Peer B']);
     expect(flatChart.trees.every(t => t.children.length === 0)).toBe(true);
 
-    // Uninstall template-company: list omits it, orgChart falls back to flat links, check() throws (unavailable), restore brings tree back.
+    // Uninstall template-company: list omits it, addRole/addNode fail, orgChart falls back to flat links, check() throws, restore brings tree back.
     instanceRunner.setDependents([{ manifest: flatManifest, dir: flatPeerDir }]);
     const listedAfterUninstall = await instanceRunner.callTool('templates.list', {}, host) as {
       templates: Array<{ id: string }>;
     };
     expect(listedAfterUninstall.templates.map(t => t.id)).toEqual(['test-flat-peer']);
+    await expect(
+      instanceRunner.callTool('templates.addNode', { orgId: org1.orgId, kind: 'business', name: '额外业务' }, host),
+    ).rejects.toThrow();
+
     const chartAfterUninstall = await instanceRunner.callTool('templates.orgChart', { orgId: org1.orgId }, host) as {
       templateInstalled: boolean;
       trees: unknown[];
@@ -443,5 +518,6 @@ describe('Task-H02 template-runner, template-company, and constraints', () => {
     await expect(
       instanceRunner.callTool('templates.createOrganization', { templateId: 'template-company', name: ' ' }, host),
     ).rejects.toThrow();
+    expect(toAddNodeSteps).toBeDefined();
   });
 });

@@ -1,0 +1,21 @@
+{
+  "displayName": "层挂法成环测试",
+  "nodeKinds": {
+    "layer-a": {
+      "displayName": "A层",
+      "carriesBudget": true,
+      "carriesCredentials": false,
+      "parents": ["layer-b"]
+    },
+    "layer-b": {
+      "displayName": "B层",
+      "carriesBudget": false,
+      "carriesCredentials": false,
+      "parents": ["layer-a"]
+    }
+  },
+  "roleKinds": ["alpha"],
+  "hierarchyLinkKinds": [],
+  "hierarchy": [],
+  "constraints": []
+}
