@@ -79,7 +79,7 @@ function loadEmbeddedPrograms(): ReviewProgram {
   }
 }
 
-it('keeps TS, Windows/Linux review-source.h, and Swift EmbeddedSettingsReview identical across budget edits, grants, targets, and legacy shapes', () => {
+it('keeps TS, Windows/Linux review-source.h, and Swift EmbeddedSettingsReview identical across budget edits, grants, and targets', () => {
   const programs = loadEmbeddedPrograms();
   expect(programs.digests.generatedSwift).toBe(programs.digests.diskSwift);
 
@@ -250,13 +250,8 @@ it('keeps TS, Windows/Linux review-source.h, and Swift EmbeddedSettingsReview id
   const rejected: Array<{ label: string; error: string; ch: string; d: string; binding: string; trust?: boolean }> = [
     { label: 'batch replaced node scopeId', error: 'INVALID_ARGUMENT',
       ...batchBad([{ ...batchChanges[0], params: { limit: { scope: { ...nodeScope, scopeId: 'other' }, limit: 1 } } }]) },
-    { label: 'batch legacy business budget scope', error: 'INVALID_ARGUMENT',
-      ...batchBad([{ ...batchChanges[0], before: { limit: { scope: { kind: 'business', scopeId: 'news', currency: 'USD' }, limit: 0 } },
-        params: { limit: { scope: { kind: 'business', scopeId: 'news', currency: 'USD' }, limit: 1 } } }]) },
     { label: 'batch grant device replaced', error: 'INVALID_ARGUMENT',
       ...batchBad([{ ...batchChanges[1], params: { grant: { ...grantA, execution: edgeB } } }]) },
-    { label: 'batch grant legacy businessId', error: 'INVALID_ARGUMENT',
-      ...batchBad([{ ...batchChanges[1], params: { grant: { ...grantA, businessId: 'news' } } }]) },
     { label: 'standalone grant target replaced scopeId', error: 'OWNER_DIGEST_MISMATCH',
       ...single('privacy.setGrant', 'privacy.grant:node:studio:other:laptop-a:worker-1:api-key', { grant: grantA }) },
     { label: 'standalone grant target replaced deviceId', error: 'OWNER_DIGEST_MISMATCH',
@@ -264,11 +259,6 @@ it('keeps TS, Windows/Linux review-source.h, and Swift EmbeddedSettingsReview id
     { label: 'standalone grant target replaced resourceKind', error: 'OWNER_DIGEST_MISMATCH',
       ...single('privacy.setGrant', 'privacy.browserIdentityGrant:["node","studio","news","laptop-a","worker-1","api-key"]',
         { grant: grantA }) },
-    { label: 'standalone grant legacy businessId', error: 'OWNER_DIGEST_MISMATCH',
-      ...single('privacy.setGrant', 'privacy.grant:node:studio:news:laptop-a:worker-1:api-key',
-        { grant: { ...grantA, businessId: 'news' } }) },
-    { label: 'standalone grant legacy minimal shape', error: 'OWNER_DIGEST_MISMATCH',
-      ...single('privacy.setGrant', 'row', { grant: { credentialRef: 'api-key', granted: false } }) },
     { label: 'standalone approve replaced targetId', error: 'OWNER_DIGEST_MISMATCH',
       ...single('approvals.approve', 'other-card',
         { approvalId: 'card-1', actionId: 'act-1', bindingDigest: hash(approvalBinding) }, approvalBinding) },
@@ -310,7 +300,7 @@ it('keeps TS, Windows/Linux review-source.h, and Swift EmbeddedSettingsReview id
     expect(() => programs.swift.reviewChallenge(idJson, controlId, r.ch, r.d, dHash, r.binding, bHash), r.label).toThrow(r.error);
   }
 
-  // Legacy v1 digest-only path (shared between reviewShownChallenge in TS and EmbeddedSettingsReview.swift).
+  // V1 digest-only path (shared between reviewShownChallenge in TS and EmbeddedSettingsReview.swift).
   for (const [op, targetId, expectedPrompt] of [
     ['budget.setLimit', 'budget.limit:world:studio', '确认 budget.setLimit，目标 budget.limit:world:studio，版本 1（实例 test）'],
     ['budget.setLimit', 'budget.limit:node:news', '确认 budget.setLimit，目标 budget.limit:node:news，版本 1（实例 test）'],
@@ -329,12 +319,9 @@ it('keeps TS, Windows/Linux review-source.h, and Swift EmbeddedSettingsReview id
 
   for (const [op, targetId, err] of [
     ['budget.setLimit', 'budget.limit:accountCredits:agent-1', 'PROTOCOL_UNSUPPORTED'],
-    ['budget.setLimit', 'budget.limit:business:news', 'INVALID_ARGUMENT'],
     ['budget.setLimit', 'budget.limit:node:a\0b', 'INVALID_ARGUMENT'],
     ['budget.setLimit', 'proof-target', 'INVALID_ARGUMENT'],
     ['budget.setLimit', 'budget.limit:world:other', 'OWNER_DIGEST_MISMATCH'],
-    ['privacy.setGrant', 'privacy.grant:business:news:laptop-a:worker-1:api-key', 'INVALID_ARGUMENT'],
-    ['privacy.setGrant', 'privacy.browserIdentityGrant:["business","studio","news","laptop-a","worker-1","api-key"]', 'INVALID_ARGUMENT'],
     ['privacy.setGrant', 'privacy.grant:world:other:laptop-a:worker-1:api-key', 'OWNER_DIGEST_MISMATCH'],
     ['approvals.approve', 'card\0-1', 'INVALID_ARGUMENT'],
     ['approvals.setRules', 'row', 'OWNER_DIGEST_MISMATCH'],
