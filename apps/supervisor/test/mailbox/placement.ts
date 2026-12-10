@@ -39,6 +39,8 @@ function publicFixture(f: Fixture) {
     drivers.set(accountRef, driverId);
     return accountRef;
   };
+  const scopeFor = (target: RoleAddress) =>
+    target.roleId === 'raw' ? { scope: 'world' as const, worldId: target.worldId } : f.scope;
   const select = (accountRef: string) => ({ accountRef, model: 'fixture-model' });
   const bind = async (target: RoleAddress, account: string) => {
     let driverId = drivers.get(account);
@@ -47,11 +49,11 @@ function publicFixture(f: Fixture) {
       driverId = list.registered.find((r: any) => r.accountRef === account)?.registration.driverId;
     }
     return f.cmd('occupancy.selectAgent', target,
-      { scope: f.scope, occupancyGeneration: 0, agent: { execution: f.local, driverId },
+      { scope: scopeFor(target), occupancyGeneration: 0, agent: { execution: f.local, driverId },
         loginRef: account, model: 'fixture-model' }, 0);
   };
   const mail = (target: RoleAddress, id: string) => f.cmd('conversation.send', f.world,
-    { ...f.scope, workspace: f.workspace, recipients: [target], mentions: [target], conversationId: target.roleId, messageId: id, body: id });
+    { ...scopeFor(target), workspace: f.workspace, recipients: [target], mentions: [target], conversationId: target.roleId, messageId: id, body: id });
   async function done(target: RoleAddress, mailId: string, conversationId = target.roleId) {
     let trackedAttemptId: string | undefined;
     return f.waitUntil('done ' + mailId, async () => {

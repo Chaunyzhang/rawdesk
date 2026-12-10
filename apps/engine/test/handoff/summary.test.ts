@@ -668,16 +668,19 @@ it('exposes boolean carryContext and independent occupancy.reset over MCP while 
     const encoded = await sessionHttpReply(tools, { bytesBase64: Buffer.from(http).toString('base64'), commandId: 'http-' + id }, () => session);
     const json = JSON.parse(Buffer.from(encoded, 'base64').toString().split('\r\n\r\n')[1]!);
     if (expectRpcError) {
-      expect(json.error || json.result?.isError).toBeTruthy();
-      return (json.error ?? json.result) as T;
+      expect(json.error).toBeUndefined();
+      expect(json.result?.isError, JSON.stringify(json)).toBe(true);
+      return JSON.parse(json.result.content[0].text) as T;
     }
     expect(json.result.isError, JSON.stringify(json.result)).toBe(false);
     return JSON.parse(json.result.content[0].text) as T;
   }
 
   // Legacy mode rejected by schema validation before handler execution.
-  await callMcpTool('occupancy_replace', { target: editor, params: { occupancyGeneration: 1, selection: { accountRef: p.next }, mode: 'clear' } }, true);
-  await callMcpTool('occupancy_select_agent', { target: editor, expectedVersion: 1, params: { agent: { driverId: 'claude', execution: host }, scope, occupancyGeneration: 1, mode: 'carry' } }, true);
+  expect(await callMcpTool('occupancy_replace', { target: editor, params: { occupancyGeneration: 1, selection: { accountRef: p.next }, carryContext: true, mode: 'clear' } }, true))
+    .toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: '/params/mode' } });
+  expect(await callMcpTool('occupancy_select_agent', { target: editor, expectedVersion: 1, params: { agent: { driverId: 'claude', execution: host }, scope, occupancyGeneration: 1, mode: 'carry' } }, true))
+    .toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: '/params/mode' } });
 
   // Same-vendor/account in-session edit without carryContext preserves the existing session and does NOT trigger handoff.
   const kept = await callMcpTool<{ status: string; result: { state: string; sessionId: string; occupancyGeneration: number } }>('occupancy_select_agent', {
@@ -686,9 +689,9 @@ it('exposes boolean carryContext and independent occupancy.reset over MCP while 
   expect(kept).toMatchObject({ status: 'applied', result: { state: 'active', sessionId: 'old', occupancyGeneration: 1 } });
 
   // Account/driver switch without carryContext is rejected at params.carryContext.
-  await callMcpTool('occupancy_select_agent', {
+  expect(await callMcpTool('occupancy_select_agent', {
     target: editor, expectedVersion: 2, params: { agent: { driverId: 'chosen', execution: host }, scope, occupancyGeneration: 1 },
-  }, true);
+  }, true)).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.carryContext' } });
 
   // carryContext=true via occupancy_replace and independent occupancy_reset via MCP both succeed.
   expect(p.f.post(scope, 'mcp-mail', studio, editor)).toMatchObject({ status: 'received' });
