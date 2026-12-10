@@ -191,3 +191,21 @@ export function checkPortPreviewReceipt(holder: InstanceAddress, binding: OpenPo
   if (!sameInstance(holder, input.holder)) return 'PEER_IDENTITY_MISMATCH';
   if (!equal(input.binding, binding)) return 'WRITE_CONFLICT';
 }
+
+const inlineImageFormats: Record<string, (head: Uint8Array) => boolean> = {
+  'image/png': head => head.length >= 8 && head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47 &&
+    head[4] === 0x0d && head[5] === 0x0a && head[6] === 0x1a && head[7] === 0x0a,
+  'image/jpeg': head => head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff,
+  'image/gif': head => head.length >= 6 && head[0] === 0x47 && head[1] === 0x49 && head[2] === 0x46 &&
+    head[3] === 0x38 && (head[4] === 0x37 || head[4] === 0x39) && head[5] === 0x61,
+  'image/webp': head => head.length >= 12 && head[0] === 0x52 && head[1] === 0x49 && head[2] === 0x46 && head[3] === 0x46 &&
+    head[8] === 0x57 && head[9] === 0x45 && head[10] === 0x42 && head[11] === 0x50,
+};
+
+export function isInlineImageType(mediaType: string): boolean {
+  return Object.hasOwn(inlineImageFormats, mediaType);
+}
+
+export function inlineImageMatchesHeader(mediaType: string, head: Uint8Array): boolean {
+  return inlineImageFormats[mediaType]?.(head) === true;
+}

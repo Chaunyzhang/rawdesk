@@ -15,6 +15,7 @@ export function negotiate(result: Record<string, unknown>) {
     resume: !!object(sessions?.resume),
     load: caps?.loadSession === true || !!object(sessions?.load),
     append: object(object(object(caps?._meta)?.antigravity)?.systemPrompt)?.append === true,
+    image: object(caps?.promptCapabilities)?.image === true,
   };
 }
 
