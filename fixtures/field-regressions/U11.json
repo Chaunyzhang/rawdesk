@@ -6,12 +6,12 @@
   "status": "enforced",
   "owner": "F04",
   "b": {
-    "path": "apps/engine/test/stage-3/task-3f-04/appointments.test.ts",
-    "name": "U11 publishes one clearance with the binding and keeps adjacent roles, causes and work scopes open",
+    "path": "apps/engine/test/agents/appointments.test.ts",
+    "name": "publishes one clearance with the binding and keeps adjacent roles, causes and work scopes open",
     "coverage": "在真实 SQLite 核对同一提交内的任命和提醒版本，其他岗位、原因和工作范围的提醒仍开着。"
   },
   "assertion": "已有，岗位已有可用任命时只撤同原因同范围的旧提醒。",
-  "d": "登录（apps/engine/test/slice-i17/agents.slice.test.ts、apps/supervisor/test/stage-2/task-wire/mailbox-accounts.slice.test.ts），恢复原任命后刷新并核相邻岗位提醒仍在。",
+  "d": "选配与提醒（apps/engine/test/slice-i17/agents.slice.test.ts），为岗位选配可用 Agent 并清除该岗位缺账号提醒，同时保留相邻岗位的缺账号提醒为 open；登录恢复与续轮见 apps/supervisor/test/stage-2/task-wire/mailbox-accounts.slice.test.ts。",
   "f": {
     "status": "待原现场核验",
     "evidence": null,

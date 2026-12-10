@@ -1,17 +1,19 @@
-import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { testEnvironment } from '../../../packages/system-integrations/test/test-environment.mjs';
 import { versionDirectory } from '../src/runtime/launcher.js';
+import { cachedProgram } from './stage-3/slice-7/approval-programs.js';
 
-function installLauncher(root: string, flags: string[] = []) {
+const repo = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
+
+function installLauncher(root: string, fixture: 'rawdesk-launcher' | 'rawdesk-launcher-cold-start' = 'rawdesk-launcher') {
   const launcher = join(root, 'bin/rawdesk-launcher');
   mkdirSync(dirname(launcher), { recursive: true });
-  execFileSync('xcrun', ['clang', '-std=c17', '-Wall', '-Wextra', '-Werror', ...flags,
-    fileURLToPath(new URL('../native/launcher.c', import.meta.url)), '-o', launcher]);
+  copyFileSync(cachedProgram(repo, fixture), launcher);
   return launcher;
 }
 
@@ -69,40 +71,13 @@ it.skipIf(process.platform !== 'darwin')('a passed cold trial stays passed acros
   const healthy = { buildId: 'previous', artifactDigest: 'a'.repeat(64) };
   const journal = join(root, 'supervisor-updates.json');
   try {
-    const launcher = installLauncher(root, ['-DCOLD_START_OBSERVATION_MS=800']);
+    const launcher = installLauncher(root, 'rawdesk-launcher-cold-start');
     const runtime = (build: typeof candidate) => join(root, versionDirectory(build), 'runtime/bin/node');
     for (const build of [candidate, healthy]) mkdirSync(dirname(runtime(build)), { recursive: true });
     writeFileSync(runtime(healthy), '#!/bin/sh\nexit 43\n', { mode: 0o700 });
     // Run waitpid in the actual service PID. It detects both a live direct child
     // and an exited observer left for Node to reap.
-    execFileSync('xcrun', ['clang', '-std=c17', '-Wall', '-Wextra', '-Werror', '-x', 'c', '-', '-o', runtime(candidate)], {
-      input: `
-        #include <errno.h>
-        #include <fcntl.h>
-        #include <poll.h>
-        #include <stdlib.h>
-        #include <sys/file.h>
-        #include <sys/wait.h>
-        #include <unistd.h>
-        static int no_children(void) {
-            int status;
-            return waitpid(-1, &status, WNOHANG) == -1 && errno == ECHILD;
-        }
-        int main(int argc, char **argv) {
-            if (!no_children()) return 10;
-            if (argc == 3) return 0;
-            // Release just our own lock with the lifetime pipe still open. A
-            // separate open must be able to lock immediately during the trial.
-            close(atoi(getenv("RAWDESK_SUPERVISOR_LOCK_FD")));
-            int fd = open("../../supervisor.lock", O_RDWR);
-            if (fd < 0 || flock(fd, LOCK_EX | LOCK_NB) < 0) return 12;
-            while (access(argv[3], F_OK) < 0) {
-                if (errno != ENOENT) return 11;
-                poll(NULL, 0, 10);
-            }
-            return no_children() ? 0 : 13;
-        }`,
-    });
+    copyFileSync(cachedProgram(repo, 'cold-start-probe'), runtime(candidate));
     symlinkSync(versionDirectory(candidate), join(root, 'current'));
     const update = { candidate, healthy };
     writeFileSync(journal, JSON.stringify({ updates: [update], commands: [] }));

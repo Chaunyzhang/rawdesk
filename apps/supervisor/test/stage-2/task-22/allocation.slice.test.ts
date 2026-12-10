@@ -1,12 +1,12 @@
 import { cachedProgram } from '../../stage-3/slice-7/approval-programs.js';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
+import { existsSync, watch } from 'node:fs';
 import { copyFile, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { release } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { expect, it, vi } from 'vitest';
@@ -41,13 +41,38 @@ function startRequest(local: LocalInventory, ref: TreeRef, requestId = ref.launc
   } };
 }
 
-async function waitFor<T>(read: () => Promise<T | undefined>): Promise<T> {
-  for (let attempt = 0; attempt < 300; attempt++) {
-    const value = await read();
-    if (value !== undefined) return value;
-    await delay(20);
-  }
-  throw new Error('Disposable process did not reach the expected state');
+async function waitOnDir<T>(dir: string, label: string, read: () => Promise<T | undefined>, timeoutMs = 6_000): Promise<T> {
+  const initial = await read();
+  if (initial !== undefined) return initial;
+  return await new Promise<T>((resolve, reject) => {
+    let checking = false;
+    let queued = false;
+    const finish = (fn: () => void) => {
+      clearTimeout(timer);
+      watcher.close();
+      fn();
+    };
+    const check = async () => {
+      if (checking) { queued = true; return; }
+      checking = true;
+      try {
+        do {
+          queued = false;
+          const value = await read();
+          if (value !== undefined) { finish(() => resolve(value)); return; }
+        } while (queued);
+      } catch (err) {
+        finish(() => reject(err));
+      } finally {
+        checking = false;
+      }
+    };
+    const watcher = watch(dir, { persistent: false }, () => { void check(); });
+    watcher.on('error', err => finish(() => reject(err)));
+    const timer = setTimeout(() => finish(() => reject(new Error(label))), timeoutMs);
+    timer.unref();
+    void check();
+  });
 }
 
 async function withNativeTrees(root: string, a: LocalInventory, b: LocalInventory,
@@ -67,11 +92,16 @@ function nativeLaunches(root: string, identityTool: string, bootId: string,
   processes: () => Promise<ReadonlyMap<number, ProcessIdentity>>) {
   const proxies = new Map<number, ProcessIdentity>();
   const agents = new Map<number, ProcessIdentity>();
+  const stopFiles = new Map<number, string>();
   const stop = async (identity: ProcessIdentity) => {
     if (!processIsLive(await processes(), identity)) return;
     try { process.kill(identity.pid); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
-    await waitFor(async () => !processIsLive(await processes(), identity) ? true : undefined);
+    const marker = stopFiles.get(identity.pid);
+    await waitOnDir(root, 'Process did not stop: ' + identity.pid, async () => {
+      if (marker && !existsSync(marker) && processIsLive(await processes(), identity)) return undefined;
+      return !processIsLive(await processes(), identity) ? true : undefined;
+    });
   };
   return {
     launch(local: LocalInventory, ref: TreeRef, earlyExit = false) {
@@ -90,12 +120,12 @@ function nativeLaunches(root: string, identityTool: string, bootId: string,
           proxyHeader: (requestId: string) => ({ ...request.header, requestId }),
           ready: async (pid: number) => {
             const proxy = (await processes()).get(pid);
-            if (proxy) proxies.set(pid, proxy);
-            const ready = await waitFor(() => readySnapshot().catch(error => {
-              if (error.code !== 'ENOENT') throw error;
+            if (proxy) { proxies.set(pid, proxy); stopFiles.set(pid, readyFile + '.stopped'); }
+            const ready = await waitOnDir(root, 'Disposable process did not write ready file', () => readySnapshot().catch(error => {
+              if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
               return undefined;
             }));
-            if (ready.agent) agents.set(ready.agent.pid, ready.agent);
+            if (ready.agent) { agents.set(ready.agent.pid, ready.agent); stopFiles.set(ready.agent.pid, readyFile + '.stopped'); }
           },
         },
         proof: { binding: { request, expectedRound: round, proxyHeader: request.header } },

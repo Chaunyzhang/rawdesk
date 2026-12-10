@@ -15,7 +15,7 @@ const dir = mkdtempSync(join(tmpdir(), 'rawdesk-pages-'));
 function candidate(size: PageSize) {
   const path = join(dir, `${size}.sqlite`);
   const db = openWorldDatabase({ path, world }, size);
-  return { size, path, db, writer: worldTransactions(db, world), times: [] as number[] };
+  return { size, path, db, writer: worldTransactions(db, world) };
 }
 const candidates = [candidate(4096), candidate(16384)];
 try {
@@ -23,13 +23,11 @@ try {
   for (let i = 1; i <= total; i++) {
     const command = letter(i);
     for (const c of (i % 2 ? candidates : [...candidates].reverse())) {
-      const start = performance.now();
       const receipt = execute(c.writer, command, caller, letterHandler);
-      if (i > warmup) c.times.push(performance.now() - start);
       assert.equal(receipt.status, 'received');
     }
   }
-  const results = candidates.map(({ db, path, size, times }) => {
+  const results = candidates.map(({ db, path, size }) => {
     const reader = new DatabaseSync(path, { readOnly: true });
     try {
       for (const [pragma, value] of Object.entries({
@@ -49,16 +47,14 @@ try {
           commandId: `send-${i}`, commitSequence: i, status: 'received', result: delivery,
         });
       }
-      times.sort((a, b) => a - b);
-      const result = { pageSize: size, correct: true, p50ms: times[Math.ceil(count * 0.50) - 1]!,
-        p99ms: times[Math.ceil(count * 0.99) - 1]!, maxMs: times[count - 1]!,
+      const result = { pageSize: size, correct: true,
         dbBytes: statSync(path).size, walBytes: statSync(path + '-wal').size };
       const checkpoint = checkpointWorld(path);
       assert.equal(checkpoint.checkpointed, checkpoint.log);
       return result;
     } finally { reader.close(); }
   });
-  results.sort((a, b) => a.p99ms - b.p99ms || a.walBytes - b.walBytes || a.pageSize - b.pageSize);
+  results.sort((a, b) => a.walBytes - b.walBytes || a.pageSize - b.pageSize);
   console.log(JSON.stringify({ node: process.version, sqlite: process.versions.sqlite, platform: process.platform,
     warmup, count, results, selectedPageSize: results[0]!.pageSize }, null, 2));
 } finally {
