@@ -422,6 +422,7 @@ export function AddRoleDialog({ org, orgId = '', nodeId = '', onClose }: { org: 
         if (cur.carriesBudget || cur.carriesCredentials) return cur.id;
         cur = cur.parentId ? byId.get(cur.parentId) : undefined;
       }
+      return '';
     }
     const scopeNode = group.nodes.find((n) => n.carriesBudget || n.carriesCredentials);
     return scopeNode?.id ?? '';

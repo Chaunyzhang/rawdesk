@@ -159,8 +159,8 @@ it('CreateOrgDialog lists templates, calls refreshTemplates, selects one, fills 
       description: '公司结构模板',
       readme: '',
       defaultName: '公司',
-      nodeKinds: [{ kind: 'business', displayName: '业务', carriesBudget: true, carriesCredentials: true }],
-      roles: [{ key: 'leader', displayName: 'Leader', responsibility: '负责推进', terminal: false }],
+      nodeKinds: [{ kind: 'business', displayName: '业务', carriesBudget: true, carriesCredentials: true, parents: ['org'] }],
+      roleKinds: [{ kind: 'leader', displayName: 'Leader', responsibility: '负责推进', placedIn: ['business'], terminal: false }],
     },
     {
       id: 'template-lab',
@@ -170,7 +170,7 @@ it('CreateOrgDialog lists templates, calls refreshTemplates, selects one, fills 
       readme: '',
       defaultName: '实验室',
       nodeKinds: [],
-      roles: [{ key: 'pi', displayName: '课题负责', responsibility: '主导方向', terminal: false }],
+      roleKinds: [{ kind: 'pi', displayName: '课题负责', responsibility: '主导方向', placedIn: ['org'], terminal: false }],
     },
   ];
 

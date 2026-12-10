@@ -432,3 +432,74 @@ it('supports flat-peer template with placedIn:["org"] roles directly under org w
     { kind: 'org.addTemplateRole', orgId: 'org-flat', roleKind: 'peer-a', roleKindLabel: 'Peer A' },
   ]);
 });
+
+it('generic AddRoleDialog defaults to world scope (empty nodeId) when a layer has no scope-carrying ancestor, rather than borrowing another branch', () => {
+  const ops: EngineOp[] = [];
+  hooks.actions = { engine: (op: EngineOp) => ops.push(op) } as unknown as Actions;
+
+  const orgs: Org[] = [
+    { id: 'org-multi', displayName: '多分支组织', plugin: { id: 'template-removed', version: '0.1.0' }, revision: 1, archived: false },
+  ];
+  const branchAScope = { scope: 'node' as const, worldId: 'w-d2', scopeId: 'node-biz-a' };
+  const objects: OrganizationObject[] = [
+    { subject: { kind: 'world', id: 'w-d2' }, version: 1, archived: false, values: { displayName: '我的世界', executionScope: worldScope } },
+    { subject: { kind: 'role', id: 'raw' }, version: 1, archived: false, values: { displayName: 'RAW', executionScope: worldScope } },
+    { subject: { kind: 'org', id: 'org-multi' }, version: 1, archived: false, values: { displayName: '多分支组织', relations: [] } },
+    // 分支 A 承载预算和凭据
+    { subject: { kind: 'node', id: 'node-biz-a' }, version: 1, archived: false, orgId: 'org-multi', kind: 'branch', carriesBudget: true, carriesCredentials: true, values: { displayName: 'A分支业务', executionScope: branchAScope } },
+    // 分支 B 顶层与子层都不承载预算和凭据
+    { subject: { kind: 'node', id: 'node-root-b' }, version: 1, archived: false, orgId: 'org-multi', kind: 'group', carriesBudget: false, carriesCredentials: false, values: { displayName: '无预算顶层', executionScope: worldScope } },
+    { subject: { kind: 'node', id: 'node-leaf-b' }, version: 1, archived: false, orgId: 'org-multi', parentId: 'node-root-b', kind: 'unit', carriesBudget: false, carriesCredentials: false, values: { displayName: '无预算子层', executionScope: worldScope } },
+  ];
+  const created: CreatedOrganization = {
+    world: worldAddr,
+    version: 1,
+    roles: [{ address: roleAddr('raw'), displayName: 'RAW' }],
+    structure: { orgs, objects },
+  };
+  const manage = emptyManage();
+  manage.templates = [];
+  manage.orgCharts = buildSampleOrgCharts(created, new Set());
+  const w: World = {
+    now: 0,
+    organization: { worlds: [created] },
+    occupancy: new Map(),
+    workers: { workers: [], position: position('w') },
+    inbox: { items: [], position: position('in') },
+    approvals: new Map(),
+    chat: {
+      roleId: 'raw',
+      conversation: { messages: [], deliveries: [], position: position('c') },
+      deliveries: { messages: [], corrections: [], processed: [], position: position('d') },
+      rounds: { rounds: [], position: position('r') },
+    },
+    rules: { version: 1, rules: [] },
+    grants: { grants: [], position: position('g') },
+    org: { groups: [], workers: 0 },
+    manage,
+  };
+
+  const sb = sidebarView(w, 'org-multi');
+  const ui = () => <Sidebar shape={sb} current="chat" />;
+
+  let tree = renderTree(ui());
+  findAll(tree, (el) => el.type === 'button' && el.props['aria-label'] === '在无预算子层中添加')[0]!.props.onClick?.({ stopPropagation: () => {}, currentTarget: fakeElement });
+  tree = renderTree(ui());
+  const leafMenu = findAll(tree, (el) => el.props.role === 'menu' && el.props['aria-label'] === '在无预算子层中添加')[0]!;
+  findAll(leafMenu, (el) => el.type === 'button' && el.props.role === 'menuitem')[0]!.props.onClick?.();
+  tree = renderTree(ui());
+
+  const scopeSelect = findAll(tree, (el) => el.type === 'button' && (el.props['aria-label'] ?? '').startsWith('所属范围：'))[0]!;
+  expect(scopeSelect.props['aria-label']).toBe('所属范围：世界范围');
+
+  findAll(tree, (el) => el.type === 'input' && el.props['aria-label'] === '名称')[0]!.props.onChange?.({ target: { value: '跨支顾问' } });
+  tree = renderTree(ui());
+  findAll(tree, (el) => el.type === 'input' && el.props['aria-label'] === '职责')[0]!.props.onChange?.({ target: { value: '通用支持' } });
+  tree = renderTree(ui());
+  findAll(tree, (el) => el.type === 'form')[0]!.props.onSubmit?.({ preventDefault: () => {} });
+
+  // 必须省略 nodeId（落世界范围），绝不借用另一分支的 node-biz-a
+  expect(ops).toEqual([
+    { kind: 'org.addRole', orgId: 'org-multi', name: '跨支顾问', responsibility: '通用支持' },
+  ]);
+});

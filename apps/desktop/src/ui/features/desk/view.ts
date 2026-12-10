@@ -2718,7 +2718,7 @@ export function orgView(w: World): OrgView {
     }
 
     const chart = w.manage?.orgCharts.get(g.id);
-    const templateInstalled = w.manage?.templates !== undefined ? g.templateInstalled : (chart?.templateInstalled ?? false);
+    const templateInstalled = g.templateInstalled;
     const nodes: OrgChartNodeItem[] = g.nodes.map((n) => ({
       id: n.id,
       name: n.name,
@@ -2763,7 +2763,7 @@ export function orgView(w: World): OrgView {
         name: g.name,
         ...(g.pluginId ? { pluginId: g.pluginId } : {}),
         mode: 'tree',
-        templateInstalled: true,
+        templateInstalled,
         allowedNodeKinds: g.allowedNodeKinds,
         allowedRoleKinds: g.allowedRoleKinds,
         canEditSupervisor: g.canEditSupervisor,

@@ -64,13 +64,13 @@ const companyTemplateMeta: TemplateInfo = {
   readme: '支持多层节点与层级树。',
   defaultName: '公司',
   nodeKinds: [
-    { kind: 'business', displayName: '业务', carriesBudget: true, carriesCredentials: true },
-    { kind: 'department', displayName: '部门', carriesBudget: false, carriesCredentials: false },
+    { kind: 'business', displayName: '业务', carriesBudget: true, carriesCredentials: true, parents: ['org'] },
+    { kind: 'department', displayName: '部门', carriesBudget: false, carriesCredentials: false, parents: ['business'] },
   ],
-  roles: [
-    { key: 'leader', displayName: 'Leader', responsibility: '统筹推进', terminal: false },
-    { key: 'pm', displayName: 'PM', responsibility: '拆解交付', terminal: false },
-    { key: 'worker', displayName: 'Worker', responsibility: '执行落地', terminal: true },
+  roleKinds: [
+    { kind: 'leader', displayName: 'Leader', responsibility: '统筹推进', placedIn: ['business'], terminal: false },
+    { kind: 'pm', displayName: 'PM', responsibility: '拆解交付', placedIn: ['department'], terminal: false },
+    { kind: 'worker', displayName: 'Worker', responsibility: '执行落地', placedIn: ['department'], terminal: true },
   ],
 };
 

@@ -679,9 +679,8 @@ export class LiveDesk {
     last.push(...last.splice(last.indexOf(leader), 1));
   }
 
-  /** 预览里的管理类操作：模板装卸、按模板建空组织与按种类加层/加岗位、通知开关在内存里即时生效，其余给出预览提示 */
+  /** 预览里的管理类操作：仅在内存中写入演示对象并刷新组织图，模板规则校验、自动连上下级与默认帮手均以引擎和模板运行器为准 */
   engine(op: EngineOp) {
-    let tone: Notice['tone'] = 'ok';
     let text = `预览中不可更改（${op.kind}）`;
     const created = this.world.organization.worlds[0];
     const rebuildCharts = () => {
@@ -711,42 +710,14 @@ export class LiveDesk {
       const org = created?.structure?.orgs?.find((o) => o.id === op.orgId && !o.archived);
       const tpl = org?.plugin?.id ? this.manage.templates?.find((t) => t.id === org.plugin?.id) : undefined;
       const kindDef = tpl?.nodeKinds.find((nk) => nk.kind === op.nodeKind);
-      const parentObj = op.parentNodeId
-        ? created?.structure?.objects.find((o) => o.subject.kind === 'node' && o.subject.id === op.parentNodeId && !o.archived && o.orgId === op.orgId)
-        : undefined;
-      if (!org || !tpl) {
-        tone = 'error';
-        text = '组织所用模板未安装或不可用，无法按种类添加层。';
-      } else if (!kindDef) {
-        tone = 'error';
-        text = `模板「${tpl.name}」中没有层种类「${op.nodeKind}」。`;
-      } else if (!op.parentNodeId && !(kindDef.parents ?? []).includes('org')) {
-        tone = 'error';
-        text = `层种类「${kindDef.displayName ?? op.nodeKind}」不能直接挂在组织下，只能挂在以下层下面：${(kindDef.parents ?? []).join('、')}。`;
-      } else if (op.parentNodeId && (!parentObj || !(kindDef.parents ?? []).includes(parentObj.kind ?? ''))) {
-        tone = 'error';
-        text = parentObj
-          ? `层种类「${kindDef.displayName ?? op.nodeKind}」不能挂在「${parentObj.values.displayName ?? parentObj.subject.id}」（种类：${parentObj.kind ?? ''}）下，允许放在：${(kindDef.parents ?? []).join('、')}。`
-          : `未找到或已归档的父层节点：${op.parentNodeId}`;
-      } else if (created?.structure) {
+      if (org && created?.structure) {
         const nodeId = nextId('node');
-        const carriesScope = kindDef.carriesBudget || kindDef.carriesCredentials;
-        let executionScope: { scope: 'world'; worldId: string } | { scope: 'node'; worldId: string; scopeId: string } = carriesScope
-          ? { scope: 'node', worldId, scopeId: nodeId }
-          : { scope: 'world', worldId };
-        if (!carriesScope) {
-          let cursor = parentObj;
-          while (cursor) {
-            if (cursor.carriesBudget || cursor.carriesCredentials) {
-              executionScope = { scope: 'node', worldId, scopeId: cursor.subject.id };
-              break;
-            }
-            const nextParentId = cursor.parentId;
-            cursor = nextParentId
-              ? created.structure.objects.find((o) => o.subject.kind === 'node' && o.subject.id === nextParentId && !o.archived)
-              : undefined;
-          }
-        }
+        const carriesBudget = kindDef?.carriesBudget === true;
+        const carriesCredentials = kindDef?.carriesCredentials === true;
+        const executionScope =
+          carriesBudget || carriesCredentials
+            ? { scope: 'node' as const, worldId, scopeId: nodeId }
+            : { scope: 'world' as const, worldId };
         created.structure.objects.push({
           subject: { kind: 'node', id: nodeId },
           version: 1,
@@ -754,85 +725,44 @@ export class LiveDesk {
           orgId: op.orgId,
           ...(op.parentNodeId ? { parentId: op.parentNodeId } : {}),
           kind: op.nodeKind,
-          carriesBudget: kindDef.carriesBudget,
-          carriesCredentials: kindDef.carriesCredentials,
+          carriesBudget,
+          carriesCredentials,
           values: { displayName: op.name, executionScope },
         });
         rebuildCharts();
-        text = `已添加${kindDef.displayName ?? op.nodeKind}“${op.name}”`;
+        text = `已添加${kindDef?.displayName ?? op.kindLabel ?? op.nodeKind}“${op.name}”`;
       }
     } else if (op.kind === 'org.addTemplateRole') {
       const org = created?.structure?.orgs?.find((o) => o.id === op.orgId && !o.archived);
       const tpl = org?.plugin?.id ? this.manage.templates?.find((t) => t.id === org.plugin?.id) : undefined;
       const roleDef = tpl?.roleKinds?.find((rk) => rk.kind === op.roleKind);
       const targetNode = op.nodeId
-        ? created?.structure?.objects.find((o) => o.subject.kind === 'node' && o.subject.id === op.nodeId && !o.archived && o.orgId === op.orgId)
+        ? created?.structure?.objects.find((o) => o.subject.kind === 'node' && o.subject.id === op.nodeId && !o.archived)
         : undefined;
-      if (!org || !tpl) {
-        tone = 'error';
-        text = '组织所用模板未安装或不可用，无法按种类添加岗位。';
-      } else if (!roleDef) {
-        tone = 'error';
-        text = `模板「${tpl.name}」中没有岗位种类「${op.roleKind}」。`;
-      } else if (!op.nodeId && !roleDef.placedIn.includes('org')) {
-        tone = 'error';
-        text = `岗位种类「${roleDef.displayName}（${roleDef.kind}）」必须放在层里面（允许放入：${roleDef.placedIn.join('、')}）。`;
-      } else if (op.nodeId && (!targetNode || !roleDef.placedIn.includes(targetNode.kind ?? ''))) {
-        tone = 'error';
-        text = targetNode
-          ? `岗位种类「${roleDef.displayName}（${roleDef.kind}）」不能放在「${targetNode.values.displayName ?? targetNode.subject.id}」（种类：${targetNode.kind ?? ''}）里，允许放入：${roleDef.placedIn.join('、')}。`
-          : `未找到或已归档的层节点：${op.nodeId}`;
-      } else if (created?.structure) {
-        const roleId = nextId(`role-${roleDef.kind}`);
-        const roleName = op.name?.trim() || roleDef.displayName;
+      if (org && created?.structure) {
+        const roleId = nextId(`role-${op.roleKind}`);
+        const roleName = op.name?.trim() || roleDef?.displayName || op.roleKindLabel || op.roleKind;
         const executionScope = targetNode?.values.executionScope ?? { scope: 'world' as const, worldId };
-        const orgObj = created.structure.objects.find((o) => o.subject.kind === 'org' && o.subject.id === op.orgId);
-        const primaryLink = tpl.hierarchyLinkKinds?.[0];
-        const existingRoles = created.structure.objects.filter(
-          (o) => o.subject.kind === 'role' && !o.archived && o.orgId === op.orgId && o.kind,
-        );
-        const nodeById = new Map(
-          created.structure.objects
-            .filter((o) => o.subject.kind === 'node' && !o.archived && o.orgId === op.orgId)
-            .map((o) => [o.subject.id, o]),
-        );
-        const ancestors: (string | undefined)[] = [];
-        let cur: string | undefined = op.nodeId;
-        while (cur !== undefined) {
-          ancestors.push(cur);
-          cur = nodeById.get(cur)?.parentId;
-        }
-        ancestors.push(undefined);
         created.structure.objects.push({
           subject: { kind: 'role', id: roleId },
           version: 1,
           archived: false,
           orgId: op.orgId,
-          kind: roleDef.kind,
+          kind: op.roleKind,
           ...(op.nodeId ? { nodeId: op.nodeId } : {}),
-          settings: { selectedConfiguration: 'daily', configurations: [{ name: 'daily' }], terminal: roleDef.terminal },
-          values: { displayName: roleName, responsibility: roleDef.responsibility, executionScope },
+          settings: {
+            selectedConfiguration: 'daily',
+            configurations: [{ name: 'daily' }],
+            ...(roleDef ? { terminal: roleDef.terminal } : {}),
+          },
+          values: {
+            displayName: roleName,
+            ...(roleDef?.responsibility ? { responsibility: roleDef.responsibility } : {}),
+            executionScope,
+          },
         });
         created.roles.push({ address: role(roleId), displayName: roleName });
         this.world.occupancy.set(roleId, occupancy(roleId, 'none'));
-        if (orgObj && primaryLink && tpl.hierarchy) {
-          const rels = [...(orgObj.values.relations ?? [])];
-          for (const rule of tpl.hierarchy) {
-            if (rule.to !== roleDef.kind) continue;
-            if (rule.from === 'raw') {
-              rels.push({ relationId: nextId('rel'), orgId: op.orgId, kind: primaryLink, from: { kind: 'role', id: 'ceo' }, to: { kind: 'role', id: roleId } });
-              continue;
-            }
-            for (const anc of ancestors) {
-              const sup = existingRoles.find((r) => r.kind === rule.from && r.nodeId === anc);
-              if (sup) {
-                rels.push({ relationId: nextId('rel'), orgId: op.orgId, kind: primaryLink, from: { kind: 'role', id: sup.subject.id }, to: { kind: 'role', id: roleId } });
-                break;
-              }
-            }
-          }
-          orgObj.values.relations = rels;
-        }
         rebuildCharts();
         text = `已添加岗位“${roleName}”`;
       }
@@ -894,7 +824,7 @@ export class LiveDesk {
       }
       text = '已安装模板';
     }
-    this.notice = { tone, text };
+    this.notice = { tone: 'ok', text };
     clearTimeout(this.noticeTimer);
     this.noticeTimer = setTimeout(() => {
       this.notice = undefined;

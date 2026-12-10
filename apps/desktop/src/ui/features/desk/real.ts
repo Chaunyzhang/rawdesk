@@ -1119,8 +1119,8 @@ export class RealDesk {
   private async command(view: 'organization' | 'harness' | 'collaboration' | 'work', method: string, target: unknown, params: unknown, expectedVersion?: number) {
     const request = { method, target, params, commandId: id(), ...(expectedVersion === undefined ? {} : { expectedVersion }) };
     const api = view === 'organization' ? desk.organization() : view === 'harness' ? desk.harness() : view === 'collaboration' ? desk.collaboration() : desk.work();
-    const receipt = (await (api.command as (r: unknown) => Promise<{ status?: string; error?: CommandError; hint?: string; result?: unknown }>)(request)) ?? {};
-    return receipt.error || receipt.status === 'failed'
+    const receipt = (await (api.command as (r: unknown) => Promise<{ error?: CommandError; hint?: string; result?: unknown }>)(request)) ?? {};
+    return receipt.error
       ? { ok: false as const, error: receipt.error, ...(receipt.hint ? { hint: receipt.hint } : {}) }
       : { ok: true as const, value: receipt.result };
   }

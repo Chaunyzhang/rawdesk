@@ -496,8 +496,6 @@ export interface TemplateInfo {
   hierarchy?: TemplateHierarchyRule[];
   hierarchyLinkKinds?: string[];
   defaultHelperRole?: string;
-  /** 仅供未改动的 task-d1 既有测试夹具通过类型检查，运行时代码一律只读 roleKinds */
-  roles?: readonly unknown[];
 }
 
 /** 组织图里的岗位树节点（来自 tools.call 的 templates.orgChart） */
