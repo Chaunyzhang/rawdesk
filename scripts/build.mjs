@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, globSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -45,12 +46,14 @@ function publishFixtureExecutable(source, destination) {
 const updaterScratch = join(root, 'apps/supervisor/target/test/stage-3/task-6/updater');
 const keyAgentFixture = join(root, 'packages/system-integrations/target/test/task-s1owner');
 const wireFixture = join(root, 'packages/contracts/target/test/task-6');
+const processIdentityFixture = join(root, 'packages/process-platform/target/test');
 const fixtures = {
   'task6-wire-proof': join(wireFixture, process.platform === 'win32' ? 'task6-wire-proof.exe' : 'task6-wire-proof'),
   'confirmation-proof': join(keyAgentFixture, 'confirmation-proof'),
   'key-agent-build': join(keyAgentFixture, '.build/debug'),
   'updater-build': join(updaterScratch, 'build/debug'),
   'updater-tests': join(updaterScratch, 'build/debug/RawDeskUpdaterPackageTests.xctest'),
+  'process-identity': join(processIdentityFixture, 'process-identity'),
 };
 
 // Tests read fixtures through here so a missing one names the command that builds it.
@@ -136,6 +139,22 @@ export function buildTestFixtures() {
   execFileSync('/usr/bin/swift', args, { ...options, stdio: 'inherit' });
   const bin = execFileSync('/usr/bin/swift', [...args, '--show-bin-path'], { ...options, encoding: 'utf8' }).trim();
   publishFixtureExecutable(join(bin, 'RawDeskKeyAgent'), fixtures['confirmation-proof']);
+
+  const identitySource = join(root, 'packages/process-platform/native/macos/process-identity.c');
+  const identityFlags = ['-std=c17', '-O2', '-lproc'];
+  const identityStamp = join(processIdentityFixture, 'process-identity.sha256');
+  const identityHash = createHash('sha256').update(JSON.stringify(identityFlags)).update(readFileSync(identitySource)).digest('hex');
+  if (!existsSync(fixtures['process-identity']) || !existsSync(identityStamp) || readFileSync(identityStamp, 'utf8') !== identityHash) {
+    mkdirSync(processIdentityFixture, { recursive: true });
+    const tmp = fixtures['process-identity'] + '.build.' + process.pid;
+    try {
+      execFileSync('/usr/bin/xcrun', ['clang', identitySource, ...identityFlags, '-o', tmp], { cwd: root, stdio: 'inherit' });
+      publishFixtureExecutable(tmp, fixtures['process-identity']);
+      writeFileSync(identityStamp, identityHash);
+    } finally {
+      rmSync(tmp, { force: true });
+    }
+  }
 }
 
 async function packageDesktop() {

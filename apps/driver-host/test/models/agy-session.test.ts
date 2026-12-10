@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import type { AgentModel } from '@rawdesk/contracts/harness';
 import { vendorAdapter } from '../../src/vendor-adapter.js';
-import { header, setup } from '../stage-2/task-7/fixtures.js';
+import { header, setup } from '../sessions/fixtures.js';
 
 type Message = Record<string, unknown>;
 type Observed = { models: AgentModel[]; sourceRef: string; executableVersion?: string };

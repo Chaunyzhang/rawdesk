@@ -74,17 +74,19 @@ function setup(db: DatabaseSync, reader: DatabaseSync) {
     who: Parameters<typeof readActivityUpdates>[1] = viewer) => readActivityUpdates(reader, who, {
     scope: { world, ...(roleId !== undefined && { roleId }) }, snapshotId: requestId, connectionGeneration: 1, after });
 
-  function start(round: RoundRef, version: number, report: 'numbered' | 'unnumbered' = 'numbered',
+  function start(round: RoundRef, version: number, report: 'numbered' | 'unnumbered' | 'attemptOnly' = 'numbered',
     execution: InstanceAddress = world) {
     const { role, sessionId, occupancyGeneration, attemptId } = round;
     const binding = { round, execution, accountRef: 'account' };
     return commit(attemptId, tx => tx.apply({ rows: [
       change('occupancy.current', role.roleId, { role, sessionId, occupancyGeneration, attemptId, execution, accountRef: 'account' }, version),
       change('occupancy.attempt', attemptId, { binding, state: 'inRound', tree }),
-      change('execution.hostSession', attemptId, session),
-      change('execution.vendorRound', attemptId, report === 'numbered' ? vendor(round) : {
-        round, vendorSessionId: 'native-session', vendorConnectionGeneration: 2,
-      }),
+      ...(report === 'attemptOnly' ? [] : [
+        change('execution.hostSession', attemptId, session),
+        change('execution.vendorRound', attemptId, report === 'numbered' ? vendor(round) : {
+          round, vendorSessionId: 'native-session', vendorConnectionGeneration: 2,
+        }),
+      ]),
     ] }));
   }
   return { db, reader, commit, read, subscribe, start };
@@ -293,8 +295,11 @@ it('pages committed activity by original sequence and breaks same-commit ties wi
   expect(() => f.read('lead', 'wrong-scope', viewer, first.position.nextCursor)).toThrow('params.cursor');
 }));
 
-it('pairs Claude and agy style tools when the vendor round has no turn ID', () => fixture(f => {
-  f.start(first, 1, 'unnumbered');
+it.each([
+  ['when the vendor round has no turn ID', 'unnumbered'],
+  ['before hostSession and vendorRound are recorded', 'attemptOnly'],
+] as const)('pairs Claude and agy style tools %s', (_, report) => fixture(f => {
+  f.start(first, 1, report);
   f.commit('tool-activity', tx => {
     const observation = (id: string, activity: Record<string, unknown>) =>
       change('execution.finalEvidence', id, { sourceId: id, holder: world, round: first, activity });
