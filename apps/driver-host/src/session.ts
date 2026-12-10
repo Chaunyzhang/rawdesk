@@ -1,4 +1,4 @@
-import { cleanupTreeAttachments, prepareAttachments } from './attachments.js';
+import { prepareAttachments } from './attachments.js';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { canonicalJson, type EngineEndpointRegistration } from '@rawdesk/contracts/base';
@@ -829,7 +829,6 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
   private async vendorClosed() {
     this.disconnectVendor();
     if (await this.transferred()) return;
-    await cleanupTreeAttachments(this.store.file);
     await this.store.update(state => {
       const held = state.vendorTurn;
       if (held) {

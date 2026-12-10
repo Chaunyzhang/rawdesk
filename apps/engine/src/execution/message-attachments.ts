@@ -5,14 +5,13 @@ import type { AuthenticatedCaller, TransactionPort, TransactionReader } from '@r
 import { readExecutionScope, type ExecutionScope, type MessageAttachment, type WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { sameInstance, type UploadAttachmentParams, type UploadAttachmentResult } from '@rawdesk/contracts/devices';
 import type { ScopedArtifactRef, SessionToken } from '@rawdesk/contracts/work';
-import { bindMessageAttachments } from '@rawdesk/conversations/mailbox';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { failure } from './broker.js';
 
 // Owner attachments: one row per stored content lists verified mediaTypes and the messages that carry it,
 // so sends enforce uploaded formats and reads authorize by the message's scope and visibility without scanning chats.
 type Reader = Pick<TransactionReader, 'world' | 'readRow'>;
-type Carrier = { messageId: string; scope: ExecutionScope };
+type Carrier = { messageId: string; scope: ExecutionScope; name: string };
 type AttachmentRow = { digest: string; byteLength: number; mediaTypes: string[]; messages: Carrier[] };
 export const attachmentRef = (digest: string) => ({ domain: 'artifacts.attachment', id: digest });
 
@@ -69,13 +68,14 @@ export function bindAttachments(tx: Reader, caller: AuthenticatedCaller, scope: 
     if (!current || current.value.byteLength !== attachment.byteLength ||
         !current.value.mediaTypes.includes(attachment.mediaType)) invalid(index);
     if (!current.value.messages.some(m => m.messageId === messageId && equal(m.scope, owner))) {
-      changed.set(digest, { version: current.version, value: { ...current.value, messages: [...current.value.messages, { messageId, scope: owner }] } });
+      changed.set(digest, { version: current.version, value: { ...current.value,
+        messages: [...current.value.messages, { messageId, scope: owner, name: attachment.name }] } });
     }
     return { ...attachment, asset: { scope: owner, version } };
   });
   const rows = [...changed].map(([digest, { version, value }]) =>
     ({ ref: attachmentRef(digest), expectedVersion: version, next: { version: version + 1, value } }));
-  return { attachments: bindMessageAttachments(bound), rows };
+  return { attachments: bound, rows };
 }
 
 /**
@@ -89,8 +89,8 @@ export function locateMessageAttachment(tx: Reader, asset: ScopedArtifactRef, se
   const row = tx.readRow(attachmentRef(digest))?.value as AttachmentRow | undefined;
   if (!row || asset.version.version !== 1 || asset.version.digest !== digest) throw localFailure('NOT_FOUND');
   const scope = readExecutionScope(asset.scope.worldId, asset.scope);
-  const allowed = row.messages.some(m => equal(m.scope, scope) &&
+  const matched = row.messages.find(m => equal(m.scope, scope) &&
     (!session || session.scope === 'world' || (scope.scope === 'node' && session.scopeId === scope.scopeId)) && mailIsVisible(m.messageId));
-  if (!allowed) throw localFailure('ACCESS_DENIED');
-  return { contentRef: attachmentContentRef(digest), byteLength: row.byteLength, peers: [] };
+  if (!matched) throw localFailure('ACCESS_DENIED');
+  return { contentRef: attachmentContentRef(digest), byteLength: row.byteLength, peers: [], ...(matched.name && { name: matched.name }) };
 }

@@ -1,4 +1,3 @@
-import { cleanupTreeAttachments } from './attachments.js';
 import { sameInstance } from '@rawdesk/contracts/devices';
 import { rootCredentialReader } from './session.js';
 import { localIpcPath } from '@rawdesk/device-transport/local';
@@ -471,11 +470,8 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     detach(true);
     listener.close();
     guardian?.destroy();
-    const cleaned = !handedOff && !transferring
-      ? cleanupTreeAttachments(boot.checkpoint).catch(() => {})
-      : Promise.resolve();
     void pipe?.detach().catch(() => {});
-    void cleaned.then(() => endpoint.close()).finally(() => channel.close(code));
+    void endpoint.close().finally(() => channel.close(code));
   }
 
   async function openRound(next: ClaudeBootstrap) {

@@ -1,4 +1,4 @@
-import { cleanupTreeAttachments, prepareAttachments } from './attachments.js';
+import { prepareAttachments } from './attachments.js';
 import { prepareSpeechDrafts } from '@rawdesk/contracts/harness';
 import { sameInstance } from '@rawdesk/contracts/devices';
 import { localIpcPath } from '@rawdesk/device-transport/local';
@@ -96,7 +96,6 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
   let sampling: Promise<unknown> | undefined;
   const fail = (error: unknown) => {
     adapter?.fail(error);
-    void cleanupTreeAttachments(initial.checkpoint).catch(() => {});
     if (!closed && !lostReported) { lostReported = true; lost(error); }
   };
   function sample(phase: 'hot' | 'idle' | 'finished') {
@@ -376,7 +375,6 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
       closed = true;
       adapter?.fail(Error('Vendor session closed'));
       await endpoint.releaseAtSafePoint();
-      await cleanupTreeAttachments(initial.checkpoint);
     },
   };
 }

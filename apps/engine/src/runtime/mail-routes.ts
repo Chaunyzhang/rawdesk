@@ -71,19 +71,21 @@ export function mailHandlers(world: WorldAddress, worldDirectory?: string,
       const directory = workDirectory(tx, owner, role, request.params.workspace);
       const membership = tx.readRow(membershipRef(conversationId));
       const { attachments: requestedAttachments, ...plainParams } = request.params as typeof request.params & { attachments?: unknown };
+      const attached = bindAttachments(tx, caller, owner, request.params.messageId,
+        requestedAttachments as Parameters<typeof bindAttachments>[4]);
       const plain = { ...plainParams, ...owner, conversationId };
-      const messageContext: Parameters<typeof sendMessage>[1] = {
+      const decision = sendMessage({ ...request, params: plain }, {
         ...directory,
         sender: { ...tx.world, kind: systemNotice ? 'system' : caller.principal, subjectId: caller.subjectId },
         hasRole: role => hasRole(tx, role),
         closed: role => isClosedWorker(tx, role),
         commitSequence: tx.commitSequence,
         ...(membership && { membership: { version: membership.version, value: membership.value as ConversationMembership } }),
-      };
-      const baseDecision = sendMessage({ ...request, params: plain }, messageContext);
-      validateGroupSelection(tx, owner, plain, baseDecision.wakeRecipients);
+        ...(attached.attachments && { attachments: attached.attachments }),
+      });
+      validateGroupSelection(tx, owner, plain, decision.wakeRecipients);
       if (!systemNotice) {
-        const localTargets = [...request.params.recipients, ...(request.params.mentions ?? []), ...baseDecision.wakeRecipients].filter(
+        const localTargets = [...request.params.recipients, ...(request.params.mentions ?? []), ...decision.wakeRecipients].filter(
           recipient => recipient.deviceId === tx.world.deviceId && recipient.instanceId === tx.world.instanceId && recipient.worldId === tx.world.worldId,
         );
         const blocked = enforceConstraints(constraints, tx, caller, request.commandId, {
@@ -96,11 +98,6 @@ export function mailHandlers(world: WorldAddress, worldDirectory?: string,
         });
         if (blocked) return blocked;
       }
-      const attached = bindAttachments(tx, caller, owner, request.params.messageId,
-        requestedAttachments as Parameters<typeof bindAttachments>[4]);
-      const decision = attached.attachments
-        ? sendMessage({ ...request, params: { ...plain, attachments: attached.attachments } }, messageContext)
-        : baseDecision;
       const wakes = decision.wakeRecipients.flatMap(recipient =>
         markMailPending(decision.message, recipient, tx.readRow(mailWakeupRef(recipient))?.version ?? 0).rows);
       return { status: 'received', result: decision.result,

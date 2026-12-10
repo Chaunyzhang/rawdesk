@@ -2,21 +2,13 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { UploadAttachmentParams } from '@rawdesk/contracts/devices';
+import { inlineImageMatchesHeader, isInlineImageType, type UploadAttachmentParams } from '@rawdesk/contracts/devices';
 
 // Files the owner attaches to a message. Pieces arrive in order into uploads/, and the finished file is
 // kept once per content under attachments/<sha256>. Reads go through artifacts.read like every other asset.
 export const attachmentPieceLimit = 256 * 1024;
 export const attachmentByteLimit = 50 * 1024 * 1024;
 const staleUploadMs = 24 * 60 * 60_000;
-
-// These are shown inline and handed to vendors as images, so the bytes must really be that format.
-const imageFormats: Record<string, (head: Buffer) => boolean> = {
-  'image/png': head => head.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')),
-  'image/jpeg': head => head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff,
-  'image/gif': head => ['GIF87a', 'GIF89a'].includes(head.toString('latin1', 0, 6)),
-  'image/webp': head => head.toString('latin1', 0, 4) === 'RIFF' && head.toString('latin1', 8, 12) === 'WEBP',
-};
 
 export const attachmentArtifactId = (digest: string) => 'attachment/' + digest;
 export const attachmentDigest = (artifactId: string) => /^attachment\/([a-f0-9]{64})$/.exec(artifactId)?.[1];
@@ -81,12 +73,11 @@ export function messageAttachments(worldDirectory: string) {
 
   async function finish(part: string, meta: string, p: Meta) {
     const head = await readRange(part, 0, 16);
-    const format = imageFormats[p.mediaType];
     if (await digestOf(part) !== p.digest) {
       await Promise.all([rm(part, { force: true }), rm(meta, { force: true })]);
       invalid('digest');
     }
-    if (format && !format(head)) {
+    if (isInlineImageType(p.mediaType) && !inlineImageMatchesHeader(p.mediaType, head)) {
       await Promise.all([rm(part, { force: true }), rm(meta, { force: true })]);
       invalid('mediaType');
     }
@@ -108,8 +99,9 @@ export function messageAttachments(worldDirectory: string) {
     // The same content uploaded again (or a retried last piece) is already here.
     const existingFile = join(kept, p.digest);
     if (await size(existingFile) === p.byteLength) {
-      const format = imageFormats[p.mediaType];
-      if (format && !format(await readRange(existingFile, 0, 16))) invalid('mediaType');
+      if (isInlineImageType(p.mediaType) && !inlineImageMatchesHeader(p.mediaType, await readRange(existingFile, 0, 16))) {
+        invalid('mediaType');
+      }
       return { received: p.byteLength, complete: true };
     }
 

@@ -39,7 +39,7 @@ const validHello = deviceValidator('#/definitions/PeerHello');
 const validTransfer = deviceValidator('#/definitions/ChunkTransferRef');
 type Reader = Pick<TransactionReader, 'world' | 'readRow'>;
 type Letter = { messageId: string; attachments: PeerAttachmentEvidence[]; manifests: ChunkManifest[] };
-type FileRef = { contentRef: string; byteLength: number; peers: InstanceAddress[] };
+type FileRef = { contentRef: string; byteLength: number; peers: InstanceAddress[]; name?: string };
 type Received = { asset: ScopedArtifactRef; contentRef: string; byteLength: number; letters: string[] };
 type Lease = { expiresAtMs: number; token: string; peers: InstanceAddress[] };
 function denied(): never { throw localFailure('ACCESS_DENIED'); }
@@ -232,50 +232,42 @@ async function readRange(file: string, offset: number, count: number) {
     return bytes;
   } finally { await fd.close(); }
 }
-function removeTreeAttachmentEntry(path: string) {
-  if (!existsSync(path)) return;
-  const walk = (entry: string) => {
-    let entries: string[] | undefined;
-    try { entries = readdirSync(entry); }
-    catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === 'ENOTDIR') {
-        try { chmodSync(entry, 0o600); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
-        return;
-      }
-      if (code !== 'ENOENT') throw error;
-      return;
-    }
-    try { chmodSync(entry, 0o700); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
-    for (const child of entries) walk(join(entry, child));
-  };
-  walk(path);
-  rmSync(path, { recursive: true, force: true });
+const windowsReservedName = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
+
+// A file name safe on both POSIX and Windows: no separators, control or disallowed characters,
+// trailing dots/spaces, leading dots or reserved DOS device names.
+export function safeName(name: string) {
+  const cleaned = name
+    .replace(/[/\\<>:"|?*\u0000-\u001f\u007f]/g, '_')
+    .replace(/^\.+/, '_')
+    .replace(/[. ]+$/, '');
+  const guarded = windowsReservedName.test(cleaned) ? '_' + cleaned : cleaned;
+  const bounded = guarded.slice(0, 200).replace(/[. ]+$/, '');
+  return bounded || 'attachment';
 }
-function cleanTreeLeases(instanceRoot: string, remove: (tokenDigest: string | undefined, expiresAtMs: number) => boolean) {
-  const treesDir = join(instanceRoot, 'trees');
-  if (!existsSync(treesDir)) return;
-  for (const launchId of readdirSync(treesDir)) {
-    const dir = join(treesDir, launchId, 'attachments');
-    if (!existsSync(dir)) continue;
-    for (const name of readdirSync(dir)) {
-      if (!name.endsWith('.json')) continue;
-      try {
-        const lease = JSON.parse(readFileSync(join(dir, name), 'utf8')) as { tokenDigest?: string; expiresAtMs?: number };
-        const id = name.slice(0, -5);
-        if ((typeof lease.expiresAtMs === 'number' && lease.expiresAtMs <= Date.now()) ||
-            remove(lease.tokenDigest, lease.expiresAtMs ?? 0)) {
-          removeTreeAttachmentEntry(join(dir, id));
-          rmSync(join(dir, name), { force: true });
-        }
-      } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
-    }
-  }
-}
+
 function removeLease(dir: string, id: string) {
-  const file = join(dir, id);
-  try { chmodSync(file, 0o600); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
-  rmSync(file, { force: true }); rmSync(file + '.json', { force: true });
+  const target = join(dir, id);
+  if (existsSync(target)) {
+    const walk = (entry: string) => {
+      let entries: string[];
+      try { entries = readdirSync(entry); }
+      catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'ENOTDIR') {
+          try { chmodSync(entry, 0o600); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+          return;
+        }
+        if (code === 'ENOENT') return;
+        throw error;
+      }
+      try { chmodSync(entry, 0o700); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+      for (const child of entries) walk(join(entry, child));
+    };
+    walk(target);
+    rmSync(target, { recursive: true, force: true });
+  }
+  rmSync(target + '.json', { force: true });
 }
 function cleanLeases(dir: string, remove: (lease: Lease) => boolean, rearm = false) {
   if (!existsSync(dir)) return;
@@ -292,15 +284,11 @@ export function artifactLeaseCommits(writer: TransactionPort, options: Start, wo
   onUnpair: (peer: InstanceAddress) => void): TransactionPort {
   const dir = join(assetRoot(options, world), 'leases');
   return { commit(command, caller, run) {
-    const tokens = new Set<string>(), peers = new Map<string, InstanceAddress>(), trees = new Set<string>();
+    const tokens = new Set<string>(), peers = new Map<string, InstanceAddress>();
     const result = writer.commit(command, caller, tx => run({ ...tx, apply(changes) {
       tx.apply(changes);
       for (const { ref, next } of changes.rows ?? []) {
-        if (ref.domain === 'session.token' && next.value.revoked) {
-          tokens.add(ref.id);
-          const launchId = (next.value as Partial<SessionToken>).tree?.launchId;
-          if (launchId) trees.add(launchId);
-        }
+        if (ref.domain === 'session.token' && next.value.revoked) tokens.add(ref.id);
         if (ref.domain === 'devices.trust' && next.value.paired === false)
           peers.set(ref.id, (next.value.peer as DeviceObservation['peer']).address);
       }
@@ -309,7 +297,6 @@ export function artifactLeaseCommits(writer: TransactionPort, options: Start, wo
     for (const peer of peers.values()) onUnpair(peer);
     if (tokens.size || peers.size) cleanLeases(dir, lease => tokens.has(lease.token) ||
       lease.peers.some(p => peers.has(JSON.stringify([p.deviceId, p.instanceId]))));
-    for (const launchId of trees) removeTreeAttachmentEntry(join(options.endpoint.instanceRoot, 'trees', launchId, 'attachments'));
     return result;
   } };
 }
@@ -330,25 +317,26 @@ export async function readPeerArtifact(options: Start, world: WorldAddress, para
     else if (!sameInstance(session.execution, options.instance)) result.pathUnavailableReason = 'sessionOnAnotherInstance';
     else {
       const dir = join(root, 'leases'), leaseId = randomUUID(), expiresAtMs = Date.now() + 5 * 60_000;
-      const path = join(dir, leaseId);
+      const metaBase = join(dir, leaseId);
+      const copyPath = file.name ? join(metaBase, safeName(file.name)) : metaBase;
       let metadataCreated = false;
       try {
-        mkdirSync(dir, { recursive: true, mode: 0o700 });
+        mkdirSync(file.name ? metaBase : dir, { recursive: true, mode: 0o700 });
         const lease: Lease = { expiresAtMs, peers: file.peers, token: session.tokenDigest };
-        writeFileSync(path + '.tmp', JSON.stringify(lease), { mode: 0o600, flag: 'wx' });
+        writeFileSync(metaBase + '.tmp', JSON.stringify(lease), { mode: 0o600, flag: 'wx' });
         metadataCreated = true;
-        renameSync(path + '.tmp', path + '.json');
-        await copyFile(source, path, constants.COPYFILE_EXCL);
-        await chmod(path, 0o400);
+        renameSync(metaBase + '.tmp', metaBase + '.json');
+        await copyFile(source, copyPath, constants.COPYFILE_EXCL);
+        await chmod(copyPath, 0o400);
         if (!equal(file, await authorize())) denied();
-        if (!existsSync(path + '.json') || Date.now() >= expiresAtMs) denied();
-        result.readOnlyCopy = { path, leaseId, expiresAtMs };
+        if (!existsSync(metaBase + '.json') || Date.now() >= expiresAtMs) denied();
+        result.readOnlyCopy = { path: copyPath, leaseId, expiresAtMs };
         setTimeout(() => removeLease(dir, leaseId), expiresAtMs - Date.now()).unref();
         return result;
       } catch (error) {
         if (metadataCreated) {
           removeLease(dir, leaseId);
-          rmSync(path + '.tmp', { force: true });
+          rmSync(metaBase + '.tmp', { force: true });
         }
         if ((error as { error?: unknown }).error) throw error;
         result.pathUnavailableReason = 'copyUnavailable';
@@ -666,8 +654,6 @@ export function worldArtifacts(options: Start, world: WorldAddress, db: Database
   function recover() {
     cleanLeases(leases, lease => value<SessionToken>(tx, 'session.token', lease.token)?.revoked !== false ||
       lease.peers.some(peer => !readWorldTrust(tx, peer)?.paired), true);
-    cleanTreeLeases(options.endpoint.instanceRoot, tokenDigest =>
-      !tokenDigest || value<SessionToken>(tx, 'session.token', tokenDigest)?.revoked !== false);
     reset(); scan();
   }
   return { manifest, prepare, register, incoming, scan, recover, unpaired: (peer: InstanceAddress) => reset(peer), close: () => reset(),
