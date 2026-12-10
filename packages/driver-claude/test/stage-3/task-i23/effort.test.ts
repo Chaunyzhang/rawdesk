@@ -9,13 +9,19 @@ import { attachClaude } from '../../../src/reattach.js';
 import { startClaude } from '../../../src/sdk.js';
 
 // The real SDK builds the CLI command line. The wrapper only records the argv it spawns with.
-const { queries, spawned } = vi.hoisted(() => ({ queries: [] as { close(): void }[], spawned: [] as string[][] }));
+const { queries, notifySpawn, waitForSpawn } = vi.hoisted(() => {
+  const waiters: ((args: string[]) => void)[] = [];
+  return { queries: [] as { close(): void }[],
+    notifySpawn(args: string[]) { waiters.shift()?.(args); },
+    waitForSpawn() { return new Promise<string[]>(resolve => waiters.push(resolve)); },
+  };
+});
 vi.mock('@anthropic-ai/claude-agent-sdk', async importOriginal => {
   const sdk = await importOriginal<typeof import('@anthropic-ai/claude-agent-sdk')>();
   return { ...sdk, query: (request: Parameters<typeof sdk.query>[0]) => {
     const spawn = request.options?.spawnClaudeCodeProcess;
     const live = sdk.query({ ...request, options: { ...request.options,
-      ...(spawn && { spawnClaudeCodeProcess: (options: Parameters<typeof spawn>[0]) => { spawned.push(options.args); return spawn(options); } }) } });
+      ...(spawn && { spawnClaudeCodeProcess: (options: Parameters<typeof spawn>[0]) => { notifySpawn(options.args); return spawn(options); } }) } });
     queries.push(live);
     return live;
   } };
@@ -90,9 +96,9 @@ it('reattaches to the running CLI without --model for the official default and w
   for (const model of [undefined, 'claude-sonnet-x']) {
     const output = new PassThrough({ objectMode: true });
     const queriesBefore = queries.length;
-    spawned.length = 0;
     let attached: ReturnType<typeof attachClaude> | undefined;
     try {
+      const spawnArgs = waitForSpawn();
       attached = attachClaude({ executable: process.execPath, cwd, systemPrompt: 'prompt', ...(model && { model }) }, 'session', {
         tree, header, output: output as AsyncIterable<TreeOutput>, write: async () => {}, acknowledge: async () => {},
         detach: async () => { output.end(); }, hasUnreadOutput: () => false,
@@ -100,8 +106,7 @@ it('reattaches to the running CLI without --model for the official default and w
         hooks: { PreToolUse: [{ hooks: [] }] }, record: async () => [], permission: async () => null, answered: async () => {}, disconnected: () => {}, io: work => work(),
       });
       void attached.initialized.catch(() => {});
-      await vi.waitFor(() => expect(spawned).toHaveLength(1));
-      expect(flags(spawned[0]!, '--model')).toEqual(model ? ['--model=' + model] : []);
+      expect(flags(await spawnArgs, '--model')).toEqual(model ? ['--model=' + model] : []);
     } finally {
       while (queries.length > queriesBefore) queries.pop()!.close();
       await attached?.detach();

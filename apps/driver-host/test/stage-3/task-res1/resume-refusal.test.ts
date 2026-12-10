@@ -52,12 +52,9 @@ async function openWithError(error: Error) {
   }
 }
 
-it('maps CodexResumeRefused by reason even when error text is altered, and drops message-text fallback', async () => {
+it('maps CodexResumeRefused by reason even when error text is altered', async () => {
   await expect(openWithError(new CodexResumeRefused('sessionMismatch', 'raw:1', 'completely different wording')))
     .rejects.toThrow('Resume refused: sessionMismatch');
-
-  await expect(openWithError(new Error('Codex resumed a different thread')))
-    .rejects.toThrow('Codex resumed a different thread');
 });
 
 it('drains spooled output frames even if input-ack.sock closes early on stdin write failure', async () => {

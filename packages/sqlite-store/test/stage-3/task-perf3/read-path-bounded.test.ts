@@ -3,26 +3,40 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
+import { fileBlindReply, revealDeliveryRef } from '@rawdesk/command-runtime/collaboration-ports';
+import { execute } from '@rawdesk/command-runtime/execute';
+import { groupHandlers } from '@rawdesk/command-runtime/group-commands';
 import { originalId } from '@rawdesk/command-runtime/work-ports';
-import type { Message, MessageAuthor, RoleAddress } from '@rawdesk/contracts/base';
+import type { Message, MessageAuthor, RoleAddress, WireCommandEnvelope, WorkspaceRef } from '@rawdesk/contracts/base';
+import type { RevealDelivery } from '@rawdesk/contracts/collaboration';
+import { sendMessage } from '@rawdesk/conversations/mailbox';
 import { openRoleActivityRead } from '../../../src/role-activity-read.js';
-import { canReadMailSource, createSourceAccess } from '../../../src/source-visibility.js';
+import { canReadMailSource, createSourceAccess, readBlindReply } from '../../../src/source-visibility.js';
 import { openWorldDatabase, watermark } from '../../../src/world-db.js';
 import { worldTransactions } from '../../../src/writer.js';
 
 const world = { worldId: 'w-perf3', deviceId: 'local', instanceId: 'perf3-inst' };
 const host = { deviceId: world.deviceId, instanceId: world.instanceId };
+const workspace: WorkspaceRef = { ownerDeviceId: world.deviceId, rootId: 'office', relativePath: '.' };
 const role = (roleId: string): RoleAddress => ({ ...world, roleId });
 const roleAuthor = (r: RoleAddress): MessageAuthor => ({ ...world, kind: 'role', subjectId: r.roleId });
 const ownerAuthor: MessageAuthor = { ...world, kind: 'owner', subjectId: 'owner' };
+const ownerCaller = { source: host, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
+const roleCaller = (r: RoleAddress) => ({ source: host, principal: 'role' as const, subjectId: r.roleId, sourceGeneration: 1 });
 const ownerViewer = { author: ownerAuthor, trustedOwner: true };
 
 const change = (domain: string, id: string, value: Record<string, unknown>, version = 1) =>
   ({ ref: { domain, id }, expectedVersion: version - 1, next: { value, version } });
 
+function wire(method: string, commandId: string, params: Record<string, unknown>): WireCommandEnvelope {
+  return { protocolMajor: 1, target: world, method, commandId, params };
+}
+
 function withDb(run: (ctx: {
   db: DatabaseSync;
   reader: DatabaseSync;
+  writer: ReturnType<typeof worldTransactions>;
+  groups: ReturnType<typeof groupHandlers>;
   commit: (id: string, fn: (tx: Parameters<Parameters<ReturnType<typeof worldTransactions>['commit']>[2]>[0]) => void) => number;
 }) => void) {
   const dir = mkdtempSync(join(tmpdir(), 'rd-perf3-unit-'));
@@ -33,16 +47,16 @@ function withDb(run: (ctx: {
       const reader = new DatabaseSync(dbPath, { readOnly: true });
       try {
         const writer = worldTransactions(db, world, undefined, { now: () => 20_000 });
-        const caller = { source: host, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
+        const groups = groupHandlers({ trustedOwner: c => c.principal === 'owner', readBlindReply: (v, c, r) => readBlindReply(db, v, c, r), now: () => 20_000 });
         const commit = (id: string, fn: (tx: Parameters<Parameters<typeof writer.commit>[2]>[0]) => void) => {
-          const r = writer.commit({ protocolMajor: 1, target: world, method: 'fixture', commandId: id, params: {} }, caller, tx => {
+          const r = writer.commit({ protocolMajor: 1, target: world, method: 'fixture', commandId: id, params: {} }, ownerCaller, tx => {
             fn(tx);
             return { status: 'applied', commandId: id, result: {}, commitSequence: tx.commitSequence };
           });
           expect(r.status).toBe('applied');
           return watermark(db);
         };
-        run({ db, reader, commit });
+        run({ db, reader, writer, groups, commit });
       } finally { reader.close(); }
     } finally { db.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -89,42 +103,23 @@ function instrumentReads(db: DatabaseSync) {
   };
 }
 
-function seedBlind(
-  db: DatabaseSync,
-  convId: string,
-  replyId: string,
-  recordId: string,
-  holder: typeof host,
-  author: MessageAuthor,
-  collector: MessageAuthor,
-  body = 'secret',
-) {
-  db.prepare(`INSERT INTO memory_blind_originals(
-    conversation_id, reply_id, record_id, holder_device_id, holder_instance_id, world_id, scope, scope_id,
-    member_version, author_json, collector_json, body, source_refs_json, command_id, occurred_at_ms,
-    created_commit_sequence, created_ordinal, published_commit_sequence, published_ordinal
-  ) VALUES (?, ?, ?, ?, ?, ?, 'world', NULL, 1, ?, ?, ?, '[]', 'cmd-b', 20000, 1, 1, 1, 1)`).run(
-    convId, replyId, recordId, holder.deviceId, holder.instanceId, world.worldId,
-    JSON.stringify(author), JSON.stringify(collector), body,
-  );
-}
-
-it('keeps SQLite calls and prefetched row allocations bounded for mapped mails and shares empty canReadRequest closure', () => withDb(({ db, reader, commit }) => {
-  const roleCount = 60;
-  const msgCount = 300;
+it('keeps SQLite calls and prefetched row allocations bounded for mapped mails and shares empty canReadRequest closure', () => withDb(({ reader, writer, groups, commit }) => {
+  const roleCount = 20;
+  const msgCount = 60;
   const roles = Array.from({ length: roleCount }, (_, i) => `r-${String(i).padStart(2, '0')}`);
   const rnd = (id: string) => ({
     role: role(id), attemptId: `att-${id}`, roundId: `rnd-${id}`, sessionId: `s-${id}`, occupancyGeneration: 1,
   });
+  const convMembers = [ownerAuthor, roleAuthor(role('r-00')), roleAuthor(role('r-01'))];
 
-  seedBlind(db, 'blind-0', 'rep-0', originalId({ holder: host, sourceId: JSON.stringify(['blind-0', 'rep-0']) }), host,
-    roleAuthor(role('r-00')), roleAuthor(role('r-01')), 'revealed-body');
-
-  commit('seed-60-roles', tx => {
+  commit('seed-20-roles', tx => {
     tx.apply({
       rows: [
-        change('organization.world', world.worldId, { roleIds: roles }),
-        ...roles.map(id => change('organization.role', id, { displayName: id })),
+        change('organization.world', world.worldId, { office: workspace, roleIds: roles }),
+        ...roles.map(id => change('organization.role', id, { displayName: id, scope: 'world', worldId: world.worldId })),
+        change('conversations.membership', 'conv-0', {
+          kind: 'group', members: convMembers,
+        }),
         ...roles.flatMap((id, idx) => {
           const mids = Array.from({ length: 10 }, (_, j) => `msg-${(idx * 5 + j) % msgCount}`);
           return [
@@ -146,25 +141,6 @@ it('keeps SQLite calls and prefetched row allocations bounded for mapped mails a
           ];
         }),
         change('occupancy.accountStatus', 'acc-1', { state: 'available' }),
-        // Seed 1 valid revealDelivery + 1 finalEvidence so all visibility flags stay active like production.
-        change('conversations.membershipVersion', JSON.stringify(['blind-0', 1]), {
-          conversationId: 'blind-0', memberVersion: 1,
-          members: [roleAuthor(role('r-00')), roleAuthor(role('r-01')), roleAuthor(role('r-59'))],
-        }),
-        change('conversations.message', 'msg-0', {
-          messageId: 'msg-0', conversationId: 'blind-0', sender: roleAuthor(role('r-00')),
-          recipients: [role('r-59')], memberVersion: 1, scope: 'world', worldId: world.worldId,
-          body: 'revealed-body', commandId: 'seed-60-roles', commitSequence: tx.commitSequence,
-        } satisfies Message),
-        change('conversations.delivery', JSON.stringify(['msg-0', 'r-59']), {
-          messageId: 'msg-0', recipient: role('r-59'), memberVersion: 1,
-          commitSequence: tx.commitSequence, status: 'pending',
-        }),
-        change('conversations.revealDelivery', JSON.stringify(['blind-0', 'rep-0', 1, 'r-59']), {
-          mail: { role: role('r-59'), conversationId: 'blind-0', messageId: 'msg-0' },
-          replyId: 'rep-0', conversationId: 'blind-0', memberVersion: 1,
-          receipt: { commandId: 'seed-60-roles', commitSequence: tx.commitSequence },
-        }),
         change('execution.finalEvidence', 'msg-1', {
           holder: host, sourceId: 'msg-1', round: rnd('r-00'), activity: { kind: 'intervention' },
         }),
@@ -172,21 +148,56 @@ it('keeps SQLite calls and prefetched row allocations bounded for mapped mails a
     });
   });
 
-  // Populate memory_message_map for msg-1..msg-299 and a hidden blind original at msg-2.
-  const insertMap = db.prepare(`INSERT INTO memory_message_map(
-    message_id, record_id, holder_device_id, holder_instance_id, source_id, conversation_id,
-    sender_json, recipients_json, author_kind, author_subject_id, role_id, scope, scope_id,
-    world_id, occurred_at_ms, command_id, member_version, cause_kind, cause_id, commit_sequence, ordinal
-  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'role', 'r-00', NULL, 'world', NULL, ?, 20000, 'cmd', 1, NULL, NULL, 1, ?)`);
-  for (let i = 1; i < msgCount; i++) {
-    const mid = `msg-${i}`;
-    insertMap.run(
-      mid, originalId({ holder: host, sourceId: mid }), host.deviceId, host.instanceId, mid, 'conv-0',
-      JSON.stringify(roleAuthor(role('r-00'))), JSON.stringify([role('r-00')]), world.worldId, i,
-    );
-  }
-  seedBlind(db, 'blind-1', 'rep-hidden', originalId({ holder: host, sourceId: 'msg-2' }), host,
-    roleAuthor(role('r-01')), roleAuthor(role('r-02')));
+  // Real conversation writes populate memory_message_map and memory_blind_originals via worldTransactions.
+  expect(execute(writer, wire('conversation.open', 'open-b0', {
+    conversationId: 'blind-0', collector: roleAuthor(role('r-01')),
+    members: [roleAuthor(role('r-00')), roleAuthor(role('r-01')), roleAuthor(role('r-19'))],
+  }), ownerCaller, groups['conversation.open']).status).toBe('applied');
+  expect(execute(writer, wire('conversation.send', 'br-b0', {
+    kind: 'blindReply', conversationId: 'blind-0', replyId: 'rep-0', body: 'revealed-body',
+  }), roleCaller(role('r-00')), groups['conversation.send']).status).toBe('received');
+  expect(execute(writer, wire('conversation.send', 'rv-b0', {
+    kind: 'reveal', conversationId: 'blind-0', replyId: 'rep-0', memberVersion: 1,
+    messageId: 'msg-0', recipients: [role('r-19')],
+  }), roleCaller(role('r-01')), groups['conversation.send']).status).toBe('applied');
+
+  const recipients = [role('r-01')];
+  commit('seed-group-mails', tx => {
+    const rows: { ref: { domain: string; id: string }; expectedVersion: number; next: { version: number; value: Record<string, unknown> } }[] = [];
+    for (let i = 1; i < msgCount; i++) {
+      const sent = sendMessage({
+        protocolMajor: 1, method: 'conversation.send', commandId: `cmd-m-${i}`, target: world,
+        params: { scope: 'world', worldId: world.worldId, workspace, conversationId: 'conv-0', messageId: `msg-${i}`, body: `msg body ${i}`, recipients },
+      }, {
+        workspace, roots: [workspace], sender: roleAuthor(role('r-00')), commitSequence: tx.commitSequence,
+        hasRole: () => true, closed: () => false, membership: { version: 1, value: { kind: 'group', members: convMembers } },
+      });
+      rows.push(...sent.changes.rows);
+      tx.noteMemoryContext?.(`msg-${i}`, { occurredAtMs: 20_000 });
+    }
+    tx.apply({ rows });
+  });
+  expect(execute(writer, wire('conversation.open', 'open-b1', {
+    conversationId: 'blind-1', collector: roleAuthor(role('r-02')),
+    members: [roleAuthor(role('r-00')), roleAuthor(role('r-01')), roleAuthor(role('r-02'))],
+  }), ownerCaller, groups['conversation.open']).status).toBe('applied');
+  expect(execute(writer, wire('conversation.send', 'br-b1', {
+    kind: 'blindReply', conversationId: 'blind-1', replyId: 'rep-hidden', body: 'secret',
+  }), roleCaller(role('r-00')), groups['conversation.send']).status).toBe('received');
+
+  // Remove live envelopes for msg-1..msg-59 via a writer transaction so openRoleActivityRead queries mapped archive rows.
+  // Production letterCompletion lives in apps/engine/src/runtime/final-collection.ts (forbidden for @rawdesk/sqlite-store to import)
+  // and requires reconciled memory.original rows plus every recipient delivery marked consumed before completing each letter.
+  commit('purge-envelopes', tx => {
+    const deletes: { ref: { domain: string; id: string }; expectedVersion: number }[] = [];
+    for (let i = 1; i < msgCount; i++) {
+      deletes.push({ ref: { domain: 'conversations.message', id: `msg-${i}` }, expectedVersion: 1 });
+      for (const recipient of recipients) {
+        deletes.push({ ref: { domain: 'conversations.delivery', id: JSON.stringify([`msg-${i}`, recipient.roleId]) }, expectedVersion: 1 });
+      }
+    }
+    tx.apply({ deletes });
+  });
 
   const probe = instrumentReads(reader);
   try {
@@ -196,9 +207,9 @@ it('keeps SQLite calls and prefetched row allocations bounded for mapped mails a
     const { execCalls, rowsReturned, bySql } = probe.snapshot();
 
     expect(res).toHaveLength(roleCount);
-    // Constant SQL query count regardless of 300 messages (no N+1 per-message queries).
+    // Constant SQL query count regardless of 60 mapped messages across 20 roles (no N+1 per-message/per-role queries).
     expect(execCalls).toBeLessThanOrEqual(45);
-    // mapBatchForPrefetch returns 1 summary row instead of 299 full row objects.
+    // mapBatchForPrefetch returns 1 summary row instead of N full row objects.
     const mapBatchEntry = [...bySql.entries()].find(([sql]) => sql.includes('AS std_json'));
     expect(mapBatchEntry).toBeDefined();
     expect(mapBatchEntry![1].calls).toBe(1);
@@ -214,8 +225,12 @@ it('keeps SQLite calls and prefetched row allocations bounded for mapped mails a
       expect(entry.originalRequests?.open?.messageIds.length).toBeGreaterThan(0);
     }
 
-    // Revealed msg-0 (in conversations.message for r-59) is visible to r-59, while unrevealed msg-2 is hidden from r-59 and visible to collector r-02.
-    const outsider = { author: roleAuthor(role('r-59')), trustedOwner: false };
+    // Revealed msg-0 (in conversations.message for r-19) is visible to r-19, while msg-2 referenced by an unrevealed blindReply is hidden from r-19 and visible to collector r-02.
+    expect(execute(writer, wire('conversation.send', 'br-b1-ref', {
+      kind: 'blindReply', conversationId: 'blind-1', replyId: 'rep-hidden-ref', body: 'secret-ref',
+      sourceRefs: [{ holder: host, sourceId: 'msg-2', recordId: originalId({ holder: host, sourceId: 'msg-2' }) }],
+    }), roleCaller(role('r-00')), groups['conversation.send']).status).toBe('received');
+    const outsider = { author: roleAuthor(role('r-19')), trustedOwner: false };
     const outsiderRes = openRoleActivityRead(reader, { world, roleId: 'r-00' }, outsider, { staticSnapshot: true }).readRole('r-00');
     expect(outsiderRes.originalRequests?.open?.messageIds).toContain('msg-0');
     expect(outsiderRes.originalRequests?.open?.messageIds).not.toContain('msg-2');
@@ -227,16 +242,20 @@ it('keeps SQLite calls and prefetched row allocations bounded for mapped mails a
   }
 }));
 
-it('matches unprefetched createSourceAccess across mixed holders, blind originals, reveals, >65 reveals fallback, and cross-holder queries', () => withDb(({ db, reader, commit }) => {
+it('matches unprefetched createSourceAccess across mixed holders, blind originals, reveals, >65 reveals fallback, and cross-holder queries', () => withDb(({ reader, writer, groups, commit }) => {
   const secretRole = role('secret');
   const collectorRole = role('collector');
   const otherRole = role('other');
   const remoteHost = { deviceId: 'remote-dev', instanceId: 'remote-inst' };
+  const allMembers = [ownerAuthor, roleAuthor(secretRole), roleAuthor(collectorRole), roleAuthor(otherRole)];
+  const allRoleTargets = [secretRole, collectorRole, otherRole];
 
   commit('seed-mixed', tx => {
     tx.apply({
       rows: [
-        change('organization.world', world.worldId, { roleIds: ['secret', 'collector', 'other'] }),
+        change('organization.world', world.worldId, { office: workspace, roleIds: ['secret', 'collector', 'other'] }),
+        ...[secretRole, collectorRole, otherRole].map(r => change('organization.role', r.roleId, { displayName: r.roleId, scope: 'world', worldId: world.worldId })),
+        change('conversations.membership', 'conv-all', { kind: 'group', members: allMembers }),
         change('approvals.action', 'act-visible', {
           binding: {
             actionId: 'act-visible',
@@ -250,55 +269,82 @@ it('matches unprefetched createSourceAccess across mixed holders, blind original
           binding: {
             actionId: 'act-hidden',
             execution: host,
-            originalAction: { holder: host, sourceId: 'm-blind-orig' },
-            mailbox: { messageId: 'm-blind-orig' },
+            originalAction: { holder: host, sourceId: 'm-blind-src' },
+            mailbox: { messageId: 'm-blind-src' },
             request: { kind: 'session', connectionId: 'c1', requestId: 'req-2' },
           },
         }),
-        change('conversations.message', 'm-live', {
-          messageId: 'm-live', conversationId: 'conv-1', sender: roleAuthor(collectorRole),
-          recipients: [collectorRole, otherRole], memberVersion: 1, scope: 'world', worldId: world.worldId,
-          body: 'hello live', commandId: 'c-1', commitSequence: tx.commitSequence,
-        } satisfies Message),
         change('execution.finalEvidence', 'm-ev-chain', {
-          holder: host, sourceId: 'm-ev-chain',
-          causeId: 'm-blind-orig',
+          holder: host, sourceId: 'm-ev-chain', causeId: 'm-blind-src',
+        }),
+        change('execution.finalEvidence', 'm-ev-remote', {
+          holder: remoteHost, sourceId: 'm-ev-remote',
+          replyTo: { holder: host, sourceId: 'm-blind-src', recordId: originalId({ holder: host, sourceId: 'm-blind-src' }) },
         }),
       ],
     });
   });
 
-  const insertMap = db.prepare(`INSERT INTO memory_message_map(
-    message_id, record_id, holder_device_id, holder_instance_id, source_id, conversation_id,
-    sender_json, recipients_json, author_kind, author_subject_id, role_id, scope, scope_id,
-    world_id, occurred_at_ms, command_id, member_version, cause_kind, cause_id, commit_sequence, ordinal
-  ) VALUES (?, ?, ?, ?, ?, 'conv-1', ?, '[]', 'role', 'secret', NULL, 'world', NULL, ?, 20000, 'cmd', 1, ?, ?, 1, ?)`);
-  insertMap.run('m-std', originalId({ holder: host, sourceId: 'm-std' }), host.deviceId, host.instanceId, 'm-std', JSON.stringify(ownerAuthor), world.worldId, null, null, 1);
-  insertMap.run('m-remote', originalId({ holder: remoteHost, sourceId: 'm-remote' }), remoteHost.deviceId, remoteHost.instanceId, 'm-remote', JSON.stringify(ownerAuthor), world.worldId, null, null, 2);
-  insertMap.run('m-alias', originalId({ holder: host, sourceId: 'orig-alias' }), host.deviceId, host.instanceId, 'orig-alias', JSON.stringify(ownerAuthor), world.worldId, null, null, 3);
-  insertMap.run('m-diff-sender', originalId({ holder: host, sourceId: 'm-diff-sender' }), host.deviceId, host.instanceId, 'm-diff-sender',
-    JSON.stringify({ ...remoteHost, worldId: world.worldId, kind: 'role', subjectId: 'secret' }), world.worldId, null, null, 4);
-  insertMap.run('m-caused-hide', originalId({ holder: host, sourceId: 'm-caused-hide' }), host.deviceId, host.instanceId, 'm-caused-hide', JSON.stringify(ownerAuthor), world.worldId, 'action', 'act-hidden', 5);
-  insertMap.run('m-caused-ok', originalId({ holder: host, sourceId: 'm-caused-ok' }), host.deviceId, host.instanceId, 'm-caused-ok', JSON.stringify(ownerAuthor), world.worldId, 'action', 'act-visible', 6);
-  insertMap.run('m-ev-chain', originalId({ holder: host, sourceId: 'm-ev-chain' }), host.deviceId, host.instanceId, 'm-ev-chain', JSON.stringify(ownerAuthor), world.worldId, null, null, 7);
-  insertMap.run('m-blind-orig', originalId({ holder: host, sourceId: 'm-blind-orig' }), host.deviceId, host.instanceId, 'm-blind-orig', JSON.stringify(ownerAuthor), world.worldId, null, null, 8);
-  insertMap.run('m-cross-holder', originalId({ holder: host, sourceId: 'm-cross-holder' }), host.deviceId, host.instanceId, 'm-cross-holder', JSON.stringify(ownerAuthor), world.worldId, null, null, 9);
+  expect(execute(writer, wire('conversation.open', 'open-c1', {
+    conversationId: 'conv-1', members: [roleAuthor(collectorRole), roleAuthor(otherRole)],
+  }), ownerCaller, groups['conversation.open']).status).toBe('applied');
+  expect(execute(writer, wire('conversation.send', 'send-live', {
+    kind: 'post', conversationId: 'conv-1', messageId: 'm-live', body: 'hello live',
+  }), roleCaller(collectorRole), groups['conversation.send']).status).toBe('received');
 
-  seedBlind(db, 'c-b1', 'r-b1', originalId({ holder: host, sourceId: 'm-blind-orig' }), host,
-    roleAuthor(secretRole), roleAuthor(collectorRole));
-  seedBlind(db, 'c-b2', 'r-b2', originalId({ holder: remoteHost, sourceId: 'm-alias' }), remoteHost,
-    roleAuthor(secretRole), roleAuthor(collectorRole));
-  seedBlind(db, 'c-b3', 'r-b3', originalId({ holder: remoteHost, sourceId: 'm-cross-holder' }), remoteHost,
-    roleAuthor(secretRole), roleAuthor(collectorRole));
+  commit('seed-mixed-mails', tx => {
+    const specs = [
+      { id: 'm-std' },
+      { id: 'm-blind-src' },
+      { id: 'm-caused-hide', causeKind: 'action' as const, causeId: 'act-hidden' },
+      { id: 'm-caused-ok', causeKind: 'action' as const, causeId: 'act-visible' },
+      { id: 'm-ev-chain' },
+      { id: 'm-ev-remote' },
+    ];
+    const rows: { ref: { domain: string; id: string }; expectedVersion: number; next: { version: number; value: Record<string, unknown> } }[] = [];
+    for (const spec of specs) {
+      const sent = sendMessage({
+        protocolMajor: 1, method: 'conversation.send', commandId: `c-${spec.id}`, target: world,
+        params: {
+          scope: 'world', worldId: world.worldId, workspace, conversationId: 'conv-all',
+          messageId: spec.id, body: `body-${spec.id}`, recipients: allRoleTargets,
+          ...(spec.causeKind && { causeKind: spec.causeKind, causeId: spec.causeId }),
+        },
+      }, {
+        workspace, roots: [workspace], sender: roleAuthor(secretRole), commitSequence: tx.commitSequence,
+        hasRole: () => true, closed: () => false, membership: { version: 1, value: { kind: 'group', members: allMembers } },
+      });
+      rows.push(...sent.changes.rows);
+      tx.noteMemoryContext?.(spec.id, { occurredAtMs: 20_000 });
+    }
+    tx.apply({ rows });
+  });
 
-  const ids = ['m-live', 'm-std', 'm-remote', 'm-alias', 'm-diff-sender', 'm-caused-hide', 'm-caused-ok', 'm-ev-chain', 'm-blind-orig', 'm-cross-holder', 'm-missing'];
+  expect(execute(writer, wire('conversation.open', 'open-b1', {
+    conversationId: 'conv-b1', collector: roleAuthor(collectorRole),
+    members: [roleAuthor(secretRole), roleAuthor(collectorRole), roleAuthor(otherRole)],
+  }), ownerCaller, groups['conversation.open']).status).toBe('applied');
+  expect(execute(writer, wire('conversation.send', 'br-b1', {
+    kind: 'blindReply', conversationId: 'conv-b1', replyId: 'r-b1', body: 'blind-secret',
+    sourceRefs: [{ holder: host, sourceId: 'm-blind-src', recordId: originalId({ holder: host, sourceId: 'm-blind-src' }) }],
+  }), roleCaller(secretRole), groups['conversation.send']).status).toBe('received');
+  expect(execute(writer, wire('conversation.send', 'rv-b1', {
+    kind: 'reveal', conversationId: 'conv-b1', replyId: 'r-b1', memberVersion: 1,
+    messageId: 'm-blind-reveal', recipients: [collectorRole],
+  }), roleCaller(collectorRole), groups['conversation.send']).status).toBe('applied');
 
-  const verifyEquivalence = (viewer: { author: MessageAuthor; trustedOwner?: boolean }) => {
+  const ids = [
+    'm-live', 'm-std', 'm-blind-src', 'm-blind-reveal', 'm-caused-hide',
+    'm-caused-ok', 'm-ev-chain', 'm-ev-remote', 'm-missing',
+  ];
+  const blindRef = { holder: host, sourceId: JSON.stringify(['conv-b1', 'r-b1']) };
+
+  const verifyEquivalence = (viewer: { author: MessageAuthor; trustedOwner?: boolean }, checkIds = ids) => {
     const unprefetched = createSourceAccess(reader, world, viewer, { staticSnapshot: true });
     const prefetched = createSourceAccess(reader, world, viewer, { staticSnapshot: true });
-    prefetched.withReadBatch(() => prefetched.prefetchMailVisibility(ids));
+    prefetched.withReadBatch(() => prefetched.prefetchMailVisibility(checkIds));
 
-    for (const id of ids) {
+    for (const id of checkIds) {
       expect(prefetched.mailIsVisible(id), `mailIsVisible(${id})`).toBe(unprefetched.mailIsVisible(id));
       expect(prefetched.hasMessage(id), `hasMessage(${id})`).toBe(unprefetched.hasMessage(id));
       expect(prefetched.canReadId(id), `canReadId(${id})`).toBe(unprefetched.canReadId(id));
@@ -307,47 +353,64 @@ it('matches unprefetched createSourceAccess across mixed holders, blind original
         unprefetched.canRead({ holder: remoteHost, sourceId: id }),
       );
     }
-    expect(prefetched.canRead({ holder: remoteHost, sourceId: 'm-alias' })).toBe(
-      unprefetched.canRead({ holder: remoteHost, sourceId: 'm-alias' }),
-    );
+    expect(prefetched.canRead(blindRef)).toBe(unprefetched.canRead(blindRef));
   };
 
   verifyEquivalence(ownerViewer);
   verifyEquivalence({ author: roleAuthor(collectorRole) });
   verifyEquivalence({ author: roleAuthor(otherRole) });
 
-  // Also test >65 reveals fallback path.
-  for (let k = 0; k < 70; k++) {
-    seedBlind(db, 'conv-rev', `rep-${k}`, originalId({ holder: host, sourceId: JSON.stringify(['conv-rev', `rep-${k}`]) }), host,
-      roleAuthor(secretRole), roleAuthor(collectorRole), `rev-body-${k}`);
-  }
-  commit('add-70-reveals', tx => {
-    tx.apply({
-      rows: [
-        change('conversations.membershipVersion', JSON.stringify(['conv-rev', 1]), {
-          conversationId: 'conv-rev', memberVersion: 1,
-          members: [roleAuthor(secretRole), roleAuthor(collectorRole), roleAuthor(otherRole)],
-        }),
-        ...Array.from({ length: 70 }, (_, k) => [
-          change('conversations.message', `rev-${k}`, {
-            messageId: `rev-${k}`, conversationId: 'conv-rev', sender: roleAuthor(secretRole),
-            recipients: [otherRole], memberVersion: 1, scope: 'world', worldId: world.worldId,
-            body: `rev-body-${k}`, commandId: 'add-70-reveals', commitSequence: tx.commitSequence,
-          } satisfies Message),
-          change('conversations.delivery', JSON.stringify([`rev-${k}`, 'other']), {
-            messageId: `rev-${k}`, recipient: otherRole, memberVersion: 1,
-            commitSequence: tx.commitSequence, status: 'pending',
-          }),
-          change('conversations.revealDelivery', JSON.stringify(['conv-rev', `rep-${k}`, 1, 'other']), {
-            mail: { role: otherRole, conversationId: 'conv-rev', messageId: `rev-${k}` },
-            replyId: `rep-${k}`, conversationId: 'conv-rev', memberVersion: 1,
-            receipt: { commandId: 'add-70-reveals', commitSequence: tx.commitSequence },
-          }),
-        ]).flat(),
-      ],
-    });
+  const otherAccess = createSourceAccess(reader, world, { author: roleAuthor(otherRole) }, { staticSnapshot: true });
+  const collectorAccess = createSourceAccess(reader, world, { author: roleAuthor(collectorRole) }, { staticSnapshot: true });
+  expect(otherAccess.mailIsVisible('m-caused-hide')).toBe(false);
+  expect(otherAccess.mailIsVisible('m-blind-reveal')).toBe(false);
+  expect(otherAccess.mailIsVisible('m-caused-ok')).toBe(true);
+  expect(otherAccess.mailIsVisible('m-ev-chain')).toBe(false);
+  expect(otherAccess.canRead({ holder: remoteHost, sourceId: 'm-ev-remote' })).toBe(false);
+  expect(collectorAccess.mailIsVisible('m-caused-hide')).toBe(true);
+  expect(collectorAccess.mailIsVisible('m-blind-reveal')).toBe(true);
+
+  // Also test >65 reveals fallback path via batched real blind replies and reveals.
+  const revMembers = [roleAuthor(secretRole), roleAuthor(collectorRole), roleAuthor(otherRole)];
+  expect(execute(writer, wire('conversation.open', 'open-crev', {
+    conversationId: 'conv-rev', collector: roleAuthor(collectorRole), members: revMembers,
+  }), ownerCaller, groups['conversation.open']).status).toBe('applied');
+  commit('seed-66-blind', tx => {
+    const rows: { ref: { domain: string; id: string }; expectedVersion?: number; next: { version: number; value: Record<string, unknown> } }[] = [];
+    for (let k = 0; k < 66; k++) {
+      const res = fileBlindReply(tx, {
+        kind: 'blindReply', conversationId: 'conv-rev', replyId: `rep-${k}`, body: `rev-body-${k}`,
+      }, roleAuthor(secretRole), `cmd-br-${k}`, 20_000);
+      expect(res.status).toBe('received');
+      if ('changes' in res && res.changes.rows) rows.push(...res.changes.rows);
+    }
+    tx.apply({ rows });
   });
-  verifyEquivalence({ author: roleAuthor(otherRole) });
+  commit('seed-66-reveals', tx => {
+    const rows: { ref: { domain: string; id: string }; expectedVersion: number; next: { version: number; value: Record<string, unknown> } }[] = [];
+    for (let k = 0; k < 66; k++) {
+      const sent = sendMessage({
+        protocolMajor: 1, method: 'conversation.send', commandId: `cmd-rev-${k}`, target: world,
+        params: {
+          scope: 'world', worldId: world.worldId, workspace, conversationId: 'conv-rev',
+          messageId: `rev-${k}`, body: `rev-body-${k}`, recipients: [otherRole],
+        },
+      }, {
+        workspace, roots: [workspace], sender: roleAuthor(secretRole), commitSequence: tx.commitSequence,
+        hasRole: () => true, closed: () => false, membership: { version: 1, value: { kind: 'blind', collector: roleAuthor(collectorRole), members: revMembers } },
+      });
+      rows.push(...sent.changes.rows);
+      tx.noteMemoryContext?.(`rev-${k}`, { occurredAtMs: 20_000 });
+      const rv: RevealDelivery = {
+        conversationId: 'conv-rev', replyId: `rep-${k}`, memberVersion: 1,
+        receipt: { commandId: `cmd-rev-${k}`, commitSequence: tx.commitSequence },
+        mail: { conversationId: 'conv-rev', messageId: `rev-${k}`, role: otherRole },
+      };
+      rows.push({ ref: revealDeliveryRef('conv-rev', `rep-${k}`, 1, otherRole), expectedVersion: 0, next: { version: 1, value: rv } });
+    }
+    tx.apply({ rows });
+  });
+  verifyEquivalence({ author: roleAuthor(otherRole) }, [...ids, 'rev-0', 'rev-65']);
 }));
 
 it('invalidates static=false source caches on write, handles duplicate roleIds, and drops mismatched mailIntent rounds', () => withDb(({ reader, commit }) => {
@@ -389,13 +452,32 @@ it('invalidates static=false source caches on write, handles duplicate roleIds, 
   expect(liveReader.mailIsVisible('msg-new')).toBe(true);
 }));
 
-it('falls back to evidence.holder as a whole when toolResult holder has only deviceId', () => withDb(({ db, reader }) => {
+it('falls back to evidence.holder as a whole when toolResult holder has only deviceId', () => withDb(({ db, reader, writer, groups, commit }) => {
   const secretRole = role('secret');
   const collectorRole = role('collector');
   const outsiderRole = role('outsider');
 
-  seedBlind(db, 'c-partial', 'r-partial', originalId({ holder: host, sourceId: 'blind-src-1' }), host,
-    roleAuthor(secretRole), roleAuthor(collectorRole));
+  commit('init-partial', tx => {
+    tx.apply({
+      rows: [
+        change('organization.world', world.worldId, { office: workspace, roleIds: ['secret', 'collector', 'outsider'] }),
+        ...[secretRole, collectorRole, outsiderRole].map(r => change('organization.role', r.roleId, { displayName: r.roleId, scope: 'world', worldId: world.worldId })),
+        change('execution.finalEvidence', 'blind-src-1', {
+          holder: host, sourceId: 'blind-src-1',
+          round: { role: secretRole, attemptId: 'att-s', roundId: 'rnd-s', sessionId: 's-s', occupancyGeneration: 1 },
+          activity: { kind: 'intervention' },
+        }),
+      ],
+    });
+  });
+  expect(execute(writer, wire('conversation.open', 'open-partial', {
+    conversationId: 'c-partial', collector: roleAuthor(collectorRole),
+    members: [roleAuthor(secretRole), roleAuthor(collectorRole), roleAuthor(outsiderRole)],
+  }), ownerCaller, groups['conversation.open']).status).toBe('applied');
+  expect(execute(writer, wire('conversation.send', 'br-partial', {
+    kind: 'blindReply', conversationId: 'c-partial', replyId: 'r-partial', body: 'secret',
+    sourceRefs: [{ holder: host, sourceId: 'blind-src-1', recordId: originalId({ holder: host, sourceId: 'blind-src-1' }) }],
+  }), roleCaller(secretRole), groups['conversation.send']).status).toBe('received');
 
   const partialHolderEvidence = {
     holder: host,

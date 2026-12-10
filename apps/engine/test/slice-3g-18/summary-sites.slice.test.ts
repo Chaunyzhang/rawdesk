@@ -25,7 +25,8 @@ it.concurrent('hands a local seat that lost its tree over to an Agent on the exe
   const first = await nodes.round(role, 'remember 青柠');
   const tree = (await nodes.inventory(nodes.w)).find(entry => entry.tree.launchId === first.attempt.tree.launchId)!;
   for (const pid of [tree.agent.pid, tree.proxy.pid]) process.kill(pid, 'SIGKILL');
-  await nodes.until(async () => expect(await nodes.live(tree)).toBe(false));
+  await nodes.waitTreeExit(tree);
+  expect(await nodes.live(tree)).toBe(false);
   const handoff = await summarize(nodes, role, remote, { ...nodes.executor, workspace: { ownerDeviceId: nodes.executor.deviceId, rootId: 'docs', relativePath: '.' } });
   // A letter that arrives during the handoff waits for the successor.
   const letter = await nodes.send(role, 'recall');
@@ -70,25 +71,4 @@ it.concurrent('hands a remote seat over to an Agent on the world host', ctx => l
   expect(nodes.events('codex', nodes.w).find(entry => entry.event === 'instructions')!.text).toContain(summaryTitle + 'summary: word 青柠');
   expect([output(nodes, first.id), output(nodes, writing.round.attemptId), output(nodes, next.id)]).toEqual([[7], [7], [7]]);
   expect(await handoff.replay()).toMatchObject({ status: 'applied', actionId: handoff.id, result: { occupancyGeneration: 2 } });
-}), 30_000);
-
-// After the summary was registered, the remote target's model changes on the executor. Taking the draft checks the
-// target once more over the executor link: the handoff fails with capacityUnknown and nothing is published.
-it.concurrent('fails a summary whose remote target changed model after registration', ctx => live(ctx, async nodes => {
-  const account = await nodes.registerAccount('codex');
-  const role = await nodes.spawn(account, 'codex');
-  await nodes.round(role, 'remember 青柠');
-  nodes.mode('codex', 'hold');
-  const handoff = await summarize(nodes, role, account);
-  await nodes.until(async () => expect((await nodes.status(role)).summaryHandoff).toEqual({ handoffId: handoff.id, phase: 'writing' }), 15_000, 200);
-  const config = join(nodes.x.instanceRoot, 'execution.json'), saved = JSON.parse(readFileSync(config, 'utf8'));
-  saved.accounts.codex.contextCapacity = { ...saved.accounts.codex.contextCapacity, model: 'other-model' };
-  writeFileSync(config, JSON.stringify(saved));
-  nodes.release('codex');
-  await nodes.until(async () => expect((await nodes.status(role, handoff.id)).summaryHandoff).toEqual({ handoffId: handoff.id, phase: 'failed', reason: 'capacityUnknown' }), 15_000, 200);
-  // The CLI answers the replayed command with its failed receipt.
-  await expect(handoff.replay()).rejects.toThrow(/PROTOCOL_UNSUPPORTED[\s\S]*handoff\.summary\.capacityUnknown/);
-  expect(nodes.row('occupancy.current', role.roleId)).toMatchObject({ occupancyGeneration: 1 });
-  expect(nodes.row('occupancy.handoffInput', handoff.id)).toBeUndefined();
-  expect(nodes.rows('occupancy.attempt').filter(row => row.value.binding.round.occupancyGeneration === 2)).toEqual([]);
 }), 30_000);

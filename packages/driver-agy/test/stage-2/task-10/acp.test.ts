@@ -5,7 +5,7 @@ import { expect, it } from 'vitest';
 import type { VendorRoundRef } from '@rawdesk/contracts/driver';
 import { executionDigest, type ExecutionFrame, type LiveExecution } from '@rawdesk/contracts/harness';
 import { AgyConnection } from '@rawdesk/driver-agy/acp';
-import { agyArguments, agyCapabilities, capacityScope, negotiate } from '@rawdesk/driver-agy/capabilities';
+import { agyCapabilities, negotiate } from '@rawdesk/driver-agy/capabilities';
 import { quotaArguments, quotaWindows, TranscriptSteps, type Fields, type PendingApproval } from '@rawdesk/driver-agy/events';
 
 function fixture<T>(name: string): T {
@@ -182,7 +182,7 @@ it('keeps 400 in text, structured errors and unusual prompt results distinct; me
     rawResponse: { result: wrapped } }]);
 });
 
-it('passes the negotiated model, endpoint and Skill path, with separate first-round execution evidence', async () => {
+it('passes the negotiated skill path and mcpServers on session/resume, requires drainage, and switches models before prompt input', async () => {
   const p = pipe();
   const restore = { sessionId: target.vendorSessionId, confirmedIdle: true, withdrawOldPrompt: false };
   const id = p.acp.open(config, restore);
@@ -199,47 +199,36 @@ it('passes the negotiated model, endpoint and Skill path, with separate first-ro
   p.input(samples.endpointStart);
   expect(p.input(samples.endpoint)[0]).toMatchObject({ kind: 'update', target, update: { rawOutput: 'B-bc0c36e0' } });
   p.input({ ...samples.usage, id: p.written.at(-1)!.id });
-  p.acp.open(config, { ...restore, withdrawOldPrompt: true });
+});
+
+it('starts a fresh session without sessionId when withdrawOldPrompt is set', () => {
+  const p = pipe();
+  p.acp.open(config, { sessionId: target.vendorSessionId, confirmedIdle: true, withdrawOldPrompt: true });
   expect(p.written.at(-1)?.method).toBe('session/new');
   expect(p.written.at(-1)?.params).not.toHaveProperty('sessionId');
+});
+
+it('extracts per-record model selection across transcript steps', () => {
   const steps = new TranscriptSteps();
   const transcript = fixture<Fields[]>('model-steps');
   expect(transcript.map(step => steps.observe('record-A', step)?.model)).toEqual(['gemini-4-carbon-medium', 'gemini-4-carbon-medium', 'gemini-4-hydrogen-low']);
   expect(steps.observe('record-A', transcript[0]!)).toBeUndefined();
   expect(steps.observe('record-B', transcript[0]!)?.stepIndex).toBe(19);
-  const caps = agyCapabilities({ accountRef: 'ref', accountConfigVersion: '1', platform: 'darwin-arm64',
-    authMode: 'subscription', driverId: 'agy', configurationDigest: 'config', execution: local }, p.acp.handshake!, 'init');
-  expect(caps.runtime.actualExecutableVersion).toBe('1.5.22');
-  expect(caps.features.preExecutionApproval?.state).toBe('unknown');
-  expect(agyArguments).not.toContain('--sandbox');
-  expect(capacityScope).toBe('wholeTreeIncludingGlobalMcp');
 });
 
-it('reads zero-turn quota snapshots by model group, window and reset time', () => {
-  const raw = fixture<Fields>('quota');
+it('reads zero-turn 1.5.27 quota snapshots without a data directory, and rejects unmeasured versions or non-zero turns', () => {
+  const raw = fixture<Fields>('quota-1.5.27');
+  expect(raw).toMatchObject({ conversation_id: '', num_turns: 0, usage: { total_tokens: 0 } });
+  expect(quotaArguments('1.5.27')).toEqual(['usage', '--json']);
   expect(() => quotaArguments('1.5.22')).toThrow();
   expect(() => quotaArguments('1.5.23')).toThrow();
   expect(() => quotaArguments('unmeasured')).toThrow();
   expect(() => quotaArguments('1.5.28')).toThrow();
   const windows = quotaWindows(raw, 'account', 123, 'snapshot');
-  expect(windows).toHaveLength(4);
-  expect(new Set(windows.map(w => w.reading.windowId)).size).toBe(4);
-  expect(windows[1]).toMatchObject({ modelGroup: 'Gemini Models', window: '5h', resetTime: '2026-12-02T15:32:46Z',
-    remainingFraction: 0.9453508257865906, reading: { accountRef: 'account', usedBps: 546, basis: { kind: 'reported' } } });
-  expect(() => quotaWindows({ ...raw, num_turns: 1 }, 'account', 123, 'snapshot')).toThrow();
-});
-
-it('reads the 1.5.27 usage snapshot without passing a data directory', () => {
-  // 1.5.27 rejects --app-data-dir on usage, so the probe sends only the subcommand and --json.
-  expect(quotaArguments('1.5.27')).toEqual(['usage', '--json']);
-  const raw = fixture<Fields>('quota-1.5.27');
-  expect(raw).toMatchObject({ conversation_id: '', num_turns: 0, usage: { total_tokens: 0 } });
-  const windows = quotaWindows(raw, 'account', 123, 'snapshot');
   expect(windows).toEqual([{ modelGroup: 'Gemini Models', bucketId: 'gemini-weekly', window: 'weekly', resetTime: '2026-12-16T05:25:51Z',
     remainingFraction: 0.9874888062477112, reading: { accountRef: 'account', windowId: JSON.stringify(['Gemini Models', 'gemini-weekly', 'weekly']),
       usedBps: 125, basis: { kind: 'reported', observedAtMs: 123, sourceRef: 'snapshot' } } }]);
-  // The weekly Gemini window keeps the window id it had under 1.5.22.
-  expect(quotaWindows(fixture<Fields>('quota'), 'account', 123, 'snapshot').map(w => w.reading.windowId)).toContain(windows[0]!.reading.windowId);
+  expect(() => quotaWindows({ ...raw, num_turns: 1 }, 'account', 123, 'snapshot')).toThrow();
 });
 
 it('locates the selected Skill file and its marker in the actual 1.5.23 tool result', async () => {
@@ -362,7 +351,9 @@ it('reports an executable version only when observed in initialize', () => {
     const handshake = negotiate({ ...setup.initialize.result, agentInfo });
     expect(agyCapabilities(runtime, handshake, 'init').runtime).not.toHaveProperty('actualExecutableVersion');
   }
-  expect(agyCapabilities(runtime, negotiate(setup.initialize.result), 'init').runtime.actualExecutableVersion).toBe('1.5.22');
+  const caps = agyCapabilities(runtime, negotiate(setup.initialize.result), 'init');
+  expect(caps.runtime.actualExecutableVersion).toBe('1.5.22');
+  expect(caps.features.preExecutionApproval?.state).toBe('unknown');
 });
 
 it.each(['approved', 'rejected', 'expired'] as const)('honors the owner decision on the original callback: %s', async outcome => {

@@ -18,7 +18,7 @@ import {
   type WorldAddress,
   type WorkspaceRef,
 } from '@rawdesk/contracts/base';
-import type { CallPluginToolResult, RevisionList } from '@rawdesk/contracts/organization';
+import type { CallPluginToolResult, PluginListResult, PluginMutationResult, RevisionList } from '@rawdesk/contracts/organization';
 import { engineAt, listenLocal, localInstanceRoot, localIpcPath, socketDirectory, type LocalEndpoint } from '@rawdesk/device-transport/local';
 import { accountBindingChange, registerAccount } from '@rawdesk/occupancy/accounts';
 import { worldAddressFor } from '@rawdesk/organization/world';
@@ -111,37 +111,59 @@ async function bootEngine(
   };
 }
 
-describe('Slice-3H-04 E2E template rules only, addNode/addRole, replay/collision-free IDs, Exits 2/4/5', () => {
-  it('proves empty org creation, incremental addNode/addRole with requestId-derived IDs, replay idempotency, owner terminal edit, Exit 2 delegation, Exit 4 uninstall, and Exit 5 invalid fixtures', async () => {
-    const home = makeTmp('rd-3h04-e2e-');
-    const instanceId = 'e3h04-' + basename(home);
-    const root = localInstanceRoot(home, instanceId);
-    mkdirSync(root, { recursive: true });
-    const instance = { deviceId: 'mac-3h04', instanceId };
-    const endpoint = { instanceRoot: root, instanceId };
-    writeFileSync(join(root, 'local-identity.json'), JSON.stringify({ instance, key: randomUUID() }));
-    const workspace: WorkspaceRef = { ownerDeviceId: instance.deviceId, rootId: 'office', relativePath: '.' };
+function createTemplateHarness(prefix: string) {
+  const home = makeTmp(prefix);
+  const instanceId = 'e3h04-' + basename(home);
+  const root = localInstanceRoot(home, instanceId);
+  mkdirSync(root, { recursive: true });
+  const instance = { deviceId: 'mac-3h04', instanceId };
+  const endpoint: LocalEndpoint = { instanceRoot: root, instanceId };
+  writeFileSync(join(root, 'local-identity.json'), JSON.stringify({ instance, key: randomUUID() }));
+  const workspace: WorkspaceRef = { ownerDeviceId: instance.deviceId, rootId: 'office', relativePath: '.' };
+  const createCmd: CreateWorldRequest = {
+    protocolMajor: 1, commandId: 'w-init', method: 'organization.create', target: instance, params: { workspace },
+  };
+  const owner = { source: instance, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
+  const world: WorldAddress = worldAddressFor(createCmd, owner);
 
-    const eng1 = await bootEngine(home, root, instance, endpoint, 'h04-launch-1');
+  const runCli = async (args: string[]) => {
+    const { stdout } = await execFileAsync(process.execPath, [cliEntry, ...args], {
+      env: testEnvironment({ HOME: home, XDG_DATA_HOME: home, USERPROFILE: home, LOCALAPPDATA: home, APPDATA: home, RAWDESK_INSTANCE_ROOT: root }),
+    });
+    return JSON.parse(stdout.trim());
+  };
+
+  return { home, instanceId, root, instance, endpoint, workspace, createCmd, owner, world, runCli };
+}
+
+function callToolOn(client: Awaited<ReturnType<typeof bootEngine>>['client'], world: WorldAddress) {
+  return async (cmdId: string, name: string, input: Record<string, unknown>) => {
+    const res = await client.command({
+      protocolMajor: 1, commandId: cmdId, method: 'tools.call', target: world, params: { name, input },
+    }) as { status: string; commitSequence: number; result: CallPluginToolResult };
+    expect(res.status).toBe('applied');
+    return res;
+  };
+}
+
+describe('Template-based organization creation, uninstall preservation, and custom template rules', () => {
+  it('builds isolated org hierarchies via template tools with replay idempotency, misplaced-node rejection, owner terminal edit, and delegation', async () => {
+    const h = createTemplateHarness('rd-3h04-build-');
+    const eng1 = await bootEngine(h.home, h.root, h.instance, h.endpoint, 'h04-build-1');
     const c1 = eng1.client;
+    const callTool = callToolOn(c1, h.world);
 
-    const createCmd: CreateWorldRequest = {
-      protocolMajor: 1, commandId: 'w-init', method: 'organization.create', target: instance, params: { workspace },
-    };
-    const owner = { source: instance, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
-    const world: WorldAddress = worldAddressFor(createCmd, owner);
-    expect((await c1.command(createCmd)).status).toBe('applied');
+    const listedPlugins = await c1.query({
+      protocolMajor: 1, commandId: 'p-list', method: 'plugins.list', target: h.instance, params: {},
+    }) as PluginListResult;
+    expect(listedPlugins.plugins.map(p => `${p.id}:${p.source}:${p.available}`)).toEqual([
+      'template-company:preinstalled:true',
+      'template-runner:preinstalled:true',
+    ]);
 
-    const callTool = async (cli: typeof c1, cmdId: string, name: string, input: Record<string, unknown>) => {
-      const res = await cli.command({
-        protocolMajor: 1, commandId: cmdId, method: 'tools.call', target: world, params: { name, input },
-      }) as { status: string; commitSequence: number; result: CallPluginToolResult };
-      expect(res.status).toBe('applied');
-      return res;
-    };
+    expect((await c1.command(h.createCmd)).status).toBe('applied');
 
-    // templates.list exposes nodeKinds with parents, roleKinds with placedIn/terminal, and hierarchy.
-    const listed = await callTool(c1, 'tpl-list', 'templates.list', {});
+    const listed = await callTool('tpl-list', 'templates.list', {});
     const companyMeta = (listed.result.output.templates as Array<{
       id: string;
       nodeKinds: Array<{ kind: string; parents: string[] }>;
@@ -157,58 +179,59 @@ describe('Slice-3H-04 E2E template rules only, addNode/addRole, replay/collision
       'pm:department:false',
       'worker:department:true',
     ]);
-    expect(companyMeta.hierarchy.map(h => `${h.from}->${h.to}`)).toEqual(['raw->leader', 'leader->pm', 'pm->worker']);
+    expect(companyMeta.hierarchy.map(edge => `${edge.from}->${edge.to}`)).toEqual(['raw->leader', 'leader->pm', 'pm->worker']);
 
-    // Exit 2: Create two EMPTY orgs ("跨境电商" and "内容").
-    const orgARes = await callTool(c1, 'mk-org-a', 'templates.createOrganization', { templateId: 'template-company', name: '跨境电商' });
-    const orgBRes = await callTool(c1, 'mk-org-b', 'templates.createOrganization', { templateId: 'template-company', name: '内容' });
+    const orgARes = await callTool('mk-org-a', 'templates.createOrganization', { templateId: 'template-company', name: '跨境电商' });
+    const orgBRes = await callTool('mk-org-b', 'templates.createOrganization', { templateId: 'template-company', name: '内容' });
     const orgIdA = orgARes.result.output.orgId as string;
     const orgIdB = orgBRes.result.output.orgId as string;
 
+    const orgAReplay = await callTool('mk-org-a', 'templates.createOrganization', { templateId: 'template-company', name: '跨境电商' });
+    expect(orgAReplay.result.output.orgId).toBe(orgIdA);
+    await expect(c1.command({
+      protocolMajor: 1, commandId: 'mk-org-a', method: 'tools.call', target: h.world,
+      params: { pluginId: 'template-runner', name: 'templates.createOrganization', input: { templateId: 'template-company', name: '不同名字冲突' } },
+    })).rejects.toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
+
     const readWorld = async (cli: typeof c1, cmdId: string) => {
       const r = await cli.query({
-        protocolMajor: 1, commandId: cmdId, method: 'organization.read', target: instance, params: {},
+        protocolMajor: 1, commandId: cmdId, method: 'organization.read', target: h.instance, params: {},
       }) as { worlds: CreatedOrganization[] };
       return r.worlds[0]!;
     };
     const worldEmptyOrgs = await readWorld(c1, 'r-empty-orgs');
-    expect(worldEmptyOrgs.structure?.orgs).toHaveLength(2);
-    expect(worldEmptyOrgs.structure?.orgs?.map(o => o.displayName)).toEqual(expect.arrayContaining(['跨境电商', '内容']));
+    expect(worldEmptyOrgs.structure?.orgs?.map(o => ({ displayName: o.displayName, plugin: o.plugin })).sort((a, b) => a.displayName.localeCompare(b.displayName))).toEqual([
+      { displayName: '内容', plugin: { id: 'template-company', version: '0.1.0' } },
+      { displayName: '跨境电商', plugin: { id: 'template-company', version: '0.1.0' } },
+    ]);
     expect(worldEmptyOrgs.structure?.objects.filter(o => o.subject.kind === 'node' || (o.subject.kind === 'role' && o.subject.id !== 'raw'))).toEqual([]);
 
-    // Populate 跨境电商 + add worker TWICE + test exact tools.call replay on addNode & addRole!
-    const bizARes = await callTool(c1, 'a-biz', 'templates.addNode', { orgId: orgIdA, kind: 'business', name: '北美业务' });
-    const bizA = bizARes.result.output.nodeId as string;
-    const deptARes = await callTool(c1, 'a-dept', 'templates.addNode', { orgId: orgIdA, kind: 'department', name: '选品部', parentNodeId: bizA });
+    const bizA = (await callTool('a-biz', 'templates.addNode', { orgId: orgIdA, kind: 'business', name: '北美业务' })).result.output.nodeId as string;
+    const deptARes = await callTool('a-dept', 'templates.addNode', { orgId: orgIdA, kind: 'department', name: '选品部', parentNodeId: bizA });
     const deptA = deptARes.result.output.nodeId as string;
 
-    // Replay addNode with same commandId -> returns original nodeId and zero commitSequence increment!
-    const deptReplay = await callTool(c1, 'a-dept', 'templates.addNode', { orgId: orgIdA, kind: 'department', name: '选品部', parentNodeId: bizA });
+    const deptReplay = await callTool('a-dept', 'templates.addNode', { orgId: orgIdA, kind: 'department', name: '选品部', parentNodeId: bizA });
     expect(deptReplay.result.output).toEqual(deptARes.result.output);
     expect(deptReplay.commitSequence).toBe(deptARes.commitSequence);
 
-    const leaderA = (await callTool(c1, 'a-leader', 'templates.addRole', { orgId: orgIdA, kind: 'leader', nodeId: bizA })).result.output.roleId as string;
-    const pmARes = await callTool(c1, 'a-pm', 'templates.addRole', { orgId: orgIdA, kind: 'pm', nodeId: deptA });
+    const leaderA = (await callTool('a-leader', 'templates.addRole', { orgId: orgIdA, kind: 'leader', nodeId: bizA })).result.output.roleId as string;
+    const pmARes = await callTool('a-pm', 'templates.addRole', { orgId: orgIdA, kind: 'pm', nodeId: deptA });
     const pmA = pmARes.result.output.roleId as string;
 
-    // Replay addRole with same commandId -> identical output, zero new writes!
-    const pmReplay = await callTool(c1, 'a-pm', 'templates.addRole', { orgId: orgIdA, kind: 'pm', nodeId: deptA });
+    const pmReplay = await callTool('a-pm', 'templates.addRole', { orgId: orgIdA, kind: 'pm', nodeId: deptA });
     expect(pmReplay.result.output).toEqual(pmARes.result.output);
     expect(pmReplay.commitSequence).toBe(pmARes.commitSequence);
 
-    // Add Worker TWICE in the same org -> distinct roleIds, zero collision!
-    const workerA1 = (await callTool(c1, 'a-w1', 'templates.addRole', { orgId: orgIdA, kind: 'worker', nodeId: deptA, name: '选品专员甲' })).result.output.roleId as string;
-    const workerA2 = (await callTool(c1, 'a-w2', 'templates.addRole', { orgId: orgIdA, kind: 'worker', nodeId: deptA, name: '选品专员乙' })).result.output.roleId as string;
+    const workerA1 = (await callTool('a-w1', 'templates.addRole', { orgId: orgIdA, kind: 'worker', nodeId: deptA, name: '选品专员甲' })).result.output.roleId as string;
+    const workerA2 = (await callTool('a-w2', 'templates.addRole', { orgId: orgIdA, kind: 'worker', nodeId: deptA, name: '选品专员乙' })).result.output.roleId as string;
     expect(workerA1).not.toBe(workerA2);
 
-    // Populate 内容
-    const bizB = (await callTool(c1, 'b-biz', 'templates.addNode', { orgId: orgIdB, kind: 'business', name: '短视频' })).result.output.nodeId as string;
-    const deptB = (await callTool(c1, 'b-dept', 'templates.addNode', { orgId: orgIdB, kind: 'department', name: '编导部', parentNodeId: bizB })).result.output.nodeId as string;
-    const leaderB = (await callTool(c1, 'b-leader', 'templates.addRole', { orgId: orgIdB, kind: 'leader', nodeId: bizB })).result.output.roleId as string;
-    const pmB = (await callTool(c1, 'b-pm', 'templates.addRole', { orgId: orgIdB, kind: 'pm', nodeId: deptB })).result.output.roleId as string;
-    const workerB = (await callTool(c1, 'b-w1', 'templates.addRole', { orgId: orgIdB, kind: 'worker', nodeId: deptB })).result.output.roleId as string;
+    const bizB = (await callTool('b-biz', 'templates.addNode', { orgId: orgIdB, kind: 'business', name: '短视频' })).result.output.nodeId as string;
+    const deptB = (await callTool('b-dept', 'templates.addNode', { orgId: orgIdB, kind: 'department', name: '编导部', parentNodeId: bizB })).result.output.nodeId as string;
+    const leaderB = (await callTool('b-leader', 'templates.addRole', { orgId: orgIdB, kind: 'leader', nodeId: bizB })).result.output.roleId as string;
+    const pmB = (await callTool('b-pm', 'templates.addRole', { orgId: orgIdB, kind: 'pm', nodeId: deptB })).result.output.roleId as string;
+    const workerB = (await callTool('b-w1', 'templates.addRole', { orgId: orgIdB, kind: 'worker', nodeId: deptB })).result.output.roleId as string;
 
-    // Verify organization.read objects (parentId, nodeId, kind, terminal, defaultHelperRoleId), exact hierarchy links & isolation, plus orgChart trees
     const worldPopulated = await readWorld(c1, 'r-populated');
     const objMap = new Map(worldPopulated.structure!.objects.map(o => [o.subject.id, o]));
     expect(objMap.get(deptA)).toMatchObject({ parentId: bizA, values: { executionScope: { scope: 'node', scopeId: bizA } } });
@@ -219,44 +242,45 @@ describe('Slice-3H-04 E2E template rules only, addNode/addRole, replay/collision
 
     const relsA = objMap.get(orgIdA)?.values.relations ?? [];
     const relsB = objMap.get(orgIdB)?.values.relations ?? [];
-    expect(relsA).toHaveLength(4);
-    expect(relsA.map(r => `${r.from.id}->${r.to.id}`)).toEqual(expect.arrayContaining([
+    expect(relsA.map(r => `${r.from.id}->${r.to.id}`)).toEqual([
       `raw->${leaderA}`,
       `${leaderA}->${pmA}`,
       `${pmA}->${workerA1}`,
       `${pmA}->${workerA2}`,
-    ]));
-    expect(relsB).toHaveLength(3);
-    expect(relsB.map(r => `${r.from.id}->${r.to.id}`)).toEqual(expect.arrayContaining([
+    ]);
+    expect(relsB.map(r => `${r.from.id}->${r.to.id}`)).toEqual([
       `raw->${leaderB}`,
       `${leaderB}->${pmB}`,
       `${pmB}->${workerB}`,
-    ]));
+    ]);
     const rolesA = new Set([leaderA, pmA, workerA1, workerA2]);
     const rolesB = new Set([leaderB, pmB, workerB]);
     const allRelations = worldPopulated.structure!.objects.flatMap(o => o.values.relations ?? []);
-    expect(allRelations.some(r =>
+    expect(allRelations.filter(r =>
       (rolesA.has(r.from.id) && rolesB.has(r.to.id)) ||
       (rolesB.has(r.from.id) && rolesA.has(r.to.id)),
-    )).toBe(false);
+    )).toEqual([]);
 
-    const chartA = await callTool(c1, 'chart-a', 'templates.orgChart', { orgId: orgIdA });
-    const chartB = await callTool(c1, 'chart-b', 'templates.orgChart', { orgId: orgIdB });
-    expect(chartA.result.output.trees).toMatchObject([{
-      roleId: leaderA,
-      kind: 'leader',
-      nodeId: bizA,
-      children: [{
-        roleId: pmA,
-        kind: 'pm',
-        nodeId: deptA,
-        children: expect.arrayContaining([
-          expect.objectContaining({ roleId: workerA1, kind: 'worker', nodeId: deptA, children: [] }),
-          expect.objectContaining({ roleId: workerA2, kind: 'worker', nodeId: deptA, children: [] }),
-        ]),
+    const chartA = await callTool('chart-a', 'templates.orgChart', { orgId: orgIdA });
+    const chartB = await callTool('chart-b', 'templates.orgChart', { orgId: orgIdB });
+    expect(chartA.result.output).toMatchObject({
+      templateInstalled: true,
+      org: { id: orgIdA, displayName: '跨境电商', plugin: { id: 'template-company', version: '0.1.0' } },
+      trees: [{
+        roleId: leaderA,
+        kind: 'leader',
+        nodeId: bizA,
+        children: [{
+          roleId: pmA,
+          kind: 'pm',
+          nodeId: deptA,
+          children: [
+            expect.objectContaining({ roleId: workerA1, kind: 'worker', nodeId: deptA, children: [] }),
+            expect.objectContaining({ roleId: workerA2, kind: 'worker', nodeId: deptA, children: [] }),
+          ],
+        }],
       }],
-    }]);
-    expect((chartA.result.output.trees as Array<{ children: Array<{ children: unknown[] }> }>)[0]!.children[0]!.children).toHaveLength(2);
+    });
     expect(chartB.result.output.trees).toMatchObject([{
       roleId: leaderB,
       kind: 'leader',
@@ -269,22 +293,20 @@ describe('Slice-3H-04 E2E template rules only, addNode/addRole, replay/collision
       }],
     }]);
 
-    // Reject misplaced role/node with clear reason & zero writes
     const countBeforeReject = worldPopulated.structure!.objects.length;
     await expect(c1.command({
-      protocolMajor: 1, commandId: 'bad-pm-in-biz', method: 'tools.call', target: world,
+      protocolMajor: 1, commandId: 'bad-pm-in-biz', method: 'tools.call', target: h.world,
       params: { name: 'templates.addRole', input: { orgId: orgIdA, kind: 'pm', nodeId: bizA } },
     })).rejects.toMatchObject({ hint: expect.stringContaining('department') });
     await expect(c1.command({
-      protocolMajor: 1, commandId: 'bad-dept-no-parent', method: 'tools.call', target: world,
+      protocolMajor: 1, commandId: 'bad-dept-no-parent', method: 'tools.call', target: h.world,
       params: { name: 'templates.addNode', input: { orgId: orgIdA, kind: 'department', name: '孤立部门' } },
     })).rejects.toMatchObject({ hint: expect.stringContaining('business') });
     expect((await readWorld(c1, 'r-after-reject')).structure!.objects.length).toBe(countBeforeReject);
 
-    // Owner edits PM settings.terminal -> true via organization.reviseSettings (before seeding PM delegation test)
     const pmObjBefore = objMap.get(pmA)!;
     const revRcpt = await c1.command({
-      protocolMajor: 1, commandId: 'revise-pm-term', method: 'organization.reviseSettings', target: world, expectedVersion: pmObjBefore.version,
+      protocolMajor: 1, commandId: 'revise-pm-term', method: 'organization.reviseSettings', target: h.world, expectedVersion: pmObjBefore.version,
       params: {
         subject: { kind: 'role', id: pmA },
         settings: { ...pmObjBefore.settings, terminal: true },
@@ -293,35 +315,34 @@ describe('Slice-3H-04 E2E template rules only, addNode/addRole, replay/collision
     expect(revRcpt.status).toBe('applied');
     expect(revRcpt.result.changedFields).toEqual(['settings.terminal']);
     const pmRevs = await c1.query({
-      protocolMajor: 1, commandId: 'q-pm-revs', method: 'revisions.list', target: world, params: { subject: { kind: 'role', id: pmA } },
+      protocolMajor: 1, commandId: 'q-pm-revs', method: 'revisions.list', target: h.world, params: { subject: { kind: 'role', id: pmA } },
     }) as RevisionList;
     expect(pmRevs.revisions[0]!.changedFields).toEqual(['settings.terminal']);
 
-    // Stop engine briefly to bind PM/Worker agents & issue session token so PM can delegate without baseRoleId
     await eng1.stop();
-    const dbPath = platformLayout().worldDatabase(root, world.worldId);
-    const db = openWorldDatabase({ path: dbPath, world, testSkipFullfsync: true });
+    const dbPath = platformLayout().worldDatabase(h.root, h.world.worldId);
+    const db = openWorldDatabase({ path: dbPath, world: h.world, testSkipFullfsync: true });
     let pmSecret = '';
-    const pmRole: RoleAddress = { ...world, roleId: pmA };
-    const scopeA: ExecutionScope = { scope: 'node', worldId: world.worldId, scopeId: bizA };
+    const pmRole: RoleAddress = { ...h.world, roleId: pmA };
+    const scopeA: ExecutionScope = { scope: 'node', worldId: h.world.worldId, scopeId: bizA };
     try {
-      writeFileSync(join(root, 'execution.json'), JSON.stringify({
+      writeFileSync(join(h.root, 'execution.json'), JSON.stringify({
         accounts: {
-          prof: { driverId: 'claude', executable: 'fixture', configDir: root, currency: 'USD', estimatedMicros: 1, estimateSource: 'fixture', windows: [], driverVersion: '1', model: 'm1' },
+          prof: { driverId: 'claude', executable: 'fixture', configDir: h.root, currency: 'USD', estimatedMicros: 1, estimateSource: 'fixture', windows: [], driverVersion: '1', model: 'm1' },
         },
       }));
-      const writer = worldTransactions(db, world);
-      writer.commit({ protocolMajor: 1, commandId: 'seed-h04', method: 'fixture.seed', target: world, params: {} }, owner, tx => {
-        const reg = registerAccount(tx, { driverId: 'claude', configRef: 'prof', authMode: 'subscription', execution: instance });
+      const writer = worldTransactions(db, h.world);
+      writer.commit({ protocolMajor: 1, commandId: 'seed-h04', method: 'fixture.seed', target: h.world, params: {} }, h.owner, tx => {
+        const reg = registerAccount(tx, { driverId: 'claude', configRef: 'prof', authMode: 'subscription', execution: h.instance });
         tx.apply(reg.changes);
         for (const rId of [pmA, workerA1]) {
           tx.apply(accountBindingChange({
-            role: { ...world, roleId: rId }, scope: scopeA, version: 1, occupancyGeneration: 1,
+            role: { ...h.world, roleId: rId }, scope: scopeA, version: 1, occupancyGeneration: 1,
             selection: { accountRef: reg.result.accountRef, driverId: 'claude', model: 'm1' },
           }));
         }
         const tok = issueSessionToken({
-          role: pmRole, execution: instance, sessionId: 'h04-pm', occupancyGeneration: 1,
+          role: pmRole, execution: h.instance, sessionId: 'h04-pm', occupancyGeneration: 1,
           ...scopeA, tree: { treeId: 't-h04', launchId: 'l-h04', treeGeneration: 1 },
         });
         pmSecret = tok.secret;
@@ -332,74 +353,219 @@ describe('Slice-3H-04 E2E template rules only, addNode/addRole, replay/collision
       db.close();
     }
 
-    const eng2 = await bootEngine(home, root, instance, endpoint, 'h04-launch-2', [
-      { world, build: { buildId: '3h04', artifactDigest: '1'.repeat(64) }, engineLaunchId: 'h04-launch-1', writerEpoch: 1 },
+    const eng2 = await bootEngine(h.home, h.root, h.instance, h.endpoint, 'h04-build-2', [
+      { world: h.world, build: { buildId: '3h04', artifactDigest: '1'.repeat(64) }, engineLaunchId: 'h04-build-1', writerEpoch: 1 },
     ]);
     const c2 = eng2.client;
-    const supervisorListener = await listenLocal(endpoint, 'supervisor', async function* () {
-      yield { ...instance, engineLaunchId: 'h04-launch-2' };
-    });
-    cleanups.push(() => supervisorListener.close());
-
-    // PM delegates without baseRoleId -> spawns org-local worker from workerA1!
     const delRcpt = await c2.command({
       protocolMajor: 1, commandId: 'pm-del', method: 'session.command', target: pmRole,
       params: {
         secret: pmSecret,
         command: {
           protocolMajor: 1, commandId: 'pm-del', method: 'assignments.delegate', target: pmRole,
-          params: { task: '整理目录', prompt: '按选品流程执行', workspace },
+          params: { task: '整理目录', prompt: '按选品流程执行', workspace: h.workspace },
         },
       },
-    }) as { status: string; result: { worker: RoleAddress } };
+    }) as { status: string; result: { created: boolean; worker: RoleAddress } };
     expect(delRcpt.status).toBe('applied');
+    expect(delRcpt.result.created).toBe(true);
     const workersList = await c2.query({
-      protocolMajor: 1, commandId: 'w-list', method: 'organization.listWorkers', target: world, params: {},
+      protocolMajor: 1, commandId: 'w-list', method: 'organization.listWorkers', target: h.world, params: {},
     }) as { workers: Array<{ worker: { role: RoleAddress; baseRoleId: string } }> };
     expect(workersList.workers.find(w => w.worker.role.roleId === delRcpt.result.worker.roleId)?.worker.baseRoleId).toBe(workerA1);
 
-    // Exit 4 via real CLI: uninstall template-company -> templates.addRole fails, generic organization.create role SUCCEEDS, restore brings template-company back!
-    const runCli = async (args: string[]) => {
-      const { stdout } = await execFileAsync(process.execPath, [cliEntry, ...args], {
-        env: testEnvironment({ HOME: home, XDG_DATA_HOME: home, USERPROFILE: home, LOCALAPPDATA: home, APPDATA: home, RAWDESK_INSTANCE_ROOT: root }),
+    await eng2.stop();
+  }, 15_000);
+
+  it('preserves orgs, bindings, workers, and chat history across template uninstall and restore while allowing generic roles', async () => {
+    const h = createTemplateHarness('rd-3h04-uninst-');
+    const eng1 = await bootEngine(h.home, h.root, h.instance, h.endpoint, 'h04-u1');
+    const c1 = eng1.client;
+    const callTool1 = callToolOn(c1, h.world);
+
+    expect((await c1.command(h.createCmd)).status).toBe('applied');
+    const orgIdA = (await callTool1('mk-org-a', 'templates.createOrganization', { templateId: 'template-company', name: '跨境电商' })).result.output.orgId as string;
+    const bizA = (await callTool1('a-biz', 'templates.addNode', { orgId: orgIdA, kind: 'business', name: '北美业务' })).result.output.nodeId as string;
+    const deptA = (await callTool1('a-dept', 'templates.addNode', { orgId: orgIdA, kind: 'department', name: '选品部', parentNodeId: bizA })).result.output.nodeId as string;
+    const pmA = (await callTool1('a-pm', 'templates.addRole', { orgId: orgIdA, kind: 'pm', nodeId: deptA })).result.output.roleId as string;
+    const workerA = (await callTool1('a-w', 'templates.addRole', { orgId: orgIdA, kind: 'worker', nodeId: deptA })).result.output.roleId as string;
+    await eng1.stop();
+
+    const dbPath = platformLayout().worldDatabase(h.root, h.world.worldId);
+    const db = openWorldDatabase({ path: dbPath, world: h.world, testSkipFullfsync: true });
+    let pmSecret = '';
+    const pmRole: RoleAddress = { ...h.world, roleId: pmA };
+    const workerRoleA: RoleAddress = { ...h.world, roleId: workerA };
+    const scopeA: ExecutionScope = { scope: 'node', worldId: h.world.worldId, scopeId: bizA };
+    try {
+      writeFileSync(join(h.root, 'execution.json'), JSON.stringify({
+        accounts: {
+          prof: { driverId: 'claude', executable: 'fixture', configDir: h.root, currency: 'USD', estimatedMicros: 1, estimateSource: 'fixture', windows: [], driverVersion: '1', model: 'm1' },
+        },
+      }));
+      const writer = worldTransactions(db, h.world);
+      writer.commit({ protocolMajor: 1, commandId: 'seed-u4', method: 'fixture.seed', target: h.world, params: {} }, h.owner, tx => {
+        const reg = registerAccount(tx, { driverId: 'claude', configRef: 'prof', authMode: 'subscription', execution: h.instance });
+        tx.apply(reg.changes);
+        for (const rId of [pmA, workerA]) {
+          tx.apply(accountBindingChange({
+            role: { ...h.world, roleId: rId }, scope: scopeA, version: 1, occupancyGeneration: 1,
+            selection: { accountRef: reg.result.accountRef, driverId: 'claude', model: 'm1' },
+          }));
+        }
+        const tok = issueSessionToken({
+          role: pmRole, execution: h.instance, sessionId: 'h04-pm-u', occupancyGeneration: 1,
+          ...scopeA, tree: { treeId: 't-u', launchId: 'l-u', treeGeneration: 1 },
+        });
+        pmSecret = tok.secret;
+        tx.apply(tok.changes);
+        return { commandId: 'seed-u4', status: 'applied', commitSequence: tx.commitSequence, result: {} };
       });
-      return JSON.parse(stdout.trim());
+    } finally {
+      db.close();
+    }
+
+    const eng2 = await bootEngine(h.home, h.root, h.instance, h.endpoint, 'h04-u2', [
+      { world: h.world, build: { buildId: '3h04', artifactDigest: '1'.repeat(64) }, engineLaunchId: 'h04-u1', writerEpoch: 1 },
+    ]);
+    const c2 = eng2.client;
+    const callTool2 = callToolOn(c2, h.world);
+    const supervisorListener = await listenLocal(h.endpoint, 'supervisor', async function* () {
+      yield { ...h.instance, engineLaunchId: 'h04-u2' };
+    });
+    cleanups.push(() => supervisorListener.close());
+
+    const delRcpt = await c2.command({
+      protocolMajor: 1, commandId: 'pm-del-u', method: 'session.command', target: pmRole,
+      params: {
+        secret: pmSecret,
+        command: {
+          protocolMajor: 1, commandId: 'pm-del-u', method: 'assignments.delegate', target: pmRole,
+          params: { task: '整理目录', prompt: '按选品流程执行', workspace: h.workspace },
+        },
+      },
+    });
+    expect(delRcpt.status).toBe('applied');
+
+    const chatSendRcpt = await c2.command({
+      protocolMajor: 1, commandId: 'pm-chat-e4', method: 'session.command', target: h.world,
+      params: {
+        secret: pmSecret,
+        command: {
+          protocolMajor: 1, commandId: 'pm-chat-e4', method: 'conversation.send', target: h.world,
+          params: { ...scopeA, recipients: [workerRoleA], messageId: 'msg-exit4-keep', body: '卸载前聊天记录留痕', workspace: h.workspace },
+        },
+      },
+    });
+    expect(chatSendRcpt.status).toBe('received');
+
+    const stripSnapshot = (snap: unknown) => {
+      if (!snap || typeof snap !== 'object') return snap;
+      const { resumeAfter: _r, ...obj } = snap as Record<string, unknown>;
+      if (!obj.position || typeof obj.position !== 'object') return obj;
+      const { snapshotId: _s, watermark: _w, ...posRest } = obj.position as Record<string, unknown>;
+      return { ...obj, position: posRest };
     };
-    expect((await runCli(['plugins', 'uninstall', 'template-company', '--instance', instance.instanceId])).status).toBe('applied');
+    const orgBefore = stripSnapshot(await c2.query({ protocolMajor: 1, commandId: 'e4-org-0', method: 'organization.read', target: h.instance, params: {} }));
+    const bindingsBefore = stripSnapshot(await c2.query({ protocolMajor: 1, commandId: 'e4-ag-0', method: 'agents.bindings', target: h.world, params: {} }));
+    const workersBefore = stripSnapshot(await c2.query({ protocolMajor: 1, commandId: 'e4-wk-0', method: 'organization.listWorkers', target: h.world, params: {} }));
+    const chatPmBefore = stripSnapshot(await c2.query({ protocolMajor: 1, commandId: 'e4-cp-0', method: 'conversation.read', target: pmRole, params: {} })) as {
+      entries: Array<{ kind?: string; value?: { messageId?: string; body?: string } }>;
+    };
+    const chatWorkerBefore = stripSnapshot(await c2.query({ protocolMajor: 1, commandId: 'e4-cw-0', method: 'conversation.read', target: workerRoleA, params: {} })) as {
+      entries: Array<{ kind?: string; value?: { messageId?: string; body?: string } }>;
+    };
+    expect(chatPmBefore.entries.filter(e => e.kind === 'message').map(e => e.value?.body)).toEqual([
+      '整理目录\n\n按选品流程执行',
+      '卸载前聊天记录留痕',
+    ]);
+    expect(chatWorkerBefore.entries.filter(e => e.kind === 'message').map(e => ({ id: e.value?.messageId, body: e.value?.body }))).toEqual([
+      { id: 'msg-exit4-keep', body: '卸载前聊天记录留痕' },
+    ]);
+
+    expect((await h.runCli(['plugins', 'uninstall', 'template-company', '--instance', h.instance.instanceId])).status).toBe('applied');
+    expect(((await c2.query({
+      protocolMajor: 1, commandId: 'p-list-after', method: 'plugins.list', target: h.instance, params: {},
+    })) as PluginListResult).plugins.map(p => p.id)).toEqual(['template-runner']);
+    expect((await callTool2('t-list-after', 'templates.list', {})).result.output.templates).toEqual([]);
 
     await expect(c2.command({
-      protocolMajor: 1, commandId: 'add-after-uninst', method: 'tools.call', target: world,
+      protocolMajor: 1, commandId: 'add-after-uninst', method: 'tools.call', target: h.world,
       params: { name: 'templates.addRole', input: { orgId: orgIdA, kind: 'pm', nodeId: deptA } },
     })).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
 
+    const chartFlat = await callTool2('chart-flat', 'templates.orgChart', { orgId: orgIdA });
+    expect(chartFlat.result.output).toMatchObject({ templateInstalled: false, hierarchyLinkKinds: [], trees: [] });
+
+    const workerMeta = (snap: unknown) =>
+      ((snap as { workers: Array<{ worker: unknown }> }).workers).map(w => w.worker);
+    expect(stripSnapshot(await c2.query({ protocolMajor: 1, commandId: 'e4-org-1', method: 'organization.read', target: h.instance, params: {} }))).toEqual(orgBefore);
+    expect(stripSnapshot(await c2.query({ protocolMajor: 1, commandId: 'e4-ag-1', method: 'agents.bindings', target: h.world, params: {} }))).toEqual(bindingsBefore);
+    expect(workerMeta(await c2.query({ protocolMajor: 1, commandId: 'e4-wk-1', method: 'organization.listWorkers', target: h.world, params: {} }))).toEqual(workerMeta(workersBefore));
+    expect(stripSnapshot(await c2.query({ protocolMajor: 1, commandId: 'e4-cp-1', method: 'conversation.read', target: pmRole, params: {} }))).toEqual(chatPmBefore);
+    expect(stripSnapshot(await c2.query({ protocolMajor: 1, commandId: 'e4-cw-1', method: 'conversation.read', target: workerRoleA, params: {} }))).toEqual(chatWorkerBefore);
+
     const genericRole = await c2.command({
-      protocolMajor: 1, commandId: 'generic-role', method: 'organization.create', target: world, expectedVersion: 0,
+      protocolMajor: 1, commandId: 'generic-role', method: 'organization.create', target: h.world, expectedVersion: 0,
       params: { kind: 'role', id: 'role-generic-free', orgId: orgIdA, displayName: '自由岗位', executionScope: scopeA },
     });
     expect(genericRole.status).toBe('applied');
 
-    const chartFlat = await callTool(c2, 'chart-flat', 'templates.orgChart', { orgId: orgIdA });
-    expect(chartFlat.result.output.templateInstalled).toBe(false);
+    const restored = await h.runCli(['plugins', 'restore', 'template-company', '--instance', h.instance.instanceId]) as {
+      status: string; result: PluginMutationResult;
+    };
+    expect(restored.status).toBe('applied');
+    expect(restored.result.plugin).toMatchObject({ id: 'template-company', available: true });
+    expect((await callTool2('chart-rest', 'templates.orgChart', { orgId: orgIdA })).result.output).toMatchObject({ templateInstalled: true });
 
-    expect((await runCli(['plugins', 'restore', 'template-company', '--instance', instance.instanceId])).status).toBe('applied');
+    const bindingsRestored = stripSnapshot(await c2.query({ protocolMajor: 1, commandId: 'e4-ag-2', method: 'agents.bindings', target: h.world, params: {} })) as {
+      roles: Array<{ role: { roleId: string } }>;
+    };
+    expect(bindingsRestored.roles.filter(r => r.role.roleId !== 'role-generic-free')).toEqual(
+      (bindingsBefore as { roles: unknown[] }).roles,
+    );
+    expect(workerMeta(await c2.query({ protocolMajor: 1, commandId: 'e4-wk-2', method: 'organization.listWorkers', target: h.world, params: {} }))).toEqual(workerMeta(workersBefore));
+    expect(stripSnapshot(await c2.query({ protocolMajor: 1, commandId: 'e4-cp-2', method: 'conversation.read', target: pmRole, params: {} }))).toEqual(chatPmBefore);
+    expect(stripSnapshot(await c2.query({ protocolMajor: 1, commandId: 'e4-cw-2', method: 'conversation.read', target: workerRoleA, params: {} }))).toEqual(chatWorkerBefore);
 
-    // Exit 5 via real CLI: install custom template with placedIn=["org"], add role omitting nodeId, reject 4 invalid fixtures.
-    const customDir = makeTmp('rd-3h04-custom-');
+    await eng2.stop();
+  }, 15_000);
+
+  it('installs valid custom templates and rejects malformed templates with file and location', async () => {
+    const h = createTemplateHarness('rd-3h04-custom-');
+    const eng = await bootEngine(h.home, h.root, h.instance, h.endpoint, 'h04-custom-1');
+    const c = eng.client;
+    const supervisorListener = await listenLocal(h.endpoint, 'supervisor', async function* () {
+      yield { ...h.instance, engineLaunchId: 'h04-custom-1' };
+    });
+    cleanups.push(() => supervisorListener.close());
+    expect((await c.command(h.createCmd)).status).toBe('applied');
+
+    const customDir = makeTmp('rd-3h04-tpl-');
     cpSync(join(fixturesRoot, 'flat-peer'), customDir, { recursive: true });
     const cm = JSON.parse(readFileSync(join(customDir, 'plugin.json'), 'utf8'));
     cm.id = 'custom-h04-studio';
+    cm.name = '自建工作室';
     writeFileSync(join(customDir, 'plugin.json'), JSON.stringify(cm, null, 2));
-    expect((await runCli(['plugins', 'install', customDir, '--instance', instance.instanceId])).status).toBe('applied');
 
-    const customOrg = await runCli([
+    const instRes = await h.runCli(['plugins', 'install', customDir, '--instance', h.instance.instanceId]) as {
+      status: string; result: PluginMutationResult;
+    };
+    expect(instRes.status).toBe('applied');
+    expect(instRes.result.plugin).toMatchObject({ id: 'custom-h04-studio', source: 'user', available: true });
+
+    const customOrg = await h.runCli([
       'tools', 'call', 'templates.createOrganization',
-      '--instance', instance.instanceId, '--world', world.worldId,
+      '--instance', h.instance.instanceId, '--world', h.world.worldId,
       '--input', JSON.stringify({ templateId: 'custom-h04-studio', name: '极简团队' }),
     ]) as { status: string; result: CallPluginToolResult };
+    expect(customOrg.status).toBe('applied');
+    expect(customOrg.result.output.templateId).toBe('custom-h04-studio');
     const customOrgId = customOrg.result.output.orgId as string;
-    const customPeer = await runCli([
+
+    const customPeer = await h.runCli([
       'tools', 'call', 'templates.addRole',
-      '--instance', instance.instanceId, '--world', world.worldId,
+      '--instance', h.instance.instanceId, '--world', h.world.worldId,
       '--input', JSON.stringify({ orgId: customOrgId, kind: 'peer-a' }),
     ]) as { status: string; result: CallPluginToolResult };
     expect(customPeer.status).toBe('applied');
@@ -412,12 +578,12 @@ describe('Slice-3H-04 E2E template rules only, addNode/addRole, replay/collision
       ['invalid-node-cycle', 'template.json:nodeKinds.layer-b.parents'],
       ['invalid-constraint', 'template.json:constraints[0].direction'],
     ] as const) {
-      await expect(c2.command({
-        protocolMajor: 1, commandId: 'bad-' + fixtureDir, method: 'plugins.install', target: instance,
+      await expect(c.command({
+        protocolMajor: 1, commandId: 'bad-' + fixtureDir, method: 'plugins.install', target: h.instance,
         params: { path: join(fixturesRoot, fixtureDir) },
       })).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: expectedLoc } });
     }
 
-    await eng2.stop();
-  }, 25_000);
+    await eng.stop();
+  }, 15_000);
 });

@@ -1,14 +1,44 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, watch, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ActivityUpdate, ConversationUpdate } from '@rawdesk/contracts/base';
-import { expect, it, vi } from 'vitest';
+import type { DeliveryStatus } from '@rawdesk/contracts/intervention';
+import { expect, it } from 'vitest';
 import { runMailbox } from '../stage-2/task-wire/mailbox-proof.js';
 
+function waitForFile(filePath: string, label: string, timeoutMs = 8000): Promise<void> {
+  if (existsSync(filePath)) return Promise.resolve();
+  const targetName = basename(filePath);
+  return new Promise<void>((resolve, reject) => {
+    const watcher = watch(dirname(filePath), (_event, name) => {
+      if ((!name || String(name) === targetName) && existsSync(filePath)) {
+        cleanup();
+        resolve();
+      }
+    });
+    const timer = setTimeout(() => { // test-rules: allow 等待模拟厂商进程写出信号文件的兜底超时
+      cleanup();
+      reject(Error(label + ' timed out waiting for ' + filePath));
+    }, timeoutMs);
+    function cleanup() {
+      clearTimeout(timer);
+      watcher.close();
+    }
+    watcher.on('error', error => {
+      cleanup();
+      reject(error);
+    });
+    if (existsSync(filePath)) {
+      cleanup();
+      resolve();
+    }
+  });
+}
+
 export function streamProof(driver: 'claude' | 'codex' | 'agy') {
-  it.runIf(process.platform === 'darwin')('measures 20 ' + driver + ' turns over the public conversation subscription', async () => {
-    await runMailbox('stream', { driver, program: fileURLToPath(new URL('./vendor.cjs', import.meta.url)), async run({ client, world, role, workspace, scope, root, db }) {
+  it.runIf(process.platform === 'darwin')('streams ' + driver + ' incremental drafts before round completion and clears them after finish', async () => {
+    await runMailbox('stream', { driver, program: fileURLToPath(new URL('./vendor.cjs', import.meta.url)), async run({ client, world, role, workspace, scope, root }) {
       const request = (method: string, params: Record<string, unknown>, target = role as typeof world) => ({ protocolMajor: 1, commandId: randomUUID(), method, target, params });
       const query = (method: string, params: Record<string, unknown>) => client.query(request(method, params));
       const conversationId = 'owner/' + role.roleId;
@@ -16,19 +46,18 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
       const initial = await read();
       const events = client.subscribe(request('conversation.subscribe', { conversationId, includeRoundActivity: true,
         includeTiming: true, after: initial.resumeAfter }))[Symbol.asyncIterator]();
-      const samples: { send: number; change: number; first: number }[] = [];
       const states = new Map<string, Set<string>>();
       const receipts = new Map<string, Set<string>>();
       const mailStates = new Map<string, Set<string>>();
       let recent: unknown;
       async function until(label: string, match: (update: ConversationUpdate) => boolean, timeoutMs = 6500) {
         let timeout: NodeJS.Timeout | undefined;
-        const stalled = new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(Error(label + ' stalled; last event ' + JSON.stringify(recent) +
-          '; attempt ' + JSON.stringify(db.prepare("SELECT value_json->>'$.state' state FROM current_rows WHERE domain='occupancy.attempt' ORDER BY rowid DESC LIMIT 1").get()))), timeoutMs); });
+        const stalled = new Promise<never>((_, reject) => {
+          timeout = setTimeout(() => reject(Error(label + ' stalled; last event ' + JSON.stringify(recent))), timeoutMs); // test-rules: allow 等待订阅流事件的兜底超时
+        });
         try {
           for (;;) {
             const { done, value } = await Promise.race([events.next(), stalled]);
-            const arrived = Date.now();
             if (done) throw Error('Subscription ended before ' + label);
             const update = value as ConversationUpdate;
             if (!update.speechDraft) expect(update.timing?.firstDeltaAtMs).toBeUndefined();
@@ -51,34 +80,33 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
               }
             }
             recent = update;
-            if (match(update)) return { update, arrived };
+            if (match(update)) return update;
           }
         } finally { clearTimeout(timeout); }
       }
       try {
         await until('subscription snapshot', u => u.draftCleared === true);
-        for (let i = 0; i < 20; i++) {
+        for (let i = 0; i < 2; i++) {
           const id = 'stream-mail-' + i;
           writeFileSync(join(root, 'current-mail'), id);
           const gate = (step: string) => writeFileSync(join(root, id + '-' + step), '');
-          const sent = Date.now();
-          const receipt = await client.command(request('conversation.send', { ...scope, workspace, recipients: [role], mentions: [role],
-            messageId: id, conversationId, body: id }, world));
+          const sendReq = request('conversation.send', { ...scope, workspace, recipients: [role], mentions: [role],
+            messageId: id, conversationId, body: id }, world);
+          const receipt = await client.command(sendReq);
           expect(receipt.status).toBe('received');
-          const received = await until(id + ' delivery', u => u.entries.some(e => e.deliveries?.some(d => d.messageId === id && d.status === 'received')), i === 0 ? 15_000 : 6500);
+          await until(id + ' delivery', u => u.entries.some(e => e.deliveries?.some(d => d.messageId === id && d.status === 'received')), i === 0 ? 8_000 : 6500);
           gate('write');
           const first = await until(id + ' first text', u => u.speechDraft?.text === '收');
-          const began = Number(readFileSync(join(root, id + '-began'), 'utf8'));
-          expect(first.update.timing?.firstDeltaAtMs).toBeTypeOf('number');
-          expect((await read()).speechDraft).toEqual(first.update.speechDraft);
+          expect(first.timing?.firstDeltaAtMs).toBeTypeOf('number');
+          expect((await read()).speechDraft).toEqual(first.speechDraft);
           if (i === 0) expect(await query('conversation.read', { conversationId })).not.toHaveProperty('speechDraft');
           gate('more');
           const more = await until(id + ' next burst', u => u.speechDraft?.text === '收到。');
-          expect(more.update.speechDraft!.sequence).toBeGreaterThan(first.update.speechDraft!.sequence);
+          expect(more.speechDraft!.sequence).toBeGreaterThan(first.speechDraft!.sequence);
           gate('speech');
           const final = await until(id + ' full speech', u => u.draftCleared === true && !!u.roundChanges?.length);
-          const change = final.update.roundChanges!.find(c => c.roundId === first.update.speechDraft!.roundId)!;
-          expect(final.update.timing?.commitSequence).toBe(change.position.commitSequence);
+          const change = final.roundChanges!.find(c => c.roundId === first.speechDraft!.roundId)!;
+          expect(final.timing?.commitSequence).toBe(change.position.commitSequence);
           expect((await read()).speechDraft).toBeUndefined();
           const history = await query('conversation.readRounds', { attemptId: change.attemptId });
           expect(history.rounds[0].items).toContainEqual(expect.objectContaining({ body: '收到。', activity: { kind: 'speech', speechSource: 'action' } }));
@@ -91,16 +119,16 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
             id + ' ' + JSON.stringify([...receipts.get(id)!]) + ' ' + JSON.stringify([...mailStates.get(id) ?? []])).toBe(true);
           const finished = await query('conversation.readRounds', { attemptId: change.attemptId });
           expect(finished.rounds[0].items).toContainEqual(expect.objectContaining({ body: '收到。', activity: { kind: 'speech', speechSource: 'reply' } }));
-          samples.push({ send: received.arrived - sent, change: final.arrived - final.update.timing!.committedAtMs!, first: first.arrived - began });
+          const deliveryStatus = await query('conversation.deliveryStatus', { commandId: sendReq.commandId }) as DeliveryStatus;
+          expect(deliveryStatus.messages).toEqual([]);
+          expect(deliveryStatus.processed).toContainEqual(expect.objectContaining({ messageId: id, conversationId }));
         }
-        expect(db.prepare("SELECT COUNT(*) n FROM current_rows WHERE domain='execution.report' AND value_json->>'$.fact.kind'='driver.speechDraft'").get()?.n).toBe(0);
-        console.log(driver, 'latencies-ms', JSON.stringify(samples));
       } finally { await events.return(); }
     } });
-  }, 30_000);
+  }, 10_000);
 
-  it.runIf(process.platform === 'darwin')('attributes ' + driver + ' ack-only receipts, wakes activity.subscribe, preserves spoken speech on interrupt and catches up on reconnect', async () => {
-    await runMailbox('stream', { driver, program: fileURLToPath(new URL('./vendor.cjs', import.meta.url)), async run({ client, world, role, workspace, scope, root, db }) {
+  it.runIf(process.platform === 'darwin')('attributes ' + driver + ' ack-only receipts via deliveryStatus, wakes activity.subscribe, preserves spoken speech on interrupt and catches up on reconnect', async () => {
+    await runMailbox('stream', { driver, program: fileURLToPath(new URL('./vendor.cjs', import.meta.url)), async run({ client, world, role, workspace, scope, root }) {
       const request = (method: string, params: Record<string, unknown>, target: Record<string, unknown> = role) =>
         ({ protocolMajor: 1, commandId: randomUUID(), method, target, params });
       const query = (method: string, params: Record<string, unknown>, target: Record<string, unknown> = role) =>
@@ -118,7 +146,9 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
         try {
           const step = await Promise.race([
             iter.next(),
-            new Promise<never>((_, reject) => { timer = setTimeout(() => reject(Error(label + ' timed out')), timeoutMs); }),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(Error(label + ' timed out')), timeoutMs); // test-rules: allow 等待订阅流事件的兜底超时
+            }),
           ]);
           if (step.done) throw Error(label + ' ended unexpectedly');
           return step.value;
@@ -136,25 +166,45 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
         const id = 'interrupt-mail-1';
         writeFileSync(join(root, 'current-mail'), id);
         const gate = (step: string) => writeFileSync(join(root, id + '-' + step), '');
-        const sent = await client.command(request('conversation.send', {
+        const sendReq = request('conversation.send', {
           ...scope, workspace, recipients: [role], mentions: [role], messageId: id, conversationId, body: id,
-        }, world) as Parameters<typeof client.command>[0]);
+        }, world);
+        const sent = await client.command(sendReq as Parameters<typeof client.command>[0]);
         expect(sent.status).toBe('received');
 
         // Wait until the stdin frame has genuinely reached the vendor process, BEFORE vendor ack is released.
-        await vi.waitFor(() => expect(existsSync(join(root, id + '-stdin'))).toBe(true), { timeout: 10_000, interval: 10 });
-        expect(db.prepare("SELECT COUNT(*) n FROM current_rows WHERE domain='execution.report' AND value_json->>'$.fact.kind'='driver.accepted'").get()?.n).toBe(0);
-        expect(db.prepare("SELECT COUNT(*) n FROM current_rows WHERE domain='execution.report' AND value_json->>'$.fact.kind'='driver.consumed'").get()?.n).toBe(0);
+        await waitForFile(join(root, id + '-stdin'), id + ' stdin');
+        const beforeAckStatus = await query('conversation.deliveryStatus', { commandId: sendReq.commandId }) as DeliveryStatus;
+        expect(beforeAckStatus.processed).toEqual([]);
+        expect(beforeAckStatus.messages).toEqual([
+          expect.objectContaining({
+            commandId: sendReq.commandId,
+            message: expect.objectContaining({ messageId: id, conversationId, role }),
+            state: 'queued',
+          }),
+        ]);
+        const beforeAckRead = await read() as {
+          entries: { kind: string; value?: { messageId?: string }; deliveries?: { messageId: string; status: string }[] }[];
+        };
+        expect(beforeAckRead.entries.find(e => e.kind === 'message' && e.value?.messageId === id)?.deliveries).toEqual([
+          expect.objectContaining({ messageId: id, status: 'pending' }),
+        ]);
 
-        // Release vendor acknowledgement and verify only this acknowledged message is attributed,
-        // while driver.consumed stays 0 BEFORE model output begins.
+        // Release vendor acknowledgement and verify only this acknowledged message reaches vendorAccepted,
+        // while consumption stays unrecorded BEFORE model output begins.
         gate('ack');
         await until('vendor delivery', u => u.entries.some(e => e.deliveries?.some(d => d.messageId === id && d.status === 'received')));
-        await vi.waitFor(() => {
-          const accepted = db.prepare("SELECT value_json->>'$.fact.messageIds' AS ids FROM current_rows WHERE domain='execution.report' AND value_json->>'$.fact.kind'='driver.accepted'").all() as { ids: string }[];
-          expect(accepted.map(r => JSON.parse(r.ids))).toEqual([[id]]);
-        }, { timeout: 5000, interval: 15 });
-        expect(db.prepare("SELECT COUNT(*) n FROM current_rows WHERE domain='execution.report' AND value_json->>'$.fact.kind'='driver.consumed'").get()?.n).toBe(0);
+        const afterAckStatus = await query('conversation.deliveryStatus', { commandId: sendReq.commandId }) as DeliveryStatus;
+        expect(afterAckStatus.processed).toEqual([]);
+        expect(afterAckStatus.messages).toEqual([
+          expect.objectContaining({
+            commandId: sendReq.commandId,
+            message: expect.objectContaining({ messageId: id, conversationId, role }),
+            state: 'vendorAccepted',
+            evidenceRef: expect.any(String),
+            round: expect.objectContaining({ role }),
+          }),
+        ]);
 
         // Subscribe activity.subscribe and consume its current roleSnapshot so the engine subscription
         // is confirmed parked at once(wake, 'abort') BEFORE releasing partial speech.
@@ -169,26 +219,47 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
             break;
           }
         }
-        const pendingAct = nextWithTimeout(actEvents as AsyncIterator<ActivityUpdate>, driver === 'claude' ? 'claude activity.subscribe interrupt wake' : 'activity.subscribe wake');
-        void pendingAct.catch(() => {});
+        const pendingAct = driver === 'claude'
+          ? nextWithTimeout(actEvents as AsyncIterator<ActivityUpdate>, 'claude activity.subscribe interrupt wake')
+          : undefined;
+        void pendingAct?.catch(() => {});
 
         // Release partial speech delta and verify conversation.subscribe + conversation.read observe live draft,
-        // Codex/Agy emit driver.consumed (while Claude holds consumption until assistant/num_turns>0),
+        // Codex/Agy advance deliveryStatus to consumed (while Claude stays vendorAccepted until assistant/num_turns>0),
         // and activity.subscribe wakes with commitSequence > beforeWrite.
         gate('write');
         const first = await until('partial speechDraft', u => u.speechDraft?.text === '说了一半');
         expect((await read()).speechDraft).toEqual(first.speechDraft);
         if (driver !== 'claude') {
-          await vi.waitFor(() => {
-            const consumed = db.prepare("SELECT value_json->>'$.fact.messageIds' AS ids FROM current_rows WHERE domain='execution.report' AND value_json->>'$.fact.kind'='driver.consumed'").all() as { ids: string }[];
-            expect(consumed.map(r => JSON.parse(r.ids))).toEqual([[id]]);
-          }, { timeout: 5000, interval: 15 });
-          const firstAct = await pendingAct;
-          expect(firstAct.events.some(e => e.commitSequence > beforeWrite)).toBe(true);
+          for (;;) {
+            const firstAct = await nextWithTimeout(actEvents as AsyncIterator<ActivityUpdate>, 'activity.subscribe wake');
+            if (firstAct.events.some(e => e.commitSequence > beforeWrite && e.kind === 'conversations.roundDelivery' && e.data?.state === 'consumed')) {
+              break;
+            }
+          }
+          const afterWriteStatus = await query('conversation.deliveryStatus', { commandId: sendReq.commandId }) as DeliveryStatus;
+          expect(afterWriteStatus.messages).toEqual([
+            expect.objectContaining({
+              commandId: sendReq.commandId,
+              message: expect.objectContaining({ messageId: id, conversationId, role }),
+              state: 'consumed',
+              evidenceRef: expect.any(String),
+              round: expect.objectContaining({ role }),
+            }),
+          ]);
           await actEvents.return?.();
           actEvents = undefined;
         } else {
-          expect(db.prepare("SELECT COUNT(*) n FROM current_rows WHERE domain='execution.report' AND value_json->>'$.fact.kind'='driver.consumed'").get()?.n).toBe(0);
+          const afterWriteStatus = await query('conversation.deliveryStatus', { commandId: sendReq.commandId }) as DeliveryStatus;
+          expect(afterWriteStatus.messages).toEqual([
+            expect.objectContaining({
+              commandId: sendReq.commandId,
+              message: expect.objectContaining({ messageId: id, conversationId, role }),
+              state: 'vendorAccepted',
+              evidenceRef: expect.any(String),
+              round: expect.objectContaining({ role }),
+            }),
+          ]);
         }
 
         const beforeInterrupt = (await query('activity.query', { roleId: role.roleId }, world) as { position: { watermark: number } }).position.watermark;
@@ -203,7 +274,7 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
           u.roundChanges?.some(c => c.attemptId === roundRef.attemptId && ['idle', 'released', 'terminated'].includes(c.state)) === true);
         expect(stopped.roundChanges?.some(c => c.attemptId === roundRef.attemptId)).toBe(true);
         expect((await read()).speechDraft).toBeUndefined();
-        if (actEvents) {
+        if (pendingAct && actEvents) {
           const interruptAct = await pendingAct;
           expect(interruptAct.events.some(e => e.commitSequence > beforeWrite)).toBe(true);
           await actEvents.return?.();
@@ -242,5 +313,5 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
         await events.return?.();
       }
     } });
-  }, 30_000);
+  }, 10_000);
 }

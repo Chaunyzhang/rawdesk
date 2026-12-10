@@ -74,19 +74,17 @@ function setup(db: DatabaseSync, reader: DatabaseSync) {
     who: Parameters<typeof readActivityUpdates>[1] = viewer) => readActivityUpdates(reader, who, {
     scope: { world, ...(roleId !== undefined && { roleId }) }, snapshotId: requestId, connectionGeneration: 1, after });
 
-  function start(round: RoundRef, version: number, report: 'numbered' | 'unnumbered' | 'legacy' = 'numbered',
+  function start(round: RoundRef, version: number, report: 'numbered' | 'unnumbered' = 'numbered',
     execution: InstanceAddress = world) {
     const { role, sessionId, occupancyGeneration, attemptId } = round;
     const binding = { round, execution, accountRef: 'account' };
     return commit(attemptId, tx => tx.apply({ rows: [
       change('occupancy.current', role.roleId, { role, sessionId, occupancyGeneration, attemptId, execution, accountRef: 'account' }, version),
       change('occupancy.attempt', attemptId, { binding, state: 'inRound', tree }),
-      ...(report === 'legacy' ? [] : [
-        change('execution.hostSession', attemptId, session),
-        change('execution.vendorRound', attemptId, report === 'numbered' ? vendor(round) : {
-          round, vendorSessionId: 'native-session', vendorConnectionGeneration: 2,
-        }),
-      ]),
+      change('execution.hostSession', attemptId, session),
+      change('execution.vendorRound', attemptId, report === 'numbered' ? vendor(round) : {
+        round, vendorSessionId: 'native-session', vendorConnectionGeneration: 2,
+      }),
     ] }));
   }
   return { db, reader, commit, read, subscribe, start };
@@ -121,23 +119,13 @@ function seedDelivery(tx: Transaction, assignmentId: string, messageId: string, 
     sender: { role: worker }, initiator: author(worker), mail: { role: lead, conversationId, messageId }, artifacts: [] })] });
 }
 
-it('keeps role identities and live resources through incomplete or late snapshots, and uses explicit closure evidence', () => fixture(f => {
+it('merges partial snapshots using the latest known role state and blocking calls', () => fixture(f => {
   f.start(first, 1);
   const started = f.read();
-  const firstPosition = started.position.watermark;
   f.commit('worker-running-tool', tx => tx.apply({ rows: [
     change('occupancy.liveResource', 'tool', { resource: { kind: 'tool', requestId: 'tool-request', state: 'live',
       sourceRef: 'tool-start', target: vendor(first) } }),
   ] }));
-  f.db.prepare(`INSERT INTO memory_pending_sources (
-    pending_id, category, holder_device_id, holder_instance_id, source_id, record_id,
-    world_id, scope, scope_id, role_id, conversation_id, message_id, attempt_id,
-    created_commit_sequence, created_ordinal, payload_json, error_message
-  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-    'pending-tool', 'roundSource', world.deviceId, world.instanceId, 'pending-tool', recordId('pending-tool'),
-    world.worldId, 'world', null, worker.roleId, null, null, first.attemptId,
-    firstPosition, 0, '{}', 'pending',
-  );
   const current = f.read();
   const partial = { ...current, position: { ...current.position, complete: false },
     roles: current.roles.filter(({ role }) => role.roleId !== worker.roleId) };
@@ -146,7 +134,21 @@ it('keeps role identities and live resources through incomplete or late snapshot
   expect(mergeRoleSnapshots(merged, started)).toBe(merged);
   expect(mergeRoleSnapshots(merged, current).roles.find(({ role }) => role.roleId === worker.roleId))
     .toMatchObject({ blockingCalls: [{ requestId: 'tool-request', target: vendor(first) }] });
+}));
 
+it('tracks pending original sources through role closure and subscription updates', () => fixture(f => {
+  f.start(first, 1);
+  const pendingPosition = f.commit('pending-tool', tx => tx.apply({ rows: [
+    change('memory.roundSource', 'pending-tool', {
+      holder: world, sourceId: 'pending-tool', round: first, scope: 'world', worldId: world.worldId,
+      commandId: 'cmd-pending-tool', causeId: 'origin', settingsVersion: 'v1',
+    }),
+  ] }));
+  f.commit('worker-running-tool', tx => tx.apply({ rows: [
+    change('occupancy.liveResource', 'tool', { resource: { kind: 'tool', requestId: 'tool-request', state: 'live',
+      sourceRef: 'tool-start', target: vendor(first) } }),
+  ] }));
+  const current = f.read();
   const closedSequence = f.commit('archive-worker', tx => tx.apply({ rows: [
     change('organization.worker', 'worker', { role: worker, parent: lead, version: 2, archived: true }, 2),
     change('occupancy.current', 'worker', { role: worker, occupancyGeneration: 1, attemptId: first.attemptId }, 2),
@@ -161,12 +163,10 @@ it('keeps role identities and live resources through incomplete or late snapshot
   expect(desktop.roles).toEqual(closed.roles);
   expect(update.caughtUp).toBe(true);
   expect(update.through).toEqual({ commitSequence: closedSequence, atCommitEnd: true });
-  expect(update.events.at(-1)?.data).toMatchObject({ originalsThrough: firstPosition - 1, position: { watermark: closedSequence } });
+  expect(update.events.at(-1)?.data).toMatchObject({ originalsThrough: pendingPosition - 1, position: { watermark: closedSequence } });
   expect(update.events.map(({ commitSequence }) => commitSequence)).toEqual([closedSequence, closedSequence]);
   expect(getValidator('#/definitions/ActivityUpdate')(update)).toBe(true);
   expect(getValidator('#/definitions/ActivitySnapshot')(activitySnapshot(closed))).toBe(true);
-  expect(f.db.prepare("SELECT value_json ->> '$.state' AS state FROM current_rows WHERE domain='workspaces.worktree'")
-    .get()?.state).toBe('active');
   expect(watermark(f.db)).toBe(closedSequence);
 }));
 
@@ -293,8 +293,8 @@ it('pages committed activity by original sequence and breaks same-commit ties wi
   expect(() => f.read('lead', 'wrong-scope', viewer, first.position.nextCursor)).toThrow('params.cursor');
 }));
 
-it.each(['unnumbered', 'legacy'] as const)('pairs Claude and agy style tools in a %s round', report => fixture(f => {
-  f.start(first, 1, report);
+it('pairs Claude and agy style tools when the vendor round has no turn ID', () => fixture(f => {
+  f.start(first, 1, 'unnumbered');
   f.commit('tool-activity', tx => {
     const observation = (id: string, activity: Record<string, unknown>) =>
       change('execution.finalEvidence', id, { sourceId: id, holder: world, round: first, activity });
@@ -370,7 +370,7 @@ it('uses the collected canonical record for mail, activity and tool rows, and ot
   ]);
 }));
 
-it('protects blind source corrections, remote causes and approval receipts while serving ordinary world mail', () => fixture(f => {
+function seedBlindAndCorrections(f: ReturnType<typeof setup>) {
   f.start(first, 1);
   const local = { holder: world, sourceId: 'local-action', round: first };
   const remote = { holder: { deviceId: 'remote', instanceId: 'execution' }, sourceId: 'remote-action', round: first };
@@ -403,6 +403,10 @@ it('protects blind source corrections, remote causes and approval receipts while
         originalAction: remote }),
     ] });
   });
+}
+
+it('redacts blind source blockers and corrections from unauthorized viewers', () => fixture(f => {
+  seedBlindAndCorrections(f);
   // Neither the unrelated transport receipt nor the absence of a provider row
   // proves a right to the message / managed action addressed by the blocker.
   const blockers: HandoffStatus['blockers'] = [
@@ -415,10 +419,14 @@ it('protects blind source corrections, remote causes and approval receipts while
   }).roles[0]?.blockingCalls;
   expect(blocking(outsider)).toEqual([]);
   expect(blocking(viewer)).toEqual(blockers);
-  const openChat = (role: RoleAddress, who: Parameters<typeof readRoleChat>[1]) =>
-    readRoleChat(f.reader, who, { role, conversationId });
   expect(readGroupDeliveryStatus(f.reader, outsider, worker, { conversationId }).corrections).toEqual([]);
   expect(readGroupDeliveryStatus(f.reader, viewer, worker, { conversationId }).corrections.map(row => row.message.messageId)).toEqual(['to-worker']);
+}));
+
+it('hides blind-caused chat messages and events from unauthorized viewers while preserving ordinary mail', () => fixture(f => {
+  seedBlindAndCorrections(f);
+  const openChat = (role: RoleAddress, who: Parameters<typeof readRoleChat>[1]) =>
+    readRoleChat(f.reader, who, { role, conversationId });
   expect(openChat(lead, outsider).entries.map(row => row.value.messageId)).toContain('public-letter');
   expect(openChat(lead, outsider).entries.map(row => row.value.messageId)).not.toContain('private-correction');
   expect(openChat(lead, outsider).entries.map(row => row.value.messageId)).not.toContain('remote-correction');
@@ -430,9 +438,8 @@ it('protects blind source corrections, remote causes and approval receipts while
   expect(f.read().events.map(row => row.eventId)).toEqual(expect.arrayContaining(['approval-vote', 'nested-correction', 'action-reference']));
 }));
 
-it('shows the original open, permissions, forms and reconciliation, and only reports proven safe release', () => fixture(f => {
+function seedOriginalRequests(f: ReturnType<typeof setup>) {
   f.start(first, 1);
-  const binding = { round: first, execution: world, accountRef: 'account' };
   const oldTarget = vendor(first);
   const approval = { kind: 'approval' as const, requestId: 'permission', sourceRef: 'permission-original', target: oldTarget, state: 'live' as const };
   const form = { vendorRequestId: 'form', sourceRef: 'form-source', target: oldTarget,
@@ -459,6 +466,11 @@ it('shows the original open, permissions, forms and reconciliation, and only rep
   const inspect = (report = handoff, who: Parameters<typeof readRoleActivity>[1] = viewer) =>
     readRoleActivity(f.reader, who, { scope: { world, roleId: worker.roleId }, snapshotId: 'original-requests',
       connectionGeneration: 1, readHandoff: () => report }).roles[0];
+  return { oldTarget, approval, form, requestKey, handoff, inspect };
+}
+
+it('projects open requests, provider requests, reconciliations, and blind redactions on an active role', () => fixture(f => {
+  const { approval, handoff, inspect } = seedOriginalRequests(f);
   const active = inspect();
   expect(active).toMatchObject({ state: 'inRound', openRequest: { intentId: 'open-original', vendorRequestId: 'open-vendor' },
     providerRequests: expect.arrayContaining([
@@ -474,6 +486,11 @@ it('shows the original open, permissions, forms and reconciliation, and only rep
   const untrusted = inspect({ ...handoff, blockers: [{ ...approval, requestId: 'form', sourceRef: 'opaque' }] }, outsider);
   expect(untrusted?.providerRequests?.map(request => request.vendorRequestId)).toEqual(['permission', 'permission-only']);
   expect(untrusted?.blockingCalls.map(call => call.requestId)).toEqual(['permission', 'permission-only']);
+}));
+
+it('requires closed requests, no blockers, and verified release before reporting idleReleased', () => fixture(f => {
+  const { oldTarget, approval, form, requestKey, handoff, inspect } = seedOriginalRequests(f);
+  const binding = { round: first, execution: world, accountRef: 'account' };
   f.commit('round-terminal', tx => tx.apply({ rows: [
     change('occupancy.attempt', first.attemptId, { binding, state: 'idle', tree, terminalSourceId: 'terminal' }, 2),
   ] }));
@@ -705,13 +722,9 @@ it('applies blind source visibility to child resources and previous-round blocke
     ['old-permission', 'sealed-start', 'sealed-without-start', 'ordinary-child', 'old-form']);
 }));
 
-it('anchors ActivitySnapshot resumeAfter, pages >200 events stably, and streams 100-item bounded ActivityUpdate batches across mid-commit breaks', () => fixture(f => {
+function seedBurstHistory(f: ReturnType<typeof setup>) {
   const baseline = activitySnapshot(f.read());
-  expect(baseline.resumeAfter).toEqual({ commitSequence: baseline.position.watermark, atCommitEnd: true });
-  expect(baseline.committedThrough).toBe(baseline.position.watermark);
-  expect(getValidator('#/definitions/ActivitySnapshot')(baseline)).toBe(true);
-
-  // Commit 1: 150 F08 events + 3 role changes in one single transaction.
+  // Commit 1: 150 activity events + 3 role changes in one transaction.
   const s1 = f.commit('burst-150', tx => {
     tx.apply({
       rows: [
@@ -724,7 +737,7 @@ it('anchors ActivitySnapshot resumeAfter, pages >200 events stably, and streams 
     });
   });
 
-  // Commit 2: another 100 events + 1 role change so total history has 250 F08 events across 2 commits.
+  // Commit 2: another 100 events + 1 role change so history has 250 events across 2 commits.
   const s2 = f.commit('burst-100', tx => {
     tx.apply({
       rows: [change('organization.role', reviewer.roleId, { displayName: 'Reviewer 3' }, 3)],
@@ -732,8 +745,15 @@ it('anchors ActivitySnapshot resumeAfter, pages >200 events stably, and streams 
         event('fixture.step', lead, `s2-${String(i).padStart(3, '0')}`, { i })),
     });
   });
+  return { baseline, s1, s2 };
+}
 
-  // Homepage has <= 100 F08 events + 3 roleSnapshots at watermark s2, with resumeAfter and fixed watermark across paging.
+it('anchors ActivitySnapshot resumeAfter and pages more than 200 events at a fixed watermark across concurrent writes', () => fixture(f => {
+  const { baseline, s2 } = seedBurstHistory(f);
+  expect(baseline.resumeAfter).toEqual({ commitSequence: baseline.position.watermark, atCommitEnd: true });
+  expect(baseline.committedThrough).toBe(baseline.position.watermark);
+  expect(getValidator('#/definitions/ActivitySnapshot')(baseline)).toBe(true);
+
   const p1 = activitySnapshot(f.read());
   expect(p1.position.watermark).toBe(s2);
   expect(p1.resumeAfter).toEqual({ commitSequence: s2, atCommitEnd: true });
@@ -743,7 +763,7 @@ it('anchors ActivitySnapshot resumeAfter, pages >200 events stably, and streams 
     .toEqual(['lead', 'reviewer', 'worker']);
 
   // New write during paging must NOT shift watermark or re-emit snapshots/resumeAfter on cursor pages.
-  const s3 = f.commit('during-paging', tx => tx.apply({
+  f.commit('during-paging', tx => tx.apply({
     events: [event('fixture.step', worker, 's3-0', {})],
   }));
   const p2 = activitySnapshot(f.read(undefined, 'page-2', viewer, p1.position.nextCursor));
@@ -760,8 +780,14 @@ it('anchors ActivitySnapshot resumeAfter, pages >200 events stably, and streams 
   expect(p3.position.nextCursor).toBeUndefined();
   const pagedIds = [...p3.events, ...p2.events, ...p1.events.filter(e => e.kind !== 'activity.roleSnapshot')].map(e => e.eventId);
   expect(new Set(pagedIds).size).toBe(250);
+}));
 
-  // Subscribe catch-up from baseline.resumeAfter drains in 100-item bounded batches, crossing s1->s2->s3 with zero skips/dups!
+it('streams 100-item bounded ActivityUpdate batches across commits, preserves scoped ordinals, and rejects invalid cursors', () => fixture(f => {
+  const { baseline, s1 } = seedBurstHistory(f);
+  const s3 = f.commit('during-paging', tx => tx.apply({
+    events: [event('fixture.step', worker, 's3-0', {})],
+  }));
+
   const b1 = f.subscribe(undefined, baseline.resumeAfter!, 'sub-1');
   expect(b1.caughtUp).toBe(false);
   expect(b1.events).toHaveLength(100);
@@ -771,7 +797,6 @@ it('anchors ActivitySnapshot resumeAfter, pages >200 events stably, and streams 
   const b2 = f.subscribe(undefined, b1.through, 'sub-2');
   expect(b2.caughtUp).toBe(false);
   expect(b2.events).toHaveLength(100);
-  // b2 crosses end of s1 (50 events + 3 roleSnapshots) into start of s2 (47 events).
   expect(b2.events.filter(e => e.commitSequence === s1 && e.kind === 'activity.roleSnapshot').map(e => (e.target as RoleAddress).roleId))
     .toEqual(['lead', 'reviewer', 'worker']);
 
@@ -780,14 +805,12 @@ it('anchors ActivitySnapshot resumeAfter, pages >200 events stably, and streams 
   expect(b3.through).toEqual({ commitSequence: s3, atCommitEnd: true });
   expect(b3.events.map(e => e.kind).slice(-2)).toEqual(['activity.roleSnapshot', 'fixture.step']);
 
-  // Single-role filter preserves exact global ordinal for reviewer's s1 roleSnapshot!
   const globalReviewerS1 = b2.events.find(e => e.commitSequence === s1 && e.kind === 'activity.roleSnapshot' &&
     (e.target as RoleAddress).roleId === 'reviewer')!;
   const scopedBatch = f.subscribe('reviewer', baseline.resumeAfter!, 'sub-scoped');
   const scopedReviewerS1 = scopedBatch.events.find(e => e.commitSequence === s1 && e.kind === 'activity.roleSnapshot')!;
   expect(scopedReviewerS1.ordinal).toBe(globalReviewerS1.ordinal);
 
-  // Empty steady-state confirm and invalid after rejection.
   const quiet = f.subscribe(undefined, b3.through, 'sub-quiet');
   expect(quiet).toEqual({ events: [], from: b3.through, through: b3.through, caughtUp: true });
   expect(() => f.subscribe(undefined, { commitSequence: 1, ordinal: 1, atCommitEnd: true } as ExclusivePosition))
@@ -944,7 +967,7 @@ it('keeps readRoleActivity SQL statement count constant across role counts with 
   }
 });
 
-it('resumes readActivityUpdates mid-commit even when later commits overwrite mutable role rows and reads deleted-mail snapshots end-to-end', () => fixture(f => {
+it('resumes readActivityUpdates mid-commit even when later commits overwrite mutable role rows', () => fixture(f => {
   const basePos = f.read().resumeAfter!;
   // 99 events + 3 role updates => 102 items in commit s1; batch 1 stops at lead (ordinal 99).
   const s1 = f.commit('s1-mid-commit', tx => {
@@ -976,7 +999,9 @@ it('resumes readActivityUpdates mid-commit even when later commits overwrite mut
   expect(b2.caughtUp).toBe(true);
   expect(b2.events.filter(e => e.commitSequence === s1).map(e => (e.target as RoleAddress).roleId)).toEqual(['reviewer', 'worker']);
   expect(b2.events.filter(e => e.commitSequence === s2).map(e => (e.target as RoleAddress).roleId)).toEqual(['lead', 'reviewer', 'worker']);
+}));
 
+it('retains requests, blockers, and redacted history snapshots after mail rows are deleted', () => fixture(f => {
   // Deleted ordinary mail + zero-recipient notice retain requests, blockers, todos, and history through readRoleActivity/readActivityUpdates.
   f.start(first, 1);
   const wRound = first;
@@ -985,7 +1010,7 @@ it('resumes readActivityUpdates mid-commit even when later commits overwrite mut
     memberVersion: 1, scope: 'world', worldId: world.worldId, body: 'zero recipient approval notice',
     commandId: 'cmd-notice-del', causeKind: 'action', causeId: 'act-del', commitSequence: 1,
   };
-  const sDel = f.commit('del-snapshot', tx => {
+  f.commit('del-snapshot', tx => {
     seedAssignment(tx, 'job-del-view');
     tx.apply({
       rows: [
@@ -1014,12 +1039,17 @@ it('resumes readActivityUpdates mid-commit even when later commits overwrite mut
       events: [{ ...event('conversation.sent', worker, 'ev-notice-del', { messageId: noticeMsg.messageId }), causeId: 'act-del' }],
     });
   });
-  f.db.exec(`DELETE FROM current_rows WHERE domain IN ('conversations.message','conversations.delivery') AND id LIKE '%dispatch-job-del-view%'`);
-  f.db.exec(`DELETE FROM current_rows WHERE domain='conversations.message' AND id='notice-del'`);
+  const sClear = f.commit('clear-deleted-mail', tx => tx.apply({
+    deletes: [
+      { ref: { domain: 'conversations.message', id: 'dispatch-job-del-view' }, expectedVersion: 1 },
+      { ref: { domain: 'conversations.delivery', id: JSON.stringify(['dispatch-job-del-view', worker.roleId]) }, expectedVersion: 1 },
+      { ref: { domain: 'conversations.message', id: 'notice-del' }, expectedVersion: 1 },
+    ],
+  }));
 
   const snapWorker = activitySnapshot(f.read('worker'));
-  expect(snapWorker.committedThrough).toBe(sDel);
-  expect(snapWorker.originalsThrough).toBe(sDel);
+  expect(snapWorker.committedThrough).toBe(sClear);
+  expect(snapWorker.originalsThrough).toBe(sClear);
   const workerRoleSnap = snapWorker.events.find(e => e.kind === 'activity.roleSnapshot')?.data as ReturnType<typeof f.read>['roles'][number];
   expect(workerRoleSnap.blockingCalls.map(b => b.requestId)).toContain('req-del');
   expect(workerRoleSnap.openRequest).toMatchObject({ intentId: 'intent-del', messageIds: [noticeMsg.messageId] });

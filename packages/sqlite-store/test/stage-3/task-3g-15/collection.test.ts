@@ -28,16 +28,27 @@ function collected(db: DatabaseSync, transactions: TransactionPort) {
   const collection = startCollection(readers, options, world, db, transactions);
   const wakeups = new BroadcastChannel(options.launch + '/' + world.worldId);
   const posted: unknown[] = [];
-  wakeups.onmessage = (event: unknown) => posted.push((event as MessageEvent).data);
+  const waiters: { count: number; resolve: () => void }[] = [];
+  wakeups.onmessage = (event: unknown) => {
+    posted.push((event as MessageEvent).data);
+    const completedCount = posted.filter(item => typeof item === 'number').length;
+    for (let i = waiters.length - 1; i >= 0; i--) {
+      if (completedCount >= waiters[i]!.count) waiters.splice(i, 1)[0]!.resolve();
+    }
+  };
+  const waitForCompletions = (count: number) => {
+    if (posted.filter(item => typeof item === 'number').length >= count) return Promise.resolve();
+    return new Promise<void>(resolve => waiters.push({ count, resolve }));
+  };
   onTestFinished(async () => { wakeups.close(); await collection.close(); rmSync(root, { recursive: true, force: true }); });
-  return { collection, posted };
+  return { collection, posted, waitForCompletions };
 }
 
 const turn = () => new Promise(resolve => setImmediate(resolve));
 
 it('runs the deletion after the commits that register letters, on start, after memory reconciliation, and not after stop', async () => {
   const f = fixture();
-  const { collection, posted } = collected(f.db, f.writer);
+  const { collection, posted, waitForCompletions } = collected(f.db, f.writer);
   const send = sender(collection.writer);
   const offer = offerer(f, collection.writer);
   // Registered before the collection starts: the start picks the letter up.
@@ -50,17 +61,17 @@ it('runs the deletion after the commits that register letters, on start, after m
   round();
   expect(census(f.db, 'before-start').reviews).toBe(1);
   collection.start();
-  await turn();
+  await waitForCompletions(1);
   expect(census(f.db, 'before-start')).toMatchObject({ reviews: 0, message: 0, completions: 1 });
-  await expect.poll(() => posted.filter(item => typeof item === 'number').length).toBe(1);
+  expect(posted.filter(item => typeof item === 'number')).toHaveLength(1);
 
   // A commit through the collection's writer has the letter it registers rechecked afterwards. An open offer files only
   // the dispatcher's own copy, which no round takes: it registers at send and goes once its memory is in.
   expect(offer('open-offer').status).toBe('applied');
   expect(census(f.db, 'open-offer')).toMatchObject({ reviews: 1, message: 1, deliveries: 1, roundDeliveries: 0, completions: 0 });
-  await turn();
+  await waitForCompletions(2);
   expect(census(f.db, 'open-offer')).toMatchObject({ reviews: 0, message: 0, deliveries: 0, completions: 1 });
-  await expect.poll(() => posted.filter(item => typeof item === 'number').length).toBe(2);
+  expect(posted.filter(item => typeof item === 'number')).toHaveLength(2);
   // A letter a local role has to consume registers nothing at send and stays.
   expect(send('after-commit', [editor]).status).toBe('received');
   await turn();
@@ -75,7 +86,10 @@ it('runs the deletion after the commits that register letters, on start, after m
   round();
   expect(census(f.db, 'after-commit').reviews).toBe(1);
   expect(send('wake', [editor]).status).toBe('received');
-  await expect.poll(() => census(f.db, 'pending')).toMatchObject({ message: 0, completions: 1 });
+  // Reconciling pending memory + running letterCompletion emit completion wakeups (total >= 3).
+  await waitForCompletions(3);
+  if (census(f.db, 'pending').completions === 0) await waitForCompletions(4);
+  expect(census(f.db, 'pending')).toMatchObject({ message: 0, completions: 1 });
   expect(census(f.db, 'after-commit')).toMatchObject({ message: 0, completions: 1 });
   expect(f.db.prepare('SELECT count(*) AS n FROM memory_pending_sources').get()).toEqual({ n: 0 });
 

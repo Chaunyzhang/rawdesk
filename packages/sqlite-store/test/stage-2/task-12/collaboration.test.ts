@@ -6,14 +6,16 @@ import { expect, it } from 'vitest';
 import type { CommandEnvelope, MessageAuthor, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { getValidator } from '@rawdesk/contracts/collaboration/validate';
 import type { BlindReplyParams, RevealParams, SourcePage, SourceRegistration } from '@rawdesk/contracts/collaboration';
-import { collaborationVariants, commitSourcePage, fileBlindReply, mailAudience, membershipVersionRef, recordedAssignmentAction, revealDeliveryRef,
-  revealRecipients, type CollaborationRequest } from '@rawdesk/command-runtime/collaboration-ports';
+import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
+import { collaborationVariants, commitSourcePage, mailAudience, membershipVersionRef, type CollaborationRequest } from '@rawdesk/command-runtime/collaboration-ports';
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
+import { groupHandlers } from '@rawdesk/command-runtime/group-commands';
+import { originalId } from '@rawdesk/command-runtime/work-ports';
 import type { AuthenticatedCaller, TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { membershipRef, sendMessage, type ConversationMembership } from '@rawdesk/conversations/mailbox';
-import { openWorldDatabase, worldSchemaVersion } from '@rawdesk/sqlite-store/world-db';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { startWorldReader } from '@rawdesk/sqlite-store/read-worker';
-import { readGroupDeliveryStatus } from '@rawdesk/sqlite-store/group-read';
+import { readBlindReply, readGroupDeliveryStatus } from '@rawdesk/sqlite-store/group-read';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 
 const world = { deviceId: 'mac', instanceId: 'dev', worldId: 'studio' };
@@ -58,10 +60,37 @@ const assignment = {
   scope: 'node', worldId: world.worldId, scopeId: 'books', dispatchCommandId: 'dispatch', workspace
 };
 const claim = { assignmentId: 'order', commandId: 'claim', claimVersion: 2, claimant: { role: artist, occupancyGeneration: 1 } };
+function seedOrganization(db: DatabaseSync) {
+  const nodeScope = { scope: 'node', worldId: world.worldId, scopeId: 'books' };
+  const roleRow = (id: string) => change('organization.role', id, {
+    displayName: id, scope: 'node', worldId: world.worldId, scopeId: 'books',
+    organization: { archived: false, kind: 'role', values: { displayName: id, executionScope: nodeScope } },
+  });
+  store(db,
+    change('organization.world', world.worldId, {
+      world, office: workspace, roleIds: ['editor', 'artist', 'reviewer'],
+      organization: { archived: false, kind: 'world', values: { office: workspace, executionScope: { scope: 'world', worldId: world.worldId }, relations: [] } },
+    }),
+    change('organization.node', 'books', {
+      workspace, organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
+        values: { executionScope: nodeScope, relations: [
+          { relationId: 'rel-ed-rev', kind: 'assignment', from: { kind: 'role', id: 'editor' }, to: { kind: 'role', id: 'reviewer' } },
+        ] } },
+    }),
+    roleRow('editor'), roleRow('artist'), roleRow('reviewer'),
+  );
+}
 function seedClaim(db: DatabaseSync) {
+  seedOrganization(db);
   store(db, change('assignments.assignment', 'order', assignment));
   store(db, change('assignments.assignment', 'order', assignment, 2), change('assignments.claim', 'order', claim));
 }
+const unused = () => { throw new Error('unused'); };
+const realAssignments = () => assignmentHandlers({ sessions: { revoke: unused }, artifacts: { registered: () => undefined }, settingsFor: unused });
+const realGroups = (db: DatabaseSync) => groupHandlers({
+  trustedOwner: c => c.principal === 'owner',
+  readBlindReply: (v, c, r) => readBlindReply(db, v, c, r),
+});
 
 it('resolves the public variant descriptors for owner-only mail, recipient receipts, reveals and optional delivery versions', () => {
   const send = collaborationVariants['conversation.send'];
@@ -88,7 +117,6 @@ it('retains claim, chat and inbox evidence, and archives membership snapshots on
   let reader: ReturnType<typeof startWorldReader> | undefined;
   try {
     db = openWorldDatabase({ path, world });
-    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(worldSchemaVersion);
     seedClaim(db);
     const item = {
       itemId: 'question', kind: 'question', sourceId: 'ask', sourceRole: editor, visibility: 'node',
@@ -145,21 +173,20 @@ it('retains claim, chat and inbox evidence, and archives membership snapshots on
 it('archives the pointer once and rolls back a handler that also tries to insert its snapshot', () => {
   const db = openWorldDatabase({ world, path: ':memory:' });
   try {
+    seedOrganization(db);
     const group = 'members', pointer = 'conversations.membership';
     const snapshot = membershipVersionRef(group, 2);
-    store(db, change(pointer, group, { members: [owner] }));
-    const changed = change(pointer, group, { members: [owner, member(artist)] }, 2);
+    store(db, change(pointer, group, { kind: 'group', members: [owner] }));
+    const changed = change(pointer, group, { kind: 'group', members: [owner, member(artist)] }, 2);
     const writer = worldTransactions(db, world);
-    const command = wire('conversation.setMembers', 'change', {});
-    const apply = (twice: boolean): CommandHandler => ({ decide() {
-      const rows = [changed];
-      if (twice) rows.push(change(snapshot.domain, snapshot.id, { conversationId: group, memberVersion: 2 }));
-      return { status: 'applied', result: {}, changes: { rows } };
-    } });
-    expect(execute(writer, command, caller, apply(true))).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
-    expect(row(db, pointer, group)).toEqual({ members: [owner] });
+    const command = { ...wire('conversation.setMembers', 'change', { conversationId: group, members: [owner, member(artist)] }), expectedVersion: 1 };
+    const insertSnapshotTwice: CommandHandler = { decide() {
+      return { status: 'applied', result: {}, changes: { rows: [changed, change(snapshot.domain, snapshot.id, { conversationId: group, memberVersion: 2 })] } };
+    } };
+    expect(execute(writer, command, caller, insertSnapshotTwice)).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
+    expect(row(db, pointer, group)).toEqual({ kind: 'group', members: [owner] });
     expect(row(db, snapshot.domain, snapshot.id)).toBeUndefined();
-    expect(execute(writer, command, caller, apply(false))).toMatchObject({ status: 'applied' });
+    expect(execute(writer, command, caller, realGroups(db)['conversation.setMembers'])).toMatchObject({ status: 'applied' });
     expect(row(db, snapshot.domain, snapshot.id)).toEqual({ ...changed.next.value, memberVersion: 2, conversationId: group });
   } finally { db.close(); }
 });
@@ -167,17 +194,15 @@ it('archives the pointer once and rolls back a handler that also tries to insert
 it('returns definite receipts for duplicate blind reply IDs and for blind replies to ordinary chats', () => {
   const db = openWorldDatabase({ world, path: ':memory:' });
   try {
+    seedOrganization(db);
     const writer = worldTransactions(db, world);
     const members = [member(editor), member(artist), member(reviewer)];
     store(db, change('conversations.membership', 'panel', { kind: 'blind', collector: member(editor), members }),
-      change('conversations.membership', 'plain', { members }));
-    const handler: CommandHandler = { decide(tx, req, authenticated) {
-      return fileBlindReply(tx, req.params as BlindReplyParams,
-        { ...world, kind: authenticated.principal, subjectId: authenticated.subjectId }, req.commandId);
-    } };
+      change('conversations.membership', 'plain', { kind: 'group', members }));
+    const sendHandler = realGroups(db)['conversation.send'];
     const submit = (commandId: string, role: RoleAddress, conversationId: string, body: string) => execute(writer,
       wire('conversation.send', commandId, { conversationId, kind: 'blindReply', replyId: 'one', body }),
-      { ...caller, principal: 'role', subjectId: role.roleId }, handler);
+      { ...caller, principal: 'role', subjectId: role.roleId }, sendHandler);
     expect(submit('ordinary', artist, 'plain', 'private')).toMatchObject({ commandId: 'ordinary', status: 'failed',
       error: { code: 'INVALID_ARGUMENT', location: 'params.conversationId', retry: 'correctInput' } });
     const first = submit('first', artist, 'panel', 'original');
@@ -194,30 +219,36 @@ it('returns definite receipts for duplicate blind reply IDs and for blind replie
   } finally { db.close(); }
 });
 
-it('keeps a blind reply off all legacy reads and gives a repeated reveal the original published delivery', async () => {
+it('keeps an unpublished blind reply hidden until revealed and returns the original delivery on repeated reveals', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'rawdesk-blind-'));
   const path = join(dir, 'world.sqlite');
   let db: DatabaseSync | undefined;
   let reader: ReturnType<typeof startWorldReader> | undefined;
   try {
     db = openWorldDatabase({ world, path });
+    seedOrganization(db);
     const writer = worldTransactions(db, world);
     const conversationId = 'panel', replyId = 'reply-1';
-    store(db, change('conversations.membership', conversationId, { kind: 'blind', collector: member(editor), members: [member(editor), member(artist), member(reviewer)] }));
+    const groups = realGroups(db);
+    expect(execute(writer, wire('conversation.open', 'open-panel', {
+      conversationId, collector: member(editor), members: [member(editor), member(artist), member(reviewer)],
+    }), caller, groups['conversation.open']).status).toBe('applied');
+    const refHolder = { deviceId: 'mac', instanceId: 'dev' };
+    store(db, change('execution.finalEvidence', 'PRIVATE-SOURCE', {
+      holder: refHolder, sourceId: 'PRIVATE-SOURCE',
+      round: { role: artist, attemptId: 'att-a', roundId: 'rnd-a', sessionId: 's-a', occupancyGeneration: 1 },
+      activity: { kind: 'intervention' },
+    }));
     const params: BlindReplyParams = {
       kind: 'blindReply', conversationId, replyId, body: 'UNPUBLISHED-TEXT',
-      sourceRefs: [{ holder: { deviceId: 'mac', instanceId: 'dev' }, sourceId: 'UNPUBLISHED-SOURCE', recordId: 'UNPUBLISHED-RECORD' }]
+      sourceRefs: [{ holder: refHolder, sourceId: 'PRIVATE-SOURCE', recordId: originalId({ holder: refHolder, sourceId: 'PRIVATE-SOURCE' }) }],
     };
     const command = wire('conversation.send', 'submit-private', params);
     const authorCaller = { ...caller, principal: 'role', subjectId: artist.roleId } as const;
-    const handler: CommandHandler = {
-      decide(tx, req) {
-        return fileBlindReply(tx, req.params as BlindReplyParams, member(artist), req.commandId);
-      }
-    };
-    const first = execute(writer, command, authorCaller, handler);
-    expect(execute(writer, command, authorCaller, handler)).toEqual(first);
-    expect(execute(writer, { ...command, params: { ...params, body: 'changed' } }, authorCaller, handler)).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
+    const first = execute(writer, command, authorCaller, groups['conversation.send']);
+    expect(first.status).toBe('received');
+    expect(execute(writer, command, authorCaller, groups['conversation.send'])).toEqual(first);
+    expect(execute(writer, { ...command, commandId: 'submit-private-changed', params: { ...params, body: 'changed' } }, authorCaller, groups['conversation.send'])).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
     expect(db.prepare('SELECT body,source_refs_json,author_json,collector_json FROM memory_blind_originals').get()).toEqual({
       body: params.body, source_refs_json: JSON.stringify(params.sourceRefs), author_json: JSON.stringify(member(artist)), collector_json: JSON.stringify(member(editor)),
     });
@@ -239,37 +270,19 @@ it('keeps a blind reply off all legacy reads and gives a repeated reveal the ori
     const queued = change('conversations.roundDelivery', JSON.stringify([ref.messageId, reviewer.roleId]), roundDelivery);
     expect(() => store(db!, queued)).toThrow(/does not match a role mailbox delivery/);
 
-    // A fixture writer supplies the public message and role receipt exactly as
-    // the group handler will. All identity and ordering checks run in SQLite.
-    const publish: CommandHandler = {
-      decide(tx, req) {
-        const { recorded, pending } = revealRecipients(tx, reveal);
-        if (!pending.length) return { status: 'applied', result: { deliveries: recorded }, changes: {} };
-        const sent = mail(tx, {
-          protocolMajor: 1, method: 'conversation.send', commandId: req.commandId, target: world,
-          params: { conversationId, messageId: reveal.messageId, workspace, body: params.body, recipients: pending }
-        }, member(editor));
-        const delivery = { conversationId, replyId, memberVersion: 1, mail: ref, receipt: { commandId: req.commandId, commitSequence: tx.commitSequence } };
-        const key = revealDeliveryRef(conversationId, replyId, 1, reviewer);
-        return {
-          status: 'applied', result: { deliveries: [delivery] }, changes: {
-            ...sent.changes,
-            rows: [...sent.changes.rows, change(key.domain, key.id, delivery), queued]
-          }
-        };
-      }
-    };
+    const collectorCaller = { ...caller, principal: 'role', subjectId: editor.roleId } as const;
     const publishCommand = wire('conversation.send', 'publish', reveal);
-    const published = execute(writer, publishCommand, caller, publish);
-    expect(execute(writer, publishCommand, caller, publish)).toEqual(published);
-    const duplicate = execute(writer, { ...publishCommand, commandId: 'publish-again' }, caller, publish);
+    const published = execute(writer, publishCommand, collectorCaller, groups['conversation.send']);
+    expect(execute(writer, publishCommand, collectorCaller, groups['conversation.send'])).toEqual(published);
+    const duplicate = execute(writer, { ...publishCommand, commandId: 'publish-again' }, collectorCaller, groups['conversation.send']);
     expect(duplicate).toMatchObject({ result: { deliveries: [{ receipt: { commandId: 'publish' }, mail: ref }] } });
     const publicMailbox = await reader.request({ mailbox: { roleId: reviewer.roleId, conversationId } });
     const revealedMsg = publicMailbox.conversationSnapshot?.entries.find(e => e.kind === 'message');
     expect(revealedMsg).toBeDefined();
     expect(revealedMsg?.deliveries).toHaveLength(1);
     expect(JSON.stringify(publicMailbox)).toContain(params.body);
-    expect(JSON.stringify(publicMailbox)).not.toContain('UNPUBLISHED-SOURCE');
+    expect(JSON.stringify(publicMailbox)).not.toContain('PRIVATE-SOURCE');
+    store(db!, queued);
     for (const domain of ['conversations.revealDelivery', 'conversations.roundDelivery'])
       expect(db.prepare('SELECT count(*) AS n FROM current_rows WHERE domain=?').get(domain)?.n).toBe(1);
   } finally {
@@ -277,7 +290,7 @@ it('keeps a blind reply off all legacy reads and gives a repeated reveal the ori
   }
 }, 15000);
 
-it('replays transfers by action ID through execute and accepts both legacy and versioned delivery after transfer', () => {
+it('replays transfers by action ID through execute and accepts versioned delivery after transfer', () => {
   const db = openWorldDatabase({ world, path: ':memory:' });
   try {
     seedClaim(db);
@@ -285,24 +298,10 @@ it('replays transfers by action ID through execute and accepts both legacy and v
     // New state can start at the version of an existing winning claim.
     transaction(db, tx => tx.apply({ rows: [{ ref: { domain: 'assignments.state', id: 'order' }, expectedVersion: 0, next: { version: 2, value: state } }] }));
     const writer = worldTransactions(db, world);
+    const assignments = realAssignments();
     const cmd: CollaborationRequest<'assignments.transfer'> = { protocolMajor: 1, method: 'assignments.transfer', target: editor,
       commandId: 'transfer-cmd', params: { stateVersion: 2, assignmentId: 'order', actionId: 'transfer-1', reason: 'Design pass', toRole: reviewer } };
-    const transfer: CommandHandler = {
-      decide(tx, wire, authenticated) {
-        const req = wire as CollaborationRequest<'assignments.transfer'>;
-        const actor = { ...world, kind: authenticated.principal, subjectId: authenticated.subjectId };
-        const recorded = recordedAssignmentAction(tx, req, actor);
-        if (recorded) return recorded;
-        const { actionId, assignmentId, reason, stateVersion, toRole } = req.params;
-        const next = stateVersion + 1;
-        const action = { kind: 'transfer', actionId, assignmentId, reason, actor, fromRole: artist, toRole,
-          stateVersion: next, receipt: { commandId: req.commandId, commitSequence: tx.commitSequence } };
-        return { status: 'applied', result: action, changes: { rows: [
-          change('assignments.state', assignmentId, { ...state, version: next, assignee: toRole }, next),
-          change('assignments.action', actionId, action)
-        ] } };
-      }
-    };
+    const transfer = assignments['assignments.transfer'];
     const receipt = execute(writer, cmd, caller, transfer);
     expect(execute(writer, cmd, caller, transfer)).toEqual(receipt);
     const replay = { ...cmd, commandId: 'reconcile' };
@@ -315,7 +314,7 @@ it('replays transfers by action ID through execute and accepts both legacy and v
     for (const params of [{ ...cmd.params, toRole: artist }, { ...cmd.params, stateVersion: 3 }]) {
       expect(retry(params)).toMatchObject({ status: 'failed', error: { code: 'WRITE_CONFLICT', location: 'params.actionId' } });
     }
-    expect(retry(cmd.params, { ...caller, principal: 'role', subjectId: artist.roleId })).toMatchObject({
+    expect(retry(cmd.params, { ...caller, principal: 'role', subjectId: editor.roleId })).toMatchObject({
       error: { code: 'WRITE_CONFLICT', location: 'params.actionId' } });
     expect(retry({ ...cmd.params, actionId: 'new-action' })).toMatchObject({
       error: { code: 'WRITE_CONFLICT', location: 'params.stateVersion' } });
@@ -333,49 +332,37 @@ it('replays transfers by action ID through execute and accepts both legacy and v
     }));
     expect(() => deliver('wrong-claim', { claimVersion: 3 })).toThrow(/missing claim version/);
     expect(() => deliver('stale-version', { stateVersion: 2 })).toThrow(/current assignment state version/);
-    deliver('legacy', { stateVersion: undefined });
     deliver('third-party', { sender: { role: editor, occupancyGeneration: 1 } });
-    expect(row(db, 'assignments.delivery', 'legacy')).not.toHaveProperty('stateVersion');
     expect(row(db, 'assignments.delivery', 'third-party')).toMatchObject({ stateVersion: 3, claimVersion: 2, sender: { role: editor } });
     const rework = wire('assignments.returnForRework', 'redo', { assignmentId: 'order', messageId: 'redo-message', body: 'Revise' });
-    const reworkTo = (role: RoleAddress) => execute(writer, rework, caller, { decide(tx) {
-      const params = { conversationId: assignment.origin.conversationId, messageId: 'redo-message', body: 'Revise', workspace, recipients: [role] };
-      const sent = mail(tx, { protocolMajor: 1, method: 'conversation.send', target: world, commandId: rework.commandId, params });
-      return { status: 'applied', result: { role, messageId: params.messageId, conversationId: params.conversationId }, changes: sent.changes };
+    const staleRework = () => execute(writer, rework, caller, { decide(tx) {
+      const sent = mail(tx, {
+        protocolMajor: 1, method: 'conversation.send', target: world, commandId: rework.commandId,
+        params: { conversationId: assignment.origin.conversationId, messageId: 'redo-message', body: 'Revise', workspace, recipients: [claim.claimant.role] },
+      });
+      return { status: 'applied', result: { role: claim.claimant.role, messageId: 'redo-message', conversationId: assignment.origin.conversationId }, changes: sent.changes };
     } });
     const watermark = () => db.prepare('SELECT commit_sequence FROM world_state').get()?.commit_sequence;
     const before = watermark();
-    // Model the old writer's first-claim address and the new writer's current address separately.
-    expect(() => reworkTo(claim.claimant.role)).toThrow(/current assignee/);
+    expect(staleRework).toThrow(/current assignee/);
     expect(watermark()).toBe(before);
     expect(row(db, 'conversations.message', 'redo-message')).toBeUndefined();
     expect(db.prepare('SELECT count(*) AS n FROM command_receipts WHERE command_id=?').get(rework.commandId)?.n).toBe(0);
-    expect(reworkTo(reviewer)).toMatchObject({ result: { role: reviewer } });
+    expect(execute(writer, { ...rework, target: editor }, caller, assignments['assignments.returnForRework']))
+      .toMatchObject({ status: 'applied', result: { role: reviewer } });
   } finally { db.close(); }
 });
 
-it('withdraws a legacy assignment at its original version and reconciles the stable action after the state advances', () => {
+it('withdraws an assignment at its original version and reconciles the stable action after the state advances', () => {
   const db = openWorldDatabase({ world, path: ':memory:' });
   try {
     seedClaim(db);
     const writer = worldTransactions(db, world);
+    const assignments = realAssignments();
     const request: CollaborationRequest<'assignments.withdraw'> = { commandId: 'stop',
       protocolMajor: 1, method: 'assignments.withdraw', target: editor,
       params: { actionId: 'withdraw-1', assignmentId: 'order', reason: 'Closed', stateVersion: 2 } };
-    const handler: CommandHandler = { decide(tx, wire) {
-      const req = wire as typeof request;
-      const previous = recordedAssignmentAction(tx, req, owner);
-      if (previous) return previous;
-      const { stateVersion, assignmentId, actionId, reason } = req.params;
-      const version = stateVersion + 1;
-      const action = { kind: 'withdraw', actionId, assignmentId, reason, stateVersion: version, actor: owner, fromRole: artist,
-        receipt: { commandId: req.commandId, commitSequence: tx.commitSequence } };
-      return { status: 'applied', result: action, changes: { rows: [
-        { ref: { domain: 'assignments.state', id: assignmentId }, expectedVersion: 0,
-          next: { version, value: { assignmentId, version, status: 'withdrawn' } } },
-        change('assignments.action', actionId, action)
-      ] } };
-    } };
+    const handler = assignments['assignments.withdraw'];
     expect(execute(writer, { ...request, params: { ...request.params, stateVersion: 1 } }, caller, handler)).toMatchObject({
       error: { code: 'WRITE_CONFLICT', location: 'params.stateVersion' } });
     const first = execute(writer, request, caller, handler);

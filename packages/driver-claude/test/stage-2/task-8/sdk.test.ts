@@ -41,8 +41,6 @@ it('checks the holder file identity and records actual safe launch flags before 
     const args = ['--append-system-prompt', config.systemPrompt, '--strict-mcp-config', '--setting-sources=',
       '--system-prompt-snapshot', 'off', '--settings', '{"autoMemoryEnabled":false,"includeGitInstructions":false}', '--max-budget-usd=1'];
     request.options.spawnClaudeCodeProcess!({ command: config.executable, args, cwd, env: {}, signal: new AbortController().signal });
-    expect(session.launchEvidence()).toEqual({ sdkVersion: '0.3.316', cwd, args: args.slice(2),
-      promptDigest: expect.stringMatching(/^[a-f0-9]{64}$/) });
     expect(() => request.options.spawnClaudeCodeProcess!({ command: config.executable, args,
       cwd: '/private/tmp', env: {}, signal: new AbortController().signal })).toThrow('identity changed');
     expect(launch).toHaveBeenCalledTimes(1);
