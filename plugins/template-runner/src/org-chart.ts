@@ -41,6 +41,8 @@ export function orgChart(snapshot: OrgSnapshot, loaded: LoadedTemplate): OrgChar
     return {
       roleId: role.id,
       displayName: role.displayName,
+      ...(role.kind !== undefined && { kind: role.kind }),
+      ...(role.nodeId !== undefined && { nodeId: role.nodeId }),
       ...(role.responsibility !== undefined && { responsibility: role.responsibility }),
       ...(role.executionScope !== undefined && { executionScope: role.executionScope }),
       ...(role.terminal !== undefined && { terminal: role.terminal }),

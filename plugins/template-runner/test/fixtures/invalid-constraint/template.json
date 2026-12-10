@@ -1,10 +1,9 @@
 {
   "displayName": "约束写错测试",
   "nodeKinds": {},
-  "nodes": [],
-  "roles": ["alpha"],
+  "roleKinds": ["alpha"],
   "hierarchyLinkKinds": [],
-  "relations": [],
+  "hierarchy": [],
   "constraints": [
     {
       "ops": ["delegate"],

@@ -1,8 +1,8 @@
 # 组织模板插件标准
 
-这份标准给人和 Agent 对照使用：只要按下面建一个文件夹、写好这几份文件，不用写任何代码，就能放进 RawDesk 里建组织、画组织图和拦住越界操作。
+这份标准给人和 Agent 对照使用：只要按下面建一个文件夹、写好这几份文件，不用写任何代码，就能放进 RawDesk 里规定组织规矩、按种类加层和岗位、画组织图和拦住越界操作。
 
-预装的模板运行器插件（`template-runner@1`）会按这份标准读模板、检查错误，并把模板转成引擎的一次提交（`organization.apply`）。同一个模板可以反复建好几个组织，建好之后各组织互不影响；模板卸掉后，已经建出来的组织、岗位、Agent 和聊天记录都留着，只是组织图按普通链接平铺，约束也不再起作用，装回来就恢复。
+模板只管规矩，不预先建任何层或岗位。预装的模板运行器插件（`template-runner@1`）会按这份标准读模板、检查错误，并开放工具：建空组织（`templates.createOrganization`）、按种类加层（`templates.addNode`）、按种类加岗位并自动连上下级和默认帮手（`templates.addRole`），以及画组织图（`templates.orgChart`）。同一个模板可以反复建好几个组织，建好之后各组织互不影响；模板卸掉后，已经建出来的组织、层、岗位、Agent 和聊天记录都留着，只是不能再按种类往里加、组织图按普通链接平铺、约束也不再起作用，装回来就恢复。
 
 ---
 
@@ -13,16 +13,16 @@
 ```text
 <模板号>/
 ├─ plugin.json        插件清单：我是谁、版本多少、依赖 template-runner@1
-├─ template.json      组织结构：节点种类、节点、岗位名单、链接、上下级、默认帮手、约束
+├─ template.json      组织规矩：默认名、层种类与可挂处、岗位种类名单、上下级、默认帮手、约束
 ├─ roles/
-│  └─ <岗位键>.md     每个岗位一份：开头几行写岗位资料，下面正文写提示词
+│  └─ <种类>.md       每种岗位一份：开头几行写岗位资料与允许放置的层，下面正文写提示词
 └─ README.md          在「＋」列表里给老板看的简短介绍
 ```
 
 注意事项：
 - 模板文件夹里不能出现代码入口（`plugin.json` 里不能写 `entry` 和 `provides`）。
-- 模板不写工作目录；承载预算或凭据的节点建出来时，默认使用当前世界的办公室目录（由引擎处理）。
-- 模板里不修改系统内置的 `raw` 岗位提示词。链接里可以把 `raw` 当作来源或目标，这样建组织时会自动连上世界的 `raw`。
+- 模板不写工作目录；承载预算或凭据的层建出来时，默认使用当前世界的办公室目录（由引擎处理）；不承载预算和凭据的层，工作范围自动取最近的承载预算或凭据的上层（没有就取 `"world"`）。
+- 模板里不修改系统内置的 `raw` 岗位提示词。`hierarchy` 里可以把 `raw` 当作上级种类，这样按种类添加对应岗位时会自动从世界的 `raw` 连出上下级链接。
 
 ---
 
@@ -43,66 +43,54 @@
 
 ---
 
-### 2. `template.json`（组织结构与规则）
+### 2. `template.json`（组织规矩与约束）
 
-必填 JSON 对象，字段如下：
+必填 JSON 对象，字段如下（不再有 `nodes`、`relations`）：
 
 | 字段 | 必填 | 类型 | 什么意思 |
 |---|---|---|---|
 | `displayName` | 是 | 非空字符串 | 组织的默认名字。老板新建组织时填了自己的名字，就用老板填的。 |
-| `nodeKinds` | 是 | 对象 | 先声明这个模板里有哪些节点种类，以及哪种能记预算、哪种能放凭据（见下表）。如果模板不建节点，写 `{}`。 |
-| `nodes` | 是 | 数组 | 开局一起建出来的节点列表。没有节点就写 `[]`。 |
-| `roles` | 是 | 字符串数组 | 岗位键名列表，至少一个；不能重复，也不能写 `"raw"`。每个键名必须对应 `roles/<键名>.md`。 |
-| `hierarchyLinkKinds` | 否 | 字符串数组 | 声明哪些 `kind` 的链接算作「上下级」链接，用来画树形组织图和做方向约束。不写或写 `[]` 表示全平级，没有上下级。 |
-| `defaultHelperRole` | 否 | 字符串 | 非末端岗位派临时 Worker 没指定底板时，默认用哪一个岗位（填 `roles` 里的键名）。 |
-| `relations` | 是 | 数组 | 开局要连上的链接列表。没有链接就写 `[]`。 |
+| `nodeKinds` | 是 | 对象 | 声明这个模板里有哪些层种类、每种承载什么能力、能挂在哪（见下表）。不需要层的纯平级模板写 `{}`。 |
+| `roleKinds` | 是 | 字符串数组 | 岗位种类名列表，至少一个；不能重复，也不能写 `"raw"`。每个种类必须对应 `roles/<种类>.md`。 |
+| `hierarchyLinkKinds` | 条件 | 字符串数组 | 声明哪些 `kind` 的链接算作「上下级」链接，用来画树形组织图和做方向约束；添加岗位自动连线时使用第一种。声明了 `hierarchy` 时不能为空；全平级模板写 `[]` 或省略。 |
+| `hierarchy` | 是 | 数组 | 上下级连线规则列表（见下表）。全平级模板写 `[]`。 |
+| `defaultHelperRole` | 否 | 字符串 | 非末端岗位派临时 Worker 没指定底板时，默认用哪一种岗位（填 `roleKinds` 里的种类名）。 |
 | `constraints` | 否 | 数组 | 声明式操作约束列表（见第三节）。没有约束写 `[]` 或省略。 |
 
-#### `nodeKinds` 里每一种节点怎么写
+#### `nodeKinds` 里每一种层怎么写
 
-键名是你自己起的种类名（例如 `"business"`、`"department"`），值是一个对象：
-
-| 字段 | 必填 | 类型 | 什么意思 |
-|---|---|---|---|
-| `displayName` | 否 | 非空字符串 | 这种节点的中文称呼，比如 `"业务"`、`"部门"`。 |
-| `carriesBudget` | 是 | 布尔值 | `true` 表示这种节点可以单独设预算限额；`false` 表示不能。 |
-| `carriesCredentials` | 是 | 布尔值 | `true` 表示这种节点可以单独授权业务凭据；`false` 表示不能。 |
-
-#### `nodes` 里每个节点怎么写
+键名是你自己起的层种类名（例如 `"business"`、`"department"`，不能使用保留词 `"org"`），值是一个对象：
 
 | 字段 | 必填 | 类型 | 什么意思 |
 |---|---|---|---|
-| `key` | 是 | 非空字符串 | 模板内节点代号，不能用 `"world"` 或 `"raw"`，节点之间不能重名。 |
-| `kind` | 是 | 非空字符串 | 必须是 `nodeKinds` 里已经声明过的种类名。 |
-| `displayName` | 是 | 非空字符串 | 节点显示名称。 |
-| `responsibility` | 否 | 字符串 | 这个节点的职责说明。 |
-| `rules` | 否 | 字符串 | 节点规则文本，引擎会注入在该范围干活的岗位提示词里。 |
-| `executionScope` | 条件 | 字符串 | 填 `"world"` 或某个承载型节点的 `key`。如果当前节点自己就承载预算或凭据，省略时默认指向它自己；如果它既不承载预算也不承载凭据（比如 `"department"`），就必须明确指明它挂在哪个承载型节点或 `"world"` 上。 |
+| `displayName` | 否 | 非空字符串 | 这种层的中文称呼，比如 `"业务"`、`"部门"`。 |
+| `carriesBudget` | 是 | 布尔值 | `true` 表示这种层可以单独设预算限额；`false` 表示不能。 |
+| `carriesCredentials` | 是 | 布尔值 | `true` 表示这种层可以单独授权业务凭据；`false` 表示不能。 |
+| `parents` | 是 | 非空字符串数组 | 允许这种层挂在哪，至少写一项：`"org"` 表示可直接挂在组织下面（不传 `parentNodeId`），也可以写 `nodeKinds` 里的其他层种类名。 |
 
-#### `relations` 里每条链接怎么写
+#### `hierarchy` 里每条上下级规则怎么写
 
 | 字段 | 必填 | 类型 | 什么意思 |
 |---|---|---|---|
-| `kind` | 是 | 非空字符串 | 链接种类名，比如 `"link"`、`"reports_to"`。如果写进 `hierarchyLinkKinds`，它就表示从 `from` 到 `to` 的上下级关系。 |
-| `from` | 是 | `{ "kind": "role" \| "node", "key": "..." }` | 起点。`kind` 是 `"role"` 时，`key` 可以写 `roles` 里的键名或内置的 `"raw"`；`kind` 是 `"node"` 时，`key` 必须是 `nodes` 里的节点键名。 |
-| `to` | 是 | `{ "kind": "role" \| "node", "key": "..." }` | 终点，校验规则同 `from`。 |
-| `responsibility` | 否 | 字符串 | 这条协作或交办关系的说明。 |
+| `from` | 是 | 非空字符串 | 上级岗位种类名，填 `roleKinds` 里的种类名或内置的 `"raw"`。 |
+| `to` | 是 | 非空字符串 | 下级岗位种类名，必须是 `roleKinds` 里的种类名（不能是 `"raw"`）。 |
+| `responsibility` | 否 | 字符串 | 这条上下级关系的职责说明，会自动带进创建的链接里。 |
 
-同一套 `(kind, from, to)` 不能重复写两条。
+同一对 `(from, to)` 不能重复写两条，且 `from -> to` 不能构成环路（不能自环，也不能 `A -> B -> A`）。
 
 ---
 
-### 3. `roles/<岗位键>.md`（岗位定义与提示词）
+### 3. `roles/<岗位种类>.md`（岗位种类定义与提示词）
 
-每个列在 `template.json` `roles` 里的岗位，必须在 `roles/` 下有一份同名的 `.md` 文件（不能多出未在 `roles` 里声明的 `.md` 文件）。
+每个列在 `template.json` `roleKinds` 里的岗位种类，必须在 `roles/` 下有一份同名的 `.md` 文件（不能多出未在 `roleKinds` 里声明的 `.md` 文件）。
 
-文件分成两段：开头用两行单独的 `---` 包住岗位资料，下面正文就是这个岗位的提示词。
+文件分成两段：开头用两行单独的 `---` 包住岗位资料，下面正文就是这个岗位种类的提示词。
 
 ```markdown
 ---
 displayName: 岗位显示名
 responsibility: 一句话写清这个岗位负责什么
-executionScope: business
+placedIn: ["business"]
 terminal: false
 ---
 这里是这个岗位实际收到的提示词正文，可以写多段。
@@ -112,10 +100,10 @@ terminal: false
 
 | 字段 | 必填 | 类型 | 什么意思 |
 |---|---|---|---|
-| `displayName` | 是 | 非空字符串 | 显示给老板看的名字，比如 `Leader`、`PM`。 |
+| `displayName` | 是 | 非空字符串 | 这种岗位的默认显示名，例如 `Leader`、`PM`；加岗位没传自定义名字时用它。 |
 | `responsibility` | 是 | 非空字符串 | 岗位职责，写进组织对象。 |
-| `executionScope` | 否 | 字符串 | `"world"` 或某个承载预算/凭据的节点 `key`；不写默认 `"world"`。 |
-| `terminal` | 否 | 布尔值 | `true` 表示这是执行末端（例如最底层的 Worker），默认 `false`。 |
+| `placedIn` | 是 | 非空字符串数组 | 允许这种岗位放在哪，至少写一项：可填 `"org"`（可直接挂在组织下，不传 `nodeId`）或 `nodeKinds` 里的层种类名（支持行内 `["business"]` 或多行 `- business`）。 |
+| `terminal` | 否 | 布尔值 | `true` 表示这是执行末端（例如最底层的 Worker），默认 `false`；写入岗位设置 `settings.terminal`，老板后续仍可修改。 |
 | `permissionTags` | 否 | 字符串数组 | 权限标签（支持行内 `["a", "b"]` 或多行 `- a`）；受限制的权限标签由引擎提交时校验。 |
 | `soul` | 否 | 字符串 | 岗位性格与行为设定，有就原样带进岗位设置。 |
 
@@ -162,23 +150,43 @@ terminal: false
 不管是人写的还是 Agent 写的模板，运行器在 `loadTemplate(dir)`（也是安装与加载时跑的同一道检查）里按下面顺序校验：
 
 1. **文件齐全与可读**：`plugin.json`、`template.json`、`README.md`、`roles/` 必须存在；JSON 合法、`README.md` 非空、`roles/*.md` 开头必须有配对的 `---`。
-2. **必填项与字段白名单**：所有必填项非空，不允许出现标准以外的拼写错误字段名；`plugin.json` 必须写 `kind: "template"` 且 `requires` 含 `"template-runner@1"`。
-3. **键名前后对得上**：
-   - `nodes[i].kind` 必须在 `nodeKinds` 里声明过。
-   - `nodes[i].executionScope` 和岗位里的 `executionScope` 如果不是 `"world"`，必须指向存在的节点，且该节点的种类必须至少承载预算或凭据之一。
-   - `template.json` 的 `roles` 与 `roles/*.md` 文件名一一对应（不能缺文件，也不能多出未声明的 `.md` 文件）。
-   - `defaultHelperRole` 和每条 `relations[i].from/to` 引用的节点或岗位键名必须存在（`role` 允许 `"raw"`）。
-4. **上下级链接不成环**：把 `hierarchyLinkKinds` 声明的链接当成有向边，检查不能有自环或任何多步环路（例如 `A -> B -> A`）。
-5. **约束写法合法**：每条规则的 `ops` 非空且在允许列表内、`direction` 必须是上面六种之一、`allowRaw` 为布尔值、`reason` 若提供必须非空。
+2. **必填项与字段白名单**：所有必填项非空，不允许出现标准以外的字段名（旧版 `nodes`、`relations`、`roles`、岗位里的 `executionScope` 等都会被拒）；`plugin.json` 必须写 `kind: "template"` 且 `requires` 含 `"template-runner@1"`。
+3. **种类名前后对得上**：
+   - `nodeKinds.<kind>.parents` 里的每一项，必须是 `"org"` 或 `nodeKinds` 里已声明的层种类。
+   - `template.json` 的 `roleKinds` 与 `roles/*.md` 文件名一一对应（不能缺文件，也不能多出未声明的 `.md` 文件）。
+   - `roles/<种类>.md` 的 `placedIn` 里的每一项，必须是 `"org"` 或 `nodeKinds` 里已声明的层种类。
+   - `defaultHelperRole` 必须在 `roleKinds` 里存在。
+   - `hierarchy[i].from` 必须是 `"raw"` 或 `roleKinds` 里的种类；`hierarchy[i].to` 必须是 `roleKinds` 里的种类（不能是 `"raw"`）。声明了 `hierarchy` 时 `hierarchyLinkKinds` 不能为空。
+4. **层的挂法不成环**：把 `nodeKinds.<kind>.parents`（除 `"org"` 外）当成父子关系，检查不能出现自引用或任何环路（例如 `layer-a` 挂 `layer-b`，`layer-b` 又挂 `layer-a`）。
+5. **上下级不成环**：把 `hierarchy` 规则当成有向边，检查不能有自环或任何多步环路（例如 `A -> B -> A`）。
+6. **约束写法合法**：每条规则的 `ops` 非空且在允许列表内、`direction` 必须是上面六种之一、`allowRaw` 为布尔值、`reason` 若提供必须非空。
 
 只要有任意一项不通过，运行器会抛出 `TemplateValidationError`，明确带出三个字段：
 - `file`：出错的文件相对路径（例如 `template.json` 或 `roles/leader.md`）；
-- `location`：具体字段路径（例如 `relations[0].to.key`、`relations[1]`、`constraints[0].direction`、`frontmatter.displayName`）；
+- `location`：具体字段路径（例如 `nodeKinds.layer-b.parents`、`hierarchy[0].to`、`hierarchy[1]`、`constraints[0].direction`、`frontmatter.placedIn[0]`）；
 - `reason`：人类和 Agent 都能直接照改的具体原因。
 
 ---
 
-## 五、例子 1：公司模板（有节点、有上下级、无约束）
+## 五、运行器工具与自动连线规矩
+
+模板运行器登记了 5 件工具，老板和 Agent 走同一套 `tools.call` 接口：
+
+1. `templates.list`：列出已安装且可用的模板，带上 `nodeKinds`（含 `parents`）、`roleKinds`（含 `displayName`、`responsibility`、`placedIn`、`terminal`）、`hierarchy` 和 `hierarchyLinkKinds`。
+2. `templates.createOrganization { templateId, name }`：只建一个空组织（`organization.apply` 的 `org` 步骤），组织来源记为该模板。
+3. `templates.addNode { orgId, kind, name, parentNodeId? }`：检查组织的模板里有没有这个层种类、以及 `parentNodeId`（不传时代表直接挂在组织下 `"org"`）是否在该种类的 `parents` 允许范围里；不承载预算和凭据的层自动把 `executionScope` 设成最近的承载预算或凭据的上层。放错或组织不是该模板所建则拒收、零写入。
+4. `templates.addRole { orgId, kind, nodeId?, name? }`：检查 `placedIn`（仅当 `placedIn` 包含 `"org"` 时允许省略 `nodeId`），`name` 省略时默认取该岗位种类的 `displayName`；一次 `organization.apply` 事务里同步完成：
+   - 建岗位（带 `kind`、`nodeId`、模板的职责/提示词/`terminal`）；
+   - 按 `hierarchy` 找上级：对每条 `to === kind` 规则，沿所在层及祖先层往上找最近的上级种类岗位（`from === "raw"` 时直接连世界 RAW）连到新岗位；
+   - 按 `hierarchy` 接下级：对每条 `from === kind` 规则，把当前层及下级子树里还没有上级的下级种类岗位连到新岗位下面；
+   - 维护 `defaultHelperRole`：新岗位不是末端且自己不是默认帮手种类时，按「当前层 → 下面各层 → 上面各层」依次找最近的默认帮手岗位设为它的 `defaultHelperRole`；新岗位就是默认帮手种类时，用 `{ op: "helper" }` 给同一层及上面各层里还没有默认帮手的非末端岗位补上。
+5. `templates.orgChart { orgId }`：按 `hierarchyLinkKinds` 排成层级树；模板卸掉后按普通链接平铺。
+
+老板直接用引擎的通用操作往组织里建岗位或节点仍然允许；那样建出来的岗位不带模板 `kind`，模板不会改它，也不替它自动连线。
+
+---
+
+## 六、例子 1：公司模板（有层种类、有上下级、无约束）
 
 对应仓库里的 [plugins/template-company](../../plugins/template-company/template.json)：
 
@@ -197,51 +205,41 @@ terminal: false
 - `template.json`
 ```json
 {
-  "displayName": "公司",
+  "displayName": "公司组织",
   "nodeKinds": {
     "business": {
       "displayName": "业务",
       "carriesBudget": true,
-      "carriesCredentials": true
+      "carriesCredentials": true,
+      "parents": ["org"]
     },
     "department": {
       "displayName": "部门",
       "carriesBudget": false,
-      "carriesCredentials": false
+      "carriesCredentials": false,
+      "parents": ["business"]
     }
   },
-  "nodes": [
-    {
-      "key": "business",
-      "kind": "business",
-      "displayName": "默认业务",
-      "responsibility": "承载业务的独立工作目录、预算与凭据范围。",
-      "executionScope": "business"
-    }
-  ],
-  "roles": ["leader", "pm", "worker"],
+  "roleKinds": ["leader", "pm", "worker"],
   "hierarchyLinkKinds": ["link"],
-  "defaultHelperRole": "worker",
-  "relations": [
+  "hierarchy": [
     {
-      "kind": "link",
-      "from": { "kind": "role", "key": "raw" },
-      "to": { "kind": "role", "key": "leader" },
+      "from": "raw",
+      "to": "leader",
       "responsibility": "协调业务目标与进展汇报"
     },
     {
-      "kind": "link",
-      "from": { "kind": "role", "key": "leader" },
-      "to": { "kind": "role", "key": "pm" },
+      "from": "leader",
+      "to": "pm",
       "responsibility": "分解业务需求并组织交付"
     },
     {
-      "kind": "link",
-      "from": { "kind": "role", "key": "pm" },
-      "to": { "kind": "role", "key": "worker" },
+      "from": "pm",
+      "to": "worker",
       "responsibility": "执行具体任务并提交成果"
     }
   ],
+  "defaultHelperRole": "worker",
   "constraints": []
 }
 ```
@@ -251,17 +249,17 @@ terminal: false
 ---
 displayName: Leader
 responsibility: 对本业务的结果负责，把需求交给相应部门，汇总进展。
-executionScope: business
+placedIn: ["business"]
 terminal: false
 ---
 围绕本业务的目标和材料工作，按需查部门的原始记录。...
 ```
 
-组织图结果：每个用它建出来的组织，`Leader → PM → Worker` 会排成一棵独立的树（`raw → Leader` 作为外部连线保留在普通链接里）。
+使用效果：`templates.createOrganization` 只建出空组织；按需要加「业务」（挂组织下）和「部门」（挂业务下），再往业务加 Leader、往部门加 PM 与 Worker，无论先后顺序，系统都会自动连成 `Leader → PM → Worker` 树，并把非末端岗位的 `defaultHelperRoleId` 指向 Worker。
 
 ---
 
-## 六、例子 2：测试用平级模板（无节点、无上下级、同层派活约束）
+## 七、例子 2：测试用平级模板（无层种类、无上下级、同层派活约束）
 
 对应仓库测试夹具里的 [plugins/template-runner/test/fixtures/flat-peer](../../plugins/template-runner/test/fixtures/flat-peer/template.json)：
 
@@ -282,10 +280,9 @@ terminal: false
 {
   "displayName": "平级协作团队",
   "nodeKinds": {},
-  "nodes": [],
-  "roles": ["peer-a", "peer-b"],
+  "roleKinds": ["peer-a", "peer-b"],
   "hierarchyLinkKinds": [],
-  "relations": [],
+  "hierarchy": [],
   "constraints": [
     {
       "ops": ["delegate"],
@@ -302,10 +299,10 @@ terminal: false
 ---
 displayName: Peer A
 responsibility: 同级协作岗位甲，直接按消息与原单协作。
-executionScope: world
+placedIn: ["org"]
 terminal: false
 ---
 在组织内与同层岗位协作，不假设存在上下级。
 ```
 
-运行效果：`toApplySteps` 只生成 1 个组织步骤和 2 个同级岗位步骤，没有任何链接步骤；两个岗位都在第 0 层，互相 `delegate` 放行，跨组织或跨层 `delegate` 被拒绝并给出 `reason`，而 `raw` 发起的 `delegate` 因 `allowRaw: true` 放行。
+运行效果：建空组织后，按 `placedIn: ["org"]` 不传 `nodeId` 添加 `peer-a` 与 `peer-b`，没有任何上下级链接；两个岗位都在第 0 层，互相 `delegate` 放行，跨组织或跨层 `delegate` 被拒绝并给出 `reason`，而 `raw` 发起的 `delegate` 因 `allowRaw: true` 放行。

@@ -7,10 +7,8 @@ import {
   type ConstraintDirection,
   type LoadedTemplate,
   type TemplateConstraintRule,
-  type TemplateEndpoint,
-  type TemplateNodeDef,
+  type TemplateHierarchyRule,
   type TemplateNodeKindDef,
-  type TemplateRelationDef,
   type TemplateRoleDef,
 } from './types.js';
 
@@ -138,6 +136,40 @@ function parsePluginManifest(dir: string): PluginManifest {
   return { id, version, name, description, kind: 'template', requires };
 }
 
+function assertNoNodeParentCycles(nodeKinds: Record<string, TemplateNodeKindDef>) {
+  const state = new Map<string, 1 | 2>(); // 1 = visiting, 2 = done
+  const stack: string[] = [];
+
+  function visit(kind: string) {
+    state.set(kind, 1);
+    stack.push(kind);
+    for (const parent of nodeKinds[kind]!.parents) {
+      if (parent === 'org') continue;
+      const nextState = state.get(parent);
+      if (nextState === 1) {
+        const cycleStart = stack.indexOf(parent);
+        const cycle = [...stack.slice(cycleStart), parent].join(' -> ');
+        throw new TemplateValidationError(
+          'template.json',
+          `nodeKinds.${kind}.parents`,
+          `层的挂法存在循环: ${cycle}`,
+        );
+      }
+      if (nextState === undefined) {
+        visit(parent);
+      }
+    }
+    stack.pop();
+    state.set(kind, 2);
+  }
+
+  for (const kind of Object.keys(nodeKinds)) {
+    if (state.get(kind) === undefined) {
+      visit(kind);
+    }
+  }
+}
+
 function parseNodeKinds(raw: unknown): Record<string, TemplateNodeKindDef> {
   const file = 'template.json';
   if (!isRecord(raw)) {
@@ -147,15 +179,18 @@ function parseNodeKinds(raw: unknown): Record<string, TemplateNodeKindDef> {
   for (const [kindKey, def] of Object.entries(raw)) {
     const loc = `nodeKinds.${kindKey}`;
     if (!kindKey.trim()) {
-      throw new TemplateValidationError(file, 'nodeKinds', '节点种类名不能为空');
+      throw new TemplateValidationError(file, 'nodeKinds', '层种类名不能为空');
+    }
+    if (kindKey === 'org') {
+      throw new TemplateValidationError(file, loc, '层种类名不能使用保留词 "org"');
     }
     if (!isRecord(def)) {
-      throw new TemplateValidationError(file, loc, '节点种类定义必须是对象');
+      throw new TemplateValidationError(file, loc, '层种类定义必须是对象');
     }
-    assertAllowedKeys(def, ['displayName', 'carriesBudget', 'carriesCredentials'], file, loc);
+    assertAllowedKeys(def, ['displayName', 'carriesBudget', 'carriesCredentials', 'parents'], file, loc);
     const displayName = optionalString(def.displayName, file, `${loc}.displayName`);
     if (displayName !== undefined && displayName.trim().length === 0) {
-      throw new TemplateValidationError(file, `${loc}.displayName`, '节点种类显示名不能为空');
+      throw new TemplateValidationError(file, `${loc}.displayName`, '层种类显示名不能为空');
     }
     if (typeof def.carriesBudget !== 'boolean') {
       throw new TemplateValidationError(file, `${loc}.carriesBudget`, 'carriesBudget 必须是布尔值');
@@ -163,132 +198,56 @@ function parseNodeKinds(raw: unknown): Record<string, TemplateNodeKindDef> {
     if (typeof def.carriesCredentials !== 'boolean') {
       throw new TemplateValidationError(file, `${loc}.carriesCredentials`, 'carriesCredentials 必须是布尔值');
     }
+    const parents = parseUniqueStringArray(def.parents, file, `${loc}.parents`);
+    if (parents.length === 0) {
+      throw new TemplateValidationError(file, `${loc}.parents`, 'parents 至少需要包含 "org" 或一个父层种类');
+    }
     out[kindKey] = {
       ...(displayName !== undefined && { displayName }),
       carriesBudget: def.carriesBudget,
       carriesCredentials: def.carriesCredentials,
+      parents,
     };
   }
+
+  for (const [kindKey, def] of Object.entries(out)) {
+    for (let i = 0; i < def.parents.length; i++) {
+      const parent = def.parents[i]!;
+      if (parent !== 'org' && !Object.hasOwn(out, parent)) {
+        throw new TemplateValidationError(
+          file,
+          `nodeKinds.${kindKey}.parents[${i}]`,
+          `未在 nodeKinds 中声明的父层种类: ${parent}`,
+        );
+      }
+      if (parent === kindKey) {
+        throw new TemplateValidationError(
+          file,
+          `nodeKinds.${kindKey}.parents[${i}]`,
+          `层种类 "${kindKey}" 不能把自己设为父层（层的挂法存在循环）`,
+        );
+      }
+    }
+  }
+
+  assertNoNodeParentCycles(out);
   return out;
 }
 
-function parseNodes(
-  raw: unknown,
-  nodeKinds: Record<string, TemplateNodeKindDef>,
-): { nodes: TemplateNodeDef[]; nodeByKey: Map<string, TemplateNodeDef> } {
-  const file = 'template.json';
-  if (!Array.isArray(raw)) {
-    throw new TemplateValidationError(file, 'nodes', 'nodes 必须是数组');
-  }
-  const isCarrier = (kind: string) => {
-    const def = nodeKinds[kind];
-    return !!def && (def.carriesBudget || def.carriesCredentials);
-  };
-  const nodeByKey = new Map<string, TemplateNodeDef>();
-  const intermediate: Array<{
-    key: string;
-    kind: string;
-    displayName: string;
-    responsibility?: string;
-    rules?: string;
-    executionScope?: string;
-  }> = [];
-
-  for (let i = 0; i < raw.length; i++) {
-    const entry = raw[i];
-    const loc = `nodes[${i}]`;
-    if (!isRecord(entry)) {
-      throw new TemplateValidationError(file, loc, '节点项必须是对象');
-    }
-    assertAllowedKeys(entry, ['key', 'kind', 'displayName', 'responsibility', 'rules', 'executionScope'], file, loc);
-    const key = requireNonEmptyString(entry.key, file, `${loc}.key`);
-    if (key === 'world' || key === 'raw') {
-      throw new TemplateValidationError(file, `${loc}.key`, `节点键名不能使用保留词 "${key}"`);
-    }
-    if (nodeByKey.has(key)) {
-      throw new TemplateValidationError(file, `${loc}.key`, `重复的节点键名: ${key}`);
-    }
-    const kind = requireNonEmptyString(entry.kind, file, `${loc}.kind`);
-    if (!Object.hasOwn(nodeKinds, kind)) {
-      throw new TemplateValidationError(file, `${loc}.kind`, `未在 nodeKinds 中声明的节点种类: ${kind}`);
-    }
-    const displayName = requireNonEmptyString(entry.displayName, file, `${loc}.displayName`);
-    const responsibility = optionalString(entry.responsibility, file, `${loc}.responsibility`);
-    const rules = optionalString(entry.rules, file, `${loc}.rules`);
-    const executionScope = entry.executionScope === undefined
-      ? undefined
-      : requireNonEmptyString(entry.executionScope, file, `${loc}.executionScope`);
-    nodeByKey.set(key, { key, kind, displayName, executionScope: executionScope ?? key });
-    intermediate.push({
-      key,
-      kind,
-      displayName,
-      ...(responsibility !== undefined && { responsibility }),
-      ...(rules !== undefined && { rules }),
-      ...(executionScope !== undefined && { executionScope }),
-    });
-  }
-
-  const nodes: TemplateNodeDef[] = intermediate.map((item, i) => {
-    const loc = `nodes[${i}].executionScope`;
-    let resolvedScope = item.executionScope;
-    if (resolvedScope === undefined) {
-      if (!isCarrier(item.kind)) {
-        throw new TemplateValidationError(file, loc, `非承载型节点 "${item.kind}" 必须显式指定 executionScope`);
-      }
-      resolvedScope = item.key;
-    } else if (resolvedScope !== 'world') {
-      const target = nodeByKey.get(resolvedScope);
-      if (!target) {
-        throw new TemplateValidationError(file, loc, `找不到 executionScope 指向的节点: ${resolvedScope}`);
-      }
-      if (!isCarrier(target.kind)) {
-        throw new TemplateValidationError(file, loc, `节点 "${resolvedScope}"（种类 ${target.kind}）不承载预算或凭据，不能作为 executionScope`);
-      }
-    }
-    const finalized: TemplateNodeDef = {
-      key: item.key,
-      kind: item.kind,
-      displayName: item.displayName,
-      ...(item.responsibility !== undefined && { responsibility: item.responsibility }),
-      ...(item.rules !== undefined && { rules: item.rules }),
-      executionScope: resolvedScope,
-    };
-    nodeByKey.set(item.key, finalized);
-    return finalized;
-  });
-
-  // Detect cycles in cross-node executionScope references.
-  for (let i = 0; i < nodes.length; i++) {
-    const visited = new Set<string>();
-    let cursor: TemplateNodeDef | undefined = nodes[i]!;
-    while (cursor && cursor.executionScope !== 'world' && cursor.executionScope !== cursor.key) {
-      if (visited.has(cursor.key)) {
-        throw new TemplateValidationError(file, `nodes[${i}].executionScope`, `节点 executionScope 存在循环引用: ${cursor.key}`);
-      }
-      visited.add(cursor.key);
-      cursor = nodeByKey.get(cursor.executionScope);
-    }
-  }
-
-  return { nodes, nodeByKey };
-}
-
-function parseRoles(
+function parseRoleKinds(
   dir: string,
-  rawRoles: unknown,
-  nodeByKey: Map<string, TemplateNodeDef>,
+  rawRoleKinds: unknown,
   nodeKinds: Record<string, TemplateNodeKindDef>,
-): { roles: TemplateRoleDef[]; roleKeys: Set<string> } {
-  const roleKeysList = parseUniqueStringArray(rawRoles, 'template.json', 'roles');
+): { roleKinds: TemplateRoleDef[]; roleKeys: Set<string> } {
+  const roleKeysList = parseUniqueStringArray(rawRoleKinds, 'template.json', 'roleKinds');
   if (roleKeysList.length === 0) {
-    throw new TemplateValidationError('template.json', 'roles', '模板至少需要声明一个岗位');
+    throw new TemplateValidationError('template.json', 'roleKinds', '模板至少需要声明一个岗位种类');
   }
   const roleKeys = new Set<string>();
   for (let i = 0; i < roleKeysList.length; i++) {
     const key = roleKeysList[i]!;
     if (key === 'raw') {
-      throw new TemplateValidationError('template.json', `roles[${i}]`, '不能在模板 roles 中定义内置岗位 "raw"');
+      throw new TemplateValidationError('template.json', `roleKinds[${i}]`, '不能在模板 roleKinds 中定义内置岗位 "raw"');
     }
     roleKeys.add(key);
   }
@@ -298,15 +257,14 @@ function parseRoles(
     throw new TemplateValidationError('roles', 'directory', '缺少 roles/ 目录');
   }
 
-  // Ensure there are no orphan role markdown files that don't match template.json.
   for (const entry of readdirSync(rolesDir)) {
     if (!entry.endsWith('.md')) continue;
     const keyFromFile = entry.slice(0, -'.md'.length);
     if (!roleKeys.has(keyFromFile)) {
       throw new TemplateValidationError(
         `roles/${entry}`,
-        'roles',
-        `岗位文件 roles/${entry} 未在 template.json 的 roles 中声明`,
+        'roleKinds',
+        `岗位文件 roles/${entry} 未在 template.json 的 roleKinds 中声明`,
       );
     }
   }
@@ -314,19 +272,19 @@ function parseRoles(
   const allowedRoleFields = [
     'displayName',
     'responsibility',
-    'executionScope',
+    'placedIn',
     'terminal',
     'permissionTags',
     'soul',
   ];
 
-  const roles: TemplateRoleDef[] = [];
+  const roleKinds: TemplateRoleDef[] = [];
   for (let i = 0; i < roleKeysList.length; i++) {
     const roleKey = roleKeysList[i]!;
     const file = `roles/${roleKey}.md`;
     const fullPath = join(dir, file);
     if (!existsSync(fullPath)) {
-      throw new TemplateValidationError('template.json', `roles[${i}]`, `缺少岗位文件 ${file}`);
+      throw new TemplateValidationError('template.json', `roleKinds[${i}]`, `缺少岗位文件 ${file}`);
     }
     const content = readFileSync(fullPath, 'utf8');
     const { frontmatter, body } = parseRoleMarkdown(content, file);
@@ -334,25 +292,17 @@ function parseRoles(
 
     const displayName = requireNonEmptyString(frontmatter.displayName, file, 'frontmatter.displayName');
     const responsibility = requireNonEmptyString(frontmatter.responsibility, file, 'frontmatter.responsibility');
-
-    const executionScope = frontmatter.executionScope === undefined
-      ? 'world'
-      : requireNonEmptyString(frontmatter.executionScope, file, 'frontmatter.executionScope');
-    if (executionScope !== 'world') {
-      const targetNode = nodeByKey.get(executionScope);
-      if (!targetNode) {
+    const placedIn = parseUniqueStringArray(frontmatter.placedIn, file, 'frontmatter.placedIn');
+    if (placedIn.length === 0) {
+      throw new TemplateValidationError(file, 'frontmatter.placedIn', 'placedIn 至少需要指定一种允许放入的层或 "org"');
+    }
+    for (let j = 0; j < placedIn.length; j++) {
+      const target = placedIn[j]!;
+      if (target !== 'org' && !Object.hasOwn(nodeKinds, target)) {
         throw new TemplateValidationError(
           file,
-          'frontmatter.executionScope',
-          `找不到 executionScope 指向的节点: ${executionScope}`,
-        );
-      }
-      const kindDef = nodeKinds[targetNode.kind];
-      if (!kindDef || (!kindDef.carriesBudget && !kindDef.carriesCredentials)) {
-        throw new TemplateValidationError(
-          file,
-          'frontmatter.executionScope',
-          `节点 "${executionScope}"（种类 ${targetNode.kind}）不承载预算或凭据，不能作为岗位执行范围`,
+          `frontmatter.placedIn[${j}]`,
+          `未在 nodeKinds 中声明的层种类: ${target}`,
         );
       }
     }
@@ -361,17 +311,16 @@ function parseRoles(
     const permissionTags = frontmatter.permissionTags === undefined
       ? undefined
       : parseUniqueStringArray(frontmatter.permissionTags, file, 'frontmatter.permissionTags');
-
     const soul = optionalString(frontmatter.soul, file, 'frontmatter.soul');
     if (body.trim().length === 0) {
       throw new TemplateValidationError(file, 'body', '岗位提示词正文不能为空');
     }
 
-    roles.push({
+    roleKinds.push({
       key: roleKey,
       displayName,
       responsibility,
-      executionScope,
+      placedIn,
       terminal,
       ...(permissionTags !== undefined && { permissionTags }),
       ...(soul !== undefined && { soul }),
@@ -379,51 +328,22 @@ function parseRoles(
     });
   }
 
-  return { roles, roleKeys };
+  return { roleKinds, roleKeys };
 }
 
-function parseEndpoint(
-  raw: unknown,
-  nodeByKey: Map<string, TemplateNodeDef>,
-  roleKeys: Set<string>,
-  location: string,
-): TemplateEndpoint {
-  const file = 'template.json';
-  if (!isRecord(raw)) {
-    throw new TemplateValidationError(file, location, '端点必须是对象');
-  }
-  assertAllowedKeys(raw, ['kind', 'key'], file, location);
-  if (raw.kind !== 'role' && raw.kind !== 'node') {
-    throw new TemplateValidationError(file, `${location}.kind`, '端点 kind 必须是 "role" 或 "node"');
-  }
-  const key = requireNonEmptyString(raw.key, file, `${location}.key`);
-  if (raw.kind === 'role') {
-    if (key !== 'raw' && !roleKeys.has(key)) {
-      throw new TemplateValidationError(file, `${location}.key`, `未知岗位键名: ${key}`);
-    }
-  } else if (!nodeByKey.has(key)) {
-    throw new TemplateValidationError(file, `${location}.key`, `未知节点键名: ${key}`);
-  }
-  return { kind: raw.kind, key };
-}
-
-function assertNoHierarchyCycles(relations: readonly TemplateRelationDef[], hierarchyKinds: ReadonlySet<string>) {
-  if (hierarchyKinds.size === 0) return;
+function assertNoHierarchyCycles(hierarchy: readonly TemplateHierarchyRule[]) {
   const adj = new Map<string, Array<{ to: string; edgeIndex: number }>>();
-  for (let i = 0; i < relations.length; i++) {
-    const rel = relations[i]!;
-    if (!hierarchyKinds.has(rel.kind)) continue;
-    const fromId = `${rel.from.kind}:${rel.from.key}`;
-    const toId = `${rel.to.kind}:${rel.to.key}`;
-    if (fromId === toId) {
-      throw new TemplateValidationError('template.json', `relations[${i}]`, `上下级链接存在自环: ${fromId}`);
+  for (let i = 0; i < hierarchy.length; i++) {
+    const rule = hierarchy[i]!;
+    if (rule.from === rule.to) {
+      throw new TemplateValidationError('template.json', `hierarchy[${i}]`, `上下级存在自环: ${rule.from}`);
     }
-    const list = adj.get(fromId) ?? [];
-    list.push({ to: toId, edgeIndex: i });
-    adj.set(fromId, list);
+    const list = adj.get(rule.from) ?? [];
+    list.push({ to: rule.to, edgeIndex: i });
+    adj.set(rule.from, list);
   }
 
-  const state = new Map<string, 1 | 2>(); // 1 = visiting, 2 = done
+  const state = new Map<string, 1 | 2>();
   const stack: string[] = [];
 
   function visit(node: string) {
@@ -436,8 +356,8 @@ function assertNoHierarchyCycles(relations: readonly TemplateRelationDef[], hier
         const cycle = [...stack.slice(cycleStart), edge.to].join(' -> ');
         throw new TemplateValidationError(
           'template.json',
-          `relations[${edge.edgeIndex}]`,
-          `上下级链接成环: ${cycle}`,
+          `hierarchy[${edge.edgeIndex}]`,
+          `上下级成环: ${cycle}`,
         );
       }
       if (nextState === undefined) {
@@ -455,43 +375,45 @@ function assertNoHierarchyCycles(relations: readonly TemplateRelationDef[], hier
   }
 }
 
-function parseRelations(
-  raw: unknown,
-  nodeByKey: Map<string, TemplateNodeDef>,
-  roleKeys: Set<string>,
-  hierarchyKinds: ReadonlySet<string>,
-): TemplateRelationDef[] {
+function parseHierarchy(raw: unknown, roleKeys: ReadonlySet<string>): TemplateHierarchyRule[] {
   const file = 'template.json';
   if (!Array.isArray(raw)) {
-    throw new TemplateValidationError(file, 'relations', 'relations 必须是数组');
+    throw new TemplateValidationError(file, 'hierarchy', 'hierarchy 必须是数组');
   }
-  const seenSignatures = new Set<string>();
-  const relations: TemplateRelationDef[] = [];
+  const seenPairs = new Set<string>();
+  const rules: TemplateHierarchyRule[] = [];
   for (let i = 0; i < raw.length; i++) {
     const entry = raw[i];
-    const loc = `relations[${i}]`;
+    const loc = `hierarchy[${i}]`;
     if (!isRecord(entry)) {
-      throw new TemplateValidationError(file, loc, '链接项必须是对象');
+      throw new TemplateValidationError(file, loc, '上下级规则项必须是对象');
     }
-    assertAllowedKeys(entry, ['kind', 'from', 'to', 'responsibility'], file, loc);
-    const kind = requireNonEmptyString(entry.kind, file, `${loc}.kind`);
-    const from = parseEndpoint(entry.from, nodeByKey, roleKeys, `${loc}.from`);
-    const to = parseEndpoint(entry.to, nodeByKey, roleKeys, `${loc}.to`);
+    assertAllowedKeys(entry, ['from', 'to', 'responsibility'], file, loc);
+    const from = requireNonEmptyString(entry.from, file, `${loc}.from`);
+    if (from !== 'raw' && !roleKeys.has(from)) {
+      throw new TemplateValidationError(file, `${loc}.from`, `未知上级岗位种类: ${from}`);
+    }
+    const to = requireNonEmptyString(entry.to, file, `${loc}.to`);
+    if (to === 'raw') {
+      throw new TemplateValidationError(file, `${loc}.to`, '内置岗位 "raw" 不能作为下级岗位种类');
+    }
+    if (!roleKeys.has(to)) {
+      throw new TemplateValidationError(file, `${loc}.to`, `未知下级岗位种类: ${to}`);
+    }
     const responsibility = optionalString(entry.responsibility, file, `${loc}.responsibility`);
-    const signature = JSON.stringify([kind, from.kind, from.key, to.kind, to.key]);
-    if (seenSignatures.has(signature)) {
-      throw new TemplateValidationError(file, loc, '存在重复的链接定义');
+    const pairKey = JSON.stringify([from, to]);
+    if (seenPairs.has(pairKey)) {
+      throw new TemplateValidationError(file, loc, `存在重复的上下级规则: ${from} -> ${to}`);
     }
-    seenSignatures.add(signature);
-    relations.push({
-      kind,
+    seenPairs.add(pairKey);
+    rules.push({
       from,
       to,
       ...(responsibility !== undefined && { responsibility }),
     });
   }
-  assertNoHierarchyCycles(relations, hierarchyKinds);
-  return relations;
+  assertNoHierarchyCycles(rules);
+  return rules;
 }
 
 function parseConstraints(raw: unknown): TemplateConstraintRule[] {
@@ -559,14 +481,25 @@ export function loadTemplate(dir: string): LoadedTemplate {
   const rawTemplate = readJsonObject(dir, 'template.json');
   assertAllowedKeys(
     rawTemplate,
-    ['displayName', 'nodeKinds', 'nodes', 'roles', 'relations', 'hierarchyLinkKinds', 'defaultHelperRole', 'constraints'],
+    ['displayName', 'nodeKinds', 'roleKinds', 'hierarchy', 'hierarchyLinkKinds', 'defaultHelperRole', 'constraints'],
     'template.json',
     '',
   );
   const displayName = requireNonEmptyString(rawTemplate.displayName, 'template.json', 'displayName');
   const nodeKinds = parseNodeKinds(rawTemplate.nodeKinds);
-  const { nodes, nodeByKey } = parseNodes(rawTemplate.nodes, nodeKinds);
-  const { roles, roleKeys } = parseRoles(dir, rawTemplate.roles, nodeByKey, nodeKinds);
+  const { roleKinds, roleKeys } = parseRoleKinds(dir, rawTemplate.roleKinds, nodeKinds);
+  const hierarchy = parseHierarchy(rawTemplate.hierarchy, roleKeys);
+
+  const hierarchyLinkKinds = rawTemplate.hierarchyLinkKinds === undefined
+    ? []
+    : parseUniqueStringArray(rawTemplate.hierarchyLinkKinds, 'template.json', 'hierarchyLinkKinds');
+  if (hierarchy.length > 0 && hierarchyLinkKinds.length === 0) {
+    throw new TemplateValidationError(
+      'template.json',
+      'hierarchyLinkKinds',
+      '声明了上下级规则时 hierarchyLinkKinds 至少需包含一种链接类型',
+    );
+  }
 
   const defaultHelperRole = rawTemplate.defaultHelperRole === undefined
     ? undefined
@@ -575,16 +508,10 @@ export function loadTemplate(dir: string): LoadedTemplate {
     throw new TemplateValidationError(
       'template.json',
       'defaultHelperRole',
-      `默认帮手岗位 "${defaultHelperRole}" 未在 roles 中定义`,
+      `默认帮手岗位 "${defaultHelperRole}" 未在 roleKinds 中定义`,
     );
   }
 
-  const hierarchyLinkKinds = rawTemplate.hierarchyLinkKinds === undefined
-    ? []
-    : parseUniqueStringArray(rawTemplate.hierarchyLinkKinds, 'template.json', 'hierarchyLinkKinds');
-  const hierarchySet = new Set(hierarchyLinkKinds);
-
-  const relations = parseRelations(rawTemplate.relations, nodeByKey, roleKeys, hierarchySet);
   const constraints = parseConstraints(rawTemplate.constraints);
 
   return {
@@ -594,9 +521,8 @@ export function loadTemplate(dir: string): LoadedTemplate {
     template: {
       displayName,
       nodeKinds,
-      nodes,
-      roles,
-      relations,
+      roleKinds,
+      hierarchy,
       hierarchyLinkKinds,
       ...(defaultHelperRole !== undefined && { defaultHelperRole }),
       constraints,
