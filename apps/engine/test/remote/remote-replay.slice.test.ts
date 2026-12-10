@@ -147,16 +147,26 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
     const lines = createInterface({ input: socket });
     lines.once('line', value => { lines.close(); const req = JSON.parse(value); void dispatch(req.peerExecution ?? req, socket, engine); });
   });
+  const stop = new AbortController();
   async function call(method: string, params: object) {
     const socket = createConnection(localIpcPath(hostSockets, 'dispatch-host-process.sock'));
+    const controller = new AbortController();
+    const signal = AbortSignal.any([stop.signal, controller.signal]);
     try {
       const lines = createInterface({ input: socket });
-      const reply = once(lines, 'line', { signal: AbortSignal.timeout(8000) });
+      const closed = once(socket, 'close', { signal }).then(() => {
+        throw Error('Dispatch socket closed before reply to ' + method);
+      });
+      void closed.catch(() => {});
+      const reply = Promise.race([once(lines, 'line', { signal }), closed]);
       socket.write(JSON.stringify({ method, ...params }) + '\n');
       const result = JSON.parse((await reply)[0]);
       if (result.error) { reports.push(method + '/' + JSON.stringify(result.error)); throw result; }
       return result.value;
-    } finally { socket.destroy(); }
+    } finally {
+      controller.abort();
+      socket.destroy();
+    }
   }
   const watchers = new Set<FSWatcher>();
   try {
@@ -312,6 +322,7 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
     watchers.clear();
     const inventory = await readInventory(execRoot);
     if (launch) await call('release', { world, execution, seat: { ...launch.permit.binding.round, execution, trees: [launch.tree] } }).catch(() => {});
+    stop.abort();
     const remaining = await readProcessSnapshot(execRoot);
     for (const entry of inventory) for (const original of [entry.agent, entry.proxy]) {
       const current = original && remaining.get(original.pid);

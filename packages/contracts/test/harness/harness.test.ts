@@ -8,7 +8,7 @@ import type { Worker } from '@rawdesk/contracts/work';
 import { operations, openRoundDigest, type CloseOccupancyResult, type ExecutionIntent, type InterruptStatusLookup,
   type OpenedReport, type OpenRoundV2 } from '@rawdesk/contracts/harness';
 
-const { opened: current, events } = JSON.parse(readFileSync(new URL('../stage-2/task-6/reports.json', import.meta.url), 'utf8')) as {
+const { opened: current, events } = JSON.parse(readFileSync(new URL('./reports.json', import.meta.url), 'utf8')) as {
   opened: D.RoundOpenedV2[]; events: [D.SubagentReport, D.AccountReport, D.UsageReport];
 };
 const sample = current[0]!;

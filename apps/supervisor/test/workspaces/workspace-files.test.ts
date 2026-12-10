@@ -10,7 +10,7 @@ it('copies a selected directory file and resumes only the missing block through 
   const network = workspaceNetwork();
   const offsets: number[] = [];
   let interrupt = true, malformed = false;
-  const signal = AbortSignal.timeout(4500);
+  const abort = new AbortController(), { signal } = abort;
   try {
     const a = await network.start('a', receiver => ({
       operations: receiver.operations,
@@ -68,11 +68,11 @@ it('copies a selected directory file and resumes only the missing block through 
     });
     b.revoke(a.peer);
     await expect(peer.client.query(route(list, 'Read'), signal)).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
-  } finally { await network.close(); }
+  } finally { abort.abort(); await network.close(); }
 });
 
 it('rejects traversal of an independent pairing between the source holder and a third world', async () => {
-  const network = workspaceNetwork(), signal = AbortSignal.timeout(4500);
+  const network = workspaceNetwork(), abort = new AbortController(), { signal } = abort;
   try {
     const a = await network.start('a'), b = await network.start('b'), c = await network.start('c');
     const peer = await a.connect(b, signal);
@@ -87,5 +87,5 @@ it('rejects traversal of an independent pairing between the source holder and a 
     });
     await expect(peer.client.command(route(transfer, 'Write'), signal)).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
     expect(existsSync(join(c.files, 'private-to-pair.txt'))).toBe(false);
-  } finally { await network.close(); }
+  } finally { abort.abort(); await network.close(); }
 });

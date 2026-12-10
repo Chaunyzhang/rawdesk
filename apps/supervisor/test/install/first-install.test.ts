@@ -19,7 +19,7 @@ vi.mock('node:fs/promises', async importOriginal => {
 
 const vectors: { entries: { path: string; kind: string; mode: number; hex: string }[];
   executablePaths: string[]; darwinV1: string; portableV2: string; portableV2WithoutLink: string } =
-  JSON.parse(await readFile(new URL('../stage-3/task-6/digest-vectors.json', import.meta.url), 'utf8'));
+  JSON.parse(await readFile(new URL('./digest-vectors.json', import.meta.url), 'utf8'));
 
 it('rejects an unpinned offline Node distribution before packaging its bytes', async () => {
   const { stageTargetNode } = await import(new URL('../../../../scripts/package-target.mjs', import.meta.url).href);

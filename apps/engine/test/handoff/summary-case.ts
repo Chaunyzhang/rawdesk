@@ -19,7 +19,7 @@ export async function summaryCase(nodes: Live, driver: Driver) {
   expect(received).toMatchObject({ status: 'received', result: { state: 'pendingHandoff' } });
   const id = received.actionId as string;
   const letter = await nodes.send(role, 'recall');
-  await nodes.until(async () => expect((await nodes.status(role)).summaryHandoff).toEqual({ handoffId: id, phase: 'writing' }), 15_000);
+  await nodes.until(async () => expect((await nodes.status(role)).summaryHandoff).toEqual({ handoffId: id, phase: 'writing' }));
   // The reconnect control drives the seat again while the summary is being written.
   await nodes.connectPeer();
   const writing = nodes.events(driver).filter(entry => entry.event === 'turn').at(-1)!;
@@ -30,12 +30,12 @@ export async function summaryCase(nodes: Live, driver: Driver) {
   expect(nodes.row(delivery.domain, delivery.id).round).toBeUndefined();
 
   nodes.release(driver);
-  await nodes.until(() => expect(nodes.row('occupancy.current', role.roleId)).toMatchObject({ occupancyGeneration: 2 }), 15_000);
+  await nodes.until(() => expect(nodes.row('occupancy.current', role.roleId)).toMatchObject({ occupancyGeneration: 2 }));
   const applied = await nodes.cli(['occupancy', 'replace'], role, params, { commandId });
   expect(applied).toMatchObject({ status: 'applied', actionId: id, result: { occupancyGeneration: 2 } });
   expect(await nodes.cli(['occupancy', 'replace'], role, params, { commandId })).toEqual(applied);
   // The successor's first round opens a new vendor session with the settings and the summary word for word, and takes the letter.
-  const answer = await nodes.until(() => nodes.replies(role).find(reply => reply.round.occupancyGeneration === 2) ?? expect.fail('no successor reply'), 15_000);
+  const answer = await nodes.until(() => nodes.replies(role).find(reply => reply.round.occupancyGeneration === 2) ?? expect.fail('no successor reply'));
   expect(answer.body).toBe('word: unknown');
   const started = nodes.events(driver).filter(entry => entry.event === 'started');
   expect(started).toHaveLength(2);

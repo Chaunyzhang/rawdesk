@@ -122,8 +122,9 @@ function driverProcess() {
     }
   }, async close() {
     if (child.connected) child.disconnect();
+    const force = setTimeout(() => child.kill('SIGKILL'), 3000).unref(); // test-rules: allow 收尾兜底：清理阶段 driver 子进程未响应断开时强杀
     try { await exited(child); }
-    catch { child.kill('SIGKILL'); await exited(child); }
+    finally { clearTimeout(force); }
   } };
 }
 
@@ -176,7 +177,7 @@ function whenReady(path: string, signal: AbortSignal) {
 
 async function exited(child: ChildProcess) {
   if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
-  await once(child, 'exit', { signal: AbortSignal.timeout(3000) });
+  await once(child, 'exit');
 }
 
 export async function treeFixture(instanceRoot: string, world: WorldAddress, quotaBytes: number, buildRoot: string) {
@@ -271,9 +272,14 @@ export async function treeFixture(instanceRoot: string, world: WorldAddress, quo
     const { child, round, tree, directory } = entry;
     try {
       if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
-        const signal = AbortSignal.timeout(3000);
-        const receipt = await request(directory, 'release.sock', { tree, role: round.role, occupancyGeneration: round.occupancyGeneration }, signal);
-        if (receipt !== 'ok') throw Error('Native release returned no confirmation');
+        const stop = new AbortController();
+        const onExit = (code: number | null, sig: NodeJS.Signals | null) =>
+          stop.abort(Error(`Tree proxy exited before release confirmation (${sig ?? code})`));
+        child.once('exit', onExit);
+        try {
+          const receipt = await request(directory, 'release.sock', { tree, role: round.role, occupancyGeneration: round.occupancyGeneration }, stop.signal);
+          if (receipt !== 'ok') throw Error('Native release returned no confirmation');
+        } finally { child.off('exit', onExit); }
         await exited(child);
       }
     } catch (error) {

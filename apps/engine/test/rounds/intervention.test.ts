@@ -194,12 +194,17 @@ it('claims one interrupt after the original cancelReady and reads its reply and 
   expect(f.check('alias')).toMatchObject({ result: { state: 'confirmed', sourceRef: 'ack' } });
   const query = { protocolMajor: 1, method: 'occupancy.interruptStatus', commandId: 'read', target: editor, params: { attemptId: f.round.attemptId } };
   expect(interventionAssembly.groups![0]!.validate(query)).toBe(true);
-  const stream = interventionAssembly.readers![query.method]!(query, { caller: owner, signal: AbortSignal.timeout(10000),
-    world: () => ({ changed: new AbortController().signal, read: async () => ({ events: [], watermark: 1,
-      rows: [{ ref: { domain: 'occupancy.interrupt', id: f.round.attemptId },
-        row: { version: 1, value: f.row('occupancy.interrupt', f.round.attemptId)! }, commitSequence: 1 }] }) }) });
-  expect((await stream[Symbol.asyncIterator]().next()).value).toMatchObject({ round: f.round, commandId: 'stop',
-    cancelState: 'vendorAcknowledged', replyRef: 'ack', terminal: { state: 'interrupted', sourceRef: 'end' } });
+  const controller = new AbortController();
+  try {
+    const stream = interventionAssembly.readers![query.method]!(query, { caller: owner, signal: controller.signal,
+      world: () => ({ changed: new AbortController().signal, read: async () => ({ events: [], watermark: 1,
+        rows: [{ ref: { domain: 'occupancy.interrupt', id: f.round.attemptId },
+          row: { version: 1, value: f.row('occupancy.interrupt', f.round.attemptId)! }, commitSequence: 1 }] }) }) });
+    expect((await stream[Symbol.asyncIterator]().next()).value).toMatchObject({ round: f.round, commandId: 'stop',
+      cancelState: 'vendorAcknowledged', replyRef: 'ack', terminal: { state: 'interrupted', sourceRef: 'end' } });
+  } finally {
+    controller.abort();
+  }
 });
 
 it('sends the owner first and advances only the letters named by each vendor receipt', () => {

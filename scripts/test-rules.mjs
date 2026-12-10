@@ -18,12 +18,18 @@ const TARGET_FILE_RE = /(?:\.test\.(?:ts|tsx|mjs)|\.spec\.(?:ts|tsx|js|jsx|mjs|c
 const IGNORED_PATH_RE = /(?:^|\/)(?:node_modules|target|dist)\//;
 const TYPE_DECL_RE = /\.d\.(?:ts|mts|cts)$/;
 const TASK_DIR_RE = /(?:^|\/)test\/(?:[^/]+\/)*(?:stage-|slice-|task-|s\d|fix-)[^/]*\//i;
-const ALLOW_COMMENT_RE = /^\/\/\s*test-rules:\s*allow\s+\S/;
+// 放行只认三类理由（老板 12-10「做干净为止」）：子进程到点不退才强杀、只记录不判、等没有事件可等的外部状态
+const ALLOW_COMMENT_RE = /^\/\/\s*test-rules:\s*allow\s+(?:收尾兜底|只记录|外部状态轮询)[：:]/;
 
 const WALL_CLOCK_CALL_RE = /\b(?:setInterval|sleep|delay|expect\.poll)\s*\(/g;
 const SET_TIMEOUT_RE = /\bsetTimeout\s*\(/g;
+// 固定时限的中止信号：到点就判失败，不能放行
+const ABORT_TIMEOUT_RE = /\bAbortSignal\.timeout\s*\(/g;
+// 拿当前时间和截止比、或算离截止还剩多久：等待循环的写法。同一行到点就报错的不能放行。
+// 只把 Date.now() + n 写进数据（过期时间、唤醒条件的时间点）不算
+const CLOCK_DEADLINE_RE = /\bDate\.now\(\)\s*(?:-\s*[\w$.]+\s*)?[<>]=?|(?<![=!<>-])[<>]=?\s*Date\.now\(\)|[\w$.\]]\s*-\s*Date\.now\(\)/g;
+const FAILS_ON_TIMER_RE = /\breject\s*\(|\bthrow\b|\bError\s*\(/;
 const FAKE_TIMERS_RE = /\bvi\.useFakeTimers\b/;
-const NUMERIC_LITERAL_RE = /^[+-]?\s*(?:0[xX][\da-fA-F](?:_?[\da-fA-F])*|0[bB][01](?:_?[01])*|0[oO][0-7](?:_?[0-7])*|(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[eE][+-]?\d(?:_?\d)*)?)n?$/;
 const TIMING_MS_RE = /\b(?:performance\.now\s*\(|process\.hrtime\b)/g;
 
 const COMPILER_TOKEN_RE = /\b(?:clang(?:\+\+)?|gcc|swiftc|rustc|tsc)\b/g;
@@ -424,9 +430,9 @@ function checkFileLines(parsed, lineFilter) {
   const seen = new Set();
   const hits = [];
 
-  function report(lineNo, rule) {
+  function report(lineNo, rule, allowable = true) {
     if (lineFilter && !lineFilter.has(lineNo)) return;
-    if (allowedLines.has(lineNo)) return;
+    if (allowable && allowedLines.has(lineNo)) return;
     const key = `${lineNo}\0${rule}`;
     if (seen.has(key)) return;
     seen.add(key);
@@ -437,16 +443,26 @@ function checkFileLines(parsed, lineFilter) {
   for (const m of code.matchAll(WALL_CLOCK_CALL_RE)) {
     report(indexToLine(lineStarts, m.index), RULES.wallClock);
   }
+  for (const m of code.matchAll(ABORT_TIMEOUT_RE)) report(indexToLine(lineStarts, m.index), RULES.wallClock, false);
   if (!FAKE_TIMERS_RE.test(codeNoStr)) {
+    for (const m of code.matchAll(CLOCK_DEADLINE_RE)) {
+      const line = indexToLine(lineStarts, m.index);
+      report(line, RULES.wallClock, !FAILS_ON_TIMER_RE.test(lines[line - 1] ?? ''));
+    }
     for (const m of code.matchAll(SET_TIMEOUT_RE)) {
       const open = m.index + m[0].length - 1;
       const args = extractCallArgsFromCode(code, open);
       if (args.length < 2) continue;
-      const rawArg2 = code.slice(args[1].start, args[1].end);
-      if (!NUMERIC_LITERAL_RE.test(rawArg2.trim())) continue;
+      // 套接字的 socket.setTimeout(毫秒, 回调) 回调在第二个参数；延时不论写成字面量还是变量都算等墙钟
+      const [callback, delay] = code[m.index - 1] === '.' ? [args[1], args[0]] : [args[0], args[1]];
+      if (FAILS_ON_TIMER_RE.test(code.slice(callback.start, callback.end))) {
+        report(indexToLine(lineStarts, m.index), RULES.wallClock, false);
+        continue;
+      }
+      const rawArg2 = code.slice(delay.start, delay.end);
       const callLine = indexToLine(lineStarts, m.index);
       const leadWs = rawArg2.length - rawArg2.trimStart().length;
-      const arg2Line = indexToLine(lineStarts, args[1].start + leadWs);
+      const arg2Line = indexToLine(lineStarts, delay.start + leadWs);
       if (allowedLines.has(callLine) || allowedLines.has(arg2Line)) continue;
       const targetLine = (!lineFilter || lineFilter.has(callLine)) ? callLine : arg2Line;
       report(targetLine, RULES.wallClock);

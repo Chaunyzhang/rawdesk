@@ -87,5 +87,5 @@ it('clears uploads abandoned for a day when a new one starts', async () => {
   await store.write(upload(png, 0, { uploadId: 'new' }));
   expect(readdirSync(uploads).sort()).toHaveLength(3);
   expect(readdirSync(uploads).filter(name => name !== 'fresh.part').every(name =>
-    statSync(join(uploads, name)).mtimeMs > Date.now() - 60_000)).toBe(true);
+    statSync(join(uploads, name)).mtimeMs > old * 1000)).toBe(true);
 });

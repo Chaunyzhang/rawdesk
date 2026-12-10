@@ -71,17 +71,17 @@ macro_rules! check_headers {
 check_headers!(round, tree, driver, harness);
 
 #[cfg(test)]
-#[path = "../../../test/stage-2/task-6/frames.rs"]
+#[path = "../../../test/harness/frames.rs"]
 mod harness_frames;
 
 #[cfg(test)]
-#[path = "../../../test/stage-3/task-1a/wire.rs"]
+#[path = "../../../test/wire/peer.rs"]
 mod peer_contracts;
 
 #[cfg(test)]
-#[path = "../../../test/stage-3/task-1b/wire.rs"]
-mod stage3_task_1b;
+#[path = "../../../test/execution/remote-wire.rs"]
+mod remote_wire;
 
 #[cfg(test)]
-#[path = "../../../test/stage-3/task-i13/settings.rs"]
+#[path = "../../../test/owner/settings.rs"]
 mod owner_settings;

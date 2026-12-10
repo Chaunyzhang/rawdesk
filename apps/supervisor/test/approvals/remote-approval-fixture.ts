@@ -227,11 +227,20 @@ export async function runRemoteApproval(scenario: string) {
     home = approvalWorld(hostRoot, false, fixture.liveControls);
     expect(await home.rules(driverId === 'codex' ? 'item/commandExecution/requestApproval' : driverId === 'agy' ? 'shell' : scenario === 'bind denied' ? 'Write' : merge ? 'git.merge' : 'git.commit')).toMatchObject({ status: 'applied' });
     await fixture.wake();
-    const timeout = AbortSignal.timeout(8000);
-    const overdue = new Promise<never>((_, reject) => timeout.addEventListener('abort', () => reject(Error('Missing original approval or vendor reply: ' + scenario + ' ' + events.join(',') + ' ' + (existsSync(join(accountRoot, 'answer')) ? readFileSync(join(accountRoot,'answer'),'utf8') : ''))), { once: true }));
-    void overdue.catch(() => {});
     if (!launches.length) throw Error('No remote launch registered: ' + JSON.stringify(fixture.row('occupancy.accountStatus', fixture.account)));
-    const wait = <T>(promise: Promise<T>) => Promise.race([promise, overdue, failed.promise]);
+    const context = () => scenario + ' ' + events.join(',') + ' ' +
+      (existsSync(join(accountRoot, 'answer')) ? readFileSync(join(accountRoot, 'answer'), 'utf8') : '');
+    const hostExited = Promise.race([...hostProcesses.values()].map(exit => exit.then(() => {
+      throw Error('Host process exited before reply: ' + context());
+    })));
+    void hostExited.catch(() => {});
+    const wait = <T>(promise: Promise<T>) => Promise.race([
+      promise,
+      hostExited,
+      failed.promise.catch(err => {
+        throw Error('Missing original approval or vendor reply: ' + context(), { cause: err });
+      }),
+    ]);
     const id = await wait(pending.promise);
     const launch = launches[0]!;
     expect(home.card(id).approval.state).toBe('pending');

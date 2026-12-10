@@ -78,6 +78,7 @@ it('pins both TLS channels, fences reconnects and checks live grants before deli
   const other = identity('b'), replacement = createLanNode(other.peer, other.identity, right.ports);
   const url = 'wss://candidate.invalid', target = { ...b.peer.address, worldId: 'b' };
   const wire = (method: string): WireCommandEnvelope => ({ method, target, protocolMajor: 1, commandId: randomUUID(), params: { sample: 42 } });
+  const open = new AbortController();
   try {
     expect(await client.candidate(url)).toEqual(b.peer);
     route = replacement;
@@ -89,7 +90,7 @@ it('pins both TLS channels, fences reconnects and checks live grants before deli
       .rejects.toMatchObject({ error: { code: 'INSTANCE_MISMATCH' } });
     await expect(client.connect(url, b.peer, 2)).rejects.toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
     await expect(client.request(b.peer, 'query', wire('newer.method'))).rejects.toMatchObject({ error: { code: 'PROTOCOL_UNSUPPORTED' } });
-    const replay = await openPairSocket(url, deviceTls(a.identity), AbortSignal.timeout(1000), dial);
+    const replay = await openPairSocket(url, deviceTls(a.identity), open.signal, dial);
     try {
       await replay.read();
       await replay.send({
@@ -133,7 +134,7 @@ it('pins both TLS channels, fences reconnects and checks live grants before deli
     left.ports.changed = (...args) => { original(...args); if (!args[2]) closed.resolve(); };
     server.disconnect(a.peer); await closed.promise;
     expect(left.routes.observations()[0]).toMatchObject({ state: 'offline', connectionGeneration: 3 });
-  } finally { await client.close(); await server.close(); await replacement.close(); }
+  } finally { open.abort(); await client.close(); await server.close(); await replacement.close(); }
 }, 4900);
 
 
@@ -243,18 +244,17 @@ it('a pong after waking cannot renew revoked trust', async () => {
     if (delay === 30_000) checks.push(callback as () => Promise<void>);
     return schedule(callback, delay, ...args);
   }) as typeof setTimeout);
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-01-01T00:00:00Z'));
   try {
     await withExecutor(async ({ left }) => {
       const changed = vi.spyOn(left.ports, 'changed');
       left.revoke();
-      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 40_000);
-      try {
-        expect(checks).toHaveLength(2);
-        await Promise.all(checks.map(check => check()));
-        expect(changed.mock.calls.map(([, , online]) => online)).toEqual([false]);
-      } finally { clock.mockRestore(); }
+      clock.mockReturnValue(Date.parse('2026-01-01T00:00:40Z'));
+      expect(checks).toHaveLength(2);
+      await Promise.all(checks.map(check => check()));
+      expect(changed.mock.calls.map(([, , online]) => online)).toEqual([false]);
     });
-  } finally { timer.mockRestore(); }
+  } finally { clock.mockRestore(); timer.mockRestore(); }
 });
 
 it('status follows the live link when the world writer retains an older observation', async () => {
