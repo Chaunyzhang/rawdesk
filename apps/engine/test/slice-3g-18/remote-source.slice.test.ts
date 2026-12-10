@@ -25,10 +25,7 @@ it.each(['failed', 'lookup'])('resumes only after the executor shows the source 
     const session = fixture.row('execution.vendorRound', opening.id), source = opening.frame.launch.tree;
     const resume = { vendorSessionId: session.vendorSessionId, generation: session.vendorConnectionGeneration + 1, sourceTree: source };
     const checkpoint = join(nodes.execRoot, 'trees', source.launchId, 'driver.json');
-    await vi.waitFor(() => {
-      const state = JSON.parse(readFileSync(checkpoint, 'utf8'));
-      expect([state.reports.length, state.extraReports?.length ?? 0, !!state.active, !!state.protocolRound]).toEqual([0, 0, false, false]);
-    }, { timeout: 5000, interval: 20 });
+    await nodes.settled(source.launchId);
     for (const child of hostProcesses.keys()) if (child.exitCode === null && child.signalCode === null) { child.kill('SIGSTOP'); stopped.push(child); }
     const saved = readFileSync(checkpoint, 'utf8');
     writeFileSync(checkpoint, JSON.stringify({ ...JSON.parse(saved), reports: [{ id: 'undelivered', report: { kind: 'driver.activity' } }] }));
