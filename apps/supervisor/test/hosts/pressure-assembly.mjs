@@ -34,9 +34,6 @@ const { stableOrgEntityId, stableOrgObjectId } = requireEngine('@rawdesk/organiz
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
 const put = (file, value) => writeFileSync(file, JSON.stringify(value));
-function bounded(work) {
-  return work;
-}
 async function waitWithEvents({ emitter, dirs = [], files = [], onFail }, read, label) {
   const failure = onFail?.();
   if (failure) throw failure;
@@ -131,7 +128,7 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
   const lateOpened = Promise.withResolvers();
   const writerCall = async (writer, action, value) => (await cmd('runtime.writerControl', writer.world, { key, writer, action, value })).result;
   async function cmd(method, target, params, expectedVersion) {
-    const receipt = await bounded(client.command({ protocolMajor: 1, commandId: randomUUID(), method, target, params, ...(expectedVersion !== undefined && { expectedVersion }) }), method + ' ' + (params.action ?? '') + ' ' + (target.roleId ?? target.worldId ?? target.instanceId)).catch(error => { throw Error(method + ' ' + JSON.stringify(error), { cause: error }); });
+    const receipt = await client.command({ protocolMajor: 1, commandId: randomUUID(), method, target, params, ...(expectedVersion !== undefined && { expectedVersion }) }).catch(error => { throw Error(method + ' ' + JSON.stringify(error), { cause: error }); });
     if ('error' in receipt) throw Error(method + ' ' + JSON.stringify(receipt.error));
     return receipt;
   }
@@ -147,7 +144,7 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
     if (engine && engine.exitCode === null && !engine.signalCode) {
       const dead = once(engine, 'exit');
       const force = setTimeout(() => engine.kill('SIGKILL'), 5000); // test-rules: allow 收尾兜底：子进程到点不退才强杀，不判测试成败
-      try { engine.kill(); await bounded(dead, 'engine exit PID ' + engine.pid, 10000); } finally { clearTimeout(force); }
+      try { engine.kill(); await dead; } finally { clearTimeout(force); }
     }
     rmSync(join(sockets, macOSLayout.engineSocket(launch)), { force: true });
   }
@@ -207,8 +204,8 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
       const owned = [...hosts.values()];
       for (const host of owned) host.closing = true;
       try {
-        await bounded(Promise.allSettled(owned.map(host => host.start)), 'host start during shutdown ' + owned.map(h => h.tree.launchId), 30000);
-        if (engineLive()) await bounded(Promise.all(owned.map(host => hostToolsForClose?.forgetHost(host.child))), 'close host tools ' + owned.map(h => h.tree.launchId), 30000);
+        await Promise.allSettled(owned.map(host => host.start));
+        if (engineLive()) await Promise.all(owned.map(host => hostToolsForClose?.forgetHost(host.child)));
       } finally {
         for (const host of owned) host.child.kill?.();
         // A timed-out transfer may be waiting on either carrier's IPC.
@@ -220,10 +217,10 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
         finally {
           for (const socket of connections) socket.destroy();
           try {
-            await bounded(Promise.allSettled([moves, ...dispatches]), 'join transfers and dispatches ' + [...pendingMoves], 30000);
+            await Promise.allSettled([moves, ...dispatches]);
           } finally {
             await reapFixtureProcesses(root);
-            try { if (discovery) await bounded(discovery.close(), 'close supervisor discovery', 30000); }
+            try { if (discovery) await discovery.close(); }
             finally {
               db?.close();
               rmSync(sockets, { recursive: true, force: true });
@@ -346,7 +343,7 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
       const ready = Promise.race([once(engine, 'message'),
         once(engine, 'exit').then(([code]) => { throw Error('Engine exited before registration: ' + code); })]);
       engine.send({ instance: local, endpoint, launch, presets: '', previous: [], initial, buildId: basename(root), build });
-      await bounded(Promise.all([recordFixtureProcess(root, engine.pid), ready]), 'engine registration PID ' + engine.pid);
+      await Promise.all([recordFixtureProcess(root, engine.pid), ready]);
     }
     await boot([]);
     ({ result: { world } } = await cmd('organization.create', local, { workspace: workspaceRef }));
@@ -400,7 +397,7 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
         conversationId: roleId, body: i === 0 ? 'pressure-card' : 'pressure-hold' });
       const work = join(root, 'work', name);
       const host = await until(() => existsSync(join(work, 'vendor-inputs')) && [...hosts.values()].find(h => h.verified && h.seat.role.roleId === roleId), roleId, [work]);
-      const { identity } = await bounded(sample(host), 'initial pressure snapshot ' + roleId + ' ' + host.tree.launchId);
+      const { identity } = await sample(host);
       bound.set(identity.tree.launchId, host);
       trees[i] = { identity, workspace: work, hot: i < size * hotPercent / 100 };
     }
