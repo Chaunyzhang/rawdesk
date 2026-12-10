@@ -11,7 +11,7 @@
     "coverage": "RAW 省略会话和范围给另一业务的 PM 派单。PM 用自己的身份打开无参信箱，按原单号取得正文、点名和投递回执，并核对重复提交只产生一次唤醒。"
   },
   "assertion": "新增，省略会话号派单时按原单号从 PM 岗位信箱取得正文。",
-  "d": "派单（apps/supervisor/test/slice-ichain/chain.test.ts、apps/supervisor/test/slice-3f-07/paired-chain.slice.test.ts），PM 读原文并发给 Worker，实物沿原单回交。",
+  "d": "派单（apps/supervisor/test/slice-ichain/chain.test.ts、apps/supervisor/test/stage-3/slice-5/workspaces.slice.test.ts），PM 读原文并发给 Worker，实物沿原单回交。",
   "f": {
     "status": "待原现场核验",
     "evidence": null,

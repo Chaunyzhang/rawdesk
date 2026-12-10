@@ -198,7 +198,8 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
   try {
     for (const d of [root, sockets, bin, cfg, join(root, 'work')]) dir(d);
     cpSync(join(checkout, 'apps/tree-proxy/target/release/rawdesk-tree-proxy'), proxyExecutable);
-    execFileSync('/usr/bin/xcrun', ['clang','-std=c17',join(checkout, 'packages/process-platform/native/macos/process-identity.c'),'-lproc','-o',join(bin,'process-identity')]);
+    if (process.env.RAWDESK_TEST_PROCESS_IDENTITY) cpSync(process.env.RAWDESK_TEST_PROCESS_IDENTITY, join(bin, 'process-identity'));
+    else execFileSync('/usr/bin/xcrun', ['clang','-std=c17',join(checkout, 'packages/process-platform/native/macos/process-identity.c'),'-lproc','-o',join(bin,'process-identity')]);
     const preload = join(root, 'pressure-preload.cjs');
     cpSync(join(fixture, 'pressure-preload.cjs'), preload);
     if (recycleProbe) writeFileSync(join(root, 'recycle-probe'), '');
@@ -331,7 +332,7 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
     // Keep the approval tree last. Bound simultaneous SDK launches and join
     // every in-flight starter before cleanup on a partial setup failure.
     const ordered = [...names.entries()].reverse();
-    const width = recycleProbe ? 1 : 4;
+    const width = 4;
     for (let i = 0; i < ordered.length - 1; i += width) {
       const batch = await Promise.allSettled(ordered.slice(i, Math.min(i + width, ordered.length - 1)).map(startTree));
       for (const result of batch) if (result.status === 'rejected') throw result.reason;

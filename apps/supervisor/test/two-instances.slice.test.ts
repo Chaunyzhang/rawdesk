@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, rmdir, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, join, relative } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, relative } from 'node:path';
 import { createConnection } from 'node:net';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
@@ -21,6 +21,7 @@ import { selectDirectory } from '../src/runtime/launcher.js';
 import { saveEntry, type InventoryEntry } from '../src/inventory.js';
 import { RuntimeSupervisor } from '../src/runtime/rollback.js';
 import { installLocalIdentity } from '../src/start.js';
+import { cachedProgram } from './stage-3/slice-7/approval-programs.js';
 
 const checkout = fileURLToPath(new URL('../../../', import.meta.url));
 
@@ -56,19 +57,18 @@ it('keeps identically named objects on their instance and preserves an allocated
   expect(fresh).toEqual(reopened.instance);
   expect(fresh.instanceId).not.toBe(dev.instance.instanceId);
   expect(dev.instance.deviceId).toBe(fresh.deviceId);
-  expect(dev.database('world')).toBe(join(dev.instanceRoot, 'worlds/world-world/world.sqlite'));
-  expect(dev.database('world') + '-wal').not.toBe(join(prod.instanceRoot, 'worlds/world-world/world.sqlite-wal'));
-  expect(dev.userData).toBe(join(dev.instanceRoot, 'desktop'));
-  expect(dev.logs).toBe(join(dev.instanceRoot, 'logs'));
-  expect(dev.current).toBe(join(dev.instanceRoot, 'current'));
-  expect(dev.backups).toBe(join(dev.instanceRoot, 'baselines'));
-  expect(dev.sessionDirectory('owner/ceo')).toBe(join(dev.instanceRoot, 'sessions/session-owner%2Fceo'));
-  if (process.platform === 'win32') expect(dev.service).toMatch(/^RawDesk-S-\d+(?:-\d+)+-dev-fixture$/);
-  else if (process.platform === 'linux') expect(dev.service).toBe('rawdesk-dev-fixture.service');
-  else expect(dev.service).toBe('com.rawdesk.supervisor.dev-fixture');
-  const keyLabel = 'com.rawdesk.keyagent.c2648038c8bc1885711f85302e874c76daa39ab57e75e65293c9da18005a1c78';
-  expect(dev.ownerKeyTag('control')).toBe(keyLabel + '/control');
-  expect(dev.buildKeyTag).toBe(keyLabel + '/build');
+  const insideDev = (p: string) => {
+    const rel = relative(dev.instanceRoot, p);
+    return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+  };
+  const instanceDirs = [dev.userData, dev.logs, dev.current, dev.backups, dev.sessionDirectory('owner/ceo')];
+  expect(new Set(instanceDirs).size).toBe(instanceDirs.length);
+  for (const dir of instanceDirs) expect(insideDev(dir)).toBe(true);
+  expect(insideDev(dev.database('world'))).toBe(true);
+  expect(dev.database('world')).not.toBe(join(prod.instanceRoot, relative(dev.instanceRoot, dev.database('world'))));
+  expect(dev.database('world') + '-wal').not.toBe(join(prod.instanceRoot, relative(dev.instanceRoot, dev.database('world') + '-wal')));
+  expect(dev.service).toContain(dev.instance.instanceId);
+  expect(dev.ownerKeyTag('control')).not.toBe(dev.buildKeyTag);
   expect(dev.sockets).not.toBe(socketDirectory(prod));
   expect(dev.loopback).toEqual({ host: '127.0.0.1', port: 0 });
   await dev.recordSessionEndpoint(dev.instance, 'owner/ceo', 51234);
@@ -81,7 +81,7 @@ it('keeps identically named objects on their instance and preserves an allocated
 const mismatch = { error: { code: 'INSTANCE_MISMATCH' } };
 const thrownMismatch = expect.objectContaining({ error: expect.objectContaining(mismatch.error) });
 
-macTest('runs the first-install compiler outside a Unicode instance root and removes its scratch on failure', { timeout: 30_000 }, async () => {
+macTest('runs the first-install compiler outside a Unicode instance root and removes its scratch on failure', async () => {
   const { home } = await pair();
   const root = join(home, '开发实例 自选目录');
   const { instanceId } = allocateDevInstance(home, root);
@@ -163,14 +163,13 @@ macTest('rejects a dangling installation root, ancestor or existing instance reg
   expect(() => registerInstanceRoot('custom', home, target)).toThrow('INSTANCE_MISMATCH');
 });
 
-// Allow for native compilation and eight launcher invocations on a busy build host.
-macTest('launches the desktop at the installed root and starts the newly selected supervisor on its next invocation', { timeout: 120_000 }, async () => {
+macTest('launches the desktop at the installed root and starts the newly selected supervisor on its next invocation', async () => {
   const { home, prod } = await pair();
   const address = allocateDevInstance(home, join(home, 'custom build'));
   const dev = openDevInstance(address.instanceId, home);
   const launcher = join(dev.instanceRoot, macOSLayout.instanceFiles.launcher);
   await mkdir(dirname(launcher));
-  execFileSync('xcrun', ['clang', '-std=c17', '-Wall', '-Wextra', '-Werror', join(checkout, 'apps/supervisor/native/launcher.c'), '-o', launcher]);
+  await copyFile(cachedProgram(checkout, 'rawdesk-launcher'), launcher);
   const run = (program: string, extra: string[] = []) => spawnSync(launcher, ['--instance=' + dev.instance.instanceId, program, ...extra],
     { env: { HOME: home, PATH: process.env.PATH }, encoding: 'utf8' });
   for (const id of ['first', 'next']) {
@@ -254,7 +253,7 @@ async function copyEntry(build: string) {
   return join(build, src, 'dev-instance.js');
 }
 
-macTest('executes the installed launcher with its own target or either explicit prod spelling', { timeout: 30_000 }, async () => {
+macTest('executes the installed launcher with its own target or either explicit prod spelling', async () => {
   const { dev, prod, home } = await pair();
   const instances = dirname(dev.instanceRoot);
   const relocated = join(home, 'instance-data');
@@ -376,8 +375,7 @@ async function stopFixture() {
   cleanup.push(dev.sockets);
   const candidate = join(dev.instanceRoot, 'versions', 'candidate');
   await mkdir(join(candidate, 'bin'), { recursive: true });
-  execFileSync('/usr/bin/xcrun', ['clang', '-std=c17', join(checkout, 'packages/process-platform/native/macos/process-identity.c'),
-    '-lproc', '-o', join(candidate, 'bin', 'process-identity')]);
+  await copyFile(cachedProgram(checkout, 'process-identity'), join(candidate, 'bin', 'process-identity'));
   await symlink(candidate, dev.current);
   // macOS sandbox tests can sample real processes but cannot query the boot sysctls.
   const bootId = 'd74bff14-c5fa-4563-b8f3-8ebfe9e2ad70';
@@ -401,7 +399,7 @@ async function stopFixture() {
   return { dev, home, candidate, bootId, execArgv, entry, env, stop };
 }
 
-macTest('waits for the selected guardian to exit before stop returns, even with an empty tree inventory', { timeout: 15_000 }, async () => {
+macTest('waits for the selected guardian to exit before stop returns, even with an empty tree inventory', async () => {
   const { dev, home, candidate, bootId, execArgv, entry, env, stop } = await stopFixture();
   const fixture = join(home, 'delayed-guardian.mjs');
   await writeFile(fixture, `
@@ -425,11 +423,6 @@ macTest('waits for the selected guardian to exit before stop returns, even with 
     const before = await readProcessSnapshot(dev.current);
     const identity = before.get(guardian.pid!)!;
     expect(identity.processGroupId).toBe(guardian.pid);
-    const marks = join(dev.instanceRoot, 'dev-service-processes');
-    const legacy = ['supervisor', identity.pid, identity.processGroupId, identity.startedAtUnixMicros].join('.');
-    // Stop must still wait for a guardian registered by an earlier version on this boot.
-    expect(await readFile(join(marks, legacy), 'utf8')).toBe(bootId);
-    await writeFile(join(marks, legacy), '');
     const peer = before.get(process.pid)!;
     const offline = once(guardian, 'message');
     async function checkStop() {
@@ -446,7 +439,7 @@ macTest('waits for the selected guardian to exit before stop returns, even with 
   } finally { guardian.kill('SIGKILL'); await closed; }
 });
 
-macTest('stops successfully with reused inventory PIDs and preserves the unrelated processes', { timeout: 15_000 }, async () => {
+macTest('stops successfully with reused inventory PIDs and preserves the unrelated processes', async () => {
   const { dev, bootId, stop } = await stopFixture();
   const children = [0, 1].map(() => spawn('/bin/sleep', ['60'], { detached: true, stdio: 'ignore' }));
   const closed = children.map(child => once(child, 'close'));

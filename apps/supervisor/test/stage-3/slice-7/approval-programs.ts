@@ -8,6 +8,9 @@ const fixtures = {
   'process-identity': ['packages/process-platform/native/macos/process-identity.c', '-std=c17', '-O2', '-lproc'],
   'boot-probe.dylib': ['apps/supervisor/test/stage-2/task-wire/boot-probe.c', '-dynamiclib'],
   'rawdesk-file-publish': ['packages/system-integrations/native/macos/files/publish.c', '-Wall', '-Wextra', '-Werror'],
+  'rawdesk-launcher': ['apps/supervisor/native/launcher.c', '-std=c17', '-Wall', '-Wextra', '-Werror'],
+  'rawdesk-launcher-cold-start': ['apps/supervisor/native/launcher.c', '-std=c17', '-Wall', '-Wextra', '-Werror', '-DCOLD_START_OBSERVATION_MS=800'],
+  'cold-start-probe': ['apps/supervisor/test/cold-start-probe.c', '-std=c17', '-Wall', '-Wextra', '-Werror'],
   'vendor.exe': ['apps/supervisor/test/stage-3/slice-7/vendor-launcher.rs'],
 } as const;
 
@@ -34,6 +37,15 @@ export function cachedProgram(checkout: string, name: keyof typeof fixtures) {
     lock.exec('COMMIT');
   } finally { lock.close(); }
   return output;
+}
+
+export function buildSupervisorTestFixtures(checkout: string) {
+  const names: readonly (keyof typeof fixtures)[] = process.platform === 'win32'
+    ? ['vendor.exe']
+    : process.platform === 'darwin'
+      ? ['process-identity', 'boot-probe.dylib', 'rawdesk-file-publish', 'rawdesk-launcher', 'rawdesk-launcher-cold-start', 'cold-start-probe']
+      : [];
+  for (const name of names) cachedProgram(checkout, name);
 }
 
 export const proxyName = process.platform === 'win32' ? 'rawdesk-tree-proxy.exe' : 'rawdesk-tree-proxy';

@@ -36,7 +36,15 @@ async function main() {
       });
     });
     server.on('error', error => { agent.kill(); throw error; });
-    process.on('SIGTERM', () => { agent.kill(); server.close(); });
+    process.on('SIGTERM', () => {
+      const done = agent.exitCode !== null || agent.signalCode !== null ? Promise.resolve() : once(agent, 'exit').catch(() => {});
+      agent.kill();
+      const closed = new Promise(resolve => server.close(resolve));
+      void Promise.all([done, closed]).then(() => {
+        try { writeFileSync(options.readyFile + '.stopped', ''); } catch {}
+        process.exit(0);
+      });
+    });
     server.listen(options.controlSocket, () => {
       const temp = options.readyFile + '.tmp';
       writeFileSync(temp, JSON.stringify(report), { flag: 'wx' });

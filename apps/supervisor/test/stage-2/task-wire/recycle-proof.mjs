@@ -62,7 +62,7 @@ try {
     request: observed.request, requestId: observed.request_id, state: stopped.result.state });
   const load = await group.finishLoad();
   assert.deepEqual(load.processes.filter(p => p.process === 'driverHost').map(p => p.pid).sort(), [original, replacement].sort());
-  for (const tree of group.trees) {
+  await Promise.all(group.trees.map(async tree => {
     const first = group.peer(tree).checkpoint;
     const oldPrompt = await readFile(join(tree.workspace, 'vendor-inputs'), 'utf8');
     for (const prompt of new Set([first.active.promptId, ...first.active.interventionMail.batches.map(input => input.promptId), oldPrompt]))
@@ -93,6 +93,6 @@ try {
     await group.release(tree);
     for (const {pid} of [tree.identity.proxy, tree.identity.agent]) await until(() => gone(pid), 'original native process released');
     progress();
-  }
+  }));
   await until(() => gone(replacement), 'last shared slot released');
 } catch (error) { console.error('Recycle regression', error); throw error; } finally { await group.close(); }

@@ -2,4 +2,5 @@ import { it } from 'vitest';
 import { mailboxTitle, proveMailbox } from './mailbox-proof.js';
 
 // Stage-2 shipped on macOS. The mailbox fixture uses the Darwin sampler and Unix-domain sockets.
-it.runIf(process.platform === 'darwin').each(['codex-child', 'agy-child', 'claude-child'])(mailboxTitle, proveMailbox, 60_000);
+const macIt = process.platform === 'darwin' ? it.concurrent : it.skip;
+macIt.each(['codex-child', 'agy-child', 'claude-child'])(mailboxTitle, proveMailbox, 25_000);

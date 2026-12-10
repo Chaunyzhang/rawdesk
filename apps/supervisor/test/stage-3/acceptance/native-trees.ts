@@ -1,12 +1,12 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, watchFile, unwatchFile } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, watch } from 'node:fs';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
-import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { platformLayout, type WorldAddress } from '@rawdesk/contracts/base';
 import type { FrameHeader, StreamACK, TreeChallenge, TreeControlReceipt, TreeIdentityReport, TreeRef } from '@rawdesk/contracts/tree';
@@ -16,6 +16,7 @@ import { localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
 import { readProcessSnapshot, sameProcess } from '@rawdesk/process-platform/process-identity';
 import { hostSystemEnvironment } from '../../../src/host-platform.js';
 import { challengeTree, replyHeader, type PressureBoundary } from '../../../src/control.js';
+import { cachedProgram, proxyName } from '../slice-7/approval-programs.js';
 
 const vendor = `
 const { createInterface } = require('node:readline');
@@ -130,12 +131,29 @@ export const rowBytes = 16 * 1024;
 export const completeMarker = Buffer.from('stage3-output-complete\n');
 const validReceipt = getValidator('#/definitions/TreeControlReceipt');
 
-export function nativeBuild() {
+const candidateCheckout = fileURLToPath(new URL('../../../../../', import.meta.url));
+const checkout = existsSync(join(candidateCheckout, 'pnpm-workspace.yaml')) ? candidateCheckout : resolve(candidateCheckout, '..');
+
+export function nativeBuild(fallbackRoot?: string) {
   const selected = process.env.RAWDESK_S3_NATIVE_BUILD;
-  if (!selected) throw Error('Set RAWDESK_S3_NATIVE_BUILD to the native candidate directory for this machine');
+  if (!selected) {
+    const root = resolve(fallbackRoot ?? join(checkout, 'apps/supervisor/target/test/native-candidate'));
+    const bin = join(root, platformLayout().versionFiles.binaries);
+    const proxy = join(bin, proxyName);
+    const sourceProxy = join(checkout, 'apps/tree-proxy/target/release', proxyName);
+    if (!existsSync(sourceProxy)) throw Error('Built native tree proxy is missing at ' + sourceProxy);
+    mkdirSync(bin, { recursive: true });
+    if (!existsSync(proxy)) copyFileSync(sourceProxy, proxy);
+    let identityProgram: string | undefined;
+    if (process.platform === 'darwin') {
+      identityProgram = join(bin, 'process-identity');
+      if (!existsSync(identityProgram)) copyFileSync(cachedProgram(checkout, 'process-identity'), identityProgram);
+    }
+    return { root, proxy, identityProgram };
+  }
   const root = resolve(selected);
   const bin = join(root, platformLayout().versionFiles.binaries);
-  const proxy = join(bin, process.platform === 'win32' ? 'rawdesk-tree-proxy.exe' : 'rawdesk-tree-proxy');
+  const proxy = join(bin, proxyName);
   if (!existsSync(proxy)) throw Error('The selected candidate has no native tree proxy for this machine');
   const identityProgram = process.platform === 'darwin' ? join(bin, 'process-identity') : undefined;
   if (identityProgram && !existsSync(identityProgram)) throw Error('The Mac candidate must include process-identity');
@@ -158,11 +176,12 @@ function whenReady(path: string, signal: AbortSignal) {
   const abort = () => ready.reject(signal.reason);
   const file = join(path, 'ready');
   const observe = () => { if (existsSync(file)) ready.resolve(); };
-  watchFile(file, { interval: 10 }, observe);
+  const watcher = watch(path, { persistent: false }, observe);
+  watcher.on('error', err => ready.reject(err));
   signal.addEventListener('abort', abort, { once: true });
   if (signal.aborted) abort();
   observe();
-  return ready.promise.finally(() => { unwatchFile(file, observe); signal.removeEventListener('abort', abort); });
+  return ready.promise.finally(() => { watcher.close(); signal.removeEventListener('abort', abort); });
 }
 
 async function exited(child: ChildProcess) {
@@ -170,8 +189,8 @@ async function exited(child: ChildProcess) {
   await once(child, 'exit', { signal: AbortSignal.timeout(3000) });
 }
 
-export async function treeFixture(instanceRoot: string, world: WorldAddress, quotaBytes: number) {
-  const build = nativeBuild();
+export async function treeFixture(instanceRoot: string, world: WorldAddress, quotaBytes: number, fallbackBuildRoot?: string) {
+  const build = nativeBuild(fallbackBuildRoot);
   await mkdir(instanceRoot, { recursive: true });
   const sockets = socketDirectory({ instanceRoot, instanceId: world.instanceId });
   const configFile = join(instanceRoot, 'execution.json');
@@ -297,13 +316,24 @@ export async function treeFixture(instanceRoot: string, world: WorldAddress, quo
   } };
 }
 
-export async function untilProgress<T>(read: () => Promise<T>, done: (reading: T) => boolean, signal: AbortSignal) {
-  // Archive positions are durable, but a pipe waiting for quota is an in-memory
-  // observation. Space the local queries even if the position file stays still.
-  for (let interval = 25; ; interval = Math.min(interval * 2, 100)) {
+export async function untilProgress<T>(read: () => Promise<T>, done: (reading: T) => boolean, signal: AbortSignal,
+  waitOn?: { dir?: string; after?: Promise<unknown> }) {
+  for (;;) {
     signal.throwIfAborted();
     const reading = await read();
     if (done(reading)) return reading;
-    await delay(interval, undefined, { signal });
+    await new Promise<void>((resolve, reject) => {
+      const doneOnce = (fn: () => void) => {
+        watcher?.close();
+        signal.removeEventListener('abort', onAbort);
+        fn();
+      };
+      const onAbort = () => doneOnce(() => reject(signal.reason));
+      const watcher = waitOn?.dir ? watch(waitOn.dir, { persistent: false }, () => doneOnce(resolve)) : undefined;
+      watcher?.on('error', () => doneOnce(resolve));
+      signal.addEventListener('abort', onAbort, { once: true });
+      if (waitOn?.after) void waitOn.after.then(() => doneOnce(resolve), () => doneOnce(resolve));
+      if (signal.aborted) onAbort();
+    });
   }
 }

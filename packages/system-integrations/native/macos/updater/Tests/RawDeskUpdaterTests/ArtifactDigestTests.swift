@@ -119,6 +119,40 @@ import Testing
         #expect(Set(plan) == Set(native))
     }
 
+    @Test func testSigningPlanRequiresDeviceAddon() throws {
+        let root = URL(fileURLWithPath: try resolvedPath(fm.temporaryDirectory))
+            .appendingPathComponent("rawdesk-signing-plan-" + UUID().uuidString)
+        try createDirectory(root)
+        defer { try? fm.removeItem(at: root) }
+        let machO = URL(fileURLWithPath: "/bin/echo")
+        for name in ["bin/RawDeskUpdater", "runtime/bin/node", "bin/rawdesk-tree-proxy",
+                     "bin/rawdesk-launcher", "bin/process-identity"] {
+            let file = root.appendingPathComponent(name)
+            try createDirectory(file.deletingLastPathComponent())
+            try fm.copyItem(at: machO, to: file)
+        }
+        for name in ["engine", "supervisor", "cli", "driver-host"] {
+            try Data().write(to: root.appendingPathComponent("bin/\(name).js"))
+        }
+        do {
+            _ = try signingPlan(root)
+            Issue.record("Expected signingPlan to reject a package missing bin/rawdesk_owner.node")
+        } catch {
+            #expect(String(describing: error).contains("rawdesk_owner.node"))
+        }
+        let addon = root.appendingPathComponent("bin/rawdesk_owner.node")
+        try fm.copyItem(at: machO, to: addon)
+        let plan = try signingPlan(root).map(\.path)
+        #expect(plan.contains("bin/rawdesk_owner.node"))
+        try Data("invalid".utf8).write(to: addon)
+        do {
+            _ = try signingPlan(root)
+            Issue.record("Expected signingPlan to reject a non-Mach-O bin/rawdesk_owner.node")
+        } catch {
+            #expect(String(describing: error).contains("rawdesk_owner.node"))
+        }
+    }
+
     @Test(.enabled(if: provided(["RAWDESK_TEST_FIRST_INSTALL_PATH", "RAWDESK_TEST_FIRST_INSTALL_ROOT",
                                  "RAWDESK_TEST_OPEN_SOURCE_PACKAGE"]),
                    "The F09 installation slice provides the toolchain and staged package"))
