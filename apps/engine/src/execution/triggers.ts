@@ -242,13 +242,14 @@ const activeWorkerSql = (roleIdExpr: string) => `NOT EXISTS (
     AND w.value_json ->> '$.archived'=1)`;
 
 export function recoverWakeWork(db: DatabaseSync, nowMs: number) {
-  const occurrences: WakeOccurrence[] = db.prepare(`SELECT value_json FROM current_rows o WHERE domain='wakeups.occurrence'
+  const rawOccurrences: WakeOccurrence[] = db.prepare(`SELECT value_json FROM current_rows o WHERE domain='wakeups.occurrence'
     AND value_json ->> '$.status'='pending' AND value_json ->> '$.dueAtMs' <= ? AND value_json ->> '$.round' IS NULL
     AND ${currentOccurrence} AND ${activeWorkerSql("o.value_json ->> '$.role.roleId'")}
     ORDER BY value_json ->> '$.dueAtMs', id`).all(nowMs).map(row => JSON.parse(String(row.value_json)));
-  const mail: RoleAddress[] = db.prepare(`SELECT value_json -> '$.recipient' AS role FROM current_rows
-    WHERE domain='wakeups.mail' AND value_json ->> '$.status'='pending' ORDER BY id`).all().map(row => JSON.parse(String(row.role)));
-  const unsent = db.prepare(`SELECT a.id AS id FROM current_rows a CROSS JOIN outbox action
+  const rawMail = db.prepare(`SELECT value_json -> '$.recipient' AS role, commit_sequence AS seq FROM current_rows
+    WHERE domain='wakeups.mail' AND value_json ->> '$.status'='pending' ORDER BY id`).all()
+    .map(row => ({ role: JSON.parse(String(row.role)) as RoleAddress, seq: Number(row.seq) }));
+  const rawUnsent = db.prepare(`SELECT a.id AS id FROM current_rows a CROSS JOIN outbox action
     ON CAST(action.payload_json ->> '$.attemptId' AS TEXT)=a.id
     WHERE a.domain='occupancy.attempt'
       AND a.value_json ->> '$.state'='starting' AND a.value_json ->> '$.inputState'='intentRecorded'
@@ -262,11 +263,54 @@ export function recoverWakeWork(db: DatabaseSync, nowMs: number) {
   const future = db.prepare(`SELECT min(value_json->>'$.dueAtMs') AS due FROM current_rows o
     WHERE domain='wakeups.occurrence' AND value_json->>'$.status'='pending' AND value_json->>'$.round' IS NULL
     AND value_json->>'$.dueAtMs'>? AND ${currentOccurrence} AND ${activeWorkerSql("o.value_json ->> '$.role.roleId'")}`).get(nowMs)?.due;
-  const due = [nextSchedule, future].filter((value): value is number => typeof value === 'number');
+  const held = new Map<string, { nextRetryAtMs: number; seq: number; earlyByDispatch: boolean }>();
+  for (const row of db.prepare(`SELECT id, commit_sequence AS seq, value_json FROM current_rows
+    WHERE domain='execution.unsentStreak'`).all()) {
+    const value = JSON.parse(String(row.value_json)) as { count?: number; nextRetryAtMs?: number };
+    if (!value.count || typeof value.nextRetryAtMs !== 'number' || value.nextRetryAtMs <= nowMs) continue;
+    const roleId = String(row.id);
+    const streakSeq = Number(row.seq);
+    const dispatchRow = db.prepare(`SELECT commit_sequence AS seq, value_json FROM current_rows
+      WHERE domain='occupancy.dispatch' AND id=?`).get(roleId);
+    const paused = dispatchRow && (JSON.parse(String(dispatchRow.value_json)) as { paused?: boolean }).paused;
+    const earlyByDispatch = !!dispatchRow && paused === false && Number(dispatchRow.seq) > streakSeq;
+    held.set(roleId, { nextRetryAtMs: value.nextRetryAtMs, seq: streakSeq, earlyByDispatch });
+  }
+  const due: (number | unknown)[] = [nextSchedule, future];
+  let occurrences = rawOccurrences;
+  let mail = rawMail.map(entry => entry.role);
+  let unsent = rawUnsent;
+  if (held.size > 0) {
+    const mailSeqByRole = new Map(rawMail.map(entry => [entry.role.roleId, entry.seq]));
+    const earlyMail = (roleId: string, hold: { seq: number; earlyByDispatch: boolean }) =>
+      hold.earlyByDispatch || (mailSeqByRole.get(roleId) ?? -1) > hold.seq;
+    occurrences = rawOccurrences.filter(occurrence => {
+      const hold = held.get(occurrence.role.roleId);
+      if (!hold || hold.earlyByDispatch) return true;
+      due.push(hold.nextRetryAtMs);
+      return false;
+    });
+    mail = rawMail.filter(entry => {
+      const hold = held.get(entry.role.roleId);
+      if (!hold || hold.earlyByDispatch || entry.seq > hold.seq) return true;
+      due.push(hold.nextRetryAtMs);
+      return false;
+    }).map(entry => entry.role);
+    const attemptRole = db.prepare(`SELECT value_json ->> '$.binding.round.role.roleId' AS roleId
+      FROM current_rows WHERE domain='occupancy.attempt' AND id=?`);
+    unsent = rawUnsent.filter(id => {
+      const roleId = attemptRole.get(id)?.roleId;
+      const hold = typeof roleId === 'string' ? held.get(roleId) : undefined;
+      if (!hold || earlyMail(String(roleId), hold)) return true;
+      due.push(hold.nextRetryAtMs);
+      return false;
+    });
+  }
+  const nextDue = due.filter((value): value is number => typeof value === 'number');
   // Turns the CLI started on its own, still to adopt, retry or decline. They go before the roles' other work.
   const vendorTurns = vendorTurnWork(db);
   // The field appears only when the CLI holds a turn, so callers that never see one read the same shape as before.
-  return { occurrences, mail, unsent, ...(vendorTurns.length && { vendorTurns }), nextSchedule: due.length ? Math.min(...due) : undefined };
+  return { occurrences, mail, unsent, ...(vendorTurns.length && { vendorTurns }), nextSchedule: nextDue.length ? Math.min(...nextDue) : undefined };
 }
 
 // A scan that predates held vendor turns has none to report.

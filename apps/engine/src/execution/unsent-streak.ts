@@ -1,51 +1,54 @@
 import type { RoleAddress } from '@rawdesk/contracts/base';
 import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
-import { organizationName } from '@rawdesk/owner-inbox/system-messages';
-import { mailWakeupRef } from '@rawdesk/wakeups/mail';
+import { clearReminder } from '@rawdesk/owner-inbox/system-messages';
 import { put } from './wake.js';
 
 // A role whose rounds keep failing before anything reaches the Agent (the session will not open, the host will
-// not start) keeps one owner notice that counts the failures in place, instead of one notice per attempt.
-// After unsentHold failures in a row the engine stops re-sending on its own: the returned mail stays queued and the
-// role's mail wake goes idle, so the next incoming message tries once more. The first round that opens clears it.
-// Before this, a temporary Worker on Antigravity 1.5.27 (which refuses an absolute --app-data-dir) was re-sent
-// back to back eleven times and left eleven identical notices.
+// not start) keeps one per-role reminder that counts consecutive failures and backs off retries instead of
+// stopping forever. The first round that opens with queued mail clears it; retiring a temporary Worker clears it too.
+export const unsentKind = 'execution.unsent' as const;
 export const unsentHold = 3;
+export const unsentBackoffMs = [60_000, 5 * 60_000, 30 * 60_000, 60 * 60_000] as const;
 
 export const unsentStreakRef = (roleId: string) => ({ domain: 'execution.unsentStreak', id: roleId });
+export const unsentReminderId = (roleId: string) => JSON.stringify([unsentKind, roleId]);
 
-type UnsentStreak = { itemId: string; count: number; attemptId: string };
+export type UnsentStreak = { count: number; nextRetryAtMs?: number };
 
-/** Count one more unsent round for the role. Returns the notice to write and how many in a row this is. */
-export function countUnsent(tx: WriteTransaction, role: RoleAddress, attemptId: string, itemId: string) {
+export function unsentDelayMs(count: number) {
+  return count < unsentHold ? 0 : unsentBackoffMs[Math.min(count - unsentHold, unsentBackoffMs.length - 1)]!;
+}
+
+/** Count one more unsent round for the role and schedule backoff once consecutive failures reach unsentHold. */
+export function countUnsent(tx: WriteTransaction, role: RoleAddress, nowMs = Date.now()) {
   const ref = unsentStreakRef(role.roleId);
   const prior = tx.readRow(ref)?.value as UnsentStreak | undefined;
-  const open = !!prior && prior.count > 0 && tx.readRow({ domain: 'owner-inbox.item', id: prior.itemId })?.value.status === 'open';
-  const streak: UnsentStreak = open ? { itemId: prior.itemId, count: prior.count + 1, attemptId } : { itemId, count: 1, attemptId };
+  const open = !!prior && prior.count > 0 && tx.readRow({ domain: 'owner-inbox.item', id: unsentReminderId(role.roleId) })?.value.status === 'open';
+  const count = open ? prior.count + 1 : 1;
+  const delay = unsentDelayMs(count);
+  const nextRetryAtMs = delay > 0 ? nowMs + delay : undefined;
+  const streak: UnsentStreak = { count, ...(nextRetryAtMs !== undefined && { nextRetryAtMs }) };
   put(tx, ref, streak);
-  if (streak.count >= unsentHold) {
-    const wake = mailWakeupRef(role);
-    const marker = tx.readRow(wake)?.value;
-    if (marker?.status === 'pending') put(tx, wake, { ...marker, status: 'idle' });
-  }
   return streak;
 }
 
-/** What the notice says after this many unsent rounds in a row. */
-export function unsentBody(roleName: string, count: number) {
-  if (count >= unsentHold) return roleName + ' 连续 ' + count + ' 次没能发出去，已停止重试；给它发条消息会再试一次。';
-  return roleName + ' 这一轮没能发出去，已放回队列' + (count > 1 ? '（连续第 ' + count + ' 次）' : '') + '。';
+function formatRetryTime(atMs: number) {
+  return new Date(atMs).toISOString().slice(11, 19) + ' UTC';
 }
 
-/** A round for the role opened: resolve the counted notice and start over. */
+/** Placeholder factual text for the per-role unsent reminder (final copy owned by Product). */
+export function unsentBody(roleName: string, count: number, nextRetryAtMs?: number) {
+  if (nextRetryAtMs !== undefined) {
+    return roleName + ' 连续 ' + count + ' 次没能把消息发给 Agent，将于 ' + formatRetryTime(nextRetryAtMs) + ' 再试。';
+  }
+  return roleName + ' 连续 ' + count + ' 次没能把消息发给 Agent，即将重试。';
+}
+
+/** A round with mail opened or a temporary Worker retired: clear the reminder and reset the streak. */
 export function clearUnsent(tx: WriteTransaction, role: RoleAddress) {
   const ref = unsentStreakRef(role.roleId);
   const streak = tx.readRow(ref)?.value as UnsentStreak | undefined;
-  if (!streak || streak.count === 0) return;
-  put(tx, ref, { ...streak, count: 0 });
-  const notice = { domain: 'owner-inbox.item', id: streak.itemId };
-  const item = tx.readRow(notice)?.value;
-  if (item?.status !== 'open') return;
-  const roleName = organizationName(tx, 'role', role.roleId) ?? '这个岗位';
-  put(tx, notice, { ...item, status: 'resolved', body: roleName + ' 已恢复，来信已发出。' });
+  if (streak && (streak.count !== 0 || streak.nextRetryAtMs !== undefined)) put(tx, ref, { count: 0 });
+  const rows = clearReminder(tx, unsentReminderId(role.roleId), unsentKind);
+  if (rows.length) tx.apply({ rows });
 }

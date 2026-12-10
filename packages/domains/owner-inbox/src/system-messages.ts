@@ -98,6 +98,10 @@ export function systemMessage(tx: Reader, item: Item, eventData?: Details): Syst
       category = 'reminder';
       if (!stored) body = role + ' 这一轮的进程停不下来';
       break;
+    case 'execution.unsent':
+      category = 'reminder';
+      if (!stored) body = role + ' 有消息没能发给 Agent。';
+      break;
     case 'execution.ACCOUNT_LOGIN_REQUIRED': case 'execution.ACCOUNT_QUOTA_EXHAUSTED': case 'execution.VENDOR_ERROR':
       category = kind === 'execution.VENDOR_ERROR' ? 'error' : 'reminder';
       if (!stored) {
@@ -119,8 +123,6 @@ export function systemMessage(tx: Reader, item: Item, eventData?: Details): Syst
       break;
     case 'execution.invalidReport':
       category = 'error';
-      // Errors carry no reminder state; a notice the engine settled (the role's next round went out) says so here.
-      details.handled = item.status === 'resolved';
       if (typeof stored?.bodyAtFailure === 'string' && stored.bodyAtFailure !== body) {
         details.outcome = body;
         body = stored.bodyAtFailure;
