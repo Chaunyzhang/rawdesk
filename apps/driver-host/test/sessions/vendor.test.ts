@@ -6,7 +6,7 @@ import { expect, it } from 'vitest';
 import { HostedSessions } from '../../src/sessions.js';
 import { vendorAdapter } from '../../src/vendor-adapter.js';
 import { vendorSession, type VendorBoot } from '../../src/vendor-session.js';
-import { device, header, setup } from '../stage-2/task-7/fixtures.js';
+import { device, header, setup } from './fixtures.js';
 
 it('rejects a failed launch before claiming the permit or recording possiblySent', async () => {
   const root = await mkdtemp(join(tmpdir(), 'wire-vendor-prepare-'));

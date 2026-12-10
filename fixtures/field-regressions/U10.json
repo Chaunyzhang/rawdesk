@@ -6,7 +6,7 @@
   "status": "enforced",
   "owner": "F08",
   "b": {
-    "path": "apps/engine/test/stage-3/task-i10/system-messages.test.ts",
+    "path": "apps/engine/test/owner/system-messages.test.ts",
     "name": "projects inbox rows through separate feeds, including private messages and reminder clearance at the next watermark"
   },
   "assertion": "已有，系统提醒与 Agent 发起的待办按来源分类。",

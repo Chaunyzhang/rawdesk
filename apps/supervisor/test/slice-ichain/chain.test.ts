@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, watchFile, unwatchFile, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, renameSync, watch, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
 import type { WorldAddress, RoleAddress } from '@rawdesk/contracts/base';
 import { proveWorldChain } from '../stage-2/task-wire/mailbox-proof.js';
@@ -11,7 +11,7 @@ const letter = (body: string): Letter => ({ messageId: randomUUID(), body });
 async function observe<T>(file: string, label: string, read: () => T | undefined): Promise<T> {
   let changed = Promise.withResolvers<void>();
   const progress = () => { changed.resolve(); changed = Promise.withResolvers<void>(); };
-  watchFile(file, { interval: 15 }, progress);
+  const watcher = watch(dirname(file), { persistent: false }, progress);
   const timer = setTimeout(() => changed.reject(Error(label)), 6500);
   try {
     for (;;) {
@@ -19,7 +19,7 @@ async function observe<T>(file: string, label: string, read: () => T | undefined
       if (value !== undefined) return value;
       await changed.promise;
     }
-  } finally { clearTimeout(timer); unwatchFile(file, progress); }
+  } finally { clearTimeout(timer); watcher.close(); }
 }
 
 it('runs a new business from the owner through RAW, PM and a temporary worker and back with explicit Agent', async () => {
@@ -263,4 +263,4 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
       ownerMessageId: report.messageId, ownerBody: report.body, pmBody: manager.received.body, workerBody: executor.received.body,
       openingBalance, closingBalance }));
   });
-}, 29_000);
+}, 15_000);

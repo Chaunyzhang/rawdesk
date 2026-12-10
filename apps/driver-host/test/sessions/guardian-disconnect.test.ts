@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { expect, it, vi } from 'vitest';
 import { serveSharedHost } from '../../src/shared-host.js';
-import { setup } from '../stage-2/task-7/fixtures.js';
+import { setup } from './fixtures.js';
 
 const session = vi.hoisted(() => ({ open: vi.fn(), close: vi.fn(), disconnect: vi.fn() }));
 vi.mock('../../src/vendor-session.js', () => ({ vendorSession: async () => session }));

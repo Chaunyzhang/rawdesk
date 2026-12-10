@@ -6,7 +6,7 @@
   "status": "enforced",
   "owner": "F04",
   "b": {
-    "path": "apps/engine/test/stage-3/task-ichain/appointments.test.ts",
+    "path": "apps/engine/test/agents/chain-appointments.test.ts",
     "name": "copies the creator’s registered selection, accepts an explicit replacement and atomically rejects an unknown Agent"
   },
   "assertion": "已有，新岗位和临时 Worker 取得创建者的有效任命。",

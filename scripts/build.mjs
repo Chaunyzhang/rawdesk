@@ -50,6 +50,7 @@ const wireFixture = join(root, 'packages/contracts/target/test/task-6');
 const ownerSigningFixture = join(root, 'packages/system-integrations/target/test/owner-signing');
 const deviceFixture = join(root, 'packages/system-integrations/target/test/devices');
 const installFixture = join(root, 'packages/system-integrations/target/test/install');
+const processIdentityFixture = join(root, 'packages/process-platform/target/test');
 const fixtures = {
   'task6-wire-proof': join(wireFixture, process.platform === 'win32' ? 'task6-wire-proof.exe' : 'task6-wire-proof'),
   'confirmation-proof': join(keyAgentFixture, 'confirmation-proof'),
@@ -64,6 +65,7 @@ const fixtures = {
   'device-protocol-proof': join(deviceFixture, 'device-protocol-proof'),
   'mac-device-addon': join(deviceFixture, 'rawdesk_owner.node'),
   'open-source-package': join(installFixture, 'open-source-package'),
+  'process-identity': join(processIdentityFixture, 'process-identity'),
 };
 
 // Tests read fixtures through here so a missing one names the command that builds it.
@@ -280,6 +282,21 @@ export function buildTestFixtures() {
       "import { packageMac } from './scripts/package-macos.mjs'; await packageMac(...process.argv.slice(1));",
       'dev-f09', canonicalInstallRoot, openSourcePkg], { cwd: root, env, stdio: 'inherit' });
   });
+  const identitySource = join(root, 'packages/process-platform/native/macos/process-identity.c');
+  const identityFlags = ['-std=c17', '-O2', '-lproc'];
+  const identityStamp = join(processIdentityFixture, 'process-identity.sha256');
+  const identityHash = createHash('sha256').update(JSON.stringify(identityFlags)).update(readFileSync(identitySource)).digest('hex');
+  if (!existsSync(fixtures['process-identity']) || !existsSync(identityStamp) || readFileSync(identityStamp, 'utf8') !== identityHash) {
+    mkdirSync(processIdentityFixture, { recursive: true });
+    const tmp = fixtures['process-identity'] + '.build.' + process.pid;
+    try {
+      execFileSync('/usr/bin/xcrun', ['clang', identitySource, ...identityFlags, '-o', tmp], { cwd: root, stdio: 'inherit' });
+      publishFixtureExecutable(tmp, fixtures['process-identity']);
+      writeFileSync(identityStamp, identityHash);
+    } finally {
+      rmSync(tmp, { force: true });
+    }
+  }
 }
 
 async function packageDesktop() {

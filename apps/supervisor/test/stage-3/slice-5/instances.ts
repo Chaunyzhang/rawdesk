@@ -61,7 +61,8 @@ async function build(local: Site) {
   const node = join(stage, layout.versionFiles.node), bin = join(stage, 'bin');
   mkdirSync(dirname(node), { recursive: true });
   mkdirSync(bin);
-  await copyFile(process.execPath, node, constants.COPYFILE_FICLONE);
+  if (process.platform === 'win32') await copyFile(process.execPath, node, constants.COPYFILE_FICLONE);
+  else writeFileSync(node, '#!/bin/sh\nexec ' + JSON.stringify(process.execPath) + ' "$@"\n', { mode: 0o755 });
   const entry = pathToFileURL(join(repo, 'apps/engine/target/src/main.js')).href;
   writeFileSync(join(bin, 'engine.js'), 'await import(' + JSON.stringify(entry) + ');');
   const executable = process.platform === 'darwin' ? 'process-identity' :

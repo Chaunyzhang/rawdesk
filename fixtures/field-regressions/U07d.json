@@ -6,7 +6,7 @@
   "status": "enforced",
   "owner": "F08",
   "b": {
-    "path": "apps/engine/test/stage-3/task-i10/system-messages.test.ts",
+    "path": "apps/engine/test/owner/system-messages.test.ts",
     "name": "applies two settings changes with freshly read versions and rejects a stale version"
   },
   "assertion": "已有，用读口给出的设置版本改通知，合法操作提交一次。",
