@@ -430,12 +430,16 @@ describe('Live engine upfront tool enforcement via public commands', () => {
 
     const [rawSess, workerSess, plainSess] = await Promise.all([rawWait, workerWait, plainWait]);
 
-    // Check RAW: engine list (no templates_*), discovers and calls templates_orgChart.
+    // Check RAW: engine list (no templates_*), discovers template tools via empty-world prompt wording ("用模板工具来建") and calls templates_orgChart.
     const rawList = (await rawSess.call('tools/list', {})).result!.tools as Array<{ name: string; _meta?: object }>;
     expect(new Set(rawList.map(t => t.name))).toEqual(new Set([
       ...BUILTIN_RAW_UPFRONT_TOOLS, 'tools_search', 'tools_describe', 'tools_call',
     ]));
     expect(rawList.some(t => t.name.startsWith('templates_'))).toBe(false);
+    const rawSearch = await rawSess.call('tools/call', { name: 'tools_search', arguments: { query: '用模板工具来建' } });
+    expect(rawSearch.result!.isError).toBe(false);
+    expect(JSON.parse((rawSearch.result!.content as Array<{ text: string }>)[0]!.text).tools.map((t: { name: string }) => t.name))
+      .toContain('templates_createOrganization');
     const rawOrgChart = await rawSess.call('tools/call', {
       name: 'tools_call',
       arguments: { commandId: 'raw-chart-1', name: 'templates_orgChart', arguments: { orgId } },
@@ -504,7 +508,7 @@ describe('Live engine upfront tool enforcement via public commands', () => {
       worlds: Array<{ structure: { objects: Array<{ subject: { kind: string; id: string }; version: number; settings?: { prompt?: string; terminal?: boolean; upfrontTools?: string[] } }> } }>;
     };
     const workerObj = rosterBefore.worlds[0]!.structure.objects.find(o => o.subject.kind === 'role' && o.subject.id === workerId)!;
-    const nextUpfront = [...(workerObj.settings?.upfrontTools ?? []).filter(n => n !== 'artifacts_read'), 'revisions_list'];
+    const nextUpfront = [...(workerObj.settings?.upfrontTools ?? []).filter(n => n !== 'artifacts_read' && n !== 'activity_query'), 'revisions_list'];
 
     expect((await c.command({
       protocolMajor: 1, commandId: 'rev-worker-upfront', method: 'organization.reviseSettings', target: world,
@@ -535,6 +539,7 @@ describe('Live engine upfront tool enforcement via public commands', () => {
     const r2Names = new Set(workerListR2.map(t => t.name));
     expect(r2Names.has('revisions_list')).toBe(true);
     expect(r2Names.has('artifacts_read')).toBe(false);
+    expect(r2Names.has('activity_query')).toBe(false);
 
     // Revising settings while Round 2 is still running must NOT mutate Round 2's frozen tools/list mid-session.
     expect((await c.command({

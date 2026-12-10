@@ -42,3 +42,8 @@ export function roleUpfrontToolsLookup(db: DatabaseSync, world: WorldAddress) {
     return organizationReadPort.settings(reader, role, scope)?.value.upfrontTools;
   };
 }
+
+export function activeSessionLookup(db: DatabaseSync) {
+  const active = db.prepare(`SELECT 1 FROM current_rows WHERE domain='session.token' AND id=? AND (value_json ->> '$.revoked')=0`);
+  return (tokenDigest: string): boolean => Boolean(active.get(tokenDigest));
+}

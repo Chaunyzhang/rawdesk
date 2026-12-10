@@ -69,9 +69,8 @@ export const BUILTIN_RAW_UPFRONT_TOOLS = [
 ] as const;
 
 export function resolveRoleUpfrontTools(settings?: Pick<RoleSettings, 'upfrontTools'>): string[] {
-  const seen = new Set<string>(BUILTIN_COMMON_UPFRONT_TOOLS);
-  for (const name of settings?.upfrontTools ?? []) seen.add(name);
-  return [...seen];
+  if (settings?.upfrontTools !== undefined) return [...new Set(settings.upfrontTools)];
+  return [...BUILTIN_COMMON_UPFRONT_TOOLS];
 }
 
 export type WorldRowWrite = {

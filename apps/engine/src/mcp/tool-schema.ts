@@ -2,7 +2,6 @@ import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { getValidator as baseValidator } from '@rawdesk/contracts/base/validate';
 import { createValidators } from '@rawdesk/contracts/validation';
 import { isWorkspaceTool, localFailure, targetDefaultKind, type TargetDefault } from '@rawdesk/device-transport/local';
-import { BUILTIN_COMMON_UPFRONT_TOOLS } from '@rawdesk/organization/world';
 export type { TargetDefault };
 
 type Get = (ref: string) => ReturnType<typeof baseValidator>;
@@ -210,9 +209,6 @@ function inline(input: Schema, file: string, get: Get, prune?: (schema: Schema) 
   prune?.(expanded);
   return hoistRepeated(expanded, definitions, refHints);
 }
-
-// Common tools loaded upfront for every role when no custom preload list extends them.
-export const upfrontTools = new Set<string>(BUILTIN_COMMON_UPFRONT_TOOLS);
 
 export interface DiscoveryToolDef {
   name: 'tools_search' | 'tools_describe' | 'tools_call';

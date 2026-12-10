@@ -47,11 +47,44 @@ export interface PluginToolSource {
 }
 export type UpfrontToolsResolver = (role: RoleAddress, session?: SessionToken, tx?: TransactionReader) => readonly string[] | undefined;
 
+const GENERIC_SEARCH_TERMS = new Set(['tool', 'tools', '工具']);
+
+function buildSearchTerms(query: string): { terms: string[]; bonusTerms: string[]; normalized: string } {
+  const normalized = query.trim().toLowerCase();
+  const coreTerms = new Set<string>();
+  const bonusTerms = new Set<string>();
+  const singleCjk = new Set<string>();
+
+  for (const part of normalized.split(/[\s/,，。、!！?？:：;；"'()（）【】[\]]+/).filter(Boolean)) {
+    for (const rawWord of part.match(/[a-z0-9_.]+/g) ?? []) {
+      const word = rawWord.replace(/^[_.]+|[_.]+$/g, '');
+      if (!word) continue;
+      if (GENERIC_SEARCH_TERMS.has(word)) bonusTerms.add(word);
+      else coreTerms.add(word);
+    }
+    for (const cjk of part.match(/[\u4e00-\u9fff]+/g) ?? []) {
+      if (cjk.includes('工具')) bonusTerms.add('工具');
+      for (const run of cjk.split('工具').filter(Boolean)) {
+        if (run.length === 1) singleCjk.add(run);
+        else for (let i = 0; i < run.length - 1; i++) coreTerms.add(run.slice(i, i + 2));
+      }
+    }
+  }
+
+  const terms = coreTerms.size > 0
+    ? [...coreTerms]
+    : singleCjk.size > 0
+      ? [...singleCjk]
+      : [...bonusTerms];
+  return { terms, bonusTerms: [...bonusTerms], normalized };
+}
+
 export function createSessionTools(
   groups: readonly SessionOperationGroup[],
   handlers: ReadonlyMap<string, Handler>,
   pluginTools?: PluginToolSource,
   upfrontForSession?: UpfrontToolsResolver,
+  isActiveSession?: (tokenDigest: string) => boolean,
 ) {
   const byMethod = new Map<string, { check(command: WireCommandEnvelope): void; handler: Handler }>();
   const byName = new Map<string, string>();
@@ -111,10 +144,19 @@ export function createSessionTools(
   function listForSession(session: SessionToken): McpToolDefinition[] {
     let listed = frozenSessionTools.get(session.tokenDigest);
     if (!listed) {
+      if (isActiveSession) {
+        for (const digest of frozenSessionTools.keys()) {
+          if (!isActiveSession(digest)) frozenSessionTools.delete(digest);
+        }
+      }
       listed = toolsForRole(session.role, session);
       frozenSessionTools.set(session.tokenDigest, listed);
     }
     return listed;
+  }
+
+  function forgetSession(tokenDigest: string): boolean {
+    return frozenSessionTools.delete(tokenDigest);
   }
 
   function catalogEntries() {
@@ -134,6 +176,7 @@ export function createSessionTools(
     },
     toolsForRole,
     listForSession,
+    forgetSession,
     catalogEntries,
     discoveryByName,
     byName, pluginTools,
@@ -238,22 +281,43 @@ async function rpc(tools: ReturnType<typeof createSessionTools>, session: Sessio
         if (discovery.name === 'tools_search') {
           const query = String(rawArgs.query);
           const limit = typeof rawArgs.limit === 'number' ? rawArgs.limit : 20;
-          const rawTokens = query.trim().toLowerCase().split(/[\s_./]+/).filter(Boolean);
-          const ranked = tools.catalogEntries()
-            .map(entry => {
-              const mcpLower = entry.tool.name.toLowerCase();
-              const rawLower = entry.rawName.toLowerCase();
-              const hay = `${mcpLower} ${mcpLower.replaceAll('_', ' ')} ${rawLower} ${rawLower.replaceAll('.', ' ')} ${entry.tool.description.toLowerCase()}`;
-              if (rawTokens.length === 0 || !rawTokens.every(token => hay.includes(token))) return undefined;
-              const q = query.trim().toLowerCase();
-              const score = mcpLower === q || rawLower === q ? 4
-                : mcpLower.startsWith(q) || rawLower.startsWith(q) ? 3
-                : mcpLower.includes(q) || rawLower.includes(q) ? 2
-                : rawTokens.every(t => mcpLower.includes(t) || rawLower.includes(t)) ? 1 : 0;
-              return { entry, score };
-            })
-            .filter((item): item is NonNullable<typeof item> => item !== undefined)
-            .sort((a, b) => b.score - a.score);
+          const { terms, bonusTerms, normalized } = buildSearchTerms(query);
+          const ranked = terms.length === 0
+            ? []
+            : tools.catalogEntries()
+                .map(entry => {
+                  const mcpLower = entry.tool.name.toLowerCase();
+                  const rawLower = entry.rawName.toLowerCase();
+                  const nameHay = `${mcpLower} ${mcpLower.replaceAll('_', ' ')} ${rawLower} ${rawLower.replaceAll('.', ' ')}`;
+                  const fullHay = `${nameHay} ${entry.tool.description.toLowerCase()}`;
+                  let matchedCount = 0;
+                  let nameHits = 0;
+                  for (const term of terms) {
+                    if (!fullHay.includes(term)) continue;
+                    matchedCount++;
+                    if (nameHay.includes(term)) nameHits++;
+                  }
+                  if (matchedCount === 0) return undefined;
+                  let bonusHits = 0;
+                  for (const bonus of bonusTerms) {
+                    if (fullHay.includes(bonus)) bonusHits++;
+                  }
+                  const exactTier = mcpLower === normalized || rawLower === normalized ? 3
+                    : mcpLower.startsWith(normalized) || rawLower.startsWith(normalized) ? 2
+                    : nameHay.includes(normalized) ? 1 : 0;
+                  const allMatched = matchedCount === terms.length ? 1 : 0;
+                  const coverage = matchedCount / terms.length;
+                  return { entry, exactTier, allMatched, coverage, nameHits, bonusHits };
+                })
+                .filter((item): item is NonNullable<typeof item> => item !== undefined)
+                .sort((a, b) =>
+                  (b.exactTier - a.exactTier) ||
+                  (b.allMatched - a.allMatched) ||
+                  (b.coverage - a.coverage) ||
+                  (b.nameHits - a.nameHits) ||
+                  (b.bonusHits - a.bonusHits) ||
+                  a.entry.tool.name.localeCompare(b.entry.tool.name),
+                );
           const hits = ranked.slice(0, limit).map(({ entry }) => ({
             name: entry.tool.name,
             description: oneLineSummary(entry.tool.description),
@@ -311,6 +375,7 @@ export function createSessionServer(tools: ReturnType<typeof createSessionTools>
     return sessionHttpReply(tools, request, digest => {
       const session = identity.authenticate(sessionDigest(digest), link.peer);
       if (session?.tokenDigest === treeSession?.tokenDigest) return session;
+      if (treeSession && !session) tools.forgetSession(treeSession.tokenDigest);
     }, verifyWorkspace);
   }
 

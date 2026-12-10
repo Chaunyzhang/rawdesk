@@ -45,7 +45,7 @@ import { checkRoleReadiness } from './execution/role-readiness.js';
 import { workCommands } from './execution/work-commands.js';
 import { workspaceCommands } from './execution/peer-workspaces.js';
 import { callCli, createSessionTools } from './mcp/server.js';
-import { roleUpfrontToolsLookup } from './runtime/role-tools.js';
+import { activeSessionLookup, roleUpfrontToolsLookup } from './runtime/role-tools.js';
 import { serveRuntimeControl } from './runtime/control-worker.js';
 import { createFinalReaders, serveFinalReader } from './runtime/final-reader.js';
 import { mailCommands, mailHandlers } from './runtime/mail-routes.js';
@@ -125,7 +125,7 @@ async function worldWriter(options: Start, world: WorldAddress) {
   const placement = worldPlacement({ profilesChanged: profiles.publish, peer, db, options, writer, commit, committed, idle, liveControls, closeWorker: routes.assignments['occupancy.close'],
     toolDescriptions: (role, tx) => JSON.stringify(tools.toolsForRole(role, undefined, tx)), schedule: () => schedule() });
   const mailWork = mailSchedule({ options, world, db, state, commit, committed, liveControls,
-    toolDescriptions: () => JSON.stringify(tools.toolsForRole()), recoverPlacement: placement.recover, reconcileRetired: launch => reconcileRetiredLaunch(wakeDeps, launch), forget: (role, launch) => forgetWaitTree(idle, role, launch), wake: (role, unsent, occurrence) => wake(wakeDeps, role, unsent, occurrence) });
+    recoverPlacement: placement.recover, reconcileRetired: launch => reconcileRetiredLaunch(wakeDeps, launch), forget: (role, launch) => forgetWaitTree(idle, role, launch), wake: (role, unsent, occurrence) => wake(wakeDeps, role, unsent, occurrence) });
   const { schedule } = mailWork;
   const recover = peerMail.recover(mailWork.recover);
   const decisionsChanged = notifyDecisions(options, world, liveControls, db);
@@ -147,7 +147,7 @@ async function worldWriter(options: Start, world: WorldAddress) {
   const cliTools = createSessionTools(groups, writeHandlers);
   const readContext = sessionReadContext(world, reader.read);
   const tools = createSessionTools(groups, new Map([...readTools(worldReaders(options, control, finalReaders), readContext), ...writeHandlers]),
-    plugins.pluginToolSource, roleUpfrontToolsLookup(db, world));
+    plugins.pluginToolSource, roleUpfrontToolsLookup(db, world), activeSessionLookup(db));
   const wakeDeps = { peer,
     options, world, db, commit, state, idle, sockets, liveControls, tools, sessions, committed, controlForRound, schedule,
     probes, prepareWake: prepareMailWake,

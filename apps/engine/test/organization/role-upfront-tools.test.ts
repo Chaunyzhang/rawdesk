@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
-import { checkSessionWrite, issueSessionToken, sessionCaller, sessionDigest } from '@rawdesk/command-runtime/session-caller';
+import { checkSessionWrite, issueSessionToken, revokeSessionTokens, sessionCaller, sessionDigest } from '@rawdesk/command-runtime/session-caller';
 import type { CreateWorldRequest, Receipt, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { createPluginHost } from '@rawdesk/extensions/host';
 import {
@@ -26,8 +26,8 @@ import { worldMutations } from '../../src/execution/world-commands.js';
 import { createSessionTools, sessionHttpReply } from '../../src/mcp/server.js';
 import { worldPluginRuntime } from '../../src/runtime/plugins.js';
 import { groups, worldSessions } from '../../src/runtime/readers.js';
-import { roleUpfrontToolsLookup } from '../../src/runtime/role-tools.js';
-import { readWorldView } from '../../src/runtime/world-views.js';
+import { activeSessionLookup, roleUpfrontToolsLookup } from '../../src/runtime/role-tools.js';
+import { readWorldActivity, readWorldView, type PublicRead } from '../../src/runtime/world-views.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { defaultPreinstalledPluginsDir, mailHandlers, readRoster } from '../../src/server.js';
 
@@ -101,6 +101,21 @@ async function createRoleToolsEnv() {
       const handler = mutations.get(method);
       if (handler) {
         handlers.set(method, async (wire, caller) => execute(writer, wire, caller, handler));
+      } else if (method === 'conversation.readRounds') {
+        handlers.set(method, async request => ({
+          watermark: 1,
+          entries: [],
+          position: { complete: true },
+          appliedMaxBytes: request.params.maxBytes,
+          appliedTarget: request.target,
+        }));
+      } else if (method === 'activity.query') {
+        handlers.set(method, async (request, caller) => readWorldActivity(
+          db,
+          world,
+          { request: request as PublicRead['request'], caller, trustedOwner: false },
+          { connectionGeneration: 1 },
+        ));
       } else if (def.kind === 'query') {
         handlers.set(method, async (request, caller) => readWorldView(db, reader, { request, caller, trustedOwner: false }));
       } else {
@@ -110,17 +125,19 @@ async function createRoleToolsEnv() {
   }
 
   const sessions = worldSessions(db);
-  const tools = createSessionTools(groups, handlers, plugins.pluginToolSource, roleUpfrontToolsLookup(db, world));
+  const tools = createSessionTools(groups, handlers, plugins.pluginToolSource, roleUpfrontToolsLookup(db, world), activeSessionLookup(db));
 
-  function issueMcpFor(roleId: string) {
+  function issueMcpFor(roleId: string, suffix = '') {
     const role: RoleAddress = { ...world, roleId };
+    const tag = roleId + (suffix ? '-' + suffix : '');
     const issued = issueSessionToken({
-      role, execution: instance, sessionId: 'sess-' + roleId, occupancyGeneration: 1,
-      scope: 'world', worldId: world.worldId, tree: { treeId: 'tree-' + roleId, launchId: 'launch-' + roleId, treeGeneration: 1 },
+      role, execution: instance, sessionId: 'sess-' + tag, occupancyGeneration: 1,
+      scope: 'world', worldId: world.worldId, tree: { treeId: 'tree-' + tag, launchId: 'launch-' + tag, treeGeneration: 1 },
     });
-    writer.commit({ ...seed, commandId: 'tok-' + roleId }, owner, tx => {
+    const tokenDigest = sessionDigest(issued.secret);
+    writer.commit({ ...seed, commandId: 'tok-' + tag }, owner, tx => {
       tx.apply(issued.changes);
-      return { commandId: 'tok-' + roleId, status: 'applied', commitSequence: tx.commitSequence, result: {} };
+      return { commandId: 'tok-' + tag, status: 'applied', commitSequence: tx.commitSequence, result: {} };
     });
 
     let seq = 0;
@@ -148,7 +165,7 @@ async function createRoleToolsEnv() {
         payload: JSON.parse(reply.result.content[0].text) as Record<string, unknown>,
       };
     };
-    return { role, rpc, callTool };
+    return { role, secret: issued.secret, tokenDigest, rpc, callTool };
   }
 
   const runOwner = async (method: string, target: typeof world | RoleAddress | typeof instance, params: Record<string, unknown>, expectedVersion?: number): Promise<Record<string, unknown>> => {
@@ -166,7 +183,7 @@ async function createRoleToolsEnv() {
     return readWorldView(db, reader, { request: wire, caller: owner, trustedOwner: true }) as unknown as Record<string, unknown>;
   };
 
-  return { root, instance, world, workspace, db, writer, pluginHost, tools, issueMcpFor, runOwner };
+  return { root, instance, world, workspace, db, writer, owner, pluginHost, tools, issueMcpFor, runOwner };
 }
 
 describe('Role upfront tool sets, all-tool discovery, and handoff capacity alignment', () => {
@@ -246,6 +263,16 @@ describe('Role upfront tool sets, all-tool discovery, and handoff capacity align
     expect(new Set(pmListed.map(t => t.name))).toEqual(expectedMgr);
     expect(new Set(leaderListed.map(t => t.name))).toEqual(expectedMgr);
 
+    // Temporary Worker spawned via organization_spawn_worker inherits its base role's upfrontTools.
+    const pmMcp = env.issueMcpFor(pmRoleId);
+    const spawned = await pmMcp.callTool('organization_spawn_worker', {
+      params: { baseRoleId: workerRoleId, displayName: '临时小工' },
+    });
+    expect(spawned.isError).toBe(false);
+    const spawnedRole = (spawned.payload.result as { role: RoleAddress }).role;
+    const spawnedListed = ((await env.issueMcpFor(spawnedRole.roleId).rpc('tools/list', {})).result.tools as Array<{ name: string }>);
+    expect(new Set(spawnedListed.map(t => t.name))).toEqual(new Set(workerListed.map(t => t.name)));
+
     // RAW gets built-in RAW list + discovery (NO templates_* tools upfront).
     const rawMcp = env.issueMcpFor(BUILTIN_RAW_ROLE_ID);
     const rawListed = ((await rawMcp.rpc('tools/list', {})).result.tools as Array<{ name: string; _meta?: object }>);
@@ -253,7 +280,14 @@ describe('Role upfront tool sets, all-tool discovery, and handoff capacity align
     expect(rawNames).toEqual(new Set([...BUILTIN_RAW_UPFRONT_TOOLS, 'tools_search', 'tools_describe', 'tools_call']));
     expect([...rawNames].some(n => n.startsWith('templates_'))).toBe(false);
 
-    // RAW discovers template tools via tools_search -> tools_describe -> tools_call with idempotent commandId.
+    // RAW discovers template tools from its empty-world prompt wording & natural CN/EN queries via tools_search.
+    for (const query of ['模板工具', '用模板工具来建', '模板 建组织', '创建组织', 'template tool']) {
+      const res = await rawMcp.callTool('tools_search', { query });
+      expect(res.isError, query).toBe(false);
+      const hits = (res.payload.tools as Array<{ name: string }>).map(t => t.name);
+      expect(hits, query).toContain('templates_createOrganization');
+    }
+
     const searchRes = await rawMcp.callTool('tools_search', { query: '模板' });
     expect(searchRes.isError).toBe(false);
     const searchHits = (searchRes.payload.tools as Array<{ name: string; description: string }>).map(t => t.name);
@@ -390,6 +424,96 @@ describe('Role upfront tool sets, all-tool discovery, and handoff capacity align
     expect(upd1.isError).toBe(false);
     expect(upd1.payload).toMatchObject({ status: 'applied', commandId: 'node-upd-idemp', result: { version: 2 } });
     expect(upd2.payload).toEqual(upd1.payload);
+
+    // mcpToolCommand defaults parity via tools_call: omitted maxBytes on out-of-list conversation_read_rounds injects maxBytes=16000; omitted target & limit on activity_query defaults target + limit=20.
+    const readRoundsViaCall = await workerMcp.callTool('tools_call', {
+      name: 'conversation_read_rounds',
+      arguments: { target: workerMcp.role, params: {} },
+    });
+    expect(readRoundsViaCall.isError, JSON.stringify(readRoundsViaCall.payload)).toBe(false);
+    expect(readRoundsViaCall.payload.appliedMaxBytes).toBe(16000);
+    expect(readRoundsViaCall.payload.appliedTarget).toEqual(workerMcp.role);
+
+    for (let i = 1; i <= 25; i++) {
+      const ask = await workerMcp.callTool('inbox_ask', {
+        params: {
+          itemId: 'act-' + i, messageId: 'msg-act-' + i, conversationId: 'owner/raw',
+          body: '事件 ' + i, recipient: { ...env.world, kind: 'owner', subjectId: 'owner' },
+        },
+      });
+      expect(ask.isError).toBe(false);
+    }
+    const activityViaCall = await workerMcp.callTool('tools_call', {
+      name: 'activity_query',
+      arguments: { params: {} },
+    });
+    expect(activityViaCall.isError).toBe(false);
+    expect((activityViaCall.payload.events as Array<{ kind: string }>)).toHaveLength(20);
+  });
+
+  it('clears frozenSessionTools entries on forgetSession and automatic eviction after token revocation', async () => {
+    const env = await createRoleToolsEnv();
+    const s1 = env.issueMcpFor(BUILTIN_RAW_ROLE_ID, 's1');
+    const s2 = env.issueMcpFor(BUILTIN_RAW_ROLE_ID, 's2');
+
+    // Cache s1's tools/list -> forgetSession removes it cleanly (true once, then false).
+    expect((await s1.rpc('tools/list', {})).result.tools.length).toBeGreaterThan(0);
+    expect(env.tools.forgetSession(s1.tokenDigest)).toBe(true);
+    expect(env.tools.forgetSession(s1.tokenDigest)).toBe(false);
+
+    // Re-cache s1, revoke its session token in DB, then open s2's tools/list -> s1 is evicted automatically without unbounded growth.
+    expect((await s1.rpc('tools/list', {})).result.tools.length).toBeGreaterThan(0);
+    env.writer.commit({
+      protocolMajor: 1, commandId: 'revoke-s1', method: 'organization.create',
+      target: env.instance, params: { workspace: env.workspace },
+    }, env.owner, tx => {
+      tx.apply(revokeSessionTokens(tx, [s1.tokenDigest]));
+      return { commandId: 'revoke-s1', status: 'applied', commitSequence: tx.commitSequence, result: {} };
+    });
+
+    expect((await s2.rpc('tools/list', {})).result.tools.length).toBeGreaterThan(0);
+    expect(env.tools.forgetSession(s1.tokenDigest)).toBe(false);
+    expect(env.tools.forgetSession(s2.tokenDigest)).toBe(true);
+  });
+
+  it('treats explicitly stored settings.upfrontTools verbatim so removing a common tool takes effect identically in organization.read and next-round tools/list', async () => {
+    const env = await createRoleToolsEnv();
+    const orgRes = await env.runOwner('tools.call', env.world, {
+      name: 'templates.createOrganization', input: { templateId: 'template-company', name: '裁剪测试公司' },
+    }) as { result: { output: { orgId: string } } };
+    const orgId = orgRes.result.output.orgId;
+    const bizId = ((await env.runOwner('tools.call', env.world, {
+      name: 'templates.addNode', input: { orgId, kind: 'business', name: '主线' },
+    })) as { result: { output: { nodeId: string } } }).result.output.nodeId;
+    const deptId = ((await env.runOwner('tools.call', env.world, {
+      name: 'templates.addNode', input: { orgId, kind: 'department', name: '工程', parentNodeId: bizId },
+    })) as { result: { output: { nodeId: string } } }).result.output.nodeId;
+    const workerRoleId = ((await env.runOwner('tools.call', env.world, {
+      name: 'templates.addRole', input: { orgId, kind: 'worker', nodeId: deptId },
+    })) as { result: { output: { roleId: string } } }).result.output.roleId;
+
+    const beforeObj = (await env.runOwner('organization.read', env.instance, {}) as {
+      worlds: Array<{ structure: { objects: Array<{ subject: { kind: string; id: string }; version: number; settings?: { prompt?: string; terminal?: boolean; upfrontTools?: string[] } }> } }>;
+    }).worlds[0]!.structure.objects.find(o => o.subject.kind === 'role' && o.subject.id === workerRoleId)!;
+
+    // Remove a Common tool (activity_query) and a role tool (artifacts_read) via organization.reviseSettings.
+    const nextUpfront = beforeObj.settings!.upfrontTools!.filter(n => n !== 'activity_query' && n !== 'artifacts_read');
+    expect((await env.runOwner('organization.reviseSettings', env.world, {
+      subject: { kind: 'role', id: workerRoleId },
+      settings: { ...beforeObj.settings, upfrontTools: nextUpfront },
+    }, beforeObj.version) as { status: string }).status).toBe('applied');
+
+    const afterObj = (await env.runOwner('organization.read', env.instance, {}) as typeof beforeObj extends never ? never : {
+      worlds: Array<{ structure: { objects: Array<{ subject: { kind: string; id: string }; settings?: { upfrontTools?: string[] } }> } }>;
+    }).worlds[0]!.structure.objects.find(o => o.subject.kind === 'role' && o.subject.id === workerRoleId)!;
+    expect(afterObj.settings?.upfrontTools).toEqual(nextUpfront);
+    expect(afterObj.settings?.upfrontTools).not.toContain('activity_query');
+
+    const nextRoundMcp = env.issueMcpFor(workerRoleId, 'r2');
+    const listedNames = ((await nextRoundMcp.rpc('tools/list', {})).result.tools as Array<{ name: string }>).map(t => t.name);
+    expect(new Set(listedNames)).toEqual(new Set([...nextUpfront, 'tools_search', 'tools_describe', 'tools_call']));
+    expect(listedNames).not.toContain('activity_query');
+    expect(listedNames).not.toContain('artifacts_read');
   });
 
   it('estimates handoff toolDescriptions capacity per target role rather than loading all 95 tools', async () => {
@@ -454,26 +578,27 @@ describe('Role upfront tool sets, all-tool discovery, and handoff capacity align
 
     const narrowRole: RoleAddress = { ...world, roleId: 'narrow-role' };
     const rawRole: RoleAddress = { ...world, roleId: BUILTIN_RAW_ROLE_ID };
-    const runPlacement = (method: string, target: RoleAddress, params: Record<string, unknown>, commandId: string, expectedVersion?: number) =>
+    const runPlacement = (method: string, target: RoleAddress | typeof world, params: Record<string, unknown>, commandId: string, expectedVersion?: number) =>
       placement.handlers.get(method)!({
         protocolMajor: 1, commandId, method, target, params,
         ...(expectedVersion !== undefined && { expectedVersion }),
       } as WireCommandEnvelope, owner);
 
+    const reg = await runPlacement('occupancy.registerAccount', world, {
+      execution: instance, driverId: 'codex', configRef: 'c1', authMode: 'subscription',
+    }, 'reg-c1');
+    expect(reg.status).toBe('applied');
+    const accountRef = String((reg as { status: string; result: Record<string, unknown> }).result.accountRef);
+
     const worldScope = { scope: 'world', worldId: world.worldId };
     for (const [role, tag] of [[narrowRole, 'n'], [rawRole, 'r']] as const) {
       expect(await runPlacement('occupancy.selectAgent', role, {
-        agent: { driverId: 'codex', execution: instance }, scope: worldScope, occupancyGeneration: 0, model: 'codex-test',
+        agent: { driverId: 'codex', execution: instance }, loginRef: accountRef, scope: worldScope, occupancyGeneration: 0, model: 'codex-test',
       }, 'sel-' + tag, 0)).toMatchObject({ status: 'applied' });
-      const bindingRow = db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.accountBinding'").get() as { value_json: string };
-      const accountRef = (JSON.parse(bindingRow.value_json) as { selection: { accountRef: string } }).selection.accountRef;
       expect(await runPlacement('occupancy.start', role, {
         occupancyGeneration: 0, selection: { accountRef, model: 'codex-test' },
       }, 'start-' + tag)).toMatchObject({ status: 'applied' });
     }
-
-    const accountRow = db.prepare("SELECT id FROM current_rows WHERE domain='occupancy.account' LIMIT 1").get() as { id: string };
-    const accountRef = accountRow.id;
 
     // 45KB window leaves room for narrow-role (~28KB upfront tools) -> pendingHandoff succeeds.
     const narrowHandoff = await runPlacement('occupancy.replace', narrowRole, {

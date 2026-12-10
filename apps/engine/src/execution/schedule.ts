@@ -35,7 +35,7 @@ type Observation = { ready: boolean; generation: string };
 export function mailSchedule(deps: {
   options: Start; world: WorldAddress; db: DatabaseSync; state: WriterState; commit: Commit;
   committed: Pick<BroadcastChannel, 'postMessage'>;
-  reconcileRetired?(launch: Launch): Promise<void | 'retry'>; recoverPlacement?(nowMs: number): number | undefined; toolDescriptions?(): string;
+  reconcileRetired?(launch: Launch): Promise<void | 'retry'>; recoverPlacement?(nowMs: number): number | undefined;
   forget(roleId: string, launchId: string): void;
   liveControls: Map<string, LiveControl>; now?: () => number;
   releaseTree?: ReleaseTreePort;

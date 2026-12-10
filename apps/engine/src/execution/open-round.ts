@@ -120,7 +120,7 @@ export async function wake(deps: {
     // Only the attempt that committed takeOpen can retire the prior tree or issue the new token.
     if (previous && !isDeepStrictEqual(previous.tree, intent.tree)) {
       await holder(options, 'releaseTree', { role, occupancyGeneration: previous.occupancyGeneration, tree: previous.tree });
-      commit('session.retireTree', tx => {
+      const retiredTokens = commit('session.retireTree', tx => {
         const previousSessionId = (db.prepare(`SELECT value_json ->> '$.sessionId' AS sessionId FROM current_rows
           WHERE domain='session.token' AND value_json ->> '$.tree.launchId'=? LIMIT 1`)
           .get(previous.tree.launchId) as { sessionId?: string } | undefined)?.sessionId ?? intent.round.sessionId;
@@ -129,7 +129,9 @@ export async function wake(deps: {
           AND value_json ->> '$.tree.launchId'=? AND value_json ->> '$.revoked'=0`)
           .all(previous.tree.launchId);
         if (tokens.length) tx.apply(revokeSessionTokens(tx, tokens.map(token => String(token.id))));
+        return tokens.map(token => String(token.id));
       });
+      for (const digest of retiredTokens) tools.forgetSession(digest);
     }
     idle.delete(role.roleId);
     const cliSecret = reuse?.cliSecret ?? commit('session.issue', tx => {
@@ -357,6 +359,7 @@ export async function wake(deps: {
               error: { code: 'WRITE_CONFLICT', retry: 'sameCommand', location: 'wakeGeneration', correlationId: frame.header.requestId } });
             if (!reuse) tx.apply(revokeSessionTokens(tx, [sessionDigest(cliSecret)], intent.round.sessionId));
           });
+          if (!reuse) tools.forgetSession(sessionDigest(cliSecret));
           if (reuse) idle.set(role.roleId, reuse);
           setImmediate(schedule);
           return;
