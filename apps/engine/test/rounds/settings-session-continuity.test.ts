@@ -596,3 +596,43 @@ it('clears resolved execution.resumeRefused and avoids deadlock when a recovered
   const staleRefusal = e.commit('check.ref', tx => tx.readRow(resumeRefusedRef(r1.round, 'vs-recover'))?.value);
   expect(staleRefusal).toBeUndefined();
 });
+
+it('resumes the original vendor session when role prompt changes during a retained resident-child wait', async () => {
+  const e = engineEnv('claude');
+  const raw: RoleAddress = { ...e.worldAddr, roleId: BUILTIN_RAW_ROLE_ID };
+  const rawScope = { scope: 'world' as const, worldId: e.worldAddr.worldId };
+  await e.selectAgent(raw, rawScope, e.primaryRef, { model: 'model-v1' });
+
+  e.post(raw, rawScope, 'res-wait-1');
+  const r1 = e.runRound(raw, 'vs-resident', 1, false)!;
+  expect(execute(e.writer, {
+    protocolMajor: 1, commandId: 'reg-resident-wait', method: 'wakeups.wait', target: raw,
+    params: { waitId: 'wait-res', scope: rawScope, condition: { kind: 'deadline', atMs: 110 } },
+  }, { ...owner, principal: 'role', subjectId: raw.roleId, sourceGeneration: r1.round.occupancyGeneration }, e.wait).status).toBe('applied');
+  e.finishRound(raw, r1);
+
+  let forgot = false;
+  await releaseWaitRounds(e.db, e.commit, {
+    active: () => true,
+    release: async () => ({ disposition: 'retained', sourceRef: 'wait/resident', forgetTree: false }),
+    forget() { forgot = true; },
+  });
+  expect(forgot).toBe(false);
+  expect(e.idle.get(raw.roleId)).toBeDefined();
+
+  const roleVer = e.db.prepare("SELECT version FROM current_rows WHERE domain='organization.role' AND id=?").get(raw.roleId)!;
+  expect(execute(e.writer, {
+    protocolMajor: 1, commandId: 'rev-res-wait', method: 'organization.reviseSettings', target: e.worldAddr, expectedVersion: Number(roleVer.version),
+    params: { subject: { kind: 'role', id: raw.roleId }, settings: { prompt: '等待期间改提示词' } },
+  }, owner, e.handlers('organization.reviseSettings')).status).toBe('applied');
+
+  e.post(raw, rawScope, 'res-wait-2');
+  const wake2 = prepareRound({ options: e.options, world: e.worldAddr, db: e.db, commit: e.commit, idle: e.idle, prepareWake: prepareMailWake }, raw);
+  expect(wake2).toBeDefined();
+  expect(wake2!.reuse).toBeUndefined();
+  expect(wake2!.request.resume).toMatchObject({
+    vendorSessionId: 'vs-resident',
+    generation: 2,
+    sourceTree: r1.dispatch.frame.tree,
+  });
+});

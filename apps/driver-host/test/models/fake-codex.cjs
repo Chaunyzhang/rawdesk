@@ -17,6 +17,9 @@ const pages = {
       defaultReasoningEffort: 'high', supportedReasoningEfforts: [{ reasoningEffort: 'high', description: '' }] },
   ], nextCursor: null },
 };
+if (fs.existsSync(join(process.cwd(), 'codex-banner'))) {
+  process.stdout.write('\nStarting codex app-server...\n');
+}
 let initialized = false;
 createInterface({ input: process.stdin }).on('line', line => {
   const msg = JSON.parse(line);

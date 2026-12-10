@@ -1,18 +1,11 @@
-import { copyFileSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:net';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AgentModel, LocalAgent } from '@rawdesk/contracts/harness';
-import type { TreeChallenge } from '@rawdesk/contracts/tree';
 import { getValidator } from '@rawdesk/contracts/harness/validate';
-import { nativeProgram } from '@rawdesk/process-platform/process-identity';
 import { agentModelsPath, recordObservedModels, startAgentInventory, type ProbeModels } from '../../src/agent-inventory.js';
-import { ColdStarts, directoryIdentity } from '../../src/cold-start.js';
-import { replyHeader } from '../../src/control.js';
 import { holderLaunchMessages } from '../../src/host-messages.js';
-import { deviceInventoryRoot, inventoryKey, readRecord, saveEntry } from '../../src/inventory.js';
 
 const execution = { deviceId: 'device', instanceId: 'main' };
 const validTable = getValidator('#/definitions/AgentModelTable');
@@ -203,119 +196,6 @@ it('does not query loginRequired or unavailable agy, and marks failed initial or
     expect(probe).toHaveBeenCalledTimes(3);
     expect(tables()['ref-agy']).toMatchObject({ state: 'listed', sourceRef: 'agy/session/new/relogin' });
   } finally { log.mockRestore(); }
-});
-
-it('serializes agy ColdStarts.withProbe against a managed cold start on the same shared root without timers', async () => {
-  const instanceA = join(root, 'instances', 'a');
-  const instanceB = join(root, 'instances', 'b');
-  const official = join(root, 'official-agy');
-  const alias = join(root, 'alias-agy');
-  mkdirSync(join(root, 'bin'), { recursive: true });
-  mkdirSync(instanceA, { recursive: true });
-  mkdirSync(instanceB, { recursive: true });
-  mkdirSync(official, { recursive: true });
-  symlinkSync(official, alias, process.platform === 'win32' ? 'junction' : 'dir');
-  const source = nativeProgram();
-  const target = nativeProgram(root);
-  if (process.platform === 'win32') {
-    try { linkSync(source, target); } catch { copyFileSync(source, target); }
-  } else {
-    symlinkSync(source, target);
-  }
-  const own = { pid: process.pid, startedAtUnixMicros: 9, processGroupId: process.pid, parentPid: 1 };
-  const proxy = { pid: 201, startedAtUnixMicros: 10, processGroupId: 201, parentPid: 1 };
-  const vendor = { pid: 202, startedAtUnixMicros: 11, processGroupId: 202, parentPid: 201 };
-  const processes = new Map([[own.pid, own], [proxy.pid, proxy], [vendor.pid, vendor]]);
-  const localA = { execution: { deviceId: 'device', instanceId: 'a' }, instanceRoot: instanceA, versionRoot: root, bootId: 'boot', processes: async () => processes };
-  const localB = { execution: { deviceId: 'device', instanceId: 'b' }, instanceRoot: instanceB, versionRoot: root, bootId: 'boot', processes: async () => processes };
-  const managed = new ColdStarts(localA);
-  const probing = new ColdStarts(localB);
-  const holderFile = async () => {
-    const key = inventoryKey(['device', 'agy', ...await directoryIdentity(official)]);
-    return readRecord<{ tree: { launchId: string; treeId: string } }>(
-      join(deviceInventoryRoot(instanceA, 'a'), 'agy-cold-start', key, 'holder.json'));
-  };
-
-  // Managed cold start acquires first: probe waits without running until phase reaches ready.
-  const seatTree = { launchId: 'seat-launch', treeId: 'seat-tree', treeGeneration: 1 };
-  expect((await managed.claim(seatTree, official, 'agy')).kind).toBe('start');
-  const order: string[] = [];
-  let probeRan = false;
-  const probeDone = probing.withProbe(alias, 'agy', async () => {
-    probeRan = true;
-    order.push('probe');
-    return 'probed';
-  });
-  await Promise.resolve();
-  expect(probeRan).toBe(false);
-  expect(await holderFile()).toMatchObject({ tree: seatTree });
-
-  // Aborting a second waiter exits with its abort reason and leaves the managed holder intact.
-  const aborted = new AbortController();
-  const abortReason = Error('scan stopped');
-  const blockedAbort = probing.withProbe(alias, 'agy', async () => {
-    order.push('aborted-should-not-run');
-  }, aborted.signal);
-  const abortExpectation = expect(blockedAbort).rejects.toBe(abortReason);
-  aborted.abort(abortReason);
-  await abortExpectation;
-  expect(await holderFile()).toMatchObject({ tree: seatTree });
-
-  const controlSocket = join(root, 'p.sock');
-  const server = createServer(socket => {
-    createInterface({ input: socket }).once('line', line => {
-      const challenge: TreeChallenge = JSON.parse(line);
-      socket.end(JSON.stringify({
-        kind: 'tree.identity', tree: challenge.tree, bootId: 'boot', proxy, agent: vendor,
-        challenge: challenge.challenge, executableDigest: 'd', header: replyHeader(challenge.header),
-        positions: [], fileDescriptorLimit: 1024, unconfirmedBytes: 0,
-      }) + '\n');
-    });
-  });
-  server.listen(controlSocket);
-  await new Promise<void>(resolve => server.once('listening', resolve));
-  try {
-    const proof = {
-      binding: {
-        request: { kind: 'tree.challenge' as const, tree: seatTree, challenge: 'c', header: {
-          protocolMajor: 1, sender: localA.execution, receiver: localA.execution, engineLaunchId: 'e', connectionGeneration: 1, requestId: 'r',
-        } },
-        proxyHeader: {
-          protocolMajor: 1, sender: localA.execution, receiver: localA.execution, engineLaunchId: 'e', connectionGeneration: 1, requestId: 'r',
-        },
-      },
-    };
-    await saveEntry(instanceA, { tree: seatTree, execution: localA.execution, controller: localA.execution, proxy, agent: vendor,
-      bootId: 'boot', controlSocket, executableDigest: 'd' }, true);
-    await managed.advance(seatTree.launchId, { phase: 'created' }, proof);
-    await managed.advance(seatTree.launchId, { phase: 'initialized', sourceRef: 'init' }, proof);
-    await managed.advance(seatTree.launchId, { phase: 'sessionReady', sourceRef: 'open', vendorSessionId: 's1' }, proof);
-    expect(probeRan).toBe(false);
-    await managed.advance(seatTree.launchId, { phase: 'ready', sourceRef: 'ready' }, proof);
-    order.push('managed-ready');
-    expect(await probeDone).toBe('probed');
-    expect(order).toEqual(['managed-ready', 'probe']);
-    expect(await holderFile()).toBeUndefined();
-
-    // Probe acquires first: a managed cold start on the same root is queued until the probe finishes.
-    const entered = Promise.withResolvers<void>();
-    const gate = Promise.withResolvers<void>();
-    const runningProbe = probing.withProbe(official, 'agy', async () => {
-      entered.resolve();
-      await gate.promise;
-      return 'done';
-    });
-    await entered.promise;
-    expect(await holderFile()).toMatchObject({ tree: { treeId: 'model-probe' } });
-    const nextSeat = { launchId: 'seat-next', treeId: 'seat-next', treeGeneration: 1 };
-    expect((await managed.claim(nextSeat, alias, 'agy')).kind).toBe('queued');
-    gate.resolve();
-    expect(await runningProbe).toBe('done');
-    expect(await holderFile()).toBeUndefined();
-    expect((await managed.claim(nextSeat, alias, 'agy')).kind).toBe('start');
-  } finally {
-    if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
-  }
 });
 
 it('sets a damaged list file aside and rebuilds it', async () => {

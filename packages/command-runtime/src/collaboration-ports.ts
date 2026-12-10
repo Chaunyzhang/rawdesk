@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { queuedDelivery, roundDeliveryRef } from '@rawdesk/conversations/delivery';
 import { operations as base, type BlindReplyView, type FailedReceipt, type Message, type MessageAuthor, type OperationTypes as Base,
   type ReceiptRef, type RecipientReceipt, type RequestEnvelope, type RoleAddress, type SentMessage } from '@rawdesk/contracts/base';
 import type * as C from '@rawdesk/contracts/collaboration';
@@ -196,4 +197,18 @@ export function commitSourcePage(tx: WriteTransaction, observed: Pick<C.SourceRe
   }
   if (rows.length) tx.apply({ rows, outbox });
   return [...receipts.values()];
+}
+
+export function ensureFreshMailDelivery(tx: TransactionReader, message: Message, commandId: string, recipients: readonly RoleAddress[]) {
+  const duplicate = Boolean(
+    tx.readRow({ domain: 'conversations.message', id: message.messageId }) ||
+    tx.readMessageOrigin?.(message.messageId) ||
+    recipients.some(to => {
+      const prior = tx.readRow(roundDeliveryRef(message.messageId, to))?.value as { commandId?: string; message?: unknown } | undefined;
+      return prior && (prior.commandId !== commandId || !isDeepStrictEqual(prior.message, queuedDelivery(message, to).message));
+    }),
+  );
+  if (!duplicate) return;
+  const location = 'conversations.message/' + message.messageId;
+  throw Object.assign(new Error(location), { code: 'WRITE_CONFLICT' as const, location, retry: 'reconcileFirst' as const });
 }

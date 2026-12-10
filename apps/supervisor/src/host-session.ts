@@ -133,7 +133,7 @@ export function hostSessions(deps: {
       done.resolve();
       disconnected();
       if (failingOpen) return;
-      if (opening && !current.closing && !socket?.writableEnded && hosts.get(launchId) === current) void releaseOpen();
+      if (opening && !current.closing && hosts.get(launchId) === current) void releaseOpen();
       if (failedRelease) void failedRelease.then(() => socket?.end());
       else socket?.end();
     };
