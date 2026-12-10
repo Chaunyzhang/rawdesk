@@ -137,14 +137,20 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
     revision++;
     for (const notify of [...listeners]) notify();
   };
-  const waitSignal = (timeoutMs: number) => new Promise<void>((_, reject) => {
-    const timer = setTimeout(() => reject(Error('Timed out waiting for event progress')), timeoutMs);
-    timer.unref();
-  });
+  let engineError: Error | undefined;
   const worldAborts = new Set<AbortController>();
   const watchedWorlds = new Set<string>();
   mkdirSync(officeDir, { recursive: true });
-  const officeWatcher = watch(officeDir, { persistent: false }, bump);
+  const officeFileWatchers = new Map<string, ReturnType<typeof watch>>();
+  const watchOfficeFiles = () => {
+    for (const name of ['vendor-inputs', 'vendor-completions']) {
+      const file = join(officeDir, name);
+      if (!officeFileWatchers.has(name) && existsSync(file)) {
+        officeFileWatchers.set(name, watch(file, { persistent: false }, bump));
+      }
+    }
+  };
+  const officeWatcher = watch(officeDir, { persistent: false }, () => { watchOfficeFiles(); bump(); });
   let worldsDirWatcher: ReturnType<typeof watch> | undefined;
   const watchWorldsDir = () => {
     const dir = join(root, 'worlds');
@@ -313,6 +319,12 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
       buildId: instance.instanceId, build,
     });
     await ready;
+    child.once('exit', (code, sig) => {
+      if (!tearingDown) {
+        engineError = Error(`Engine exited unexpectedly (${sig ?? code})`);
+        bump();
+      }
+    });
     writers.clear();
     for (const entry of previous) {
       writers.set(entry.world.worldId, { ...entry, build, engineLaunchId: currentLaunch });
@@ -365,9 +377,9 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
     void pump('system.subscribe', { afterSequence: 0 });
   };
 
-  const until = async <T>(assert: () => T | Promise<T>, timeout = 12_000): Promise<T> => {
+  const until = async <T>(assert: () => T | Promise<T>): Promise<T> => {
     watchWorldsDir();
-    const deadline = Date.now() + timeout;
+    watchOfficeFiles();
     let lastError: unknown;
     for (;;) {
       const seenRev = revision;
@@ -376,21 +388,17 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
       } catch (err) {
         lastError = err;
       }
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) throw lastError;
-      if (revision !== seenRev) continue;
-      await Promise.race([
-        new Promise<void>(resolve => {
-          const onBump = () => { clearTimeout(t); listeners.delete(onBump); resolve(); };
-          const t = setTimeout(() => { listeners.delete(onBump); resolve(); }, remaining);
-          t.unref();
-          listeners.add(onBump);
-        }),
-        waitSignal(remaining).catch(() => {}),
-      ]);
-      if (Date.now() >= deadline) {
-        return await assert();
+      if (engineError) {
+        throw Error(`${engineError.message}: ${lastError instanceof Error ? lastError.message : String(lastError)}`, { cause: lastError });
       }
+      if (tearingDown) {
+        throw Error(`Slice supervisor stopped while waiting: ${lastError instanceof Error ? lastError.message : String(lastError)}`, { cause: lastError });
+      }
+      if (revision !== seenRev) continue;
+      await new Promise<void>(resolve => {
+        const onBump = () => { listeners.delete(onBump); resolve(); };
+        listeners.add(onBump);
+      });
     }
   };
 
@@ -502,6 +510,7 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
 
   const startAfterStop = async () => {
     tearingDown = false;
+    engineError = undefined;
     ({ child: engine, exited: engineExited } = await bootEngine());
     const worlds = [...watchedWorlds];
     watchedWorlds.clear();
@@ -516,7 +525,10 @@ export async function startSliceSupervisor(options: SliceHarnessOptions = {}) {
 
   const dispose = async () => {
     tearingDown = true;
+    bump();
     officeWatcher.close();
+    for (const watcher of officeFileWatchers.values()) watcher.close();
+    officeFileWatchers.clear();
     worldsDirWatcher?.close();
     for (const ac of worldAborts) ac.abort();
     worldAborts.clear();

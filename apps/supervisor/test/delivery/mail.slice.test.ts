@@ -117,6 +117,7 @@ it('returns an offline delivery to the issuing seat once after losing its first 
       for (const fn of [...listeners]) fn();
     };
     const subAbort = new AbortController();
+    let streamError: Error | undefined;
     const eventsA: Array<{ kind: string; eventId?: string }> = [];
     const eventsB: Array<{ kind: string; eventId?: string }> = [];
     const watchActivity = (conn: Awaited<ReturnType<typeof connectLocal>>, target: Site['world'], sink: typeof eventsA) => {
@@ -134,27 +135,42 @@ it('returns an offline delivery to the issuing seat once after losing its first 
             if (batch.events?.length) sink.push(...batch.events);
             bump();
           }
-        } catch {} finally { subAbort.signal.removeEventListener('abort', onAbort); }
+          if (!subAbort.signal.aborted) {
+            streamError ??= Error(`activity.subscribe ended for ${target.worldId}`);
+            bump();
+          }
+        } catch (err) {
+          if (!subAbort.signal.aborted) {
+            streamError ??= err instanceof Error ? err : Error(String(err));
+            bump();
+          }
+        } finally { subAbort.signal.removeEventListener('abort', onAbort); }
       })();
     };
     watchActivity(connA, a.world, eventsA);
     watchActivity(connB, b.world, eventsB);
     resources.defer(() => subAbort.abort());
 
-    const waitUntil = async <T>(label: string, read: () => Promise<T>, timeoutMs = 6_000): Promise<T> => {
-      const deadline = Date.now() + timeoutMs;
+    const waitUntil = async <T>(label: string, read: () => Promise<T>): Promise<T> => {
       let lastError: unknown;
       for (;;) {
         const seen = rev;
         try { return await read(); }
         catch (err) { lastError = err; }
-        const leftMs = deadline - Date.now();
-        if (leftMs <= 0) throw Error(`${label}: ${lastError instanceof Error ? lastError.message : String(lastError)}`);
+        if (streamError) {
+          throw Error(`${label}: ${streamError.message} (${lastError instanceof Error ? lastError.message : String(lastError)})`, { cause: streamError });
+        }
+        if (resources.disposed || subAbort.signal.aborted) {
+          throw Error(`${label}: ${lastError instanceof Error ? lastError.message : String(lastError)}`);
+        }
         if (rev !== seen) continue;
         await new Promise<void>(resolve => {
-          const wake = () => { clearTimeout(t); listeners.delete(wake); resolve(); };
-          const t = setTimeout(wake, leftMs);
-          t.unref();
+          const wake = () => {
+            subAbort.signal.removeEventListener('abort', wake);
+            listeners.delete(wake);
+            resolve();
+          };
+          subAbort.signal.addEventListener('abort', wake, { once: true });
           listeners.add(wake);
         });
       }

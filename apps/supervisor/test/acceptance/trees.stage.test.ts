@@ -26,7 +26,8 @@ class IncorrectOutput extends Error {}
 
 it('pressure: keeps native control usable while the vendor pipe waits and drains all retained output', async () => {
   const hotCount = 1;
-  const signal = AbortSignal.timeout(9_000);
+  const stop = new AbortController();
+  const signal = stop.signal;
   const root = await mkdtemp(join(tmpdir(), 'rd-s3-pressure-'));
   const group = await treeFixture(join(root, 'instances', world.instanceId), world, quota, join(root, 'candidate')).catch(async error => {
     await rm(root, { recursive: true, force: true });
@@ -180,13 +181,15 @@ it('pressure: keeps native control usable while the vendor pipe waits and drains
       value: expect.objectContaining({ tailSeals: 1, remainingSegments: 0 }),
     })));
   } finally {
+    stop.abort();
     try { await group.close(); }
     finally { try { await archive.close(); } finally { db?.close(); await rm(root, { recursive: true, force: true }); } }
   }
-});
+}, 10_000);
 
 it('capacity: counts reservations, idle transitions, resource samples and releases for all trees', async () => {
-  const signal = AbortSignal.timeout(9_000);
+  const stop = new AbortController();
+  const signal = stop.signal;
   const root = await mkdtemp(join(tmpdir(), 'rd-s3-capacity-'));
   const buildRoot = join(root, 'candidate');
   const build = nativeBuild(buildRoot);
@@ -282,7 +285,8 @@ it('capacity: counts reservations, idle transitions, resource samples and releas
     expect(end.every(row => row.state === 'released')).toBe(true);
     expect(measured.every(tree => tree.rssBytes !== null && tree.handles !== null)).toBe(true);
   } finally {
+    stop.abort();
     try { await group.close(); }
     finally { await rm(root, { recursive: true, force: true }); }
   }
-});
+}, 10_000);

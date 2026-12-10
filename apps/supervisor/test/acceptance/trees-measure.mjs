@@ -37,7 +37,8 @@ async function measurePressure() {
   const quota = Number(values.quota ?? defaultQuota);
   const hotPercent = Number(values['hot-percent']);
   const hot = Math.ceil(trees * hotPercent / 100);
-  const signal = AbortSignal.timeout(9 * 60_000);
+  const stop = new AbortController();
+  const signal = stop.signal;
   const root = await mkdtemp(join(tmpdir(), 'rd-s3-measure-pressure-'));
   const group = await treeFixture(join(root, 'instances', world.instanceId), world, quota, join(root, 'candidate'));
   const build = nativeBuild(join(root, 'candidate'));
@@ -122,6 +123,7 @@ async function measurePressure() {
     }));
     if (missingSamples.length) throw Error('Missing RSS/FD samples for ' + missingSamples.length + ' trees');
   } finally {
+    stop.abort();
     try { await group.close(); }
     finally { try { await archive.close(); } finally { db.close(); await rm(root, { recursive: true, force: true }); } }
   }
@@ -130,7 +132,8 @@ async function measurePressure() {
 async function measureCapacity() {
   const trees = countFor(defaultTrees);
   const quota = Number(values.quota ?? defaultQuota);
-  const signal = AbortSignal.timeout(8 * 60_000);
+  const stop = new AbortController();
+  const signal = stop.signal;
   const root = await mkdtemp(join(tmpdir(), 'rd-s3-measure-capacity-'));
   const buildRoot = join(root, 'candidate');
   const build = nativeBuild(buildRoot);
@@ -180,6 +183,7 @@ async function measureCapacity() {
     }
     if (end.some(r => r.state !== 'released')) throw Error('Unreleased reservations remain after capacity scale test');
   } finally {
+    stop.abort();
     try { await group.close(); }
     finally { await rm(root, { recursive: true, force: true }); }
   }

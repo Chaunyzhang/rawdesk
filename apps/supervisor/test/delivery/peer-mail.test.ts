@@ -175,17 +175,20 @@ it('an executor neither advertises nor accepts world mail on a verified control 
     const caps = await pairing.engine({ ...command('devices.capabilities', address), params: {} });
     expect(caps).toMatchObject({ commandVersions: { 'devices.capabilities': 1 } });
     expect(caps).not.toHaveProperty(['commandVersions', 'devices.receiveMail']);
-    const socket = await openPairSocket('wss://127.0.0.1', deviceTls(left.keys.identity), AbortSignal.timeout(2000), dialTo(node));
+    const stop = new AbortController();
     try {
-      expect((await socket.read()).frame.peer).toEqual(executor);
-      await socket.send({ type: 'link', hello: { source: left.peer, target: executor, protocolMajors: [1], channel: 'control',
-        sourceGeneration: 1, connectionGeneration: 2 } });
-      const negotiated = (await socket.read()).frame.hello;
-      expect(negotiated.connectionGeneration).toBe(2);
-      expect(negotiated).not.toHaveProperty(['commandVersions', 'devices.acknowledgeMail']);
-      await socket.send({ type: 'call', id: 'forced', kind: 'command', version: 1, wire: command('devices.receiveMail', address) });
-      expect((await socket.read()).frame).toMatchObject({ type: 'failure', id: 'forced', problem: { code: 'PROTOCOL_UNSUPPORTED' } });
-      expect(delivered).not.toHaveBeenCalled();
-    } finally { socket.close(); }
+      const socket = await openPairSocket('wss://127.0.0.1', deviceTls(left.keys.identity), stop.signal, dialTo(node));
+      try {
+        expect((await socket.read()).frame.peer).toEqual(executor);
+        await socket.send({ type: 'link', hello: { source: left.peer, target: executor, protocolMajors: [1], channel: 'control',
+          sourceGeneration: 1, connectionGeneration: 2 } });
+        const negotiated = (await socket.read()).frame.hello;
+        expect(negotiated.connectionGeneration).toBe(2);
+        expect(negotiated).not.toHaveProperty(['commandVersions', 'devices.acknowledgeMail']);
+        await socket.send({ type: 'call', id: 'forced', kind: 'command', version: 1, wire: command('devices.receiveMail', address) });
+        expect((await socket.read()).frame).toMatchObject({ type: 'failure', id: 'forced', problem: { code: 'PROTOCOL_UNSUPPORTED' } });
+        expect(delivered).not.toHaveBeenCalled();
+      } finally { socket.close(); }
+    } finally { stop.abort(); }
   } finally { try { await pairing?.close(); } finally { rmSync(root, { recursive: true, force: true }); } }
 }, 4900);
