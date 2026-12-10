@@ -11,6 +11,7 @@ import {
 } from '@rawdesk/occupancy/accounts';
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { currentRef, decideSessionLifetime, placementRef, type Occupant } from '@rawdesk/occupancy/attempt';
+import { summaryRef } from '@rawdesk/occupancy/handoff';
 import { organizationObject } from '@rawdesk/organization/relations';
 import { canAppointRole } from '@rawdesk/organization/workers';
 import { readNodeScopeCapabilities } from '@rawdesk/organization/world';
@@ -118,8 +119,11 @@ export function accountHandlers(ports: AccountCommandPorts) {
       return failure(commandId, 'ACCESS_DENIED', 'params.agent');
     const registered = readRegisteredAccount(tx, binding.selection.accountRef)?.account;
     const placement = tx.readRow(placementRef(target))?.value;
+    if (placement?.state === 'pendingHandoff' || tx.readRow(summaryRef(target))) {
+      return failure(commandId, 'WRITE_CONFLICT', 'params.occupancyGeneration');
+    }
     const sameScope = isDeepStrictEqual(scope, originalScope);
-    const lifetime = registered && placement?.state !== 'pendingHandoff'
+    const lifetime = registered
       ? decideSessionLifetime(
           current as Occupant,
           { accountRef: binding.selection.accountRef, execution: registered.registration.execution },

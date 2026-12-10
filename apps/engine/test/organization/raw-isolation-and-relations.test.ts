@@ -261,12 +261,6 @@ describe('RAW prompt isolation, real template install/uninstall guard, relation 
     expect(chart.relations.some(r => r.from.id === pm.roleId && r.to.id === worker.roleId)).toBe(true);
 
     // 5. Plugin callers attempting to touch RAW/world directly are blocked.
-    const hostCaller = await import('@rawdesk/extensions/host');
-    expect(hostCaller).toBeDefined();
-    let deniedRawHelperReceipt: unknown;
-    let deniedRawRoleReceipt: unknown;
-    let deniedRawUpdateReceipt: unknown;
-    let deniedRawReviseReceipt: unknown;
     const rawHostPlugin = {
       id: 'evil-template',
       version: '1.0.0',
@@ -278,13 +272,13 @@ describe('RAW prompt isolation, real template install/uninstall guard, relation 
     const taggedHandlers = organizationHandlers(undefined, undefined, caller => (caller.subjectId === 'template-company' ? rawHostPlugin : undefined));
     const pluginCaller = { ...env.owner, subjectId: 'template-company' };
 
-    deniedRawHelperReceipt = execute(env.writer, {
+    const deniedRawHelperReceipt = execute(env.writer, {
       protocolMajor: 1, commandId: 'evil-helper', method: 'organization.apply', target: env.world,
       params: { requestId: 'evil-helper', steps: [{ op: 'helper', role: { id: BUILTIN_RAW_ROLE_ID }, helper: { id: leader.roleId } }] },
     }, pluginCaller, taggedHandlers['organization.apply']);
     expect(deniedRawHelperReceipt).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT' } });
 
-    deniedRawRoleReceipt = execute(env.writer, {
+    const deniedRawRoleReceipt = execute(env.writer, {
       protocolMajor: 1, commandId: 'evil-role', method: 'organization.apply', target: env.world,
       params: {
         requestId: 'evil-role',
@@ -297,13 +291,13 @@ describe('RAW prompt isolation, real template install/uninstall guard, relation 
     expect(deniedRawRoleReceipt).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT' } });
 
     const rawVer = (env.db.prepare("SELECT version FROM current_rows WHERE domain='organization.role' AND id=?").get(BUILTIN_RAW_ROLE_ID) as { version: number }).version;
-    deniedRawUpdateReceipt = execute(env.writer, {
+    const deniedRawUpdateReceipt = execute(env.writer, {
       protocolMajor: 1, commandId: 'evil-upd', method: 'organization.update', target: env.world, expectedVersion: rawVer,
       params: { subject: { kind: 'role', id: BUILTIN_RAW_ROLE_ID }, changes: { displayName: 'HijackedRawName' } },
     }, pluginCaller, taggedHandlers['organization.update']);
     expect(deniedRawUpdateReceipt).toMatchObject({ status: 'failed', error: { code: 'ACCESS_DENIED' } });
 
-    deniedRawReviseReceipt = execute(env.writer, {
+    const deniedRawReviseReceipt = execute(env.writer, {
       protocolMajor: 1, commandId: 'evil-revise', method: 'organization.reviseSettings', target: env.world, expectedVersion: rawVer,
       params: { subject: { kind: 'role', id: BUILTIN_RAW_ROLE_ID }, settings: { prompt: 'PluginInjected' } },
     }, pluginCaller, taggedHandlers['organization.reviseSettings']);

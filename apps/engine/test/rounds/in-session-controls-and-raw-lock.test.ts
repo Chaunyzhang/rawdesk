@@ -8,7 +8,7 @@ import type { AccountCommandPorts } from '@rawdesk/command-runtime/account-comma
 import { settleRound } from '@rawdesk/command-runtime/admit-round';
 import { organizationHandlers } from '@rawdesk/command-runtime/organization-commands';
 import type { RowRef, TransactionReader } from '@rawdesk/command-runtime/ports';
-import { checkSessionWrite } from '@rawdesk/command-runtime/session-caller';
+import { checkSessionWrite, sessionDigest } from '@rawdesk/command-runtime/session-caller';
 import { limitTargetId, setLimit } from '@rawdesk/budget/limits';
 import { checkRemoteOpenRound, type RemoteOpenRound } from '@rawdesk/contracts/devices/execution';
 import type { LedgerScope } from '@rawdesk/contracts/round';
@@ -29,6 +29,7 @@ import type { PeerExecutionPort, PeerLink } from '../../src/execution/peer-place
 import { seatChange } from '../../src/execution/peer-placement.js';
 import { preparePeerInput, type IdleRound } from '../../src/execution/round-preparation.js';
 import { pendingOccurrenceSelection, prepareMailWake, put, refreshWake } from '../../src/execution/wake.js';
+import { registerPeerSession } from '../../src/mcp/peer-rpc.js';
 import { mailHandlers } from '../../src/server.js';
 import type { Start } from '../../src/runtime/writer-config.js';
 
@@ -197,6 +198,10 @@ function buildFixture() {
         model: typeof selection.model === 'string' ? selection.model : p.model,
         execution: exec,
         accountWindowIds: p.windows.map(w => w.windowId),
+        carry: {
+          configurationDigest: 'target-config', contextTokens: 6000, outputReserveTokens: 100,
+          estimateMarginTokens: 50, toolDescriptions: 'memory.graph',
+        },
         ...(resolvedWorkspace && { workspace: resolvedWorkspace }),
         ...(typeof selection.reasoningEffort === 'string' && { reasoningEffort: selection.reasoningEffort }),
         ...(typeof selection.permissionMode === 'string' && { permissionMode: selection.permissionMode }),
@@ -382,6 +387,38 @@ describe('in-session Agent configuration switches and RAW world lock', () => {
     expect(pmHomeNext.wake.request.resume?.vendorSessionId).toBe('pm-vs-1');
     expect(pmHomeNext.wake.config.model).toBe('claude-opus-x');
     pmHomeNext.finish();
+
+    // 4b. During an active summary handoff (occupancy.summary exists while occupancy.placement is still active),
+    // omitted-mode occupancy.selectAgent MUST fail with WRITE_CONFLICT and NOT advance binding version or mutate seat!
+    const pmStartSummary = await f.placement.handlers.get('occupancy.selectAgent')!({
+      protocolMajor: 1, commandId: 'pm-summary-start', method: 'occupancy.selectAgent', target: pmRole,
+      expectedVersion: f.bindingVersion(pmRole.roleId, nodeAScope),
+      params: { agent: { execution: host, driverId: 'claude' }, loginRef: f.altRef, scope: nodeAScope, occupancyGeneration: 1, mode: 'summary' },
+    }, owner);
+    expect(pmStartSummary).toMatchObject({ status: 'received', result: { state: 'pendingHandoff', occupancyGeneration: 1 } });
+    expect(f.db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.summary' AND id=?").get(pmRole.roleId)).toBeDefined();
+    expect(JSON.parse(String((f.db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.placement' AND id=?").get(pmRole.roleId) as { value_json: string }).value_json)).state).toBe('active');
+    const pmBindingVerDuringSummary = f.bindingVersion(pmRole.roleId, nodeAScope);
+    const pmSeatDuringSummary = f.occupant(pmRole.roleId);
+    const pmEditDuringSummary = await f.placement.handlers.get('occupancy.selectAgent')!({
+      protocolMajor: 1, commandId: 'pm-edit-during-summary', method: 'occupancy.selectAgent', target: pmRole,
+      expectedVersion: pmBindingVerDuringSummary,
+      params: { agent: { execution: host, driverId: 'claude' }, scope: nodeAScope, occupancyGeneration: 1, reasoningEffort: 'high' },
+    }, owner);
+    expect(pmEditDuringSummary).toMatchObject({ status: 'failed', error: { code: 'WRITE_CONFLICT', location: 'params.occupancyGeneration' } });
+    expect(f.bindingVersion(pmRole.roleId, nodeAScope)).toBe(pmBindingVerDuringSummary);
+    expect(f.occupant(pmRole.roleId)).toEqual(pmSeatDuringSummary);
+
+    // pendingHandoff placement state ALSO rejects omitted-mode occupancy.selectAgent with WRITE_CONFLICT (not params.mode).
+    f.commit('seed-pending-handoff', tx => {
+      put(tx, { domain: 'occupancy.placement', id: pmRole.roleId }, { state: 'pendingHandoff' });
+    });
+    const pmEditPendingHandoff = await f.placement.handlers.get('occupancy.selectAgent')!({
+      protocolMajor: 1, commandId: 'pm-edit-pending-handoff', method: 'occupancy.selectAgent', target: pmRole,
+      expectedVersion: pmBindingVerDuringSummary,
+      params: { agent: { execution: host, driverId: 'claude' }, scope: nodeAScope, occupancyGeneration: 1, reasoningEffort: 'medium' },
+    }, owner);
+    expect(pmEditPendingHandoff).toMatchObject({ status: 'failed', error: { code: 'WRITE_CONFLICT', location: 'params.occupancyGeneration' } });
 
     // 5. Confirmed resume refusal + occupancy.reset records sessionReason='resumeRefused' with a new sessionId.
     f.commit('mark.refused', tx => {
@@ -672,6 +709,16 @@ describe('in-session Agent configuration switches and RAW world lock', () => {
     expect(frozenSelection.resources).toEqual([]);
     expect(peerOpenCtx.credentialNames).toEqual({});
     expect(rawRemoteFrames[0]!.launch.permit.binding).toMatchObject({ scope: 'node', scopeId: nodeBScope.scopeId });
+    const rawCliDigest = sessionDigest('raw-remote-cli');
+    const rawMcpDigest = sessionDigest('raw-remote-mcp');
+    f.commit('register-remote-raw-session', tx => {
+      registerPeerSession(tx, rawRemoteFrames[0]!.launch, rawCliDigest, rawMcpDigest);
+    });
+    for (const digest of [rawCliDigest, rawMcpDigest]) {
+      const tokenRow = JSON.parse(String((f.db.prepare("SELECT value_json FROM current_rows WHERE domain='session.token' AND id=?").get(digest) as { value_json: string }).value_json));
+      expect(tokenRow).toMatchObject({ scope: 'world', worldId: f.worldAddr.worldId, role: raw, revoked: false });
+      expect(tokenRow).not.toHaveProperty('scopeId');
+    }
     expect(f.occupant(raw.roleId)).toMatchObject({ scope: 'world', worldId: f.worldAddr.worldId });
     expect(f.occupant(raw.roleId)).not.toHaveProperty('scopeId');
 

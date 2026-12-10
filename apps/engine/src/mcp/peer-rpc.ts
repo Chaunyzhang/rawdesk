@@ -7,6 +7,7 @@ import { getValidator } from '@rawdesk/contracts/harness/validate';
 import { getValidator as baseValidator } from '@rawdesk/contracts/base/validate';
 import { registerSessionToken, revokeSessionTokens } from '@rawdesk/command-runtime/session-caller';
 import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
+import { BUILTIN_RAW_ROLE_ID } from '@rawdesk/organization/world';
 import { readWorldTrust } from '@rawdesk/privacy/device-trust';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { authenticated, launchRef, type Launch, type PeerLink } from '../execution/peer-placement.js';
@@ -33,8 +34,11 @@ export function registerPeerSession(tx: WriteTransaction, launch: Launch, cli: u
     if (!equal(prior.value, tokens)) throw localFailure('WRITE_CONFLICT', launch.header.requestId);
     return;
   }
+  const tokenScope = round.role.roleId === BUILTIN_RAW_ROLE_ID
+    ? { scope: 'world' as const, worldId }
+    : { scope, worldId, ...(scope === 'node' && scopeId !== undefined && { scopeId }) };
   const binding = { role: round.role, execution, occupancyGeneration: round.occupancyGeneration, sessionId: round.sessionId,
-    tree: launch.tree, scope, worldId, ...(scope === 'node' && scopeId !== undefined && { scopeId }) };
+    tree: launch.tree, ...tokenScope };
   tx.apply(registerSessionToken(binding, cli));
   tx.apply(registerSessionToken(binding, mcp));
   put(tx, ref, tokens);
