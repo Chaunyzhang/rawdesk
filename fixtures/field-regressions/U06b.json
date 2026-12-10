@@ -6,7 +6,7 @@
   "status": "enforced",
   "owner": "F10",
   "b": {
-    "path": "apps/supervisor/test/stage-3/task-3f-10/field.test.ts",
+    "path": "apps/supervisor/test/hosts/host-recycle-generation.test.ts",
     "name": "completes recycle only on the replacement carrier and the original adopt request"
   },
   "assertion": "新增，进展事件推进回收，只有对应代次的回收回执才可完成。",
