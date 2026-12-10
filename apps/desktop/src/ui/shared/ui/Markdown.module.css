@@ -16,6 +16,11 @@
   margin-bottom: 0;
 }
 
+/* 紧凑：块与块之间不留空，按行数收起时几行高就是几行字（对话里收起的传话，老板 2026-12-10） */
+.md.tight > * {
+  margin-block: 0;
+}
+
 .md p,
 .md ul,
 .md ol,

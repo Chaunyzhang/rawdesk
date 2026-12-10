@@ -50,6 +50,23 @@
   padding: var(--space-3) var(--space-4);
 }
 
+/* 传话收起：只露 3 行（老板 2026-12-10），量出放不下才出“展开全文”；放不下时最后一行淡出，不露半截字（同汇报的收起） */
+.fold {
+  max-height: calc(var(--font-size-reading) * var(--font-line-reading) * 3);
+  overflow: hidden;
+}
+
+.fold[data-over] {
+  mask-image: linear-gradient(to bottom, #000 calc(100% - var(--font-size-reading) * var(--font-line-reading)), transparent);
+}
+
+/* 展开 / 收起全文：气泡底部居中，同汇报的按钮（老板 2026-12-04：要有看得见的按钮、居中） */
+.foldToggle {
+  display: flex;
+  justify-content: center;
+  margin-top: var(--space-1);
+}
+
 .end {
   display: flex;
   align-items: center;

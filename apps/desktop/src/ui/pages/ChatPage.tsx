@@ -1,12 +1,12 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { ArrowDown, ArrowUp, Bot, ChevronDown, CircleSlash, GitPullRequest, PackageCheck, Paperclip, Square, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Bot, ChevronDown, ChevronUp, CircleSlash, GitPullRequest, PackageCheck, Paperclip, Square, X } from 'lucide-react';
 import { Material } from '../shared/material/index.js';
 import { canPickFiles, pickFiles, useAgentModels } from '../shared/api/index.js';
 import { useAppearance } from '../shared/appearance/index.js';
 import { anchorOf, Button, EmptyState, Field, Icon, IconButton, ListRow, Markdown, Menu, StatusDot, Surface, Tag, Text, TextArea, TypingDots, type AgentStatus, type MenuAnchor } from '../shared/ui/index.js';
 import { effortName, effortsOf, findModel, modelsOf, type AskView, type AssignmentDetailView, type ChatView, type ReplyView, type RolePanelView, type RoundView, type SidebarView, useActions } from '../features/desk/index.js';
 import { RolePanel } from './RolePanel.js';
-import { DecisionCard } from './DecisionCard.js';
+import { DecisionCard, useClamp } from './DecisionCard.js';
 import { Copier } from './Copier.js';
 import { useAssignmentMenu } from './AssignmentMenu.js';
 import { Shell } from './Shell.js';
@@ -24,6 +24,30 @@ export const roundWindow = 20;
 const deliveries = { inject: '待插入', afterRound: '排队中', waitStart: '未开始', unconfirmed: '未确认送达', failed: '未发送' } as const;
 
 /**
+ * 岗位之间的传话默认收起，只露 3 行（老板 2026-12-10「像这种长气泡，默认折叠，就露个3行就行」）。
+ * 照汇报的收起写法：先限高，量出放不下才在气泡底部居中出“展开全文”，点开后换“收起全文”；短的不出按钮。
+ * 收起时段落之间不留空（tight），带格式的任务单也实打实露 3 行字。
+ */
+function Folded({ text }: { text: string }) {
+  const { box, over } = useClamp(text);
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <div ref={box} className={open ? undefined : styles['fold']} {...(over && !open ? { 'data-over': '' } : {})}>
+        <Markdown tight={!open}>{text}</Markdown>
+      </div>
+      {(over || open) && (
+        <div className={styles['foldToggle']}>
+          <Button variant="ghost" size="xs" icon={open ? ChevronUp : ChevronDown} aria-expanded={open} onClick={() => setOpen(!open)}>
+            {open ? '收起全文' : '展开全文'}
+          </Button>
+        </div>
+      )}
+    </>
+  );
+}
+
+/**
  * 开头的话：老板说的在右边，比底布深一档的气泡（§7 方案 C）；别的岗位传来的在左边（Agent 那一侧），浅一档的中性灰气泡，上面一行小字写发话岗位（老板 2026-12-06）。
  * 岗位传来的是 Agent 写的，和回复一样按 MD 渲染（老板 2026-12-10「这个气泡里没有MD渲染，得修一下」）；老板自己打的字照原样显示。
  */
@@ -34,7 +58,7 @@ function Ask({ ask }: { ask: AskView }) {
     <div className={agent ? `${styles['asked']} ${styles['relayed']}` : styles['asked']}>
       {agent && ask.from && <Text role="caption" tone="tertiary">{ask.from}</Text>}
       <Surface variant={agent ? 'relay' : 'bubble'} className={styles['ask']}>
-        {agent ? <Markdown>{ask.text}</Markdown> : <Text role="reading">{ask.text}</Text>}
+        {agent ? <Folded text={ask.text} /> : <Text role="reading">{ask.text}</Text>}
       </Surface>
       {/* 发送回执报错：红字“未发送”或插件拒绝原因，旁边“重试”（同一个命令再发一次，引擎收过的不会发两遍） */}
       {ask.delivery === 'failed' ? (
@@ -51,13 +75,13 @@ function Ask({ ask }: { ask: AskView }) {
   );
 }
 
-/** 传话：岗位调发消息工具发给别的岗位的话（老板 2026-12-06），按它在轮里的位置画在左边，和收到的传话同一种气泡、同样按 MD 渲染；上面小字“发给 X”，没发出去下面写“未发送”（是 Agent 发的，老板这里不重试） */
+/** 传话：岗位调发消息工具发给别的岗位的话（老板 2026-12-06），按它在轮里的位置画在左边，和收到的传话同一种气泡、同样按 MD 渲染、同样默认收起；上面小字“发给 X”，没发出去下面写“未发送”（是 Agent 发的，老板这里不重试） */
 function Relay({ reply }: { reply: ReplyView }) {
   return (
     <div className={`${styles['asked']} ${styles['relayed']}`}>
       <Text role="caption" tone="tertiary">发给 {reply.to}</Text>
       <Surface variant="relay" className={styles['ask']}>
-        <Markdown>{reply.text}</Markdown>
+        <Folded text={reply.text} />
       </Surface>
       {reply.delivery === 'failed' && <Text role="caption" tone="danger">{deliveries.failed}</Text>}
     </div>

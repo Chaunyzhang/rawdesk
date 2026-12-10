@@ -114,8 +114,8 @@ function Toggle({ open, label, onClick }: { open: boolean; label: string; onClic
   );
 }
 
-/** 汇报按高度收起：MD 不能按字数截（会截断代码块和表格），先限高，量出放不下才出“展开” */
-function useClamp(content: string) {
+/** 汇报按高度收起：MD 不能按字数截（会截断代码块和表格），先限高，量出放不下才出“展开”；对话里的长传话也用它 */
+export function useClamp(content: string) {
   const box = useRef<HTMLDivElement>(null);
   const [over, setOver] = useState(false);
   useLayoutEffect(() => {

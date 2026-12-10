@@ -47,10 +47,11 @@ const plugins = [remarkGfm, htmlAsText];
 /**
  * Agent 说的话按 MD 渲染（老板 2026-12-04）：段落、标题、列表、代码、表格、引用、链接、勾选框。
  * 不画框，只靠字重、等宽字和浅底色区分；字号、颜色、间距全取 tokens（Spec §7）。
+ * tight：段落、列表、表格之间不留空，给按行数收起的地方用（对话里收起的传话只露 3 行）。
  */
-export function Markdown({ children }: { children: string }) {
+export function Markdown({ children, tight }: { children: string; tight?: boolean }) {
   return (
-    <div className={styles['md']}>
+    <div className={tight ? `${styles['md']} ${styles['tight']}` : styles['md']}>
       <ReactMarkdown remarkPlugins={plugins} components={components}>
         {children}
       </ReactMarkdown>
