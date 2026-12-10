@@ -150,7 +150,7 @@
 | 6，10 | G09/G13/G14 → 六类故障、双实例及原账 | Requirement-1、8、13；Atom-3、4、5、51、69、91、99、107、116、125。本人批准、实际执行和费用各有证据。 |
 | 8，9 | G01/G06/G08/G09/G10/G11/G14/G15 → 真删后逐入口读取 | Requirement-1、4、6；Atom-58、61、67、73、88、93、109、117。原文与实际受众保真，收件、消费和办完可区分。 |
 | 11 | G04/G05/G06/G15 → 新库、旧库拒绝、两端签注 | 新契约一份，SQL 定义与版本同步。 |
-| 12 | G02 和各热路径作者 → 每段正式测速 | 六格加积压格、F11、原始计划与计数逐格判定。 |
+| 12 | G02 和各热路径作者 → 每段正式测速 | 三格加积压格、F11、原始计划与计数逐格判定。 |
 | 13、直接回归 | G07/G17/G16 及各接口作者 → 第 5 节联调与 F | F12 所有现场的失败条件、原层级与外仓义务逐项留证。 |
 
 ## 7. Slices
@@ -654,7 +654,7 @@ G01 交付共用读口与包导出。G06 负责非聊天鉴权和私答读取，
   - **已完成**：(1) 协调 500：更新 `performance-health.json` 为 `s3g-s3`（`cdd3b983`），改造 `scripts/test-3f-performance.mjs` 由对照树自驱采样汇总并校验对照根目录与 `mock` 隔离（`task-3g-16/performance-reference.test.ts`）；(2) 协调 505：将 `wire.test.ts`、`credits.test.ts` 内联编译移入 `build:test-fixtures` 并登记历史 C 层性能排查；(3) 契约第 236 行与第 5 节：共享跨平台 `slice-harness.ts` 与 `paired-proof.ts`，移除 darwin 跳过与旧结构副本，经 Owner CLI / Role CLI / MCP HTTP / 配对双机（含双端 `letterCompletion`、过期 `inFlight` 不回退、撤信任重启查终态）与真实抓取报文实证（`task-3g-16/contract-236-and-mcp.test.ts`、`slice-3g-16/four-surfaces-delivery-status.slice.test.ts`）；(4) 零节点世界全退出：覆盖退出 1–4、8（`slice-3g-16/zero-node-work-and-deletion.slice.test.ts`）、退出 6 与 U11 真恢复加 `hostReconnect` 后验（`slice-3g-16/zero-node-recovery.slice.test.ts`）及退出 5 三入口三模式（`slice-3g-16/g18-zero-node-exit5-surfaces.slice.test.ts`）加全读端×全身份真删重开矩阵（`task-3g-16/per-reader-post-deletion.test.ts`）；(5) 原 G18 延后三项（已于本轮补齐）：`slice-3g-16/g18-remote-rounds-and-handoff.slice.test.ts`、`g18-remote-exit5-modes.slice.test.ts`、`g18-remote-summary-and-failure.slice.test.ts`、`g18-remote-summary-fallback.slice.test.ts` 与 `g18-zero-node-exit5-surfaces.slice.test.ts`（共用 `g18-ledger-check.ts` 核对 `budget.reservation`/`budget.permitUse`/全量 `budget.posting`×`budget.ledger` 零差额）；(6) 完成 F12 31 份 `fixtures/field-regressions/U01..U22.json` 对账（含 `U01/U02/U06a/U06c/U07b/U07g/U12` 二次复核与 `U10` 双清零 `delivery`/`roundDelivery` 对齐）。
   - **第 4 轮改正**：(a) 切片夹具把 `vendorEnv` 写进生成的 vendor 脚本（win32、POSIX 两支），持停门控 `RAWDESK_FINISH_GATE` 真正到达模拟厂商；夹具另在 vendor 侧记每个 `turn/completed`（`vendor-completions`），用例按厂商侧在开轮数确认轮被悬停。(b) 零节点退出 2 改为：门控悬停 analyst 一轮期间发 `g-msg-reply` 到 `group/team`；岗位往 `owner/analyst` 发信被拒 `INVALID_ARGUMENT`（#26）；放开后本轮终稿 `roundReply` 只进 `owner/analyst`、`g-msg-reply` 只进群且记在该轮终态之前、无回环轮。(c) 零节点退出 6 边界 B 按 `execution.mailIntent.intentId` 沿原号核对：重启后 attempt 为 `needsReconciliation`、`recoveryStatus.state` 为 `rechecking`、`check` 回 `unknown`、`abandon` 回 `abandoned`、同号重放同一回执；放弃后原信、投递和输入记录保留，不随下一轮重发；边界 A 核两笔预留 `released`/`settled` 与 1 笔 `permitUse`。两处门控与原号各做反证：去掉门控注入两份切片均红，原号改回 `attemptId` 边界 B 报 `INVALID_ARGUMENT params.originalRequestId` 变红。
   - **第 5 轮改正**：(a) 零节点退出 1–4、8 切片删掉岗位级 `businessRules`，只留 `settings.prompt`（ORG1 #20/#22：业务规则只放在业务上）。(b) 跟随 `f8fce65` 把 `g18-zero-node-exit5-surfaces` 的模型窗口 `contextTokens` 调到 1000000；`g18-remote-summary-fallback` 的超长词改为 300,000 个「长」（900,000 字节），实测接班预留 200,645（工具描述 199,040）加摘要 900,085 共 1,100,730 > 1,000,000，仍报 `inputTooLarge`；词再长会让测试 CLI 的 `--params` 超过 macOS 参数上限（1 MiB，`spawn E2BIG`）。断言与时限都没改；把超长词改回 70,000 个字时该切片变红（交接 `applied`、第 2 代）。
-  - **阶段待验项（交 F 阶段）**：第 10 节三家真实账号、macOS/Windows/Linux 原生本人端到端实跑、段末六格+96 封离线积压格及 `U07f`/`U07g` 闭源桌面锁版联验。
+  - **阶段待验项（交 F 阶段）**：第 10 节三家真实账号、macOS/Windows/Linux 原生本人端到端实跑、段末三格+96 封离线积压格及 `U07f`/`U07g` 闭源桌面锁版联验。
 - **依赖**　G02、G07、G12、G13、G15、G17、G18
 - **派给谁**　Hydrogen。
 
@@ -703,14 +703,14 @@ G01 交付共用读口与包导出。G06 负责非聊天鉴权和私答读取，
 | B、E | 调度每次交付/返工跑 `pnpm test --built --changed <基线>`；Neon 按本单写面定向查 | B ≤120 秒，包括原常跑、现场短断言和独占 ≤15 秒 quick。E 每单 ≤1 分钟。守着既有行为的测试报错先查实际调用方。确实须改变旧断言且超出定稿变更的报第 11 节。 |
 | C、D | 每片冷构建后跑 `pnpm test --built`，再 `pnpm exec vitest run <所属包/test/slice-3g-编号/场景.slice.test.ts>` | C ≤5 分钟，D 实进程文件 ≤30 秒、场景 ≤60 秒、合计 ≤8 分钟；每片预算 ≤25 分钟，构建另计。在当片候选核本片结果；第 4 片复核实际删信的跨片效果。用两独立根、回环真配对、模拟厂商与已编译树代理；finally 收 PID 和本次临时库。 |
 | 片末测速（D） | `node scripts/test-field-regressions.mjs --mode slice --revision <SHA> --artifact <构建根> --output <新结果>` | 仅跑 F11 原三批，每批一冷二十热。与同片 D 场景合计 ≤8 分钟，每片总计 ≤25 分钟。 |
-| 段末测速（Stage） | 调度在 G15 已真删、八个模块适配完成的最终候选上，另调 `node scripts/performance/3g/run-bench.mjs --revision <SHA> --artifact <构建根> --work-dir <独立验收根> --output <新结果>`。这是本蓝图规定的新工具入口。 | 独立参考机跑六格及一个离线积压格，保存本次提交、构建、环境、样本与退出码；缺格、待复核或退化均挡段末合入。造数与测量分别计时，A/B 和 C/D 均不运行全矩阵。 |
+| 段末测速（Stage） | 调度在 G15 已真删、八个模块适配完成的最终候选上，另调 `node scripts/performance/3g/run-bench.mjs --revision <SHA> --artifact <构建根> --work-dir <独立验收根> --output <新结果>`。这是本蓝图规定的新工具入口。 | 独立参考机跑三格（1 千封）及一个离线积压格，保存本次提交、构建、环境、样本与退出码；缺格、待复核或退化均挡段末合入。造数与测量分别计时，A/B 和 C/D 均不运行全矩阵。 |
 | F、G | F 在同一候选跑 `pnpm test --built --stage` 和下列真实联验；修现场缺陷按 G 先复现后修 | F 总 ≤90 分钟，沿工程规范分配；真实厂商账号只在 F 老板在场时开。G ≤10 分钟，用相同最小输入保存红/绿。未验证的厂商启动选项不进正式参数或能力说明。 |
 
-**六格与离线积压格。** 5、50、500 岗各跑 1,000 与 100,000 封已处理消息。以不同消息号计，登记原文数、关系、累计投递、现场在途数、库文件和 WAL 字节数。完成库的传输行归零，再加 5 封尾信（前 4 封静默，最后 1 封点名 Leader）。最近 50 的前置断点和目标 W 固定为 45 封已完成 + 5 封在途（至少一封有 received 更新）。离线格独用 50 岗/十万封，停一岗积 96 封含一次点名。邻岗正常，复工一轮全带且各消费一次，清后恢复原在途数。另计整批成本，不给收信设上限。
+**三格与离线积压格。** 5、50、500 岗各跑 1,000 封已处理消息（老板 2026-12-09「十万删了吧」）。以不同消息号计，登记原文数、关系、累计投递、现场在途数、库文件和 WAL 字节数。完成库的传输行归零，再加 5 封尾信（前 4 封静默，最后 1 封点名 Leader）。最近 50 的前置断点和目标 W 固定为 45 封已完成 + 5 封在途（至少一封有 received 更新）。离线格独用 50 岗/1 千封，停一岗积 96 封含一次点名。邻岗正常，复工一轮全带且各消费一次，清后恢复原在途数。另计整批成本，不给收信设上限。
 
 沿用生产 FULL/fullfsync/secure_delete，每格每操作独立进程；一冷探针，另三批各一预热二十热样，按三批同项中位数判。采集分位、最大值、RSS/堆峰、样本/输出条数、查询计划/调用数/访问行数、负载与构建身份。实测叫醒/准备、原会话/组/全岗首读和历史、实时命中/无关零空包、尾段与从零补齐、单岗/全局活动页及每批冷补、老板收件箱和系统消息。写者逐样本记入 BEGIN IMMEDIATE、取得锁、入 COMMIT、提交返回，直接计算等锁、SQL、刷盘及整笔耗时，分别覆盖发送、准备、签发、消费、轮终、删除。发送与轮终均含记忆写入；单封清理隔离一信一收件岗，多收件与跨机另记。25 封造数与逐轮真写者逐表对账，墙钟字段单列。
 
-同岗等工作量从千封涨至十万封时，按干活量判：查询不得扫历史或其他岗，也不能每封单查成员/权限；十万封时的语句数、返回行数、改动行数不多于千封时；内存按契约底线和增长线。毫秒数只登记，十万档 RAW 首个百条页 250 ms、全岗补最近 50 封 1,000 ms 是读数参考线。从零追十万已完成的信须逐键交齐一次。干活量不过、缺格、缺原计划、返回不全都不能合入。F11 快测按干活量对照健康构建，0 通过 / 1 失败；`confirm` 只做读数复核。测速独占机器，负载超线的批作废重跑。判据、白名单和全部改前数字以[阶段契约的判据](../../architecture/stages/Stage-3G.md#退出-12-的判据)为准。
+在 1 千封上按干活量判：查询不得扫历史或其他岗，也不能每封单查成员/权限；每个操作的语句数是定数，三格相同；返回行数不超过实际输出加固定元数据行；内存按契约底线。毫秒数只登记，RAW 首个百条页 250 ms、全岗补最近 50 封 1,000 ms 是读数参考线。从零追完已完成的信须逐键交齐一次。干活量不过、缺格、缺原计划、返回不全都不能合入。F11 快测按干活量对照健康构建，0 通过 / 1 失败；`confirm` 只做读数复核。测速独占机器，负载超线的批作废重跑。判据、白名单和全部改前数字以[阶段契约的判据](../../architecture/stages/Stage-3G.md#退出-12-的判据)为准。
 
 ### 老板在场的真实联验
 
