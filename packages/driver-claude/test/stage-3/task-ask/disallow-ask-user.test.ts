@@ -5,17 +5,13 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import type { TreeOutput } from '@rawdesk/contracts/tree';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { allowPreToolUse, preToolUseHooks } from '../../../src/pre-tool.js';
-import { attachClaude } from '../../../src/reattach.js';
 import { startClaude } from '../../../src/sdk.js';
 
-const { queries, spawned } = vi.hoisted(() => ({ queries: [] as { close(): void }[], spawned: [] as string[][] }));
+const { queries } = vi.hoisted(() => ({ queries: [] as { close(): void }[] }));
 vi.mock('@anthropic-ai/claude-agent-sdk', async importOriginal => {
   const sdk = await importOriginal<typeof import('@anthropic-ai/claude-agent-sdk')>();
   return { ...sdk, query: (request: Parameters<typeof sdk.query>[0]) => {
-    const spawn = request.options?.spawnClaudeCodeProcess;
-    const live = sdk.query({ ...request, options: { ...request.options,
-      ...(spawn && { spawnClaudeCodeProcess: (options: Parameters<typeof spawn>[0]) => { spawned.push(options.args); return spawn(options); } }) } });
+    const live = sdk.query(request);
     queries.push(live);
     return live;
   } };
@@ -76,32 +72,5 @@ it('passes --disallowedTools containing AskUserQuestion on startClaude and recor
     while (queries.length > queriesBefore) queries.pop()!.close();
     output.end();
     await drained;
-  }
-});
-
-it('passes --disallowedTools containing AskUserQuestion to SDK query on attachClaude', async () => {
-  const cwd = mkdtempSync(join(tmpdir(), 'rawdesk-claude-reattach-ask-'));
-  vi.stubEnv('HOME', cwd);
-  vi.stubEnv('USERPROFILE', cwd);
-  onTestFinished(() => { vi.unstubAllEnvs(); rmSync(cwd, { recursive: true, force: true }); });
-  const output = new PassThrough({ objectMode: true });
-  const queriesBefore = queries.length;
-  spawned.length = 0;
-  const attached = attachClaude({ executable: process.execPath, cwd, systemPrompt: 'prompt' }, 'session-ask', {
-    tree, header, output: output as AsyncIterable<TreeOutput>, write: async () => {}, acknowledge: async () => {},
-    detach: async () => { output.end(); }, hasUnreadOutput: () => false,
-  }, {
-    hooks: preToolUseHooks(async () => allowPreToolUse()),
-    record: async () => [], permission: async () => null, answered: async () => {}, disconnected: () => {}, io: work => work(),
-  });
-  void attached.initialized.catch(() => {});
-  try {
-    await vi.waitFor(() => expect(spawned).toHaveLength(1));
-    expect(hasDisallowedAskUserQuestion(spawned[0]!)).toBe(true);
-  } finally {
-    while (queries.length > queriesBefore) queries.pop()!.close();
-    await attached.detach();
-    await attached.finished.catch(() => {});
-    output.end();
   }
 });

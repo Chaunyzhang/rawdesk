@@ -83,7 +83,7 @@ export function attachClaude(config: Pick<SessionConfig, 'executable' | 'cwd' | 
   const sdk = query({ prompt, options: {
     sessionId, cwd: config.cwd, ...(config.model && { model: config.model }), pathToClaudeCodeExecutable: config.executable,
     systemPrompt: { type: 'preset', preset: 'claude_code', append: config.systemPrompt },
-    settingSources: [], strictMcpConfig: true, disallowedTools: ['AskUserQuestion'], hooks: callbacks.hooks,
+    settingSources: [], strictMcpConfig: true, hooks: callbacks.hooks,
     canUseTool: (tool, input, ctx) => callbacks.permission({ tool, input, toolUseId: ctx.toolUseID,
       requestId: ctx.requestId, signal: ctx.signal }),
     // The proxy already owns both descriptors. SDK shutdown can release only this subscription.
