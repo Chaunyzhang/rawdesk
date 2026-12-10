@@ -6,7 +6,7 @@ import { getValidator as devices } from '@rawdesk/contracts/devices/validate';
 import { getValidator as harness } from '@rawdesk/contracts/harness/validate';
 import { getValidator as work } from '@rawdesk/contracts/work/validate';
 import type { DeliveryStatus } from '@rawdesk/contracts/intervention';
-import { world, execution, otherInstance, samples } from '../stage-3/task-1b/samples.js';
+import { world, execution, otherInstance, samples } from '../execution/samples.js';
 
 const { write, chunkProgress } = samples;
 const { location, base, ...content } = write.params;

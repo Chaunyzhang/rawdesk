@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { census, changed, completion, editor, tables, world } from '../stage-3/task-3g-15/fixture.js';
+import { census, changed, completion, editor, tables, world } from './fixture.js';
 
 const load = (path: string) => import(new URL('../../../../' + path, import.meta.url).href);
 const [task11, intervene, { batchRef }, { readApprovalCard }, { readGroupMailbox }] = await Promise.all([

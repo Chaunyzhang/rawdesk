@@ -4,7 +4,7 @@ import { openRoundDigest } from '@rawdesk/contracts/harness';
 import { getValidator as harness } from '@rawdesk/contracts/harness/validate';
 import { checkRemoteOpenRound, checkRemoteRpcLookup, checkRemoteRpcReply, checkRemoteSegment, checkRemoteSessionRpc, checkTreeOwnership,
   remoteReclaimThrough, type AuthenticatedExecutionLink } from '@rawdesk/contracts/devices/execution';
-import { world, execution, otherInstance, samples } from '../stage-3/task-1b/samples.js';
+import { world, execution, otherInstance, samples } from './samples.js';
 
 const { localOpen, remoteOpen, segment, archiveAck } = samples;
 const link: AuthenticatedExecutionLink = { world, execution, engineLaunchId: 'engine-5', connectionGeneration: 6,

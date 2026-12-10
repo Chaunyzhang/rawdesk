@@ -17,7 +17,7 @@ import {
 import { canonicalOwnerJSON, challengeRequest, issueOwnerChallenge } from '../../src/owner-authorize.js';
 import type { AuthenticatedCaller, TransactionPort, TransactionReader, WriteTransaction } from '../../src/ports.js';
 import type { WorkRequest, WorkRows } from '../../src/work-ports.js';
-import { worldTransactions, openWorldDatabase, startWorldThread } from '../task-21/world-writer.js';
+import { worldTransactions, openWorldDatabase, startWorldThread } from '../world-writer.js';
 
 const world = { deviceId: 'mac', instanceId: 'test-21', worldId: 'world' };
 const execution = { deviceId: 'executor', instanceId: 'test-21' };
@@ -255,7 +255,7 @@ it.each(['vendor', 'session'] as const)('shares the %s action and gives exactly 
   const command = decisionCommand(approval.approvalId);
   const approvalReceipt = executeApprovalOwnerChange(writer, command, owner, control, lookup, now);
   const decision = applied(approvalReceipt);
-  const entry = new URL('../../target/test/task-21/world-writer.js', import.meta.url);
+  const entry = new URL('../../target/test/world-writer.js', import.meta.url);
   const thread = startWorldThread(entry, { path, world, caller: worker, live: live!, nowMs });
   let winning!: NonNullable<ReturnType<typeof consumeManagedAction>['dispatch']>;
   try {

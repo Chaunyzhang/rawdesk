@@ -6,7 +6,7 @@ import { expect, it, vi } from 'vitest';
 import { baselinePaths } from '@rawdesk/command-runtime/update-ports';
 import { prepareBaseline, type BaselinePreparation } from '../../src/backup/snapshot.js';
 import { openWorldDatabase } from '../../src/world-db.js';
-import { world } from '../task-2/letter.js';
+import { world } from '../letter.js';
 
 const { replaceCandidate } = vi.hoisted(() => ({ replaceCandidate: vi.fn() }));
 vi.mock('node:fs/promises', async importOriginal => {

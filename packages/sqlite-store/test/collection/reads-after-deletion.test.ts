@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import type { ConversationEntry } from '@rawdesk/contracts/base';
 import { readGroupDeliveryStatus, readGroupMailbox } from '../../src/group-read.js';
 import { canReadMailSource, readMailOriginal } from '../../src/source-visibility.js';
-import { business, ceo, census, completion, editor, fixture, host, offerer, sender, studio, world } from '../stage-3/task-3g-15/fixture.js';
+import { business, ceo, census, completion, editor, fixture, host, offerer, sender, studio, world } from './fixture.js';
 
 const load = (path: string) => import(new URL('../../../../' + path, import.meta.url).href);
 const [{ readRoleActivity }] = await Promise.all(['packages/search-views/src/role-activity.ts'].map(load));

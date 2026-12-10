@@ -1,5 +1,5 @@
 import { serveWorldWriter } from '@rawdesk/sqlite-store/writer';
-import { letterHandler } from '../task-2/letter.js';
+import { letterHandler } from '../letter.js';
 
 serveWorldWriter(() => letterHandler, (tx, command) => {
   if (command.params.requiredWakeVersion !== undefined &&

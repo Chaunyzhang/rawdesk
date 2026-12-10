@@ -13,7 +13,7 @@ const { developmentOwnerLayout } =
   await import(new URL('../../../../scripts/build-owner-proof.mjs', import.meta.url).href);
 
 function withRoot(check: (root: string) => void) {
-  const root = mkdtempSync(join(tmpdir(), 'rd-f09-field-'));
+  const root = mkdtempSync(join(tmpdir(), 'rd-install-field-'));
   try { check(root); }
   finally { rmSync(root, { recursive: true, force: true }); }
 }
