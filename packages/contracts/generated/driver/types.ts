@@ -105,8 +105,13 @@ export type DriverCapabilities = {
     formReply:             boolean;
     interrupt:             boolean;
     intervene:             boolean;
-    permissionReply:       boolean;
-    stopSubagent:          boolean;
+    /**
+     * Without permissionReply, the host still takes a permission reply for a request it
+     * reported with ownerAsk.
+     */
+    ownerAskReply?:  boolean;
+    permissionReply: boolean;
+    stopSubagent:    boolean;
 }
 
 export type DriverCheckpointKind = "driver.checkpoint";
@@ -192,7 +197,11 @@ export type CommandError = {
     retry:         Retry;
 }
 
-export type ErrorCode = "HOST_OFFLINE" | "ACCOUNT_LOGIN_REQUIRED" | "PROTOCOL_UNSUPPORTED" | "WRITE_CONFLICT" | "EFFECT_UNKNOWN" | "INSTANCE_MISMATCH" | "INVALID_ARGUMENT" | "ACCESS_DENIED" | "EXTERNAL_UNAVAILABLE" | "NOT_FOUND" | "PEER_IDENTITY_MISMATCH";
+/**
+ * Error codes returned in FailedReceipt. 【待产品定】CONSTRAINT_REJECTED：所属组织的约束插件拒绝了当前操作，携带插件 ID
+ * 与原因；CONSTRAINT_UNAVAILABLE：所属组织的约束插件不可用或检查出错，操作未执行。
+ */
+export type ErrorCode = "HOST_OFFLINE" | "ACCOUNT_LOGIN_REQUIRED" | "PROTOCOL_UNSUPPORTED" | "WRITE_CONFLICT" | "EFFECT_UNKNOWN" | "INSTANCE_MISMATCH" | "INVALID_ARGUMENT" | "ACCESS_DENIED" | "EXTERNAL_UNAVAILABLE" | "NOT_FOUND" | "PEER_IDENTITY_MISMATCH" | "CONSTRAINT_REJECTED" | "CONSTRAINT_UNAVAILABLE";
 
 export type Retry = "sameCommand" | "reconcileFirst" | "loginAgain" | "correctInput" | "none";
 
@@ -227,9 +236,19 @@ export type InputConsumed = {
 export type InputConsumedKind = "driver.consumed";
 
 export type ApprovalPending = {
-    header:          FrameHeader;
-    input?:          { [key: string]: unknown };
-    kind:            ApprovalPendingKind;
+    /**
+     * An earlier callback of this same call already checked the owner's irreversible list
+     * (Claude's can_use_tool after PreToolUse).
+     */
+    brakeChecked?: boolean;
+    header:        FrameHeader;
+    input?:        { [key: string]: unknown };
+    kind:          ApprovalPendingKind;
+    /**
+     * The Agent asks the user about this call under the permission mode the role chose. An
+     * unlisted call then waits for the owner's answer instead of being allowed.
+     */
+    ownerAsk?:       boolean;
     parameterDigest: string;
     sourceRef:       string;
     target:          VendorRoundRef;
@@ -589,6 +608,10 @@ export type RoundBinding = {
     execution:            InstanceAddress;
     grantVersion:         number;
     model:                string;
+    /**
+     * The Agent's own permission mode for this round; absent when none was chosen.
+     */
+    permissionMode?: string;
     /**
      * Reasoning effort for this model; absent uses the vendor default.
      */

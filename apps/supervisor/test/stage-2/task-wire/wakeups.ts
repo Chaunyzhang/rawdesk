@@ -9,6 +9,7 @@ import type { WorldAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { WakeStatus } from '@rawdesk/contracts/collaboration';
 import type { Host } from '../../../src/host-session.js';
 import { expect, vi } from 'vitest';
+import { mailboxCompanyIds } from './mailbox-proof.js';
 
 export async function proveWakeups(f: {
   world: WorldAddress; scope: { scope: string; worldId: string; scopeId: string }; workspace: WorkspaceRef; root: string; home: string;
@@ -18,8 +19,9 @@ export async function proveWakeups(f: {
   restart(): Promise<void>;
 }) {
   const { world, scope, workspace, root, db } = f;
+  const ids = mailboxCompanyIds(world.worldId);
   const role = (key: string) => ({ ...world, roleId: key === 'raw' ? 'raw'
-    : createHash('sha256').update(JSON.stringify([world.worldId, 'default', 'role', key])).digest('hex') });
+    : key === 'leader' ? ids.leadId : key === 'pm' ? ids.coordinatorId : ids.executorId });
   const pm = role('pm'), lead = role('leader');
   for (const target of [pm, lead]) await f.cmd('occupancy.selectAgent', target,
     { scope, occupancyGeneration: 0, agent: { execution: { deviceId: world.deviceId, instanceId: world.instanceId }, driverId: 'codex' },
@@ -180,7 +182,8 @@ export async function proveWaitRecovery(scenario: string, f: {
   cmd(method: string, target: WorldAddress, params: object, version?: number): Promise<any>;
 }) {
   const { world, scope, workspace, root, hosts, db, cmd, accountRef, driver, unblock } = f;
-  const presetRole = (key: string) => ({ ...world, roleId: createHash('sha256').update(JSON.stringify([world.worldId, 'default', 'role', key])).digest('hex') });
+  const ids = mailboxCompanyIds(world.worldId);
+  const presetRole = (key: string) => ({ ...world, roleId: key === 'leader' ? ids.leadId : key === 'pm' ? ids.coordinatorId : ids.executorId });
   const role = presetRole('leader'), pm = presetRole('pm');
   for (const target of [pm, role]) await cmd('occupancy.selectAgent', target, { scope, occupancyGeneration: 0,
     agent: { execution: { deviceId: world.deviceId, instanceId: world.instanceId }, driverId: driver }, loginRef: accountRef, model: 'fixture-model' }, 0);

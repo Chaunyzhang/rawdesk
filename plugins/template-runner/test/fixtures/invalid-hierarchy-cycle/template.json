@@ -1,0 +1,17 @@
+{
+  "displayName": "上下级成环测试",
+  "nodeKinds": {},
+  "roleKinds": ["alpha", "beta"],
+  "hierarchyLinkKinds": ["reports_to"],
+  "hierarchy": [
+    {
+      "from": "alpha",
+      "to": "beta"
+    },
+    {
+      "from": "beta",
+      "to": "alpha"
+    }
+  ],
+  "constraints": []
+}

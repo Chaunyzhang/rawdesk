@@ -480,6 +480,10 @@ pub struct RoundBinding {
 
     pub model: String,
 
+    /// The Agent's own permission mode for this round; absent when none was chosen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+
     /// Reasoning effort for this model; absent uses the vendor default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
@@ -805,11 +809,11 @@ pub enum SummaryHandoffFailure {
 pub struct Worker {
     pub archived: bool,
 
+    pub base_role_id: String,
+
     pub command_id: String,
 
     pub initiator_role: RoleAddress,
-
-    pub preset_role_key: String,
 
     pub role: RoleAddress,
 
@@ -826,28 +830,29 @@ pub struct Worker {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpawnWorkerParams {
+    pub base_role_id: String,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device_id: Option<String>,
 
     pub display_name: String,
-
-    pub preset_role_key: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DelegateParams {
-    /// Preset role key for a created worker. Defaults to worker.
+    /// Optional base role ID for a created temporary role. Defaults to the initiator's
+    /// defaultHelperRoleId.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub preset: Option<String>,
+    pub base_role_id: Option<String>,
 
-    /// The task the worker receives.
+    /// The task the recipient role receives.
     pub prompt: String,
 
-    /// Short title. Names a worker created for it and heads the dispatch.
+    /// Short title. Names a temporary role created for it and heads the dispatch.
     pub task: String,
 
-    /// An existing role in this world: its roleId or an installed preset role key. Omit to
-    /// create a temporary worker.
+    /// An existing role ID in this world. Omit to create a temporary role.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
 

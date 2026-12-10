@@ -4,7 +4,7 @@ import { getValidator } from '@rawdesk/contracts/approval/validate';
 import { parameterDigest, withdrawRequest } from '@rawdesk/driver-claude/events';
 import { allowPreToolUse, denyPreToolUse, preToolUseHooks, wrapperInput, type PreToolCall, type PreToolDecision,
   type PreToolRound, type PreToolUseHooks } from '@rawdesk/driver-claude/pre-tool';
-import { claudeRequests, dropChildRequest, enqueue, type CheckpointFile, type ClaudeChildRequest, type SessionCheckpoint } from './checkpoint.js';
+import { claudeRequests, dropChildRequest, enqueue, recordApprovedPreToolUse, type CheckpointFile, type ClaudeChildRequest, type SessionCheckpoint } from './checkpoint.js';
 import { answerClaudeHook, denialActivity } from './child-observations.js';
 import { denialText, isDenyCode, type DenyCode } from './subagent-text.js';
 
@@ -165,13 +165,25 @@ export class ClaudePermissions {
       throw error;
     }
     const decision = await this.decideOriginal(action, call);
+    const ownerApproved = decision !== 'unlisted' && decision.hookSpecificOutput.permissionDecision === 'allow';
+    const updated = decision !== 'unlisted' && 'updatedInput' in decision.hookSpecificOutput ? decision.hookSpecificOutput.updatedInput : undefined;
+    const updatedDigest = updated ? parameterDigest(call.tool, updated) : undefined;
     // decideOriginal marks the action when its request became a background subagent's while it waited.
-    if (!action.child) return decision;
+    if (!action.child) {
+      if (ownerApproved) {
+        await this.store.update(state => recordApprovedPreToolUse(state, {
+          attemptId: action.request.target.round.attemptId,
+          toolCallId: call.toolUseId,
+          parameterDigest: action.parameterDigest,
+          ...(updatedDigest && { updatedDigest }),
+        }));
+      }
+      return decision;
+    }
     // The engine closes the child's approval occupancy on this reply; can_use_tool still follows an allow.
     const allowed = decision === 'unlisted' || decision.hookSpecificOutput.permissionDecision === 'allow';
-    const updated = decision !== 'unlisted' && 'updatedInput' in decision.hookSpecificOutput ? decision.hookSpecificOutput.updatedInput : undefined;
     await this.store.update(state => answerClaudeHook(state, action.request.vendorRequestId, allowed ? 'allow' : 'deny',
-      updated ? parameterDigest(call.tool, updated) : undefined));
+      updatedDigest, ownerApproved));
     this.flush();
     return decision;
   }

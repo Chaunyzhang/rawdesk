@@ -16,14 +16,12 @@ import type { InstalledSkillVersion, SharedSkill } from '@rawdesk/contracts/orga
 import { getValidator } from '@rawdesk/contracts/organization/validate';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { currentSkillVersion } from '@rawdesk/extensions/skills';
-import { applyWorldPreset, loadWorldPresetDirectory, worldAddressFor, type WorldPreset } from '@rawdesk/organization/preset';
-import { BUILTIN_RAW_ROLE_ID } from '@rawdesk/organization/world-preset';
+import { BUILTIN_RAW_ROLE_ID, createEmptyWorld, worldAddressFor } from '@rawdesk/organization/world';
 import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { localSkillPackages } from '@rawdesk/system-integrations/skills/local-package';
 
 const validate = getValidator('#');
-const presets = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
 const instance = { deviceId: 'mac', instanceId: 'proof' };
 const owner = { source: instance, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
 const packageId = 'studio/中文';
@@ -70,18 +68,18 @@ async function makePackage(path: string, version: string, content: string) {
 }
 
 function setup(
-  path: string, commandId: string, preset: WorldPreset,
+  path: string, commandId: string,
   resolver: (workspace: WorkspaceRef) => Promise<string>,
 ) {
   const creation: CreateWorldRequest = { protocolMajor: 1, commandId, method: 'organization.create', target: instance,
-    params: { presetId: 'default', workspace: ref('source') } };
+    params: { workspace: ref('source') } };
   const world = worldAddressFor(creation, owner);
   const dbPath = join(path, 'world.sqlite');
   const db = openWorldDatabase({ world, path: dbPath, testSkipFullfsync: true });
   try {
     const writer = worldTransactions(db, world, checkSessionWrite);
     const seeded = execute(writer, creation, owner, {
-      decide: () => ({ ...applyWorldPreset(creation, owner, preset), status: 'applied' }),
+      decide: () => ({ ...createEmptyWorld(creation, owner), status: 'applied' }),
     });
     assert.equal(seeded.status, 'applied');
     const commands = skillCommands(writer, localSkillPackages(path, resolver));
@@ -126,10 +124,9 @@ async function withWorkspace(run: (workspace: { firstRoot: string; input: string
       assert.ok(root);
       return realpath(join(root, relativePath));
     };
-    const preset = loadWorldPresetDirectory(presets, 'default');
-    const a = setup(firstRoot, 'create-a', preset, resolver);
+    const a = setup(firstRoot, 'create-a', resolver);
     databases.push(a.db);
-    const b = setup(secondRoot, 'create-b', preset, resolver);
+    const b = setup(secondRoot, 'create-b', resolver);
     databases.push(b.db);
     await run({ firstRoot, input, output, a, b });
   } finally {

@@ -1,0 +1,8 @@
+{
+  "id": "invalid-node-cycle",
+  "version": "0.1.0",
+  "name": "层挂法成环样例",
+  "description": "【待产品定】测试样例：nodeKinds.parents 成环。",
+  "kind": "template",
+  "requires": ["template-runner@1"]
+}

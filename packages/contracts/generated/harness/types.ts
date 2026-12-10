@@ -20,9 +20,9 @@ export type CloseOccupancyParams = {
  */
 export type CloseOccupancyResult = {
     archived?:            boolean;
+    baseRoleId?:          string;
     commandId?:           string;
     initiatorRole?:       RoleAddress;
-    presetRoleKey?:       string;
     role:                 RoleAddress;
     scope?:               ScopeKind;
     scopeId?:             string;
@@ -59,6 +59,11 @@ export type HarnessSelection = {
     accountRef: string;
     driverId?:  string;
     model?:     null | string;
+    /**
+     * The Agent's own permission mode, by the ID the Agent reports; null clears it, so the
+     * Agent starts in its usual setup and RawDesk answers its permission questions.
+     */
+    permissionMode?: null | string;
     /**
      * Reasoning effort for the selected model; null selects the vendor default.
      */
@@ -480,7 +485,10 @@ export type FormField = {
 export type FormReplyIntentKind = "formReply";
 
 export type PermissionReplyIntent = {
-    actionId:    string;
+    actionId: string;
+    /**
+     * ownerAnswer: the owner answered a question the Agent asked under its own permission mode.
+     */
     basis:       Basis;
     child?:      SubagentRef;
     decision:    Decision;
@@ -489,7 +497,10 @@ export type PermissionReplyIntent = {
     toolCallId:  string;
 }
 
-export type Basis = "ownerDecision" | "notListed" | "expired" | "cancelled" | "invalid";
+/**
+ * ownerAnswer: the owner answered a question the Agent asked under its own permission mode.
+ */
+export type Basis = "ownerDecision" | "notListed" | "ownerAnswer" | "expired" | "cancelled" | "invalid";
 
 export type Decision = "allow" | "deny";
 
@@ -527,11 +538,14 @@ export type ExecutionFrame = {
  * travels only as an authorized credential reference.
  */
 export type ExecutionIntent = {
-    inputs?:     [Input, ...Input[]];
-    kind:        ExecutionIntentKind;
-    child?:      SubagentRef;
-    answers?:    FormField[];
-    actionId?:   string;
+    inputs?:   [Input, ...Input[]];
+    kind:      ExecutionIntentKind;
+    child?:    SubagentRef;
+    answers?:  FormField[];
+    actionId?: string;
+    /**
+     * ownerAnswer: the owner answered a question the Agent asked under its own permission mode.
+     */
     basis?:      Basis;
     decision?:   Decision;
     decisionId?: string;
@@ -569,6 +583,10 @@ export type RoundBinding = {
     grantVersion:         number;
     model:                string;
     /**
+     * The Agent's own permission mode for this round; absent when none was chosen.
+     */
+    permissionMode?: string;
+    /**
      * Reasoning effort for this model; absent uses the vendor default.
      */
     reasoningEffort?: string;
@@ -592,12 +610,12 @@ export type HostSession = {
 }
 
 export type PlacedSpawnWorkerParams = {
-    deviceId:      string;
-    displayName:   string;
-    instanceId:    string;
-    presetRoleKey: string;
-    selection?:    HarnessSelection;
-    workspace?:    WorkspaceRef;
+    baseRoleId:  string;
+    deviceId:    string;
+    displayName: string;
+    instanceId:  string;
+    selection?:  HarnessSelection;
+    workspace?:  WorkspaceRef;
 }
 
 export type PlacedStartOccupancyParams = {
@@ -725,6 +743,10 @@ export type RemoteRPCOutcome = {
     state:             RemoteRPCOutcomeState;
 }
 
+/**
+ * Error codes returned in FailedReceipt. 【待产品定】CONSTRAINT_REJECTED：所属组织的约束插件拒绝了当前操作，携带插件 ID
+ * 与原因；CONSTRAINT_UNAVAILABLE：所属组织的约束插件不可用或检查出错，操作未执行。
+ */
 export type ErrorCode = "HOST_OFFLINE" | "EFFECT_UNKNOWN" | "NOT_FOUND";
 
 export type RemoteRPCOutcomeState = "notSent" | "needsReconciliation" | "replied" | "notReceived";
@@ -764,6 +786,11 @@ export type SelectAgentParams = {
     model?:              null | string;
     occupancyGeneration: number;
     /**
+     * The Agent's own permission mode, by the ID the Agent reports; null clears it, so the
+     * Agent starts in its usual setup and RawDesk answers its permission questions.
+     */
+    permissionMode?: null | string;
+    /**
      * Reasoning effort for the selected model; null selects the vendor default.
      */
     reasoningEffort?: null | string;
@@ -780,6 +807,11 @@ export type AgentBinding = {
     handoffId?:          string;
     model?:              null | string;
     occupancyGeneration: number;
+    /**
+     * The Agent's own permission mode, by the ID the Agent reports; null clears it, so the
+     * Agent starts in its usual setup and RawDesk answers its permission questions.
+     */
+    permissionMode?: null | string;
     /**
      * Reasoning effort for the selected model; null selects the vendor default.
      */
@@ -892,10 +924,14 @@ export type AgentModelTable = {
     executableVersion?: string;
     models:             AgentModel[];
     observedAtMs?:      number;
-    reason?:            AgentModelTableReason;
-    sourceRef?:         string;
-    stale?:             boolean;
-    state:              AgentModelTableState;
+    /**
+     * The permission modes this Agent offers, in its own order.
+     */
+    permissionModes?: AgentPermissionMode[];
+    reason?:          AgentModelTableReason;
+    sourceRef?:       string;
+    stale?:           boolean;
+    state:            AgentModelTableState;
 }
 
 /**
@@ -911,6 +947,19 @@ export type AgentModel = {
     efforts:        string[];
     isDefault?:     boolean;
     model:          string;
+}
+
+/**
+ * One permission mode as this Agent names it. mode is the identifier a role stores. asks:
+ * in this mode the Agent asks before some actions, and RawDesk puts those questions to the
+ * owner. isDefault marks the mode the Agent starts in when none is chosen.
+ */
+export type AgentPermissionMode = {
+    asks:         boolean;
+    description?: string;
+    displayName?: string;
+    isDefault?:   boolean;
+    mode:         string;
 }
 
 export type AgentModelTableReason = "notInstalled" | "loginRequired" | "notObserved" | "probeFailed";
@@ -946,6 +995,11 @@ export type RoleAgentBinding = {
     displayName:         string;
     model?:              null | string;
     occupancyGeneration: number;
+    /**
+     * The Agent's own permission mode, by the ID the Agent reports; null clears it, so the
+     * Agent starts in its usual setup and RawDesk answers its permission questions.
+     */
+    permissionMode?: null | string;
     /**
      * Reasoning effort for the selected model; null selects the vendor default.
      */

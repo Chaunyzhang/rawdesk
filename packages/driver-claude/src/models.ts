@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { query, type ModelInfo, type SDKUserMessage, type SpawnedProcess } from '@anthropic-ai/claude-agent-sdk';
 import type { AgentModel } from '@rawdesk/contracts/harness';
+export { claudePermissionModes } from './permission-modes.js';
 import { sessionEnvironment } from './capabilities.js';
 
 const text = (value: unknown) => typeof value === 'string' && value ? value : undefined;

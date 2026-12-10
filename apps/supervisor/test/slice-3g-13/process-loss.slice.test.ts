@@ -87,7 +87,7 @@ it.each([false, true])('reopens the world after killing the host, provider input
     const { mailHandlers } = await load('apps/engine/src/server.ts');
     expect(execute(worldTransactions(db, world), { protocolMajor: 1, commandId: 'neighbor', method: 'conversation.send', target: world,
       params: { ...business('a'), recipients: [neighbor], body: 'neighbor', messageId: 'next-mail', conversationId: 'desk/neighbor', workspace: local.repo } },
-      owner, mailHandlers(join(repo, 'presets'), world)('conversation.send')).status).toBe('received');
+      owner, mailHandlers(world)('conversation.send')).status).toBe('received');
     expect(prepareLocal(writerAfterRestart as Parameters<typeof prepareLocal>[0], neighbor, 'neighbor').frame.inputs[0].messageId).toBe('next-mail');
   } finally {
     if (running()) child.kill('SIGKILL');

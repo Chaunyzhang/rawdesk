@@ -10,8 +10,8 @@ import type { DeliveryStatus } from '@rawdesk/contracts/intervention';
 import type { AssignmentView } from '@rawdesk/contracts/work';
 import { engineAt, socketDirectory } from '@rawdesk/device-transport/local';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
-import { worldAddressFor } from '@rawdesk/organization/preset';
-import { BUILTIN_RAW_ROLE_ID, stablePresetObjectId } from '@rawdesk/organization/world-preset';
+import { companyLikeApplySteps, companyLikeIds } from '@rawdesk/organization/fixtures/company-like';
+import { BUILTIN_RAW_ROLE_ID, worldAddressFor } from '@rawdesk/organization/world';
 import { snapshotReader, startWorldReader } from '@rawdesk/sqlite-store/read-worker';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
@@ -46,13 +46,19 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
       commandId: 'setup-world',
       method: 'organization.create' as const,
       target: instance,
-      params: { presetId: 'default', workspace },
+      params: { workspace },
     };
     const world = worldAddressFor(createCmd, owner);
-    const businessId = stablePresetObjectId(world.worldId, 'default', 'node', 'business');
-    const roleIdFor = (key: string) => key === BUILTIN_RAW_ROLE_ID
-      ? BUILTIN_RAW_ROLE_ID
-      : stablePresetObjectId(world.worldId, 'default', 'role', key);
+    const applyRequestId = '3g01-company-like';
+    const ids = companyLikeIds(world.worldId, applyRequestId);
+    const businessId = ids.nodeId;
+    const roleMap: Record<string, string> = {
+      [BUILTIN_RAW_ROLE_ID]: BUILTIN_RAW_ROLE_ID,
+      leader: ids.leadId,
+      pm: ids.coordinatorId,
+      worker: ids.executorId,
+    };
+    const roleIdFor = (key: string) => roleMap[key] ?? key;
     const role = (key: string) => ({ ...world, roleId: roleIdFor(key) });
     const author = (kind: 'owner' | 'role', subjectId: string) => ({
       ...world, kind, subjectId: kind === 'role' ? roleIdFor(subjectId) : subjectId,
@@ -64,7 +70,7 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
       launch: 'launch-3g01-1',
       buildId: 'test',
       build: { buildId: 'test', artifactDigest: '1'.repeat(64) },
-      presets: fileURLToPath(new URL('../../../../presets', import.meta.url)),
+      presets: '',
       previous: [],
     };
     const entry = new URL('../../target/src/main.js', import.meta.url);
@@ -154,6 +160,15 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
       expect((firstAct as { position: { watermark: number } }).position.watermark).toBeGreaterThanOrEqual(createdReceipt.commitSequence);
       expect((firstDeliv as DeliveryStatus).position.watermark).toBeGreaterThanOrEqual(createdReceipt.commitSequence);
       expect(readerStarts).toBe(1);
+
+      const applied = await client1.command({
+        protocolMajor: 1,
+        commandId: 'apply-company',
+        method: 'organization.apply',
+        target: world,
+        params: { requestId: applyRequestId, steps: companyLikeApplySteps() },
+      });
+      expect(applied.status).toBe('applied');
 
       await engine.close();
       await finalReaders.closeFinalReaders();

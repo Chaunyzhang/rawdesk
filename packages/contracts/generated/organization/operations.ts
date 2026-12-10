@@ -38,6 +38,24 @@ export const operations = {
     ],
     "mcp": "organization_archive"
   },
+  "organization.apply": {
+    "description": "Apply an atomic batch of organization, node, role, and relation creation steps.",
+    "kind": "command",
+    "owner": "organization",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/WorldAddress",
+    "params": "#/definitions/OrganizationApplyParams",
+    "result": "#/definitions/OrganizationApplyResult",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "organization",
+      "apply"
+    ],
+    "mcp": "organization_apply"
+  },
   "organization.reviseSettings": {
     "description": "Revise desired settings or restore their earlier version.",
     "kind": "command",
@@ -163,6 +181,98 @@ export const operations = {
       "read-avatar"
     ],
     "mcp": "organization_read_avatar"
+  },
+  "plugins.list": {
+    "description": "【待产品定】列出预装目录和用户目录合并后的插件及可用状态（已卸载的不在此列表）。",
+    "kind": "query",
+    "owner": "extensions",
+    "callers": [
+      "owner"
+    ],
+    "target": "base.json#/definitions/InstanceAddress",
+    "params": "#/definitions/ListPluginsParams",
+    "result": "#/definitions/PluginListResult",
+    "error": "base.json#/definitions/CommandError",
+    "cli": null,
+    "mcp": null
+  },
+  "plugins.install": {
+    "description": "【待产品定】将本地插件文件夹校验证书/清单与内容后安装到当前实例的用户插件目录。",
+    "kind": "command",
+    "owner": "extensions",
+    "callers": [
+      "owner"
+    ],
+    "target": "base.json#/definitions/InstanceAddress",
+    "params": "#/definitions/InstallPluginParams",
+    "result": "#/definitions/PluginMutationResult",
+    "error": "base.json#/definitions/CommandError",
+    "cli": null,
+    "mcp": null
+  },
+  "plugins.uninstall": {
+    "description": "【待产品定】卸载指定插件；预装插件只在用户目录登记已卸状态，不删除已创建的组织与数据。",
+    "kind": "command",
+    "owner": "extensions",
+    "callers": [
+      "owner"
+    ],
+    "target": "base.json#/definitions/InstanceAddress",
+    "params": "#/definitions/PluginRefParams",
+    "result": "#/definitions/UninstallPluginResult",
+    "error": "base.json#/definitions/CommandError",
+    "cli": null,
+    "mcp": null
+  },
+  "plugins.restore": {
+    "description": "【待产品定】将已卸载的预装插件恢复为可用状态。",
+    "kind": "command",
+    "owner": "extensions",
+    "callers": [
+      "owner"
+    ],
+    "target": "base.json#/definitions/InstanceAddress",
+    "params": "#/definitions/PluginRefParams",
+    "result": "#/definitions/PluginMutationResult",
+    "error": "base.json#/definitions/CommandError",
+    "cli": null,
+    "mcp": null
+  },
+  "tools.list": {
+    "description": "【待产品定】列出当前已安装且可用插件所登记的全部插件工具。",
+    "kind": "query",
+    "owner": "extensions",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/InstanceAddress",
+    "params": "#/definitions/ListToolsParams",
+    "result": "#/definitions/PluginToolList",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "tools",
+      "list"
+    ],
+    "mcp": "tools_list"
+  },
+  "tools.call": {
+    "description": "【待产品定】调用已安装可用插件登记的工具；以调用方身份执行并按权限交集校验。",
+    "kind": "command",
+    "owner": "extensions",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "#/definitions/PluginToolTarget",
+    "params": "#/definitions/CallPluginToolParams",
+    "result": "#/definitions/CallPluginToolResult",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "tools",
+      "call"
+    ],
+    "mcp": "tools_call"
   }
 } as const;
 
@@ -176,6 +286,11 @@ export interface OperationTypes {
     target: import("../base/types.js").WorldAddress;
     params: import("./types.js").SubjectParams;
     result: import("./types.js").RevisionSummary;
+  };
+  "organization.apply": {
+    target: import("../base/types.js").WorldAddress;
+    params: import("./types.js").OrganizationApplyParams;
+    result: import("./types.js").OrganizationApplyResult;
   };
   "organization.reviseSettings": {
     target: import("../base/types.js").WorldAddress;
@@ -211,5 +326,35 @@ export interface OperationTypes {
     target: import("../base/types.js").WorldAddress;
     params: import("./types.js").ReadRoleAvatarParams;
     result: import("./types.js").RoleAvatarImage;
+  };
+  "plugins.list": {
+    target: import("../base/types.js").InstanceAddress;
+    params: import("./types.js").ListPluginsParams;
+    result: import("./types.js").PluginListResult;
+  };
+  "plugins.install": {
+    target: import("../base/types.js").InstanceAddress;
+    params: import("./types.js").InstallPluginParams;
+    result: import("./types.js").PluginMutationResult;
+  };
+  "plugins.uninstall": {
+    target: import("../base/types.js").InstanceAddress;
+    params: import("./types.js").PluginRefParams;
+    result: import("./types.js").UninstallPluginResult;
+  };
+  "plugins.restore": {
+    target: import("../base/types.js").InstanceAddress;
+    params: import("./types.js").PluginRefParams;
+    result: import("./types.js").PluginMutationResult;
+  };
+  "tools.list": {
+    target: import("../base/types.js").InstanceAddress;
+    params: import("./types.js").ListToolsParams;
+    result: import("./types.js").PluginToolList;
+  };
+  "tools.call": {
+    target: import("./types.js").PluginToolTarget;
+    params: import("./types.js").CallPluginToolParams;
+    result: import("./types.js").CallPluginToolResult;
   };
 }

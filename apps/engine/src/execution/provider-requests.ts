@@ -48,12 +48,15 @@ type RequestRow = {
   form?: Form;
   closed?: Pick<D.VendorReply, 'outcome' | 'sourceRef'>;
   answer?: Pick<ExecutionFrame, 'header' | 'session' | 'target'> & { receipt?: SendEvidence };
+  // The owner's answer to a question the Agent asked under the permission mode the role chose.
+  ownerAnswer?: 'allow' | 'deny';
 };
 const requestRef = (id: string, requestId: string) =>
   ({ domain: 'execution.providerRequest', id: JSON.stringify([id, requestId]) });
 const sessionRef = (id: string) => ({ domain: 'execution.hostSession', id });
 const pendingHostRef = (id: string) => ({ domain: 'execution.pendingProviderHost', id });
 const formItemId = (id: string) => JSON.stringify(['execution.formPending', id]);
+const permissionItemId = (id: string) => JSON.stringify(['execution.permissionPending', id]);
 
 export function publicForm<T extends Form>(form: T): T {
   return { ...form, fields: form.fields.map(field => field.kind === 'secret'
@@ -123,7 +126,11 @@ function sameForm(original: Form, observed: Form) {
 }
 
 function resolvedForm(tx: TransactionReader, id: string) {
-  const ref = { domain: 'owner-inbox.item', id: formItemId(id) };
+  return resolvedItem(tx, formItemId(id));
+}
+
+function resolvedItem(tx: TransactionReader, itemId: string) {
+  const ref = { domain: 'owner-inbox.item', id: itemId };
   const row = tx.readRow(ref);
   return row?.value.status === 'open' ? [{ ref, expectedVersion: row.version, next: { version: row.version + 1,
     value: { ...row.value, status: 'resolved' } } }] : [];
@@ -160,6 +167,7 @@ export function closeProviderRequests(db: DatabaseSync, tx: TransactionReader, a
     if (request.form) rows.push(...resolvedForm(tx, String(request.id)));
     if (typeof request.action === 'string') {
       if (nativePermission(tx, request.action)?.child || liveChildRequest(tx, request.action)) continue;
+      rows.push(...resolvedItem(tx, permissionItemId(String(request.id))));
       const id = approvalIdFor(request.action);
       if (tx.readRow(approvalRef(id))) rows.push(...(refreshManagedApproval(tx, id, () => undefined, nowMs).rows ?? []));
     }
@@ -212,7 +220,9 @@ export function observeProviderRequest(tx: WriteTransaction, intent: MailIntent,
     case 'driver.approvalPending':
       if (entry.form || (entry.actionId && (entry.actionId !== actionId || entry.parameterDigest !== report.parameterDigest ||
           entry.toolCallId !== report.toolCallId))) throw new Error('Conflicting permission request');
-      if (hostCapabilities(tx, intent.tree.launchId)?.permissionReply)
+      // A host that answers only the questions it marks ownerAsk (Claude's can_use_tool) keeps its other callbacks.
+      const caps = hostCapabilities(tx, intent.tree.launchId);
+      if (caps?.permissionReply || caps?.ownerAskReply && report.ownerAsk)
         entry.permissionHeader ??= report.header;
       Object.assign(entry, { actionId, parameterDigest: report.parameterDigest, toolCallId: report.toolCallId });
       break;
@@ -236,6 +246,7 @@ export function observeProviderRequest(tx: WriteTransaction, intent: MailIntent,
       if (entry.closed?.outcome !== 'acknowledged')
         entry.closed = { outcome: report.outcome, sourceRef: report.sourceRef };
       if (entry.form) tx.apply({ rows: resolvedForm(tx, ref.id) });
+      tx.apply({ rows: resolvedItem(tx, permissionItemId(ref.id)) });
       if (entry.actionId && tx.readRow(approvalRef(approvalIdFor(entry.actionId))))
         tx.apply(refreshManagedApproval(tx, approvalIdFor(entry.actionId), () => undefined));
       break;
@@ -395,6 +406,9 @@ export function takePermissionReply(tx: WriteTransaction, link: AuthenticatedRou
   function claim(authority: LiveExecution) {
     const reply = checkedReply(link, requestId, authority);
     put(tx, ref, { ...entry, answer: { header: reply.frame.header, session, target: request.target } });
+    if (request.ownerAsk && authority.intent.kind === 'permissionReply' && authority.intent.basis !== 'ownerAnswer') {
+      tx.apply({ rows: resolvedItem(tx, permissionItemId(ref.id)) });
+    }
     return reply;
   }
   const fromRequest = (basis: 'expired' | 'invalid' | 'notListed') => claim({ ...live,
@@ -403,12 +417,18 @@ export function takePermissionReply(tx: WriteTransaction, link: AuthenticatedRou
   const lookup = (_tx: unknown, id: string) => id === actionId ? liveAction : undefined;
   if (!tx.readRow(approvalRef(approvalId))) {
     if (nowMs >= binding.expiresAtMs) {
-      const listed = rules(tx).rules.some(rule => matchesRule(rule, binding.operation, binding.target, liveAction.parameters));
+      // An unanswered question of the Agent's own permission mode expires as a refusal.
+      const listed = request.ownerAsk || rules(tx).rules.some(rule => matchesRule(rule, binding.operation, binding.target, liveAction.parameters));
       return fromRequest(listed ? 'expired' : 'notListed');
     }
-    const opened = interceptManagedAction(tx, liveAction, nowMs);
-    if (!opened) return fromRequest('notListed');
-    tx.apply(opened.changes);
+    // brakeChecked: an earlier callback of this call already went through the irreversible list.
+    const opened = request.brakeChecked ? undefined : interceptManagedAction(tx, liveAction, nowMs);
+    if (opened) { tx.apply(opened.changes); return; }
+    if (!request.ownerAsk) return fromRequest('notListed');
+    // The Agent asks under the permission mode the role chose: the owner answers, without an owner proof.
+    if (entry.ownerAnswer) return claim({ ...live, intent: { ...tool, basis: 'ownerAnswer', decision: entry.ownerAnswer },
+      permission: { basis: 'ownerAnswer', request, ...(child && { child }) } });
+    askOwner(tx, ref.id, intent, request, actionId, child);
     return;
   }
   tx.apply(refreshManagedApproval(tx, approvalId, lookup, nowMs));
@@ -427,6 +447,53 @@ export function takePermissionReply(tx: WriteTransaction, link: AuthenticatedRou
   tx.apply(used.changes);
   return claim({ ...live, permission: { ...permission, consumption: used.result },
     intent: { ...tool, basis: permission.basis, decision: 'allow', decisionId: decision.decisionId } });
+}
+
+// The card the owner answers. Its body names the tool and a short view of its input;
+// permissionRequest retains the full untruncated input and direct reference to the round and tool call.
+function askOwner(tx: WriteTransaction, key: string, intent: MailIntent, request: D.ApprovalPending, actionId: string, child?: D.SubagentRef) {
+  const itemId = permissionItemId(key);
+  if (tx.readRow({ domain: 'owner-inbox.item', id: itemId })) return;
+  const attempt = tx.readRow(attemptRef(intent.round.attemptId))!.value as RoundAttempt;
+  const input = request.input && Object.keys(request.input).length ? JSON.stringify(request.input) : '';
+  const body = (request.toolName ?? '工具') + (input ? '\n' + (input.length > 600 ? input.slice(0, 600) + '…' : input) : '');
+  const permissionRequest = {
+    round: request.target.round,
+    toolCallId: request.toolCallId,
+    vendorRequestId: request.vendorRequestId,
+    toolName: request.toolName ?? '工具',
+    input: request.input ?? {},
+    ...(child && { child }),
+  };
+  tx.apply(record(tx, { ...readExecutionScope(tx.world.worldId, attempt.binding), itemId,
+    kind: 'execution.permissionPending', sourceId: actionId, sourceRole: intent.round.role,
+    conversationId: intent.conversationId, status: 'open', visibility: 'owner', body, permissionRequest }));
+}
+
+// The owner answers allow or deny on the card. The answer waits on the request; the round's permission
+// pass then sends it to the Agent. Returns the role whose round to wake.
+export function answerInboxPermission(tx: WriteTransaction, command: WireCommandEnvelope, item: Record<string, unknown>) {
+  const { params, commandId } = command;
+  const decision = params.option;
+  if (params.kind !== 'answer' || params.causeKind !== 'action' || params.causeId !== item.sourceId || params.recordId !== undefined ||
+      (decision !== 'allow' && decision !== 'deny')) return localFailure('INVALID_ARGUMENT', commandId);
+  if (item.status !== 'open') return localFailure('WRITE_CONFLICT', commandId);
+  const stale = () => {
+    tx.apply({ rows: resolvedItem(tx, String(item.itemId)) });
+    return localFailure('WRITE_CONFLICT', commandId);
+  };
+  const [, key] = JSON.parse(String(item.itemId)) as [string, string];
+  const ref = { domain: 'execution.providerRequest', id: key };
+  const entry = tx.readRow(ref)?.value as RequestRow | undefined;
+  if (!entry?.actionId || entry.actionId !== item.sourceId || entry.closed || entry.ownerAnswer ||
+      (entry.answer && entry.answer.receipt?.state !== 'notSent')) return stale();
+  const live = nativePermission(tx, entry.actionId);
+  if (!live?.request.ownerAsk || !equal(item.sourceRole, live.request.target.round.role)) return stale();
+  put(tx, ref, { ...entry, ownerAnswer: decision });
+  const rows = resolvedItem(tx, String(item.itemId));
+  tx.apply({ rows });
+  return { role: live.request.target.round.role, attemptId: live.request.target.round.attemptId,
+    item: (rows[0]?.next.value ?? item) as Record<string, unknown> };
 }
 
 // A negotiated native callback identifies the exact invocation and immutable parameters.
@@ -551,16 +618,18 @@ function requestFinding(db: DatabaseSync, tx: TransactionReader, params: Harness
   }
   if (originalRequestId === intent.intentId) {
     if (attempt.terminalSourceId) return { state: 'confirmed', sourceRef: attempt.terminalSourceId };
-    const noticeId = JSON.stringify(['execution.invalidReport', round.attemptId]);
-    const notice = tx.readRow({ domain: 'owner-inbox.item', id: noticeId });
+    // A local round with an unrecorded result has no card (boss 2026-12-09); its recorded reason is the evidence.
+    const card = JSON.stringify(['execution.invalidReport', round.attemptId]);
+    const noticeId = tx.readRow({ domain: 'owner-inbox.item', id: card }) ? card
+      : tx.readRow({ domain: 'execution.lostRound', id: round.attemptId }) ? JSON.stringify(['execution.lostRound', round.attemptId]) : undefined;
     const hold = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value;
     if (attempt.state === 'released' || hold.rejectedRequestId === originalRequestId) {
       const interrupt = tx.readRow(interruptRef(round.attemptId))?.value as InterruptReceipt | undefined;
       const sourceRef = typeof hold.rejectedRequestId === 'string' ? hold.rejectedRequestId :
-        interrupt?.commandId ?? (notice ? noticeId : intent.intentId);
+        interrupt?.commandId ?? noticeId ?? intent.intentId;
       return { state: 'notApplied', sourceRef };
     }
-    if (attempt.state === 'needsReconciliation' || attempt.state === 'terminated') return { state: 'unknown', ...(notice && { sourceRef: noticeId }) };
+    if (attempt.state === 'needsReconciliation' || attempt.state === 'terminated') return { state: 'unknown', ...(noticeId && { sourceRef: noticeId }) };
     if (!sameInstance(attempt.binding.execution, tx.world)) {
       const execution = attempt.binding.execution;
       const trust = readWorldTrust(tx, execution);

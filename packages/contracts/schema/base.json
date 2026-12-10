@@ -8,7 +8,7 @@
     {
       "oneOf": [
         {
-          "description": "Create a world from a preset on the local owner connection, or a node or role in the authenticated world.",
+          "description": "Create a world with built-in RAW on the local owner connection, or a node or role in the authenticated world.",
           "properties": {
             "method": {"const": "organization.create"},
             "target": {"$ref": "#/definitions/OrganizationCreateTarget"},
@@ -133,7 +133,8 @@
         "accountRef": {"type": "string", "minLength": 1},
         "driverId": {"type": "string", "minLength": 1},
         "model": {"type": ["string", "null"], "minLength": 1},
-        "reasoningEffort": {"description": "Reasoning effort for the selected model; null selects the vendor default.", "type": ["string", "null"], "minLength": 1}
+        "reasoningEffort": {"description": "Reasoning effort for the selected model; null selects the vendor default.", "type": ["string", "null"], "minLength": 1},
+        "permissionMode": {"description": "The Agent's own permission mode, by the ID the Agent reports; null clears it, so the Agent starts in its usual setup and RawDesk answers its permission questions.", "type": ["string", "null"], "minLength": 1}
       },
       "required": ["accountRef"]
     },
@@ -290,8 +291,9 @@
       "required": ["protocolMajor", "commandId", "target", "method", "params"]
     },
     "ErrorCode": {
+      "description": "Error codes returned in FailedReceipt. 【待产品定】CONSTRAINT_REJECTED：所属组织的约束插件拒绝了当前操作，携带插件 ID 与原因；CONSTRAINT_UNAVAILABLE：所属组织的约束插件不可用或检查出错，操作未执行。",
       "type": "string",
-      "enum": ["HOST_OFFLINE", "ACCOUNT_LOGIN_REQUIRED", "PROTOCOL_UNSUPPORTED", "WRITE_CONFLICT", "EFFECT_UNKNOWN", "INSTANCE_MISMATCH", "INVALID_ARGUMENT", "ACCESS_DENIED", "EXTERNAL_UNAVAILABLE", "NOT_FOUND", "PEER_IDENTITY_MISMATCH"]
+      "enum": ["HOST_OFFLINE", "ACCOUNT_LOGIN_REQUIRED", "PROTOCOL_UNSUPPORTED", "WRITE_CONFLICT", "EFFECT_UNKNOWN", "INSTANCE_MISMATCH", "INVALID_ARGUMENT", "ACCESS_DENIED", "EXTERNAL_UNAVAILABLE", "NOT_FOUND", "PEER_IDENTITY_MISMATCH", "CONSTRAINT_REJECTED", "CONSTRAINT_UNAVAILABLE"]
     },
     "CommandError": {
       "type": "object",
@@ -345,10 +347,9 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "presetId": {"type": "string", "minLength": 1},
         "workspace": {"$ref": "#/definitions/WorkspaceRef"}
       },
-      "required": ["presetId", "workspace"]
+      "required": ["workspace"]
     },
     "CreatedOrganization": {
       "type": "object",

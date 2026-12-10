@@ -62,7 +62,7 @@ function fixture() {
     });
     return result!;
   }
-  const send = interventionMailHandler(mailHandlers(fileURLToPath(new URL('../../../../presets', import.meta.url)), world)('conversation.send'));
+  const send = interventionMailHandler(mailHandlers(world)('conversation.send'));
   function mail(id: string, caller = owner, causeId?: string) {
     const request: CommandEnvelope<'conversation.send'> = { protocolMajor: 1, method: 'conversation.send', target: world,
       commandId: 'send/' + id, params: { conversationId: caller.principal + '/worker', messageId: id,
@@ -90,8 +90,11 @@ function fixture() {
   }
   write(tx => {
     put(tx, { domain: 'organization.world', id: world.worldId }, { office: workspace });
-    put(tx, { domain: 'organization.business', id: 'biz' }, {
-      roots: { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] },
+    const bizRoots = { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] };
+    put(tx, { domain: 'organization.node', id: 'biz' }, {
+      roots: bizRoots,
+      organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
+        values: { executionScope: { scope: 'node', worldId: world.worldId, scopeId: 'biz' }, roots: bizRoots } },
     });
     put(tx, { domain: 'organization.role', id: role.roleId }, { address: role, scope: 'node', worldId: world.worldId, scopeId: 'biz' });
     tx.apply(assignOccupant(tx, role, { execution: local, sessionId: round.sessionId, driverVersion: 'sdk', settingsVersion: 'settings',
@@ -137,7 +140,7 @@ it('lists in-flight legacy letters at their original membership version and queu
   const chat = { conversationId: 'owner/worker' };
   const other = { ...world, roleId: 'other' };
   f.write(tx => put(tx, { domain: 'organization.role', id: other.roleId }, { address: other }));
-  const send = mailHandlers(fileURLToPath(new URL('../../../../presets', import.meta.url)), world)('conversation.send');
+  const send = mailHandlers(world)('conversation.send');
   function legacy(messageId: string, recipients = [role], mentions?: typeof recipients) {
     const request: CommandEnvelope<'conversation.send'> = { method: 'conversation.send', target: world,
       protocolMajor: 1, commandId: messageId, params: { ...chat, messageId, workspace, body: messageId, recipients,
@@ -350,7 +353,7 @@ it('resolves a waiting interrupt from the matched notSent open rejection', async
 
 it('writes an update failure as system mail without adding the runtime as a member', () => {
   const { write, read } = fixture();
-  const mail = mailHandlers(fileURLToPath(new URL('../../../../presets', import.meta.url)), world);
+  const mail = mailHandlers(world);
   const before = read('conversations.membership', 'owner/worker');
   write(tx => failureNotice(tx, mail, owner, 'update-1', role, 'failure-1', '更新失败，已退回。'));
   expect(read('conversations.message', 'failure-1')).toMatchObject({

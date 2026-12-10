@@ -10,13 +10,14 @@ import { localPrices } from '@rawdesk/budget/prices';
 import { correct, correctUnsentSettlement, priceUsage, recordMeter, settle, type BudgetMeter, type PriceLookup } from '@rawdesk/budget/settle';
 import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import { bind, checkHolder, finishAttempt, releaseUnsentAttempt, start } from '@rawdesk/occupancy/attempt';
-import { readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
+import { readNodeScopeCapabilities } from '@rawdesk/organization/world';
 import { budgetAlert } from '@rawdesk/owner-inbox/budget-alert';
 import { record } from '@rawdesk/owner-inbox/item';
 import type { DomainChanges, TransactionReader } from './ports.js';
 import type { PricingPort } from './pricing-ports.js';
-import type {
-  AuthenticatedOwnerControl, BudgetPort, OwnerAuthorizationPort, ReservationDecision, RoundOccupancyPort,
+import {
+  orderedUuid,
+  type AuthenticatedOwnerControl, type BudgetPort, type OwnerAuthorizationPort, type ReservationDecision, type RoundOccupancyPort,
 } from './round-ports.js';
 
 export function withBudgetAlerts(tx: TransactionReader, changes: DomainChanges): DomainChanges {
@@ -52,13 +53,12 @@ export function createBudgetPort(readState: ReadBudgetAccountState = committedAc
         ...(quote.pricingVersion && { pricingVersion: quote.pricingVersion }),
         ...(quote.pricedModel && { pricedModel: quote.pricedModel }) };
     }
-    const installed = binding.scope === 'node' ? readInstalledPresets(tx) : [];
-    if (installed.length > 0 && binding.scope === 'node') {
+    if (binding.scope === 'node') {
       const caps = typeof binding.scopeId === 'string' ? readNodeScopeCapabilities(tx, binding.scopeId) : undefined;
       if (!caps?.canCarryExecutionScope) {
         throw Object.assign(new Error('binding.scopeId'), { code: 'INVALID_ARGUMENT', retry: 'correctInput', location: 'binding.scopeId' });
       }
-      estimate = { ...estimate, nodeBudget: caps.canCarryBudget };
+      estimate = { ...estimate, nodeBudget: caps.carriesBudget };
     }
     const vendor = registration?.driverId ?? table?.vendor;
     const decision = (mode === 'running' ? recordRunningConsumption : reserve)(tx, estimate, { ...(vendor && { vendor }), ...(registration && { authMode: registration.authMode }),
@@ -94,7 +94,12 @@ export function admitRound(
   tx: TransactionReader, budget: BudgetPort, target: RoundRef, input: Omit<ReservationInput, 'binding'>,
 ): ReservationDecision {
   const binding = occupancy.bind(tx, target);
-  const decision = budget.reserve(tx, { ...input, binding });
+  const decision = budget.reserve(tx, {
+    ...input,
+    binding,
+    permitId: input.permitId ?? orderedUuid(),
+    reservationId: input.reservationId ?? orderedUuid(),
+  });
   if (!decision.admitted) return decision;
   const attempt = occupancy.start(tx, decision.permit);
   return { ...decision, changes: { ...decision.changes, rows: [...(decision.changes.rows ?? []), ...(attempt.rows ?? [])] } };
@@ -108,7 +113,12 @@ export function admitStartedRound(
   const admitted = admitRound(tx, budget, target, input);
   if (admitted.admitted || !budget.recordRunning) return admitted;
   const binding = occupancy.bind(tx, target);
-  const decision = budget.recordRunning(tx, { ...input, binding });
+  const decision = budget.recordRunning(tx, {
+    ...input,
+    binding,
+    permitId: input.permitId ?? orderedUuid(),
+    reservationId: input.reservationId ?? orderedUuid(),
+  });
   if (!decision.admitted) return decision;
   const attempt = occupancy.start(tx, decision.permit);
   return { ...decision, changes: { ...decision.changes, rows: [...(decision.changes.rows ?? []), ...(attempt.rows ?? [])] } };

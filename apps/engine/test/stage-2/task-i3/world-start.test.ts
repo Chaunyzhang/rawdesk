@@ -27,7 +27,7 @@ test('creates a world in a cold writer and reads it from a cold reader', async (
       stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
     });
     const registration = once(engine, 'message', { signal: AbortSignal.timeout(10_000) });
-    engine.send({ instance, endpoint, launch, presets: fileURLToPath(new URL('../../../../../presets', import.meta.url)), previous: [],
+    engine.send({ instance, endpoint, launch, presets: '', previous: [],
       buildId: instance.instanceId, build: { buildId: 'fixture', artifactDigest: '1'.repeat(64) } });
     expect((await registration)[0]).toMatchObject({ ...instance, engineLaunchId: launch });
 
@@ -35,7 +35,7 @@ test('creates a world in a cold writer and reads it from a cold reader', async (
     const start = performance.now();
     const receipt = await client.command({
       protocolMajor: 1, commandId: randomUUID(), method: 'organization.create', target: instance,
-      params: { presetId: 'default', workspace: { ownerDeviceId: instance.deviceId, rootId: 'office', relativePath: '.' } },
+      params: { workspace: { ownerDeviceId: instance.deviceId, rootId: 'office', relativePath: '.' } },
     });
     const written = performance.now();
     const roster = await client.query({

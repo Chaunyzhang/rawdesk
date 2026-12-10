@@ -1,0 +1,8 @@
+{
+  "id": "invalid-hierarchy-cycle",
+  "version": "0.1.0",
+  "name": "上下级成环样例",
+  "description": "【待产品定】测试样例：上下级链接形成环。",
+  "kind": "template",
+  "requires": ["template-runner@1"]
+}

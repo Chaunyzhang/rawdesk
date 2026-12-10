@@ -14,7 +14,7 @@ import type { AssignmentView, SessionToken } from '@rawdesk/contracts/work';
 import { accountBindingChange, registerAccount } from '@rawdesk/occupancy/accounts';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
 import { accountStatusRef } from '@rawdesk/occupancy/account-status';
-import { BUILTIN_RAW_DEFAULT_RESPONSIBILITY, BUILTIN_RAW_DISPLAY_NAME, BUILTIN_RAW_ROLE_ID } from '@rawdesk/organization/world-preset';
+import { BUILTIN_RAW_DEFAULT_RESPONSIBILITY, BUILTIN_RAW_DISPLAY_NAME, BUILTIN_RAW_ROLE_ID } from '@rawdesk/organization/world';
 import { trustRef } from '@rawdesk/privacy/device-trust';
 import { grantRef } from '@rawdesk/privacy/grant';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
@@ -65,7 +65,6 @@ function createDiskWorld() {
     endpoint: { instanceRoot: root, instanceId: host.instanceId },
     launch: 'engine-reader',
     buildId: 'build-dsp1',
-    presets,
     build: { buildId: 'build-dsp1', artifactDigest: 'a'.repeat(64) },
     previous: [],
   } as Start;
@@ -139,12 +138,10 @@ function createDiskWorld() {
       organization: { archived: false, values: { executionScope: globalScope, office, relations: [] } },
     });
     const rootsA = { preferredRoot: studio, roots: [{ kind: 'folder', workspace: studio }, { kind: 'repository', workspace: repo }] };
-    put(tx, { domain: 'organization.business', id: 'a' }, {
-      origin: 'custom',
-      nodeKind: 'business',
+    put(tx, { domain: 'organization.node', id: 'a' }, {
       workspace: studio,
       roots: rootsA,
-      organization: { archived: false, settingsVersion: 1, settings: { businessRules: '规则A' }, values: { executionScope: scopeA, roots: rootsA } },
+      organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true, settingsVersion: 1, settings: { rules: '规则A' }, values: { executionScope: scopeA, roots: rootsA } },
     });
     put(tx, { domain: 'organization.role', id: ceo.roleId }, {
       ...defaultSeat,
@@ -236,7 +233,7 @@ function createDiskWorld() {
   )) as SessionToken;
   const ceoCaller = sessionCaller(ceoTokenRow);
 
-  const mail = mailHandlers(presets, world);
+  const mail = mailHandlers(world);
   const { assignments } = mailCommands(
     {
       settingsFor: assignmentSettings(engineOptions, world, db),

@@ -71,7 +71,8 @@ async function build(local: Site) {
   } else {
     copyFileSync(join(repo, 'apps/tree-proxy/target/release', executable), join(bin, executable));
   }
-  cpSync(join(repo, 'presets'), join(stage, 'presets'), { recursive: true });
+  mkdirSync(join(stage, 'apps/supervisor/config'), { recursive: true });
+  cpSync(join(repo, 'apps/supervisor/config/agent-profiles.json'), join(stage, 'apps/supervisor/config/agent-profiles.json'));
   const format = { artifactDigestFormat: 'portable-v2' as const,
     executablePaths: [layout.versionFiles.node.replaceAll('\\', '/'), 'bin/' + executable] };
   const identity = { buildId: 'slice-proof', artifactDigest: await artifactDigest(stage, format) };

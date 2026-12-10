@@ -62,11 +62,12 @@ export function prepareOccupant(tx: Reader, role: RoleAddress, desired: Omit<Occ
   if (!current?.sessionId) return;
   const appointed = placement?.handoffId !== undefined;
   if (appointed && (current.accountRef !== desired.accountRef || !isDeepStrictEqual(current.execution, desired.execution))) return;
-  // The appointed model and effort belong to this placement across rounds. A role's
-  // inherited settings may still contain the previous harness's model and effort.
+  // The appointed model, effort and permission mode belong to this placement across rounds. A role's
+  // inherited settings may still contain the previous harness's model, effort and mode.
   if (appointed) {
-    const { reasoningEffort: _inherited, ...rest } = desired;
-    desired = { ...rest, model: current.model, ...(current.reasoningEffort !== undefined && { reasoningEffort: current.reasoningEffort }) };
+    const { reasoningEffort: _inherited, permissionMode: _mode, ...rest } = desired;
+    desired = { ...rest, model: current.model, ...(current.reasoningEffort !== undefined && { reasoningEffort: current.reasoningEffort }),
+      ...(current.permissionMode !== undefined && { permissionMode: current.permissionMode }) };
   }
   const { role: _role, attemptId, sessionId, occupancyGeneration, ...settings } = current;
   const { grantVersion: _grant, ruleVersion: _rules, ...oldSettings } = settings;

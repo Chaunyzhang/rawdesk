@@ -1,21 +1,138 @@
 // Generated from packages/contracts/schema/organization.json by scripts/gen-contracts.mjs. Do not edit.
 
+export type ApplyOrgStep = {
+    displayName: string;
+    key:         string;
+    op:          ApplyOrgStepOp;
+}
+
+export type ApplyOrgStepOp = "org";
+
+export type ApplyNodeStep = {
+    carriesBudget:      boolean;
+    carriesCredentials: boolean;
+    displayName:        string;
+    executionScope?:    ApplyScopeRef;
+    key:                string;
+    kind:               string;
+    op:                 ApplyNodeStepOp;
+    org:                ApplyRef;
+    parent?:            ApplyRef;
+    responsibility?:    string;
+    rules?:             string;
+}
+
+export type ApplyScopeRef = ApplyScopeRefClass | ApplyScopeRefEnum;
+
+export type ApplyScopeRefClass = {
+    key?: string;
+    id?:  string;
+}
+
+export type ApplyScopeRefEnum = "world";
+
+export type ApplyNodeStepOp = "node";
+
+/**
+ * Reference to a request-local key or an existing object ID.
+ */
+export type ApplyRef = {
+    key?: string;
+    id?:  string;
+}
+
+export type ApplyRoleStep = {
+    defaultHelperRole?: ApplyRef;
+    displayName:        string;
+    executionScope:     ApplyScopeRef;
+    key:                string;
+    kind?:              string;
+    node?:              ApplyRef;
+    op:                 ApplyRoleStepOp;
+    org:                ApplyRef;
+    permissionTags?:    string[];
+    prompt:             string;
+    responsibility:     string;
+    soul?:              string;
+    terminal?:          boolean;
+}
+
+export type ApplyRoleStepOp = "role";
+
+export type ApplyLinkStep = {
+    from:            ApplyRef;
+    kind:            string;
+    op:              ApplyLinkStepOp;
+    org:             ApplyRef;
+    responsibility?: string;
+    to:              ApplyRef;
+}
+
+export type ApplyLinkStepOp = "link";
+
+export type ApplyHelperStep = {
+    helper: ApplyRef;
+    op:     ApplyHelperStepOp;
+    role:   ApplyRef;
+}
+
+export type ApplyHelperStepOp = "helper";
+
+export type OrganizationApplyParams = {
+    requestId: string;
+    steps:     [ApplyStep, ...ApplyStep[]];
+}
+
+export type ApplyStep = {
+    displayName?:        string;
+    key?:                string;
+    op:                  ApplyStepOp;
+    carriesBudget?:      boolean;
+    carriesCredentials?: boolean;
+    executionScope?:     ApplyScopeRef;
+    kind?:               string;
+    org?:                ApplyRef;
+    parent?:             ApplyRef;
+    responsibility?:     string;
+    rules?:              string;
+    defaultHelperRole?:  ApplyRef;
+    node?:               ApplyRef;
+    permissionTags?:     string[];
+    prompt?:             string;
+    soul?:               string;
+    terminal?:           boolean;
+    from?:               ApplyRef;
+    to?:                 ApplyRef;
+    helper?:             ApplyRef;
+    role?:               ApplyRef;
+}
+
+export type ApplyStepOp = "org" | "node" | "role" | "link" | "helper";
+
+export type OrganizationApplyResult = {
+    keys:     { [key: string]: string };
+    revision: number;
+}
+
 /**
  * Create at version zero. The receiver checks the scope against the addressed world.
  */
 export type CreateMemberParams = {
-    defaultRoot?:    WorkspaceRef;
-    displayName:     string;
-    executionScope:  ExecutionScope;
-    id:              string;
-    kind:            CreateMemberParamsKind;
-    nodeKind?:       string;
-    permissionTags?: string[];
-    presetId?:       string;
-    presetRoleKey?:  string;
-    responsibility?: string;
-    roots?:          WorkspaceRoots;
-    selection?:      HarnessSelection;
+    carriesBudget?:       boolean;
+    carriesCredentials?:  boolean;
+    defaultHelperRoleId?: string;
+    defaultRoot?:         WorkspaceRef;
+    displayName:          string;
+    executionScope:       ExecutionScope;
+    id:                   string;
+    kind:                 CreateMemberParamsKind;
+    nodeType?:            string;
+    orgId?:               string;
+    permissionTags?:      string[];
+    responsibility?:      string;
+    roots?:               WorkspaceRoots;
+    rules?:               string;
+    selection?:           HarnessSelection;
 }
 
 export type WorkspaceRef = {
@@ -67,6 +184,11 @@ export type HarnessSelection = {
     driverId?:  string;
     model?:     null | string;
     /**
+     * The Agent's own permission mode, by the ID the Agent reports; null clears it, so the
+     * Agent starts in its usual setup and RawDesk answers its permission questions.
+     */
+    permissionMode?: null | string;
+    /**
      * Reasoning effort for the selected model; null selects the vendor default.
      */
     reasoningEffort?: null | string;
@@ -101,10 +223,12 @@ export type InstalledSkillVersion = {
  */
 export type RoleSettings = {
     configurations?:        NamedConfiguration[];
+    defaultHelperRoleId?:   string;
     prompt?:                string;
     selectedConfiguration?: string;
     skills?:                SkillRef[];
     soul?:                  string;
+    terminal?:              boolean;
 }
 
 export type NamedConfiguration = {
@@ -121,25 +245,19 @@ export type SkillRef = {
 }
 
 /**
- * Business rules on a node.
+ * Rules attached to a node.
  */
 export type NodeSettings = {
-    businessRules: string;
+    rules: string;
 }
 
 /**
- * The current objects of the world next to the Stage-1 role list and preferred workspace.
+ * The current organizations and objects of the world next to the Stage-1 role list and
+ * preferred workspace.
  */
 export type OrganizationStructure = {
-    installedPresets?:    InstalledPreset[];
-    objects:              OrganizationObject[];
-    relationProvenances?: RelationProvenance[];
-}
-
-export type InstalledPreset = {
-    manifest?: { [key: string]: unknown };
-    presetId:  string;
-    version:   number;
+    objects: OrganizationObject[];
+    orgs?:   Org[];
 }
 
 /**
@@ -147,14 +265,19 @@ export type InstalledPreset = {
  * version by one. settingsVersion is the object revision at which its settings last changed.
  */
 export type OrganizationObject = {
-    archived:         boolean;
-    avatar?:          RoleAvatarRef;
-    provenance?:      ObjectProvenance;
-    settings?:        ObjectSettings;
-    settingsVersion?: number;
-    subject:          OrganizationSubject;
-    values:           OrganizationChanges;
-    version:          number;
+    archived:            boolean;
+    avatar?:             RoleAvatarRef;
+    carriesBudget?:      boolean;
+    carriesCredentials?: boolean;
+    kind?:               string;
+    nodeId?:             string;
+    orgId?:              string;
+    parentId?:           string;
+    settings?:           ObjectSettings;
+    settingsVersion?:    number;
+    subject:             OrganizationSubject;
+    values:              OrganizationChanges;
+    version:             number;
 }
 
 /**
@@ -169,56 +292,18 @@ export type RoleAvatarRef = {
 export type MediaType = "image/png" | "image/jpeg" | "image/webp";
 
 /**
- * Origin provenance recorded on the world, built-in RAW, preset, or custom member.
- */
-export type ObjectProvenance = {
-    builtinRawRoleId?: string;
-    installedPresets?: InstalledPresetSummary[];
-    kind:              OrganizationSubjectKind;
-    nodeId?:           string;
-    nodeKey?:          string;
-    nodeKind?:         string;
-    origin?:           ObjectProvenanceOrigin;
-    owner?:            Owner;
-    presetId?:         string;
-    presetVersion?:    number;
-    rawOverlay?:       RawOverlayProvenance;
-    roleId?:           string;
-    roleKey?:          string;
-    worldId?:          string;
-}
-
-export type InstalledPresetSummary = {
-    presetId: string;
-    version:  number;
-}
-
-export type OrganizationSubjectKind = "world" | "node" | "role";
-
-export type ObjectProvenanceOrigin = "builtin" | "preset" | "custom";
-
-export type Owner = "world";
-
-export type RawOverlayProvenance = {
-    origin:        RawOverlayProvenanceOrigin;
-    presetId:      string;
-    presetVersion: number;
-    prompt:        string;
-}
-
-export type RawOverlayProvenanceOrigin = "preset";
-
-/**
  * Stored or revised object settings, narrowed by subject.kind to RoleSettings or
  * NodeSettings.
  */
 export type ObjectSettings = {
-    businessRules?:         string;
     configurations?:        NamedConfiguration[];
+    defaultHelperRoleId?:   string;
     prompt?:                string;
+    rules?:                 string;
     selectedConfiguration?: string;
     skills?:                SkillRef[];
     soul?:                  string;
+    terminal?:              boolean;
 }
 
 /**
@@ -228,6 +313,8 @@ export type OrganizationSubject = {
     id:   string;
     kind: OrganizationSubjectKind;
 }
+
+export type OrganizationSubjectKind = "world" | "org" | "node" | "role";
 
 /**
  * Stored object values. A supplied roots or relations collection replaces the collection
@@ -250,23 +337,30 @@ export type OrganizationChanges = {
 export type OrganizationRelation = {
     from:            OrganizationSubject;
     kind:            string;
+    orgId?:          string;
     relationId:      string;
     responsibility?: string;
     to:              OrganizationSubject;
 }
 
 /**
- * Origin provenance recorded on a world relation.
+ * Generic organization grouping record and origin attribution.
  */
-export type RelationProvenance = {
-    origin:         RelationProvenanceOrigin;
-    presetId?:      string;
-    presetVersion?: number;
-    relation:       OrganizationRelation;
-    relationKey?:   string;
+export type Org = {
+    archived:    boolean;
+    displayName: string;
+    id:          string;
+    plugin?:     PluginSource;
+    revision:    number;
 }
 
-export type RelationProvenanceOrigin = "preset" | "custom";
+/**
+ * Plugin identity and version that created an organization.
+ */
+export type PluginSource = {
+    id:      string;
+    version: string;
+}
 
 /**
  * Update fields, the role avatar, or both in one revision. Alternatively restore a
@@ -441,3 +535,84 @@ export type SharedSkill = {
     digest:      string;
     skill:       SkillRef;
 }
+
+export type ListPluginsParams = {
+    includeUninstalled?: boolean;
+}
+
+export type PluginListResult = {
+    errors?: PluginScanError[];
+    plugins: PluginInfo[];
+}
+
+export type PluginScanError = {
+    location: string;
+    reason:   string;
+}
+
+export type PluginInfo = {
+    available:        boolean;
+    description:      string;
+    id:               string;
+    kind:             PluginKind;
+    location?:        string;
+    missingRequires?: string[];
+    name:             string;
+    provides?:        string[];
+    reason?:          string;
+    requires?:        string[];
+    source:           PluginSourceKind;
+    version:          string;
+}
+
+export type PluginKind = "template" | "module";
+
+export type PluginSourceKind = "preinstalled" | "user";
+
+export type InstallPluginParams = {
+    path: string;
+}
+
+export type PluginRefParams = {
+    id: string;
+}
+
+export type PluginMutationResult = {
+    plugin: PluginInfo;
+}
+
+export type UninstallPluginResult = {
+    id:          string;
+    uninstalled: boolean;
+}
+
+export type ListToolsParams = {
+    pluginId?: string;
+}
+
+export type PluginToolList = {
+    tools: PluginToolDef[];
+}
+
+export type PluginToolDef = {
+    description: string;
+    inputSchema: { [key: string]: unknown };
+    mcpName:     string;
+    name:        string;
+    pluginId:    string;
+    pluginName:  string;
+}
+
+export type CallPluginToolParams = {
+    input?:    { [key: string]: unknown };
+    name:      string;
+    pluginId?: string;
+}
+
+export type CallPluginToolResult = {
+    name:     string;
+    output:   { [key: string]: unknown };
+    pluginId: string;
+}
+
+export type PluginToolTarget = import("../base/types.js").WorldAddress | import("../base/types.js").InstanceAddress;

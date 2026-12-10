@@ -138,7 +138,7 @@ it('clears the visible placement generation after the real close while retaining
     change,
     { ref: { domain: 'organization.role', id: roleId }, next: { version: 1, value: { displayName: 'Editor' } } },
     { ref: { domain: 'organization.worker', id: roleId }, next: { version: 2,
-      value: { role, version: 2, scope: 'node', worldId: role.worldId, scopeId: 'books', commandId: 'spawn', initiatorRole: { ...role, roleId: 'lead' }, presetRoleKey: 'worker', archived: true } } },
+      value: { role, version: 2, scope: 'node', worldId: role.worldId, scopeId: 'books', commandId: 'spawn', initiatorRole: { ...role, roleId: 'lead' }, baseRoleId: 'worker', archived: true } } },
   ].map(({ ref, next }) => ({ ref, row: next }));
   const [worker] = workViews({ watermark: 8, rows }, () => undefined)['organization.listWorkers']({
     protocolMajor: 1, commandId: 'list', method: 'organization.listWorkers', target: world, params: {} }, 1).workers;
@@ -174,7 +174,7 @@ it('resolves actual versions and each capability against evidence of the tested 
 
 it('reads an unstarted worker’s placement from the current seat and takes a same-world caller from its session', () => {
   const { roleId, ...world } = role;
-  const worker = { role, version: 1, scope: 'node', worldId: role.worldId, scopeId: 'books', commandId: 'spawn', initiatorRole: { ...role, roleId: 'lead' }, presetRoleKey: 'worker', archived: false };
+  const worker = { role, version: 1, scope: 'node', worldId: role.worldId, scopeId: 'books', commandId: 'spawn', initiatorRole: { ...role, roleId: 'lead' }, baseRoleId: 'worker', archived: false };
   const rows = Object.entries({ 'organization.role': { displayName: 'Editor' }, 'organization.worker': worker,
     'occupancy.current': { role, occupancyGeneration: 7, sessionId: 'never-opened' } }).map(([domain, value]) =>
     ({ ref: { domain, id: roleId }, row: { version: 1, value } }));

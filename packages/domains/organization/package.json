@@ -4,9 +4,13 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./preset": {
-      "types": "./target/src/preset.d.ts",
-      "default": "./target/src/preset.js"
+    "./world": {
+      "types": "./target/src/world.d.ts",
+      "default": "./target/src/world.js"
+    },
+    "./org": {
+      "types": "./target/src/org.d.ts",
+      "default": "./target/src/org.js"
     },
     "./workers": {
       "types": "./target/src/workers.d.ts",
@@ -20,9 +24,9 @@
       "types": "./target/src/settings.d.ts",
       "default": "./target/src/settings.js"
     },
-    "./world-preset": {
-      "types": "./target/src/world-preset.d.ts",
-      "default": "./target/src/world-preset.js"
+    "./fixtures/company-like": {
+      "types": "./target/test/fixtures/company-like.d.ts",
+      "default": "./target/test/fixtures/company-like.js"
     }
   },
   "dependencies": {

@@ -105,17 +105,6 @@ export function resolvePathArg(value, baseDir) {
   return isAbsolute(value) ? resolve(value) : resolve(baseDir ?? process.cwd(), value);
 }
 
-export function resolvePresetsDir(artifactRoot, repoRoot = defaultRepoRoot()) {
-  const candidates = [
-    join(artifactRoot, 'presets'),
-    join(repoRoot, 'presets'),
-  ];
-  for (const dir of candidates) {
-    if (existsSync(dir)) return assertAllowedPath(dir, 'presetsDir');
-  }
-  throw new Error(`Could not locate presets directory under artifact=${artifactRoot} or repo=${repoRoot}`);
-}
-
 export const ENGINE_MODULE_PATHS = Object.freeze({
   worldDb: 'packages/sqlite-store/target/src/world-db.js',
   writerMod: 'packages/sqlite-store/target/src/writer.js',
@@ -157,7 +146,9 @@ export const ENGINE_MODULE_PATHS = Object.freeze({
   grantMod: 'packages/domains/privacy/target/src/grant.js',
   originalsMod: 'packages/domains/memory/target/src/originals.js',
   membersMod: 'packages/domains/conversations/target/src/members.js',
-  presetMod: 'packages/domains/organization/target/src/preset.js',
+  worldMod: 'packages/domains/organization/target/src/world.js',
+  orgMod: 'packages/domains/organization/target/src/org.js',
+  companyLikeMod: 'packages/domains/organization/target/test/fixtures/company-like.js',
 });
 
 export function resolveArtifactModulePath(artifactRoot, relPath) {
@@ -312,7 +303,7 @@ export function setupInstanceRoot(root, instance, executionConfig) {
     model: 'claude-sonnet-4-5',
     currency: 'USD',
     estimatedMicros: 0,
-    estimateSource: 'bench-preset',
+    estimateSource: 'bench',
     windows: [],
     ...executionConfig,
   };

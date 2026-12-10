@@ -1,10 +1,19 @@
 const { createInterface } = require('node:readline');
 const { createHash, randomUUID } = require('node:crypto');
 const { appendFileSync, existsSync, readFileSync } = require('node:fs');
-const { join } = require('node:path');
+const { isAbsolute, join, resolve } = require('node:path');
+// Like agy 1.5.27: --app-data-dir is named relative to $HOME/.gemini, and an absolute one is refused.
+const agyData = () => {
+  const at = process.argv.indexOf('--app-data-dir');
+  if (at < 0) return;
+  const arg = process.argv[at + 1];
+  if (isAbsolute(arg)) { console.error('must not be absolute: ' + arg); process.exit(1); }
+  return resolve(process.env.HOME, '.gemini', arg);
+};
 let thread = randomUUID();
-const roleIdFor = (worldId, key) => createHash('sha256').update(JSON.stringify([worldId, 'default', 'role', key])).digest('hex');
-const isLeaderRole = self => self.roleId === roleIdFor(self.worldId, 'leader');
+const orgIdFor = (worldId, reqId) => createHash('sha256').update(JSON.stringify(['organization.org', worldId, reqId, 'company'])).digest('hex');
+const roleIdFor = (worldId, reqId, key) => createHash('sha256').update(JSON.stringify(['organization.role', worldId, orgIdFor(worldId, reqId), key])).digest('hex');
+const isLeaderRole = self => ['mailbox-proof-org', 'wakeups-org'].some(reqId => self.roleId === roleIdFor(self.worldId, reqId, 'lead'));
 const interruptRoles = new Set((process.env.RAWDESK_INTERRUPT_ROLES ?? '').split(',').filter(Boolean));
 const isInterruptRole = self => isLeaderRole(self) || interruptRoles.has('*') || interruptRoles.has(self.roleId);
 const grants = () => [process.env.SOURCE_ALLOWED === 'fixture-allowed', process.env.SOURCE_DENIED !== undefined];
@@ -12,14 +21,15 @@ const codex = process.argv[2] === 'app-server';
 const send = frame => process.stdout.write(JSON.stringify(codex ? frame : { jsonrpc: '2.0', ...frame }) + '\n');
 const log = (name, value) => appendFileSync(join(process.cwd(), name), JSON.stringify(value) + '\n');
 if (process.argv[2] === 'usage') {
-  const dir = process.argv.at(-1);
-  if (process.argv.slice(2, -1).join(' ') !== 'usage --json --app-data-dir') throw Error('Expected zero-turn usage');
-  log('agy-usage', { dir });
-  if (existsSync(join(dir, 'logged-out'))) process.exit(1);
-  process.stdout.write(readFileSync(join(dir, 'usage.json')));
+  if (process.argv.includes('--app-data-dir')) { console.error('Error: flags provided but not defined: -app-data-dir'); process.exit(2); }
+  if (process.argv.slice(2).join(' ') !== 'usage --json') throw Error('Expected zero-turn usage');
+  const home = process.env.HOME;
+  log('agy-usage', { home });
+  if (existsSync(join(home, 'logged-out'))) { console.error('not logged in'); process.exit(1); }
+  process.stdout.write(readFileSync(join(home, 'usage.json')));
   return;
 }
-if (process.argv[2] === '--version') { process.stdout.write('agy 1.5.22'); return; }
+if (process.argv[2] === '--version') { process.stdout.write('agy 1.5.27'); return; }
 let interrupt, steer, permission;
 let initialized = false, childSession;
 function callbacks(turnId, finish) {
@@ -53,7 +63,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   const response = result => send({ id, result });
   if (codex && method) appendFileSync(join(process.env.CODEX_HOME, 'codex-protocol'),
     JSON.stringify({ pid: process.pid, method, attached: !!process.env.RAWDESK_ROLE }) + '\n');
-  if (method === 'initialize') return response(codex ? { userAgent: 'fixture' } : { protocolVersion: 1, agentInfo: { version: existsSync(join(process.argv.at(-1), 'usage.json')) ? '1.5.22' : 'fake-agy' },
+  if (method === 'initialize') return response(codex ? { userAgent: 'fixture' } : { protocolVersion: 1, agentInfo: { version: process.env.HOME && existsSync(join(process.env.HOME, 'usage.json')) ? '1.5.27' : 'fake-agy' },
     agentCapabilities: { ...(require('node:fs').existsSync('load-only') ? { loadSession: true } : { sessionCapabilities: { resume: {} } }), _meta: { antigravity: { systemPrompt: { append: true } } } } });
   if (method === 'account/read') {
     const file = join(process.env.CODEX_HOME, 'fixture-login');
@@ -113,7 +123,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   const body = JSON.parse((codex ? params.input : params.prompt)[0].text);
   appendFileSync(join(process.cwd(), 'vendor-inputs'), JSON.stringify({ body, pid: process.pid, thread, grants: grants(),
     identity: ['HOME','USER','LOGNAME','TMPDIR'].every(name => !!process.env[name]),
-    config: codex ? process.env.CODEX_HOME : process.argv.at(-1) }) + '\n');
+    config: codex ? process.env.CODEX_HOME : agyData() }) + '\n');
   if (codex) {
     const turn = { id: randomUUID(), status: 'inProgress', items: [] };
     response({ turn });

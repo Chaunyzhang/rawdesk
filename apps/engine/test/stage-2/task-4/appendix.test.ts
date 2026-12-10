@@ -6,7 +6,7 @@ import { execute } from '@rawdesk/command-runtime/execute';
 import { organizationHandlers } from '@rawdesk/command-runtime/organization-commands';
 import { revisionRef } from '@rawdesk/command-runtime/organization-ports';
 import type { CreateWorldRequest } from '@rawdesk/contracts/base';
-import { worldAddressFor, type WorldPreset } from '@rawdesk/organization/preset';
+import { worldAddressFor } from '@rawdesk/organization/world';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { localSkillPackages } from '@rawdesk/system-integrations/skills/local-package';
@@ -14,24 +14,19 @@ import { localSkillPackages } from '@rawdesk/system-integrations/skills/local-pa
 const host = { deviceId: 'mac', instanceId: 'office' };
 const workspace = { ownerDeviceId: host.deviceId, rootId: 'desk', relativePath: '.' };
 
-it('summarizes a flat world in the owner inbox and retains its first empty relation set in the revision', () => {
+it('summarizes an empty world in the owner inbox and retains its first empty relation set in the revision', () => {
   const owner = { source: host, subjectId: 'owner', principal: 'owner' as const, sourceGeneration: 1 };
-  const preset: WorldPreset = {
-    id: 'flat', version: 1, nodeKinds: ['business'], budgetNodeKinds: ['business'], credentialNodeKinds: ['business'],
-    nodes: [{ key: 'desk', nodeKind: 'business', displayName: '默认业务', executionScope: { kind: 'node', nodeKey: 'desk' } }],
-    roles: [], relations: [],
-  };
   const create: CreateWorldRequest = { method: 'organization.create', protocolMajor: 1, commandId: 'flat',
-    target: host, params: { presetId: preset.id, workspace } };
+    target: host, params: { workspace } };
   const world = worldAddressFor(create, owner);
   const db = openWorldDatabase({ path: ':memory:', world });
   try {
-    const receipt = execute(worldTransactions(db, world), create, owner, organizationHandlers(preset)['organization.create']);
+    const receipt = execute(worldTransactions(db, world), create, owner, organizationHandlers()['organization.create']);
     expect(receipt.status).toBe('applied');
     const item = db.prepare("SELECT value_json FROM current_rows WHERE domain='owner-inbox.item'").get();
     const notice = JSON.parse(String(item?.value_json));
     expect(notice).toMatchObject({
-      body: '老板创建了世界，包含 1 个业务和 1 个岗位（RAW）。',
+      body: '老板创建了世界，包含 0 个节点和 1 个岗位（RAW）。',
       kind: 'organization.changed', status: 'resolved',
     });
     const event = db.prepare('SELECT event_json FROM events WHERE event_id=?').get(String(notice.sourceId));

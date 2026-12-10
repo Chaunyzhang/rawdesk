@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { createConnection } from 'node:net';
-import { siblingEndpoint } from '@rawdesk/device-transport/local';
+import { connectWithSignal, siblingEndpoint } from '@rawdesk/device-transport/local';
 import { isDeepStrictEqual } from 'node:util';
 import type {
   FrameHeader, InstanceAddress, ProcessIdentity, RoundRef, TreeChallenge, TreeIdentityReport, TreeRef,
@@ -26,7 +25,7 @@ type ReconnectBinding = {
 
 export async function registerTreeController(versionRoot: string, entry: InventoryEntry, header: FrameHeader, signal?: AbortSignal) {
   signal?.throwIfAborted();
-  const socket = createConnection({ path: siblingEndpoint(entry.controlSocket, 'register.sock'), signal });
+  const socket = connectWithSignal({ path: siblingEndpoint(entry.controlSocket, 'register.sock') }, signal);
   try {
     socket.on('error', () => socket.destroy());
     await once(socket, 'connect');

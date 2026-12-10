@@ -15,6 +15,7 @@ import type { FrameHeader, ResolvedWorkspace } from '@rawdesk/contracts/driver';
 import type { VendorInvocation } from '@rawdesk/contracts/approval';
 import { modelUsageDifferences } from '@rawdesk/contracts/round';
 import type { TreeChallenge, TreeOutput } from '@rawdesk/contracts/tree';
+import { claudeAsksOwner } from '@rawdesk/driver-claude/events';
 import { claudeDriverVersion, type TreeProcessPort } from '@rawdesk/driver-claude/sdk';
 import type { ClaudeOpeningContext } from '@rawdesk/driver-claude/capabilities';
 import { type DeclineVendorTurn, type ExecutionFrame, type HostOpen as HarnessOpen, type LiveExecution, type OpenRound } from '@rawdesk/contracts/harness';
@@ -39,7 +40,7 @@ export interface ClaudeBootstrap {
   method: 'open' | 'adoptLive'; open: HarnessOpen; challenge: TreeChallenge; registration: EngineEndpointRegistration;
   config: {
     accountRef: string; accountConfigVersion: string; executable: string; configDir: string; model: string;
-    officialDefaultModel?: boolean;
+    officialDefaultModel?: boolean; reasoningEffort?: string; permissionMode?: string;
     systemPrompt: string; settingsVersion: string; account?: RegisteredAccount; authMode?: 'subscription' | 'apiKey'
   }; cwd: string; sockets: string; checkpoint: string; wrapperPath: string;
   workspaceIdentity: ResolvedWorkspace; credentialNames?: Record<string, string>;
@@ -282,7 +283,8 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
   const endpoint = await hosts.bind(checkpoint, {
     execution: open.permit.binding.execution, role: seat.role, sessionId: seat.sessionId, occupancyGeneration: seat.occupancyGeneration,
     driverId: hosts.driverId, driverVersion: hosts.driverVersion, vendorInstanceId,
-  }, initial.recovery?.generation ?? 1, claudeProtocol(session), {
+  }, initial.recovery?.generation ?? 1, claudeProtocol(session, () =>
+    claudeAsksOwner(boot.config.permissionMode ?? checkpoint.snapshot().admission?.permit.binding.permissionMode)), {
     async issuedOpen(id) {
       const original = negotiated.get(connection)?.issued;
       return original?.originalRequestId === id ? original : undefined;

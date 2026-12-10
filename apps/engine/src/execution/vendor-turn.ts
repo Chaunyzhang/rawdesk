@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { orderedUuid } from '@rawdesk/command-runtime/round-ports';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { canonicalOwnerJSON } from '@rawdesk/command-runtime/owner-authorize';
@@ -11,7 +12,7 @@ import type { VendorTurnCause } from '@rawdesk/contracts/original';
 import type { RoundAttempt, RoundPermit } from '@rawdesk/contracts/round';
 import { currentRef, placementRef, releaseUnsentAttempt, type Occupant } from '@rawdesk/occupancy/attempt';
 import { releaseUnsentPermit } from '@rawdesk/budget/reserve';
-import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
+import { scopeCarriesCredentials } from '@rawdesk/organization/world';
 import { accountProfileSnapshotRef, readOriginalAccountSnapshot } from './account-recovery.js';
 import { InvalidDriverReport } from './ingest.js';
 import type { IdleRound } from './round-preparation.js';
@@ -228,19 +229,16 @@ export function prepareAdoption({ db, idle, prepareWake, now = Date.now }: Adopt
   }
   const { scope } = parent;
   const { workspace } = parent.intent;
-  const installed = readInstalledPresets(tx);
-  const canCarryCredentials = installed.length > 0
-    ? (scope.scope === 'world' ? canCarryCredentialGrant(installed, { kind: 'world' }) : readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryCredential ?? false)
-    : scope.scope === 'node';
+  const canCarryCredentials = scopeCarriesCredentials(tx, scope);
   const credentials = canCarryCredentials ? profile.credentials?.[scope.scope === 'world' ? 'world' : scope.scopeId] ?? {} : {};
-  const round = unsent?.round ?? { role, attemptId: randomUUID(), roundId: randomUUID(), sessionId: seat.sessionId,
+  const round = unsent?.round ?? { role, attemptId: orderedUuid(), roundId: orderedUuid(), sessionId: seat.sessionId,
     occupancyGeneration: seat.occupancyGeneration };
   const request: WakeRequest = {
     round, tree: row.tree, workspace, ...(parent.intent.launchProfile && { launchProfile: parent.intent.launchProfile }),
     credentialRefs: Object.keys(credentials), vendorTurn: { id: vendorTurnId, parentRound: row.parentRound, scope,
       commandId: parent.intent.commandId },
     estimate: {
-      intentId: unsent?.intentId ?? randomUUID(), currency: profile.currency, estimatedMicros: profile.estimatedMicros,
+      intentId: unsent?.intentId ?? orderedUuid(), currency: profile.currency, estimatedMicros: profile.estimatedMicros,
       ...(profile.estimatedCredits && { estimatedCredits: profile.estimatedCredits }), windows: profile.windows,
       basis: { kind: 'estimated', observedAtMs: now(), confidence: 'low', reason: '本机 Agent 的轮前用量预估', sourceRef: profile.estimateSource },
     },
@@ -265,8 +263,10 @@ export function prepareAdoption({ db, idle, prepareWake, now = Date.now }: Adopt
   const snapshot = accountProfileSnapshotRef(profile);
   if (!tx.readRow(snapshot)) tx.apply({ rows: [{ ref: snapshot, expectedVersion: 0, next: { version: 1,
     value: { contents: canonicalOwnerJSON(profile) } } }] });
-  const { reasoningEffort: _profileEffort, ...rest } = profile;
-  const config = { ...rest, model: seat.model, ...(typeof seat.reasoningEffort === 'string' && { reasoningEffort: seat.reasoningEffort }) };
+  const { reasoningEffort: _profileEffort, permissionMode: _profileMode, ...rest } = profile;
+  const config = { ...rest, model: seat.model,
+    ...(typeof seat.reasoningEffort === 'string' && { reasoningEffort: seat.reasoningEffort }),
+    ...(typeof seat.permissionMode === 'string' && { permissionMode: seat.permissionMode }) };
   return { intent, scope, request, credentials, configuration: reuse.configuration, reuse, previous: undefined,
     systemPrompt: reuse.systemPrompt, config, budget };
 }

@@ -41,6 +41,16 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'rawdesk-peer-grants-'));
   mkdirSync(join(root, 'host'));
   db = openWorldDatabase({ path: join(root, 'host', 'world.db'), world, testSkipFullfsync: true });
+  const putOrgRow = db.prepare('INSERT INTO current_rows (domain, id, version, value_json, commit_sequence) VALUES (?, ?, 1, ?, 0)');
+  putOrgRow.run('organization.world', world.worldId, JSON.stringify({
+    world, organization: { archived: false, values: { executionScope: { scope: 'world', worldId: world.worldId }, relations: [] } },
+  }));
+  for (const nodeId of ['edit', 'sales']) {
+    putOrgRow.run('organization.node', nodeId, JSON.stringify({
+      organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
+        values: { executionScope: { scope: 'node', worldId: world.worldId, scopeId: nodeId } } },
+    }));
+  }
   writer = worldTransactions(db, world);
 });
 afterEach(() => {

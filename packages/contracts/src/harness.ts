@@ -18,7 +18,7 @@ import { operations as workOperations } from '../generated/work/operations.js';
 import { operations as interventionOperations } from '../generated/intervention/operations.js';
 
 export type * from '../generated/harness/types.js';
-export { agentEnvironment, prepareAgentEnvironment, localAgentNames, officialEnvironment, officialLogin } from './agent-profile.js';
+export { agentEnvironment, agyDataArguments, prepareAgentEnvironment, localAgentNames, officialEnvironment, officialLogin } from './agent-profile.js';
 export { loginObservationFor, type AccountProbeResult, type LoginObservationCapabilities } from './agent-profile.js';
 export { schemaFile } from '../generated/harness/operations.js';
 export type { HarnessCapabilities, RuntimeIdentity, RoundOpenedV2, HostSession, HandoffStatus } from '../generated/driver/types.js';
@@ -85,7 +85,7 @@ export type LiveExecution = Omit<ExecutionFrame, 'kind' | 'header' | 'intent'> &
   form?: D.FormPending;
   permission?: { basis: 'ownerDecision'; binding: ActionBinding; decision: ApprovalDecision;
     child?: D.SubagentRef; consumption?: ApprovalConsumption; nowMs: number }
-    | { basis: 'notListed' | 'expired' | 'cancelled' | 'invalid'; request: D.ApprovalPending; child?: D.SubagentRef };
+    | { basis: 'notListed' | 'ownerAnswer' | 'expired' | 'cancelled' | 'invalid'; request: D.ApprovalPending; child?: D.SubagentRef };
 };
 
 // Both frames have already passed their schema, including protocolMajor and requestId.
@@ -186,6 +186,7 @@ export function checkExecutionFrame(link: AuthenticatedRoundLink, frame: Executi
   if (!permission || permission.basis !== frame.intent.basis || !equal(permission.child, frame.intent.child)) return 'ACCESS_DENIED';
   if (permission.basis !== 'ownerDecision') {
     const { request } = permission;
+    if (permission.basis === 'ownerAnswer' && !request.ownerAsk) return 'ACCESS_DENIED';
     if (request.vendorRequestId !== frame.originalRequestId || request.toolCallId !== frame.intent.toolCallId || request.parameterDigest !== frame.parameterDigest ||
         !equal(request.target, frame.target)) return 'ACCESS_DENIED';
     return;

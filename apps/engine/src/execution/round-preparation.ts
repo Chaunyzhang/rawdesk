@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { orderedUuid } from '@rawdesk/command-runtime/round-ports';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { canonicalOwnerJSON } from '@rawdesk/command-runtime/owner-authorize';
@@ -8,7 +8,7 @@ import type { OpenRoundV2 } from '@rawdesk/contracts/driver';
 import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import { currentRef, type Occupant } from '@rawdesk/occupancy/attempt';
 import { claimHandoffInput, type SummaryHandoff } from '@rawdesk/occupancy/handoff';
-import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
+import { scopeCarriesCredentials } from '@rawdesk/organization/world';
 import { clearAgentMissing } from '@rawdesk/owner-inbox/system-messages';
 import { grantRef } from '@rawdesk/privacy/grant';
 import { explicitProfile, missingAccountNotice, type LaunchProfile } from './account-config.js';
@@ -27,10 +27,13 @@ export interface IdleRound {
   configuration: string; systemPrompt?: string; through: number; cliSecret: string; occupancyGeneration: number;
 }
 
-// An open applies the occupant's model and effort. The profile can already carry a newer selection.
-function seated<T extends { reasoningEffort?: string }>(config: T, model: string, effort: unknown) {
-  const { reasoningEffort: _selected, ...rest } = config;
-  return { ...rest, model, ...(typeof effort === 'string' && { reasoningEffort: effort }) };
+// An open applies the occupant's model, effort and permission mode. The profile can already carry a newer selection.
+function seated<T extends { reasoningEffort?: string; permissionMode?: string }>(config: T, model: string,
+  seat: { reasoningEffort?: unknown; permissionMode?: unknown }) {
+  const { reasoningEffort: _selected, permissionMode: _mode, ...rest } = config;
+  const { reasoningEffort: effort, permissionMode: mode } = seat;
+  return { ...rest, model, ...(typeof effort === 'string' && { reasoningEffort: effort }),
+    ...(typeof mode === 'string' && { permissionMode: mode }) };
 }
 
 // The summary round continues the original session: on its live idle tree when that tree still matches,
@@ -52,16 +55,13 @@ function prepareSummaryInput({ options, db, idle, now = Date.now }: Pick<LocalRo
     settleSummary(tx, summary, { reason: 'sessionUnavailable' });
     return;
   }
-  const round = { role, attemptId: randomUUID(), roundId: randomUUID(), sessionId: seat.sessionId, occupancyGeneration: seat.occupancyGeneration };
-  const installed = readInstalledPresets(tx);
-  const canCarryCredentials = installed.length > 0
-    ? (scope.scope === 'world' ? canCarryCredentialGrant(installed, { kind: 'world' }) : readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryCredential ?? false)
-    : scope.scope === 'node';
+  const round = { role, attemptId: orderedUuid(), roundId: orderedUuid(), sessionId: seat.sessionId, occupancyGeneration: seat.occupancyGeneration };
+  const canCarryCredentials = scopeCarriesCredentials(tx, scope);
   const credentials = canCarryCredentials ? config.credentials?.[scope.scope === 'world' ? 'world' : scope.scopeId] ?? {} : {};
   const grants = canCarryCredentials ? Object.keys(credentials).map(credentialRef =>
     tx.readRow(grantRef({ ...scope, execution: options.instance, credentialRef }))?.version ?? 0) : [];
   const configuration = JSON.stringify([round.sessionId, round.occupancyGeneration, scope, seat.settingsVersion,
-    workspace, seat.model, seat.reasoningEffort, config.executable, config.configDir, config.accountConfigVersion,
+    workspace, seat.model, seat.reasoningEffort, seat.permissionMode, config.executable, config.configDir, config.accountConfigVersion,
     config.accountRef, config.driverVersion, config.sharedRoot, config.officialDefaultModel, config.authMode, credentials, grants]);
   const previous = idle.get(role.roleId);
   const reuse = previous?.configuration === configuration && previous.occupancyGeneration === seat.occupancyGeneration ? previous : undefined;
@@ -74,9 +74,9 @@ function prepareSummaryInput({ options, db, idle, now = Date.now }: Pick<LocalRo
   const input = appointedInput(settingsFor(tx, role, selected), account);
   const request: WakeRequest = {
     round, ...(resume && { resume }), summary: { handoffId: summary.handoffId, nowMs: now() },
-    tree: reuse?.tree ?? { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 },
+    tree: reuse?.tree ?? { treeId: orderedUuid(), launchId: orderedUuid(), treeGeneration: 1 },
     workspace, ...(config.account && { launchProfile: config }), credentialRefs: Object.keys(credentials), estimate: {
-      intentId: randomUUID(), currency: config.currency,
+      intentId: orderedUuid(), currency: config.currency,
       estimatedMicros: config.estimatedMicros, ...(config.estimatedCredits && { estimatedCredits: config.estimatedCredits }), windows: config.windows, basis: {
         kind: 'estimated', observedAtMs: Date.now(), confidence: 'low',
         reason: '本机 Agent 的轮前用量预估', sourceRef: config.estimateSource,
@@ -90,7 +90,7 @@ function prepareSummaryInput({ options, db, idle, now = Date.now }: Pick<LocalRo
       value: { contents: canonicalOwnerJSON(config) } } }] });
     // A different idle tree of this session must exit before a new tree resumes the vendor session.
     return { intent, scope, request, credentials, configuration, reuse, previous, systemPrompt: reuse?.systemPrompt ?? input.prompt,
-      config: seated(config, seat.model, seat.reasoningEffort), budget };
+      config: seated(config, seat.model, seat), budget };
   };
   return { request, budget, accountRef: config.accountRef, finish };
 }
@@ -151,25 +151,23 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
     execution: options.instance, accountRef: config.accountRef, accountConfigVersion: config.accountConfigVersion,
     accountWindowIds: config.windows.map(window => window.windowId), model,
     ...(config.reasoningEffort && { reasoningEffort: config.reasoningEffort }),
+    ...(config.permissionMode && { permissionMode: config.permissionMode }),
     driverVersion: config.driverVersion, grantVersion: 0, ruleVersion: 0,
   }, { hotReload: false, ...(appointed && !config.officialDefaultModel && { selectedModel: model }) });
   if (!holder) return;
-  const round = unsent?.round ?? { role, attemptId: randomUUID(), roundId: randomUUID(),
+  const round = unsent?.round ?? { role, attemptId: orderedUuid(), roundId: orderedUuid(),
     sessionId: holder.sessionId, occupancyGeneration: holder.occupancyGeneration };
   const bound = prior?.binding ?? tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value;
   if (!bound || typeof bound.model !== 'string' || bound.accountRef !== config.accountRef || bound.accountConfigVersion !== config.accountConfigVersion ||
     bound.driverVersion !== config.driverVersion) return;
   const boundModel = bound.model;
-  const installed = readInstalledPresets(tx);
-  const canCarryCredentials = installed.length > 0
-    ? (scope.scope === 'world' ? canCarryCredentialGrant(installed, { kind: 'world' }) : readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryCredential ?? false)
-    : scope.scope === 'node';
+  const canCarryCredentials = scopeCarriesCredentials(tx, scope);
   const scopeKey = scope.scope === 'world' ? 'world' : scope.scopeId;
   const credentials = canCarryCredentials ? config.credentials?.[scopeKey] ?? {} : {};
   const grants = canCarryCredentials ? Object.keys(credentials).map(credentialRef =>
     tx.readRow(grantRef({ ...scope, execution: options.instance, credentialRef }))?.version ?? 0) : [];
   const configuration = JSON.stringify([round.sessionId, round.occupancyGeneration, scope, bound.settingsVersion,
-    workspace, bound.model, bound.reasoningEffort, config.executable, config.configDir, config.accountConfigVersion,
+    workspace, bound.model, bound.reasoningEffort, bound.permissionMode, config.executable, config.configDir, config.accountConfigVersion,
     config.accountRef, config.driverVersion, config.sharedRoot, config.officialDefaultModel, config.authMode, credentials, grants]);
   const previous = idle.get(role.roleId);
   const priorIntent = typeof currentId === 'string' ? tx.readRow({ domain: 'execution.mailIntent', id: currentId })?.value as MailIntent | undefined : undefined;
@@ -183,9 +181,9 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
   }
   const request: WakeRequest = {
     round, ...(resume && { resume }), ...(trigger && { occurrence: trigger }), ...(mailWake && { mailSelection: mailWake }),
-    tree: unsent?.tree ?? reuse?.tree ?? { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 },
+    tree: unsent?.tree ?? reuse?.tree ?? { treeId: orderedUuid(), launchId: orderedUuid(), treeGeneration: 1 },
     workspace, roleInput: input, ...(appointed && { launchProfile: config }), credentialRefs: Object.keys(credentials), estimate: {
-      intentId: unsent?.intentId ?? randomUUID(), currency: config.currency,
+      intentId: unsent?.intentId ?? orderedUuid(), currency: config.currency,
       estimatedMicros: config.estimatedMicros, ...(config.estimatedCredits && { estimatedCredits: config.estimatedCredits }), windows: config.windows, basis: {
         kind: 'estimated', observedAtMs: Date.now(), confidence: 'low',
         reason: '本机 Agent 的轮前用量预估', sourceRef: config.estimateSource,
@@ -203,7 +201,7 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
     const retiringTree = previous ?? (recoveryTree && !isDeepStrictEqual(recoveryTree, intent.tree)
       ? { tree: recoveryTree, occupancyGeneration: round.occupancyGeneration } : undefined);
     return { intent, scope, request, credentials, configuration, reuse, previous: retiringTree, systemPrompt,
-      config: seated(config, boundModel, bound.reasoningEffort), budget };
+      config: seated(config, boundModel, bound), budget };
   };
   return { request, budget, accountRef: config.accountRef, finish };
 }
@@ -233,12 +231,13 @@ export function preparePeerInput(db: DatabaseSync, tx: WriteTransaction, role: R
     execution: profile.execution, accountRef: profile.accountRef, accountConfigVersion: profile.accountConfigVersion,
     driverVersion: link.driverVersion ?? profile.driverVersion, model: seat.model, accountWindowIds: profile.accountWindowIds,
     ...(seat.reasoningEffort && { reasoningEffort: seat.reasoningEffort }),
+    ...(seat.permissionMode && { permissionMode: seat.permissionMode }),
     grantVersion: 0, ruleVersion: 0 }, { hotReload: false, selectedModel: seat.model }));
   const bound = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value;
   if (!holder || holder.occupancyGeneration !== seat.occupancyGeneration ||
       bound?.accountConfigVersion !== (unsent ? seat.accountConfigVersion : profile.accountConfigVersion)) return;
   const round = unsent?.round ?? { role, sessionId: holder.sessionId, occupancyGeneration: holder.occupancyGeneration,
-    roundId: randomUUID(), attemptId: randomUUID() };
-  const tree = unsent?.tree ?? { launchId: randomUUID(), treeId: randomUUID(), treeGeneration: 1 };
+    roundId: orderedUuid(), attemptId: orderedUuid() };
+  const tree = unsent?.tree ?? { launchId: orderedUuid(), treeId: orderedUuid(), treeGeneration: 1 };
   return { account, profile, estimate, windows, input, round, tree };
 }

@@ -26,7 +26,9 @@ import { prepareHandoffMaterial, summaryCapacity, summaryLimit, summaryPrompt } 
 import { batchRef } from './ingest.js';
 import { mailNotSent } from './intervene.js';
 import { releaseExitedResources } from './subagent-reports.js';
+import { clearReminder } from '@rawdesk/owner-inbox/system-messages';
 import { abandonedRequest, closeProviderRequests } from './provider-requests.js';
+import { handOverRound, processStopFailedItemId } from './hand-over.js';
 import { settingsFor } from './role-input.js';
 import { attemptBatchesSql, attemptBatchKeys, attemptRef, clearRetiredWorkerWakes, deliveryRef, inputRef, intentRef, nextMailSelection, openInputRef, put, refreshWake, requeueUnsentMail, type FrozenLetterState, type MailIntent, type RoundBatch } from './wake.js';
 
@@ -157,8 +159,8 @@ export function placementCommands(db: DatabaseSync, services: PlacementServices)
       const selection = { ...context, ...(workspace && { workspace }) };
       const selected = settingsFor(tx, role, selection);
       const changes = saveRoleRelations(tx, selected);
-      const { accountRef, execution, accountConfigVersion, accountWindowIds, model, driverVersion } = profile, { reasoningEffort } = target.selection;
-      const settings = { ...scope, execution, accountRef, accountConfigVersion, accountWindowIds, model, driverVersion, ...(reasoningEffort && { reasoningEffort }),
+      const { accountRef, execution, accountConfigVersion, accountWindowIds, model, driverVersion } = profile, { reasoningEffort, permissionMode } = target.selection;
+      const settings = { ...scope, execution, accountRef, accountConfigVersion, accountWindowIds, model, driverVersion, ...(reasoningEffort && { reasoningEffort }), ...(permissionMode && { permissionMode }),
         relationVersion: selected.relationVersion, settingsVersion: selected.settingsVersion, ruleVersion: 0, grantVersion: 0 };
       if (mode === 'summary') {
         // The reply is measured when it arrives. A target without capacity evidence fails then, under its handoff ID.
@@ -313,7 +315,14 @@ export function placementWorker(db: DatabaseSync, commit: Commit, release: (seat
           }
         }
         if (intent) retireInputs(db, tx, attempt, intent);
-        tx.apply({ rows: closeProviderRequests(db, tx, attemptId, Date.now()) });
+        // The outgoing process is gone. A round it left unknown goes to the incoming session, not to the boss
+        // (boss 2026-12-09: 待核对交给岗位 Agent). A closed seat takes no further rounds.
+        const closed = latest.operation === 'close' || latest.operation === 'retireWorker';
+        const handedOver = !closed && handOverRound(db, tx, attemptId);
+        if (!handedOver) {
+          tx.apply({ rows: closeProviderRequests(db, tx, attemptId, Date.now()) });
+          if (closed) tx.apply({ rows: clearReminder(tx, processStopFailedItemId(attemptId), 'execution.processStopFailed') });
+        }
       }
       tx.apply({ rows: revokeAuthority(db, tx, role, generation, true) });
       tx.apply(published.changes);

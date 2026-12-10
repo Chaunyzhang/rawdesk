@@ -11,7 +11,7 @@ import {
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { organizationObject } from '@rawdesk/organization/relations';
 import { canAppointRole } from '@rawdesk/organization/workers';
-import { readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
+import { readNodeScopeCapabilities } from '@rawdesk/organization/world';
 import type { CommandHandler } from './execute.js';
 import { checkHarnessCaller, type HarnessRequest } from './harness-ports.js';
 import type { AuthenticatedCaller, DomainChanges, TransactionReader } from './ports.js';
@@ -40,8 +40,8 @@ const validate = getValidator('#');
 const validRole = getBaseValidator('#/definitions/RoleAddress');
 const validScope = getBaseValidator('#/definitions/ExecutionScope');
 
-function failure(commandId: string, code: ErrorCode, location: string): FailedReceipt {
-  return { commandId, status: 'failed', error: { code, location, correlationId: commandId,
+function failure(commandId: string, code: ErrorCode, location: string, hint?: string): FailedReceipt {
+  return { commandId, status: 'failed', ...(hint && { hint }), error: { code, location, correlationId: commandId,
     retry: code === 'WRITE_CONFLICT' || code === 'EFFECT_UNKNOWN' ? 'reconcileFirst' :
       code === 'INVALID_ARGUMENT' ? 'correctInput' : 'none' } };
 }
@@ -67,7 +67,7 @@ export function bindRegisteredAccount(commandId: string, selected: ReturnType<ty
   if (selection.driverId !== undefined && selection.driverId !== driverId)
     return failure(commandId, 'INVALID_ARGUMENT', 'params.selection.driverId');
   const checked = checkSelection(selectAccount({ ...selection, driverId }, previous()), facts?.(selected.account));
-  if ('invalid' in checked) return failure(commandId, 'INVALID_ARGUMENT', 'params.selection.' + checked.invalid);
+  if ('invalid' in checked) return failure(commandId, 'INVALID_ARGUMENT', 'params.selection.' + checked.invalid, checked.hint);
   const binding = { ...proposed, selection: checked };
   return { result: binding, changes: accountBindingChange(binding), status: 'applied' as const };
 }
@@ -89,10 +89,10 @@ export function accountHandlers(ports: AccountCommandPorts) {
     const scope = readExecutionScope(tx.world.worldId, request.params.scope);
     if (!canAppointRole(tx, target)) return failure(commandId, 'NOT_FOUND', 'target.roleId');
     if (scope.scope === 'node') {
-      const business = organizationObject(tx, { kind: 'node', id: scope.scopeId });
-      if (!business || business.archived) return failure(commandId, 'NOT_FOUND', 'params.scope.scopeId');
-      const installed = readInstalledPresets(tx);
-      if (installed.length > 0 && !readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryExecutionScope) {
+      const node = organizationObject(tx, { kind: 'node', id: scope.scopeId });
+      if (!node || node.archived) return failure(commandId, 'NOT_FOUND', 'params.scope.scopeId');
+      const caps = readNodeScopeCapabilities(tx, scope.scopeId);
+      if (!caps || !caps.canCarryExecutionScope) {
         return failure(commandId, 'INVALID_ARGUMENT', 'params.scope.scopeId');
       }
     }
@@ -112,6 +112,9 @@ export function accountHandlers(ports: AccountCommandPorts) {
     if (!ports.handoff) return failure(commandId, 'PROTOCOL_UNSUPPORTED', 'occupancy.handoff');
     const originalScope = readExecutionScope(target.worldId, current);
     const previousSelection = readAccountBinding(tx, target, originalScope)?.selection;
+    const liveMode = previousSelection?.permissionMode ?? current.permissionMode;
+    if (caller.principal === 'role' && typeof liveMode === 'string' && typeof binding.selection.permissionMode !== 'string')
+      return failure(commandId, 'ACCESS_DENIED', 'params.agent');
     const handoff = ports.handoff(tx, { request, caller, binding, mode, originalOccupant: current,
       ...(previousSelection && { previousSelection }) });
     if ('error' in handoff) return handoff;
@@ -127,10 +130,15 @@ export function accountHandlers(ports: AccountCommandPorts) {
     decide(tx, wire, caller) {
       if (wire.method !== 'occupancy.selectAgent' || !validate(wire)) return failure(wire.commandId, 'INVALID_ARGUMENT', 'params');
       const request = wire as HarnessRequest<'occupancy.selectAgent'>;
-      const { commandId, target, params: { agent, loginRef, scope, occupancyGeneration, model, reasoningEffort } } = request;
+      const { commandId, target, params: { agent, loginRef, scope, occupancyGeneration, model, reasoningEffort, permissionMode } } = request;
       const denied = checkHarnessCaller(request, caller);
       if (denied) return failure(commandId, denied, 'target');
+      if (caller.principal === 'role' && permissionMode !== undefined)
+        return failure(commandId, 'ACCESS_DENIED', 'params.permissionMode');
       const prior = readAccountBinding(tx, target, scope)?.selection;
+      const priorDriver = prior?.driverId ?? (prior && readRegisteredAccount(tx, prior.accountRef)?.account.registration.driverId);
+      if (caller.principal === 'role' && typeof prior?.permissionMode === 'string' && priorDriver && agent.driverId !== priorDriver)
+        return failure(commandId, 'ACCESS_DENIED', 'params.agent');
       const login = ports.agentLogin?.(tx, agent, prior, loginRef);
       if (!login || !sameAgent(agent, login.registration))
         return failure(commandId, 'NOT_FOUND', loginRef !== undefined ? 'params.loginRef' : 'params.agent');
@@ -144,11 +152,12 @@ export function accountHandlers(ports: AccountCommandPorts) {
         return rows.find(row => row.ref.domain === ref.domain && row.ref.id === ref.id)?.next ?? tx.readRow(ref);
       } } : tx;
       const selection = { accountRef, driverId: agent.driverId, ...(model !== undefined && { model }),
-        ...(reasoningEffort !== undefined && { reasoningEffort }) };
+        ...(reasoningEffort !== undefined && { reasoningEffort }), ...(permissionMode !== undefined && { permissionMode }) };
       const decision = decideBinding(staged, request, caller, selection);
-      // This command takes the model and effort at the top of its params.
-      if ('error' in decision) return decision.error.location === 'params.selection.reasoningEffort'
-        ? failure(commandId, decision.error.code, 'params.reasoningEffort') : decision;
+      // This command takes the model, effort and permission mode at the top of its params.
+      if ('error' in decision) return decision.error.location === 'params.selection.reasoningEffort' ||
+        decision.error.location === 'params.selection.permissionMode'
+        ? failure(commandId, decision.error.code, decision.error.location.replace('selection.', ''), decision.hint) : decision;
       const { handoffId } = decision.result;
       return { changes: { ...decision.changes, rows: [...rows, ...(decision.changes.rows ?? [])] },
         status: decision.status, ...(handoffId && { actionId: handoffId }), result: { role: target, occupancyGeneration,

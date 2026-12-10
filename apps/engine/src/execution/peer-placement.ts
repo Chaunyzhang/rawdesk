@@ -55,6 +55,7 @@ export function remoteProfile(db: DatabaseSync | undefined, tx: TransactionReade
   return { execution, workspace, driverId: account.registration.driverId, accountRef: account.accountRef,
     model: selection.model ?? 'official-default', driverVersion: 'pending-observation',
     ...(typeof selection.reasoningEffort === 'string' && { reasoningEffort: selection.reasoningEffort }),
+    ...(typeof selection.permissionMode === 'string' && { permissionMode: selection.permissionMode }),
     accountConfigVersion: String(account.version), accountWindowIds };
 }
 

@@ -36,13 +36,13 @@ pub struct CloseOccupancyResult {
     pub archived: Option<bool>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_role_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub command_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub initiator_role: Option<RoleAddress>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub preset_role_key: Option<String>,
 
     pub role: RoleAddress,
 
@@ -128,6 +128,11 @@ pub struct HarnessSelection {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+
+    /// The Agent's own permission mode, by the ID the Agent reports; null clears it, so the
+    /// Agent starts in its usual setup and RawDesk answers its permission questions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
 
     /// Reasoning effort for the selected model; null selects the vendor default.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -919,6 +924,7 @@ pub enum FormReplyIntentKind {
 pub struct PermissionReplyIntent {
     pub action_id: String,
 
+    /// ownerAnswer: the owner answered a question the Agent asked under its own permission mode.
     pub basis: Basis,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -934,6 +940,7 @@ pub struct PermissionReplyIntent {
     pub tool_call_id: String,
 }
 
+/// ownerAnswer: the owner answered a question the Agent asked under its own permission mode.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Basis {
@@ -945,6 +952,9 @@ pub enum Basis {
 
     #[serde(rename = "notListed")]
     NotListed,
+
+    #[serde(rename = "ownerAnswer")]
+    OwnerAnswer,
 
     #[serde(rename = "ownerDecision")]
     OwnerDecision,
@@ -1021,6 +1031,7 @@ pub struct ExecutionIntent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action_id: Option<String>,
 
+    /// ownerAnswer: the owner answered a question the Agent asked under its own permission mode.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub basis: Option<Basis>,
 
@@ -1098,6 +1109,10 @@ pub struct RoundBinding {
 
     pub model: String,
 
+    /// The Agent's own permission mode for this round; absent when none was chosen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+
     /// Reasoning effort for this model; absent uses the vendor default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
@@ -1133,13 +1148,13 @@ pub struct HostSession {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlacedSpawnWorkerParams {
+    pub base_role_id: String,
+
     pub device_id: String,
 
     pub display_name: String,
 
     pub instance_id: String,
-
-    pub preset_role_key: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selection: Option<HarnessSelection>,
@@ -1348,6 +1363,8 @@ pub struct RemoteRpcOutcome {
     pub state: RemoteRpcOutcomeState,
 }
 
+/// Error codes returned in FailedReceipt. 【待产品定】CONSTRAINT_REJECTED：所属组织的约束插件拒绝了当前操作，携带插件 ID
+/// 与原因；CONSTRAINT_UNAVAILABLE：所属组织的约束插件不可用或检查出错，操作未执行。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ErrorCode {
@@ -1439,6 +1456,11 @@ pub struct SelectAgentParams {
 
     pub occupancy_generation: i64,
 
+    /// The Agent's own permission mode, by the ID the Agent reports; null clears it, so the
+    /// Agent starts in its usual setup and RawDesk answers its permission questions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+
     /// Reasoning effort for the selected model; null selects the vendor default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
@@ -1466,6 +1488,11 @@ pub struct AgentBinding {
     pub model: Option<String>,
 
     pub occupancy_generation: i64,
+
+    /// The Agent's own permission mode, by the ID the Agent reports; null clears it, so the
+    /// Agent starts in its usual setup and RawDesk answers its permission questions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
 
     /// Reasoning effort for the selected model; null selects the vendor default.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1685,6 +1712,10 @@ pub struct AgentModelTable {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub observed_at_ms: Option<i64>,
 
+    /// The permission modes this Agent offers, in its own order.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_modes: Option<Vec<AgentPermissionMode>>,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<AgentModelTableReason>,
 
@@ -1723,6 +1754,26 @@ pub struct AgentModel {
     pub is_default: Option<bool>,
 
     pub model: String,
+}
+
+/// One permission mode as this Agent names it. mode is the identifier a role stores. asks:
+/// in this mode the Agent asks before some actions, and RawDesk puts those questions to the
+/// owner. isDefault marks the mode the Agent starts in when none is chosen.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentPermissionMode {
+    pub asks: bool,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_default: Option<bool>,
+
+    pub mode: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1816,6 +1867,11 @@ pub struct RoleAgentBinding {
     pub model: Option<String>,
 
     pub occupancy_generation: i64,
+
+    /// The Agent's own permission mode, by the ID the Agent reports; null clears it, so the
+    /// Agent starts in its usual setup and RawDesk answers its permission questions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
 
     /// Reasoning effort for the selected model; null selects the vendor default.
     #[serde(skip_serializing_if = "Option::is_none")]

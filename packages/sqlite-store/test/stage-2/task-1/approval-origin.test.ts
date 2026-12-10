@@ -37,9 +37,8 @@ it('binds an approval to the original scope, action, item, role and conversation
     const refuses = 'approval does not match original action and inbox item';
     for (const [actionScope, itemScope] of [[legacy, legacy], [business, business], [legacy, business], [business, legacy],
       [{}, {}], [worldScope, {}], [{}, worldScope], [worldScope, nodeScope], [nodeScope, worldScope], [legacy, worldScope],
-      [nodeScope, { ...nodeScope, scopeId: 'other' }], [nodeScope, { ...nodeScope, businessId: 'books' }],
+      [nodeScope, { ...nodeScope, scopeId: 'other' }],
       [worldScope, { ...worldScope, scopeId: 'books' }], [{ ...worldScope, scopeId: 'books' }, worldScope],
-      [worldScope, { ...worldScope, businessId: null }], [{ ...worldScope, businessId: 'books' }, worldScope],
       [worldScope, { ...worldScope, worldId: 'other' }]] as const) {
       expect(() => record(actionScope, itemScope)).toThrow(refuses);
     }

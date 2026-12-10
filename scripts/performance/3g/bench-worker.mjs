@@ -14,7 +14,6 @@ import {
   parseCliArgs,
   percentiles,
   readDatabaseMetrics,
-  resolvePresetsDir,
   round3,
 } from './lib.mjs';
 
@@ -77,17 +76,31 @@ export async function runBenchWorker(options) {
   const ownerCaller = { source: instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
   const roleAddr = rid => ({ ...world, roleId: rid });
   function resolveOrgIds(db) {
-    const bizRow = db.prepare("SELECT id FROM current_rows WHERE domain='organization.business' ORDER BY id LIMIT 1").get();
-    if (!bizRow) throw new Error('Missing organization.business row');
+    const bizRow = db.prepare("SELECT id FROM current_rows WHERE domain='organization.node' ORDER BY id LIMIT 1").get();
+    if (!bizRow) throw new Error('Missing organization.node row');
     const scopeId = String(bizRow.id);
+    const orgRow = db.prepare("SELECT id FROM current_rows WHERE domain='organization.org' ORDER BY id LIMIT 1").get();
     const roles = db.prepare("SELECT id, value_json FROM current_rows WHERE domain='organization.role'").all();
+    const roleAliases = {
+      raw: ['raw'],
+      leader: ['lead', '组织统筹', 'leader'],
+      pm: ['coordinator', '事项协调', 'pm'],
+    };
     const roleByKey = key => {
+      const aliases = roleAliases[key] ?? [key];
       for (const r of roles) {
         const val = JSON.parse(String(r.value_json));
         const displayName = val?.organization?.values?.displayName ?? val?.displayName;
-        if (r.id === key || val?.key === key || displayName?.toLowerCase() === key) return String(r.id);
+        if (aliases.includes(String(r.id)) || aliases.includes(String(val?.key)) || aliases.includes(String(displayName).toLowerCase()) || aliases.includes(String(displayName))) {
+          return String(r.id);
+        }
+        if (orgRow && typeof mods.orgMod?.stableOrgObjectId === 'function') {
+          for (const alias of aliases) {
+            if (r.id === mods.orgMod.stableOrgObjectId(world.worldId, String(orgRow.id), 'role', alias)) return String(r.id);
+          }
+        }
       }
-      throw new Error(`Missing role for preset key ${key}`);
+      throw new Error(`Missing role for key ${key}`);
     };
     return {
       scopeId,
@@ -99,7 +112,6 @@ export async function runBenchWorker(options) {
   }
 
   const mods = await loadEngineModules(artifactRoot);
-  const presetsDir = resolvePresetsDir(artifactRoot, repoRoot);
 
   let peakHeapUsed = process.memoryUsage().heapUsed;
   let peakRssBytes = process.memoryUsage().rss;
@@ -269,7 +281,7 @@ export async function runBenchWorker(options) {
           },
         });
         const colPort = createCollectionCommit(db, baseWriter);
-        const mailHandlerFor = mods.serverMod.mailHandlers(presetsDir, world);
+        const mailHandlerFor = mods.serverMod.mailHandlers(world);
         const sendHandler = mods.interveneMod.interventionMailHandler(mailHandlerFor('conversation.send'));
         return { baseWriter, colPort, sendHandler };
       };
@@ -290,7 +302,6 @@ export async function runBenchWorker(options) {
           instance,
           launch: 'bench-launch',
           buildId: 'bench-build',
-          presets: presetsDir,
           build: { buildId: 'bench-build', artifactDigest: 'a'.repeat(64) },
           previous: [],
         },
@@ -767,7 +778,7 @@ export async function runBenchWorker(options) {
           },
         });
         const colPort = createCollectionCommit(writeDb, baseWriter);
-        const mailHandlerFor = mods.serverMod.mailHandlers(presetsDir, world);
+        const mailHandlerFor = mods.serverMod.mailHandlers(world);
         const sendHandler = mods.interveneMod.interventionMailHandler(mailHandlerFor('conversation.send'));
         const readCtx = makeReadCtx(readDb);
         return { baseWriter, colPort, sendHandler, readCtx };

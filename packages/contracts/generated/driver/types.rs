@@ -179,6 +179,11 @@ pub struct DriverCapabilities {
 
     pub intervene: bool,
 
+    /// Without permissionReply, the host still takes a permission reply for a request it
+    /// reported with ownerAsk.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_ask_reply: Option<bool>,
+
     pub permission_reply: bool,
 
     pub stop_subagent: bool,
@@ -324,6 +329,8 @@ pub struct CommandError {
     pub retry: Retry,
 }
 
+/// Error codes returned in FailedReceipt. 【待产品定】CONSTRAINT_REJECTED：所属组织的约束插件拒绝了当前操作，携带插件 ID
+/// 与原因；CONSTRAINT_UNAVAILABLE：所属组织的约束插件不可用或检查出错，操作未执行。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ErrorCode {
@@ -332,6 +339,12 @@ pub enum ErrorCode {
 
     #[serde(rename = "ACCOUNT_LOGIN_REQUIRED")]
     AccountLoginRequired,
+
+    #[serde(rename = "CONSTRAINT_REJECTED")]
+    ConstraintRejected,
+
+    #[serde(rename = "CONSTRAINT_UNAVAILABLE")]
+    ConstraintUnavailable,
 
     #[serde(rename = "EFFECT_UNKNOWN")]
     EffectUnknown,
@@ -435,12 +448,22 @@ pub enum InputConsumedKind {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalPending {
+    /// An earlier callback of this same call already checked the owner's irreversible list
+    /// (Claude's can_use_tool after PreToolUse).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brake_checked: Option<bool>,
+
     pub header: FrameHeader,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input: Option<HashMap<String, Option<serde_json::Value>>>,
 
     pub kind: ApprovalPendingKind,
+
+    /// The Agent asks the user about this call under the permission mode the role chose. An
+    /// unlisted call then waits for the owner's answer instead of being allowed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_ask: Option<bool>,
 
     pub parameter_digest: String,
 
@@ -1136,6 +1159,10 @@ pub struct RoundBinding {
     pub grant_version: i64,
 
     pub model: String,
+
+    /// The Agent's own permission mode for this round; absent when none was chosen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
 
     /// Reasoning effort for this model; absent uses the vendor default.
     #[serde(skip_serializing_if = "Option::is_none")]

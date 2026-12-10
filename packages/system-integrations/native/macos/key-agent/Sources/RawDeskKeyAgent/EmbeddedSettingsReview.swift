@@ -343,8 +343,6 @@ function reviewChallenge(identityJson, controlId, raw, details, detailsHash, bin
         const original = action.originalAction;
         if (action.actionId !== params.actionId || !world || action.mailbox?.role?.worldId !== worldId ||
             original?.round?.role?.worldId !== worldId ||
-            'businessId' in action ||
-            original?.businessId !== undefined ||
             (action.scope !== 'world' && action.scope !== 'node') ||
             action.worldId !== worldId ||
             (action.scope === 'world' ? 'scopeId' in action : typeof action.scopeId !== 'string' || !action.scopeId.length) ||
@@ -367,7 +365,7 @@ function reviewChallenge(identityJson, controlId, raw, details, detailsHash, bin
         const grant = params.grant;
         const allowedGrantKeys = ['scope', 'worldId', 'execution', 'credentialRef', 'granted', 'resourceKind',
             ...(grant?.scope === 'node' ? ['scopeId'] : [])];
-        if (!grant || typeof grant !== 'object' || Array.isArray(grant) || grant.businessId !== undefined ||
+        if (!grant || typeof grant !== 'object' || Array.isArray(grant) ||
             (grant.scope !== 'world' && grant.scope !== 'node') ||
             grant.worldId !== worldId ||
             (grant.scope === 'world' ? 'scopeId' in grant : typeof grant.scopeId !== 'string' || !grant.scopeId.length) ||

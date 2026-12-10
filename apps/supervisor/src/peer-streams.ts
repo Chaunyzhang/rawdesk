@@ -3,14 +3,13 @@ import { crc32 } from 'node:zlib';
 import { watchFile, unwatchFile } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { createConnection } from 'node:net';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { segmentArchiver, type ArchiveBinding, type ArchivedSegment } from '@rawdesk/artifact-store/raw-segments';
 import { checkRemoteSegment, remoteReclaimThrough, type AuthenticatedExecutionLink } from '@rawdesk/contracts/devices/execution';
 import type { RemoteArchiveACK, RemoteStreamSegment, StreamPosition } from '@rawdesk/contracts/tree';
-import { localFailure, localIpcPath } from '@rawdesk/device-transport/local';
+import { connectWithSignal, localFailure, localIpcPath } from '@rawdesk/device-transport/local';
 import type { PeerLaunch, PeerReport } from './peer-executor.js';
 import type { PressureBoundary } from './control.js';
 import { readRecord } from './inventory.js';
@@ -42,7 +41,7 @@ export async function receiveSegment(root: string, link: AuthenticatedExecutionL
 
 async function proxy(dir: string, name: string, request: object, signal: AbortSignal) {
   signal.throwIfAborted();
-  const socket = createConnection({ path: localIpcPath(dir, name), signal });
+  const socket = connectWithSignal({ path: localIpcPath(dir, name) }, signal);
   try {
     socket.end(JSON.stringify(request) + '\n');
     let result = '';
@@ -103,7 +102,7 @@ export function peerStreams(root: string, dir: string, launch: PeerLaunch, link:
     if (!initial) return;
     if (!matchesLive(initial)) throw localFailure('ACCESS_DENIED');
     signal.throwIfAborted();
-    const socket = createConnection({ path: localIpcPath(dir, 'm-archive.sock'), signal });
+    const socket = connectWithSignal({ path: localIpcPath(dir, 'm-archive.sock') }, signal);
     const lines = createInterface({ input: socket });
     try {
       const iter = lines[Symbol.asyncIterator]();

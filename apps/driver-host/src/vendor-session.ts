@@ -13,7 +13,7 @@ import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
 import { canonicalJson, type EngineEndpointRegistration } from '@rawdesk/contracts/base';
 import type { DriverHandshake, FrameHeader, HostSession, ResolvedWorkspace } from '@rawdesk/contracts/driver';
-import { checkExecutionFrame, executionDigest, officialEnvironment, type ExecutionFrame, type LiveExecution, type OpenRound as HarnessOpen, type RegisteredAccount,
+import { agyDataArguments, checkExecutionFrame, executionDigest, officialEnvironment, type ExecutionFrame, type LiveExecution, type OpenRound as HarnessOpen, type RegisteredAccount,
   type SessionObservation } from '@rawdesk/contracts/harness';
 import type { TreeChallenge, TreeOutput } from '@rawdesk/contracts/tree';
 import { agyArguments } from '@rawdesk/driver-agy/capabilities';
@@ -31,7 +31,7 @@ export interface VendorBoot {
   open: Pick<HarnessOpen, 'tree' | 'header' | 'permit'>; challenge: TreeChallenge; registration: EngineEndpointRegistration; checkpoint: string; cwd: string;
   workspaceIdentity: ResolvedWorkspace; sockets: string;
   config: { account: RegisteredAccount; executable: string; configDir: string; driverVersion: string; model: string;
-    settingsVersion: string; systemPrompt: string; officialDefaultModel?: boolean; reasoningEffort?: string };
+    settingsVersion: string; systemPrompt: string; officialDefaultModel?: boolean; reasoningEffort?: string; permissionMode?: string };
 }
 type Call = <T>(method: string, params?: unknown) => Promise<T>;
 type Reply = { open?: HarnessOpen; issued?: Awaited<ReturnType<SessionAuthority['issuedOpen']>> };
@@ -153,7 +153,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     const { environment: credentials, systemPrompt } = await readCredentials(boot.open, !!input, config.systemPrompt);
     const env = await officialEnvironment(driver, config.configDir, instanceRoot);
     const args = driver === 'codex' ? await codexLaunchArgs(config.configDir, ['rawdesk']) :
-      [...agyArguments, '--app-data-dir', config.configDir];
+      [...agyArguments, ...agyDataArguments(env, config.configDir)];
     const url = await call<string>('launch', { command: config.executable, args, cwd: boot.cwd,
       env: { ...credentials, ...env } });
     input = createConnection(localIpcPath(boot.sockets, 'input-ack.sock'));
@@ -165,6 +165,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     adapter = vendorAdapter(driver as 'codex' | 'agy', {
       generation: store.snapshot().vendorConnectionGeneration, meterCheckpoint: store.snapshot().codexMeter, ...(initial.resume && { resume: initial.resume }), session: address, cwd: boot.cwd, accountRef: binding.accountRef, url, systemPrompt,
       ...(!config.officialDefaultModel && { model: config.model }), ...(config.reasoningEffort && { reasoningEffort: config.reasoningEffort }),
+      ...(config.permissionMode && { permissionMode: config.permissionMode }),
       milestone: step => call('resource', { milestone: step }),
       // Recording the list never holds up the session.
       observedModels: observed => void call('resource', { models: { ...observed, observedAtMs: Date.now() } })
@@ -272,6 +273,8 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
         return adapter!.execute(frame);
       } },
     async prepareOpen(frame, current) {
+      if (config.permissionMode !== frame.permit.binding.permissionMode)
+        throw Error('Resolved launch configuration does not match the permit');
       if (!adapter) await start();
       else { await sampling; await call('resume'); }
       sampling = undefined;
@@ -314,7 +317,8 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
       if (closed) throw Error('Original host surrendered this session');
       if (!isDeepStrictEqual(next.config, config) || !isDeepStrictEqual(next.workspaceIdentity, initial.workspaceIdentity) ||
           next.open.permit.binding.accountRef !== config.account.accountRef ||
-          next.open.permit.binding.accountConfigVersion !== String(config.account.version)) throw Error('Vendor account or workspace changed');
+          next.open.permit.binding.accountConfigVersion !== String(config.account.version) ||
+          next.open.permit.binding.permissionMode !== config.permissionMode) throw Error('Vendor account or workspace changed');
       endpoint.disconnect(connection);
       boot = next;
       connection = connect(next.open.header, 'report');

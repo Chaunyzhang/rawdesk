@@ -21,7 +21,7 @@ import type { WorldAddress, InstanceAddress } from '@rawdesk/contracts/base';
 import { sameWorld, sameInstance, type DeviceObservation } from '@rawdesk/contracts/devices';
 import type { RegisteredAccount } from '@rawdesk/contracts/harness';
 import { getValidator } from '@rawdesk/contracts/harness/validate';
-import { localFailure, localIpcPath } from '@rawdesk/device-transport/local';
+import { connectWithSignal, localFailure, localIpcPath } from '@rawdesk/device-transport/local';
 import { installManagedTools } from '@rawdesk/system-integrations/git/managed-tools';
 import { holderLaunchMessages } from './host-messages.js';
 import { readChildStopMeasurement, readOriginalAdmission, type Host, type HostMessage } from './host-session.js';
@@ -139,6 +139,7 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
     if (!equal(names, context.credentialNames) || selected.driverVersion !== permit.binding.driverVersion) throw localFailure('WRITE_CONFLICT');
     const config = { executable: selected.executable, configDir: selected.configDir, account, driverVersion: selected.driverVersion,
       model: permit.binding.model, ...(permit.binding.reasoningEffort && { reasoningEffort: permit.binding.reasoningEffort }),
+      ...(permit.binding.permissionMode && { permissionMode: permit.binding.permissionMode }),
       accountRef: account.accountRef, accountConfigVersion: String(account.version), authMode: selected.authMode,
       officialDefaultModel: selected.officialDefaultModel, systemPrompt: context.systemPrompt, settingsVersion: context.settingsVersion,
       ...(selected.sharedRoot && { sharedRoot: selected.sharedRoot }) };
@@ -315,7 +316,7 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
   }
   async function retained(launch: PeerLaunch, driver: TreeIdentityReport['proxy'], request: TreeChallenge, signal: AbortSignal) {
     const { tree, permit } = launch;
-    const peer = createConnection({ path: localIpcPath(join(sockets, tree.launchId), 'sdk.sock'), signal });
+    const peer = connectWithSignal({ path: localIpcPath(join(sockets, tree.launchId), 'sdk.sock') }, signal);
     const lines = createInterface({ input: peer });
     const reader = lines[Symbol.asyncIterator]();
     const handshake = setTimeout(() => peer.destroy(), 5000).unref();
@@ -462,6 +463,7 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
         if (!child.connected && hosts.get(id) === current) hosts.delete(id);
         return replay();
       } finally {
+        signal.removeEventListener('abort', stop);
         bound.removeEventListener('abort', failed);
         child.off('message', attached).off('exit', failed).off('disconnect', failed);
       }

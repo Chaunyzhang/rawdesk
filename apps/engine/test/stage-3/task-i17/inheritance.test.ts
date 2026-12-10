@@ -24,7 +24,7 @@ function setup() {
   const root = mkdtempSync(join(tmpdir(), 'rd-i17-ichain-')), f = fixture();
   onTestFinished(() => { f.db.close(); rmSync(root, { recursive: true, force: true }); });
   const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId }, launch: root, buildId: 'b',
-    presets: fileURLToPath(new URL('../../../../../presets/', import.meta.url)), build: { buildId: 'b', artifactDigest: 'a'.repeat(64) }, previous: [] };
+    build: { buildId: 'b', artifactDigest: 'a'.repeat(64) }, previous: [] };
   return { f, root, options };
 }
 
@@ -45,10 +45,10 @@ it('shows the creator’s explicit Agent on both new appointments without passin
   const role = { ...world, roleId: 'new-editor' };
   const create = execute(f.writer, { protocolMajor: 1, method: 'organization.create', commandId: 'create', target: world,
     expectedVersion: 0, params: { kind: 'role', id: role.roleId, displayName: '新编辑', executionScope: scope } }, caller,
-  mailHandlers(options.presets, world, root, creatorAgent(root))('organization.create'));
+  mailHandlers(world, root, creatorAgent(root))('organization.create'));
   const unused = (): never => { throw Error('Unexpected worker service'); };
   const spawn = execute(f.writer, { protocolMajor: 1, commandId: 'worker', method: 'organization.spawnWorker', target: editor,
-    params: { displayName: '临时编辑', presetRoleKey: editor.roleId } }, caller,
+    params: { displayName: '临时编辑', baseRoleId: editor.roleId } }, caller,
   assignmentHandlers({ settingsFor: assignmentSettings(options, world), sessions: { revoke: unused },
     artifacts: { registered: unused } })['organization.spawnWorker']);
   if ('error' in create || 'error' in spawn) throw Error(JSON.stringify([create, spawn]));

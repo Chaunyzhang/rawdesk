@@ -8,6 +8,7 @@ import test from 'node:test';
 import { macOSLayout } from '@rawdesk/contracts/base';
 import { connectLocal, socketDirectory } from '@rawdesk/device-transport/local';
 import { claudeDriverVersion } from '../../../../packages/driver-claude/target/src/sdk.js';
+import { companyLikeApplySteps, companyLikeIds } from '../../../../packages/domains/organization/target/test/fixtures/company-like.js';
 import { launchAgent } from '../../target/src/launchd.js';
 import { install, until } from '../s6ctl/disposable.mjs';
 
@@ -83,8 +84,9 @@ async function runProcessProof(scenario) {
     writeFileSync(join(root, 'execution.json'), JSON.stringify({ accounts: { official: { driverId: 'claude', executable, configDir,
       model: 'fixture-model', driverVersion: claudeDriverVersion, currency: 'USD',
       estimatedMicros: 10000, estimateSource: 'fixture', windows: [{ windowId: 'five_hour', reservedBps: 1 }] } } }));
-    const created = (await command('organization.create', client.instance, { presetId: 'default', workspace: office })).result;
+    const created = (await command('organization.create', client.instance, { workspace: office })).result;
     const world = created.world;
+    await command('organization.apply', world, { requestId: 's1fix-org', steps: companyLikeApplySteps() });
     const accountRef = (await command('occupancy.registerAccount', world,
       { execution: client.instance, driverId: 'claude', configRef: 'official', authMode: 'subscription' })).result.accountRef;
     const bindings = await client.query(wire('agents.bindings', world, {}));
@@ -93,8 +95,8 @@ async function runProcessProof(scenario) {
         { scope: entry.scope, agent: { execution: client.instance, driverId: 'claude' }, loginRef: accountRef, occupancyGeneration: entry.occupancyGeneration },
         { expectedVersion: entry.bindingVersion });
     }
-    const roleBy = displayName => created.roles.find(entry => entry.displayName === displayName).address;
-    const ceo = roleBy('RAW'), leader = roleBy('Leader'), pm = roleBy('PM');
+    const ids = companyLikeIds(world.worldId, 's1fix-org');
+    const ceo = { ...world, roleId: 'raw' }, leader = { ...world, roleId: ids.leadId }, pm = { ...world, roleId: ids.coordinatorId };
     db = new DatabaseSync(macOSLayout.worldDatabase(root, world.worldId), { readOnly: true });
     const rows = domain => db.prepare('SELECT value_json FROM current_rows WHERE domain=? ORDER BY commit_sequence,id')
       .all(domain).map(r => JSON.parse(r.value_json));
@@ -117,7 +119,7 @@ async function runProcessProof(scenario) {
       passed = true;
       return;
     }
-    const worker = (await command('organization.spawnWorker', leader, { presetRoleKey: 'worker', displayName: 'Fixture worker' })).result.role;
+    const worker = (await command('organization.spawnWorker', leader, { baseRoleId: ids.executorId, displayName: 'Fixture worker' })).result.role;
     const tree = (await command('workspaces.createWorktree', worker, { repository: office, checkout, baseRevision: head })).result;
     const conversationId = 'owner/raw';
     await sendMail(ceo);

@@ -15,7 +15,7 @@ import { prepareRound } from '../../../src/execution/prepare-round.js';
 import { prepareMailWake, put } from '../../../src/execution/wake.js';
 import { worldCommit } from '../../../src/runtime/writer-commands.js';
 import { publicGroups } from '../../../src/runtime/operation-groups.js';
-import { BUILTIN_RAW_DEFAULT_RESPONSIBILITY, BUILTIN_RAW_DISPLAY_NAME, BUILTIN_RAW_ROLE_ID } from '@rawdesk/organization/world-preset';
+import { BUILTIN_RAW_DEFAULT_RESPONSIBILITY, BUILTIN_RAW_DISPLAY_NAME, BUILTIN_RAW_ROLE_ID } from '@rawdesk/organization/world';
 import { business, ceo, world, fixture, global, host, owner } from '../../stage-2/task-4/fixture.js';
 
 const scan = vi.hoisted(() => vi.fn());
@@ -35,7 +35,18 @@ it('reads a discovered Agent, registers and binds it, and prepares a real round 
       scope: 'world',
       responsibility: BUILTIN_RAW_DEFAULT_RESPONSIBILITY,
     };
-    f.write(tx => put(tx, { domain: 'organization.role', id: ceo.roleId }, { ...defaultSeat, address: ceo }));
+    f.write(tx => put(tx, { domain: 'organization.role', id: ceo.roleId }, {
+      ...defaultSeat,
+      address: ceo,
+      organization: {
+        archived: false,
+        values: {
+          displayName: defaultSeat.displayName,
+          executionScope: { scope: 'world', worldId: world.worldId },
+          responsibility: defaultSeat.responsibility,
+        },
+      },
+    }));
     const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId },
       launch: 'e', buildId: 'b', presets: '', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
     const registration = { execution: host, driverId: 'codex', authMode: 'subscription' as const, configRef: 'found-codex' };

@@ -23,7 +23,7 @@ export interface Prompt {
   cancelled: boolean;
 }
 export type PendingApproval = Omit<ApprovalPending, 'header'>;
-export function permissionRequest(id: RpcId, params: Fields, target: VendorRoundRef, sourceRef: string) {
+export function permissionRequest(id: RpcId, params: Fields, target: VendorRoundRef, sourceRef: string, ownerAsk?: boolean) {
   const tool = object(params.toolCall);
   if (id === '' || !nonEmptyString(tool?.toolCallId) || !nonEmptyString(tool.name) || !Array.isArray(params.options)) {
     throw new Error('Invalid session/request_permission toolCall or options');
@@ -33,7 +33,8 @@ export function permissionRequest(id: RpcId, params: Fields, target: VendorRound
   // Preserve the JSON-RPC ID type. A server request and a client prompt may have the same ID.
   const report: PendingApproval = { kind: 'driver.approvalPending', vendorRequestId: String(id),
     toolCallId: tool.toolCallId, toolName: tool.name, input, sourceRef, target,
-    parameterDigest: createHash('sha256').update(canonicalJson({ tool: tool.name, input })).digest('hex') };
+    parameterDigest: createHash('sha256').update(canonicalJson({ tool: tool.name, input })).digest('hex'),
+    ...(ownerAsk && { ownerAsk: true as const }) };
   return { report, id, options: params.options.map(object) };
 }
 
@@ -107,9 +108,11 @@ export class TranscriptSteps {
   }
 }
 
+// Zero-turn usage probe per measured version. 1.5.27 rejects --app-data-dir on usage;
+// it uses its default data directory under the launch HOME and the login that HOME reaches.
 export function quotaArguments(verifiedExecutableVersion: string) {
-  if (!['1.5.22', '1.5.23'].includes(verifiedExecutableVersion)) throw new Error('No zero-turn usage probe evidence for this executable version');
-  return ['usage', '--json'] as const;
+  if (verifiedExecutableVersion === '1.5.27') return ['usage', '--json'] as const;
+  throw new Error('No zero-turn usage probe evidence for this executable version');
 }
 export function quotaWindows(snapshot: Fields, accountRef: string, observedAtMs: number, sourceRef: string) {
   const command = object(snapshot.command);

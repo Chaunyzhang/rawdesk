@@ -3,16 +3,18 @@ import { isDeepStrictEqual } from 'node:util';
 import { canonicalJson, type EngineEndpointRegistration } from '@rawdesk/contracts/base';
 import type * as D from '@rawdesk/contracts/driver';
 import { getValidator } from '@rawdesk/contracts/driver/validate';
-import { hostOpenDigest, type DeclineVendorTurn, type HostOpen, type OpenRound, type SendEvidence } from '@rawdesk/contracts/harness';
+import { hostOpenDigest, type DeclineVendorTurn, type ExecutionFrame, type HostOpen, type OpenRound, type SendEvidence } from '@rawdesk/contracts/harness';
 import type { TreeIdentityReport, TreeOutput } from '@rawdesk/contracts/tree';
-import { parameterDigest, withdrawRequest, type AppliedConfig } from '@rawdesk/driver-claude/events';
+import { claudeAsksOwner, parameterDigest, withdrawRequest, type AppliedConfig } from '@rawdesk/driver-claude/events';
 import type { ClaudeLaunchEvidence } from '@rawdesk/driver-claude/capabilities';
 import { selfTurnCause, selfTurnStart, sendClaudeMail, translateClaudeControlLine } from '@rawdesk/driver-claude/control';
 import { claudeDriverVersion, startClaude, type SessionConfig, type TreeProcessPort,
   type PermissionCall, type PermissionDecision } from '@rawdesk/driver-claude/sdk';
+import type { PreToolRound } from '@rawdesk/driver-claude/pre-tool';
 import type { AttachedPipe } from '@rawdesk/driver-claude/reattach';
-import { CheckpointFile, claudeRequests, enqueue, enqueueHarnessReport, liveRound, reconcileResultUsage, type HeldVendorTurn,
-  type SessionCheckpoint, type ModelUsageDifferences } from './checkpoint.js';
+import { CheckpointFile, childRequestKey, claudeRequests, dropApprovedPreToolUse, dropAttemptOwnerAnswers, dropOwnerAnswer,
+  enqueue, enqueueHarnessReport, hasApprovedPreToolUse, liveRound, reconcileResultUsage, saveOwnerAnswer,
+  type ClaudeOwnerAnswer, type HeldVendorTurn, type SessionCheckpoint, type ModelUsageDifferences } from './checkpoint.js';
 import { answeredClaudeRequest, claudeControlRequest, claudeSelfWake, holdVendorLine, moveBackgroundRequests, reportSession,
   withdrawClaudeRequests } from './child-observations.js';
 import { denialText, vendorTurnNotice } from './subagent-text.js';
@@ -144,6 +146,14 @@ export interface SessionPorts<Frame extends OpenRound = OpenRound> {
 const validOpen = getValidator('#/definitions/OpenRoundV2');
 const validDecline = getValidator('#/definitions/DeclineVendorTurn');
 
+export function ownerAnswerDecision(answer: ClaudeOwnerAnswer): PermissionDecision {
+  if (answer.decision === 'allow') return { behavior: 'allow' };
+  if (answer.basis === 'expired') return { behavior: 'deny', message: '等待老板答复已过期，未执行。' };
+  if (answer.basis === 'cancelled') return { behavior: 'deny', message: '这次请求已取消，未执行。' };
+  if (answer.basis === 'invalid') return { behavior: 'deny', message: '这次请求已失效，未执行。' };
+  return { behavior: 'deny', message: '老板没有同意这一步，未执行。' };
+}
+
 export class HostedSession<Frame extends OpenRound = OpenRound> {
   readonly engine: EngineLink;
   readonly permissions: ClaudePermissions;
@@ -181,6 +191,14 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
 
   vendorLive() {
     return !!this.sdk && !this.initializing && !this.store.openInProgress && !this.disconnected.signal.aborted && !this.handoff?.signal.aborted;
+  }
+
+  private permissionMode(state = this.store.snapshot(), override?: string) {
+    return override ?? this.config?.permissionMode ?? state.admission?.permit.binding.permissionMode;
+  }
+
+  asksOwner() {
+    return claudeAsksOwner(this.permissionMode());
   }
 
   io<T>(work: () => Promise<T>) {
@@ -223,7 +241,8 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
         config.accountRef !== binding.accountRef || config.accountConfigVersion !== binding.accountConfigVersion ||
         config.grantVersion !== binding.grantVersion || config.settingsVersion !== binding.settingsVersion ||
         config.driverVersion !== claudeDriverVersion || config.driverVersion !== binding.driverVersion ||
-        launchModelMismatch(config, binding.model) || (this.config && !isDeepStrictEqual(this.config, config))) {
+        launchModelMismatch(config, binding.model) || config.permissionMode !== binding.permissionMode ||
+        (this.config && !isDeepStrictEqual(this.config, config))) {
       throw new Error('Resolved launch configuration does not match the permit or running CLI');
     }
     if (!this.sdk && !isDeepStrictEqual(frame.header.sender, frame.header.receiver)) {
@@ -373,7 +392,8 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
     if (state.active && config.accountRef !== state.active.accountRef) throw new Error('Original account mismatch');
     if (binding && (config.accountRef !== binding.accountRef || config.accountConfigVersion !== binding.accountConfigVersion ||
         config.grantVersion !== binding.grantVersion || config.settingsVersion !== binding.settingsVersion ||
-        launchModelMismatch(config, binding.model))) throw new Error('Original session configuration mismatch');
+        launchModelMismatch(config, binding.model) || config.permissionMode !== binding.permissionMode))
+      throw new Error('Original session configuration mismatch');
     // SDK initialization can surface a callback before the successor's engine
     // handshake. Keep PreToolUse on its original request until that link is live.
     this.permissions.engineDetached();
@@ -386,7 +406,8 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
         opening: () => launch && this.ports.opening?.(launch),
         hold: (state, line, sequence, observedAtMs) => this.holdLine(state, line, sequence, observedAtMs),
         whileHeld: (toolUseId, signal) => this.permissions.whileHeld(toolUseId, AbortSignal.any([signal, this.disconnected.signal])),
-        decide: this.ports.decide, modelUsageDifferences: this.ports.modelUsageDifferences, flush: () => this.engine.flush() });
+        decide: (target, call) => this.decidePermission(target, call, config.permissionMode),
+        modelUsageDifferences: this.ports.modelUsageDifferences, flush: () => this.engine.flush() });
       this.handoff = attached.handoff;
       const signal = attached.handoff.signal;
       if (signal.aborted) this.disconnected.abort(signal.reason);
@@ -511,14 +532,17 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
     const launch = this.launchEvidence?.();
     const opening = launch && this.ports.opening?.(launch);
     const consumptionId = state.active?.live.consumptionId;
+    const asks = claudeAsksOwner(this.config?.permissionMode ?? state.admission?.permit.binding.permissionMode);
     // A background subagent's callback, or one with no open round, is not this round's request.
-    if (claudeControlRequest(state, JSON.parse(line), observedAtMs, reportSession(state, opening?.session))) return;
+    if (claudeControlRequest(state, JSON.parse(line), observedAtMs, reportSession(state, opening?.session), asks)) return;
     const hadActive = !!state.active, turn = state.selfWake?.turn?.id;
-    const config = opening ? { ...this.config!, opening, accountState: (report: Omit<D.AccountReport, 'header'>) =>
+    const baseConfig = opening ? { ...this.config!, opening, accountState: (report: Omit<D.AccountReport, 'header'>) =>
       enqueueHarnessReport(state, report) } : this.config!;
+    const config = state.active ? { ...baseConfig, ownerApproved: (toolCallId: string, digest: string) =>
+      hasApprovedPreToolUse(state, state.active!.live.target.round.attemptId, toolCallId, digest) } : baseConfig;
     const reports = translateClaudeControlLine(state.active, config, line, sequence, observedAtMs,
       consumptionId ? snapshot => reconcileResultUsage(state, consumptionId, snapshot, this.ports.modelUsageDifferences) : undefined, state);
-    if (reports.some(report => report.kind === 'driver.terminal')) moveBackgroundRequests(state, opening?.session);
+    if (reports.some(report => report.kind === 'driver.terminal')) moveBackgroundRequests(state, opening?.session, asks);
     recordClaudeReports(state, reports, line, sequence, opening?.session);
     if (reports.some(report => report.kind === 'driver.terminal')) delete state.active;
     if (!hadActive) claudeSelfWake(state, line, turn, sequence, observedAtMs, this.ports.modelUsageDifferences, opening?.session,
@@ -596,55 +620,182 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
   private async permission(call: PermissionCall): Promise<PermissionDecision> {
     const signal = AbortSignal.any([call.signal, this.disconnected.signal]);
     await this.permissions.whileHeld(call.toolUseId, signal);
-    const round = this.store.snapshot().active;
+    const state = this.store.snapshot();
+    const round = state.active;
     const request = round?.live.pendingRequests.find(item => item.vendorRequestId === call.requestId);
     if (!request) return this.childPermission(call, signal);
+    const digest = parameterDigest(call.tool, call.input);
     if (!round || !request || request.toolCallId !== call.toolUseId ||
-        request.parameterDigest !== parameterDigest(call.tool, call.input)) throw new Error('Permission request mismatch');
-    const aborted = Promise.withResolvers<never>();
-    const onAbort = () => aborted.reject(signal.reason);
-    signal.addEventListener('abort', onAbort, { once: true });
+        request.parameterDigest !== digest) throw new Error('Permission request mismatch');
+    const key = childRequestKey(round.live.target, call.requestId);
+    const ask = claudeAsksOwner(this.permissionMode(state)) &&
+      !hasApprovedPreToolUse(state, round.live.target.round.attemptId, call.toolUseId, digest);
     try {
+      const decision = ask ? await this.awaitOwner(round.live.target, call.requestId, signal)
+        : await this.raceAbort(signal, () => this.ports.decide(round.live.target, { ...call, signal }));
       signal.throwIfAborted();
-      const decision = await Promise.race([this.ports.decide(round.live.target, { ...call, signal }), aborted.promise]);
-      signal.throwIfAborted();
-      const live = this.store.snapshot().active?.live;
-      if (!isDeepStrictEqual(live?.target, round.live.target) ||
-          !live?.pendingRequests.some(item => isDeepStrictEqual(item, request))) throw new Error('Permission request expired');
+      const latest = this.store.snapshot();
+      const live = latest.active?.live;
+      const stillActive = isDeepStrictEqual(live?.target, round.live.target) &&
+        live?.pendingRequests.some(item => isDeepStrictEqual(item, request));
+      const movedChild = claudeRequests(latest).some(([, entry]) => entry.kind === 'claudeCanUseTool' &&
+        entry.state === 'waiting' && entry.vendorRequestId === request.vendorRequestId &&
+        entry.toolCallId === request.toolCallId && entry.parameterDigest === request.parameterDigest &&
+        isDeepStrictEqual(entry.target, round.live.target));
+      if (!stillActive && !movedChild) throw new Error('Permission request expired');
       return decision;
     } catch (error) {
       if (signal.aborted && !await this.transferred()) {
         const outcome = this.disconnected.signal.aborted ? 'disconnected' :
           signal.reason?.name === 'TimeoutError' ? 'timedOut' : 'cancelled';
-        await this.store.update(state => {
-          if (state.active?.live.target.round.attemptId === round.live.target.round.attemptId) {
-            enqueue(state, withdrawRequest(state.active, call.requestId, outcome));
+        await this.store.update(next => {
+          if (next.active?.live.target.round.attemptId === round.live.target.round.attemptId) {
+            enqueue(next, withdrawRequest(next.active, call.requestId, outcome));
           }
+          withdrawClaudeRequests(next, outcome === 'timedOut' ? 'cancelled' : outcome,
+            entry => entry.kind === 'claudeCanUseTool' && entry.vendorRequestId === call.requestId &&
+              isDeepStrictEqual(entry.target, round.live.target));
+          dropOwnerAnswer(next, key);
         });
         this.engine.flush();
       }
       throw error;
-    } finally { signal.removeEventListener('abort', onAbort); }
+    }
+  }
+
+  // The owner's answers (and closing denials) to Claude's own questions, by [attemptId, vendorRequestId].
+  // Answers are also persisted in the checkpoint so a restarted host still delivers them after reattach.
+  private ownerAnswers = new Map<string, PromiseWithResolvers<ClaudeOwnerAnswer>>();
+
+  private async raceAbort<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> {
+    signal.throwIfAborted();
+    const aborted = Promise.withResolvers<never>();
+    const onAbort = () => aborted.reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    try { return await Promise.race([work(), aborted.promise]); }
+    finally { signal.removeEventListener('abort', onAbort); }
+  }
+
+  private async awaitOwner(target: D.VendorRoundRef, requestId: string, signal: AbortSignal): Promise<PermissionDecision> {
+    signal.throwIfAborted();
+    const key = childRequestKey(target, requestId);
+    const saved = this.store.snapshot().ownerAnswers?.[key];
+    if (saved) return ownerAnswerDecision(saved);
+    try {
+      return ownerAnswerDecision(await this.raceAbort(signal, () => {
+        let waiting = this.ownerAnswers.get(key);
+        if (!waiting) this.ownerAnswers.set(key, waiting = Promise.withResolvers<ClaudeOwnerAnswer>());
+        return waiting.promise;
+      }));
+    } finally {
+      this.ownerAnswers.delete(key);
+    }
+  }
+
+  private async decidePermission(target: D.VendorRoundRef, call: PermissionCall, permissionMode?: string): Promise<PermissionDecision> {
+    const state = this.store.snapshot();
+    const digest = parameterDigest(call.tool, call.input);
+    const child = claudeRequests(state).find(([, entry]) => entry.kind === 'claudeCanUseTool' &&
+      entry.state === 'waiting' && entry.vendorRequestId === call.requestId &&
+      isDeepStrictEqual(entry.target, target))?.[1];
+    const ask = child ? !!child.ownerAsk
+      : claudeAsksOwner(this.permissionMode(state, permissionMode)) &&
+        !hasApprovedPreToolUse(state, target.round.attemptId, call.toolUseId, digest);
+    return ask ? this.awaitOwner(target, call.requestId, call.signal) : this.ports.decide(target, call);
+  }
+
+  // The engine's ownerAnswer or closing denial (expired/invalid/cancelled) for a pending ownerAsk request.
+  async answerOwner(frame: ExecutionFrame): Promise<SendEvidence> {
+    const { intent } = frame;
+    if (intent.kind !== 'permissionReply') throw new Error('Expected an owner answer or closing denial');
+    const basis = intent.basis === 'ownerAnswer' ? 'ownerAnswer'
+      : intent.decision === 'deny' && (intent.basis === 'expired' || intent.basis === 'invalid' || intent.basis === 'cancelled')
+        ? intent.basis : undefined;
+    if (!basis) throw new Error('Expected an owner answer or closing denial');
+    const answer: ClaudeOwnerAnswer = { decision: intent.decision, basis };
+    const key = childRequestKey(frame.target, frame.originalRequestId);
+    const outcome = await this.store.update(next => {
+      const live = next.active?.live;
+      const activeMatch = live && isDeepStrictEqual(live.target, frame.target) &&
+        live.pendingRequests.some(item => item.vendorRequestId === frame.originalRequestId &&
+          item.toolCallId === intent.toolCallId && item.parameterDigest === frame.parameterDigest);
+      if (activeMatch) {
+        const isPreToolUse = !!(next.active as PreToolRound | undefined)?.preToolUse?.some(h => h.vendorRequestId === frame.originalRequestId);
+        const isAsk = !isPreToolUse && claudeAsksOwner(this.permissionMode(next)) &&
+          !hasApprovedPreToolUse(next, frame.target.round.attemptId, intent.toolCallId, frame.parameterDigest);
+        if (!isAsk) return 'denied' as const;
+        saveOwnerAnswer(next, key, answer);
+        return 'saved' as const;
+      }
+      const childMatch = claudeRequests(next).find(([, entry]) => entry.kind === 'claudeCanUseTool' &&
+        entry.state === 'waiting' && isDeepStrictEqual(entry.target, frame.target) &&
+        entry.vendorRequestId === frame.originalRequestId && entry.toolCallId === intent.toolCallId &&
+        entry.parameterDigest === frame.parameterDigest)?.[1];
+      if (childMatch) {
+        if (!childMatch.ownerAsk) return 'denied' as const;
+        saveOwnerAnswer(next, key, answer);
+        return 'saved' as const;
+      }
+      return 'notFound' as const;
+    });
+    if (outcome === 'denied') throw new Error('ACCESS_DENIED');
+    if (outcome === 'notFound') return { state: 'notSent', sourceRef: frame.header.requestId };
+    let waiting = this.ownerAnswers.get(key);
+    if (!waiting) this.ownerAnswers.set(key, waiting = Promise.withResolvers<ClaudeOwnerAnswer>());
+    waiting.resolve(answer);
+    return { state: 'possiblySent', sourceRef: frame.header.requestId };
   }
 
   // can_use_tool after a background subagent's PreToolUse was allowed. Its R1 entry was admitted.
   private async childPermission(call: PermissionCall, signal: AbortSignal): Promise<PermissionDecision> {
+    const digest = parameterDigest(call.tool, call.input);
     const find = () => claudeRequests(this.store.snapshot()).find(([, entry]) =>
       entry.kind === 'claudeCanUseTool' && entry.vendorRequestId === call.requestId)?.[1];
     const entry = find();
-    if (!entry || entry.toolCallId !== call.toolUseId || entry.parameterDigest !== parameterDigest(call.tool, call.input))
+    if (!entry || entry.toolCallId !== call.toolUseId || entry.parameterDigest !== digest)
       throw new Error('Permission request mismatch');
     if (entry.state === 'denied') return { behavior: 'deny', message: denialText(entry.reason ?? 'parentEnded') };
-    signal.throwIfAborted();
-    const decision = await this.ports.decide(entry.target, { ...call, signal });
-    signal.throwIfAborted();
-    if (!isDeepStrictEqual(find(), entry)) throw new Error('Permission request expired');
-    return decision;
+    const stillWaiting = () => {
+      const current = find();
+      return !!current && current.state === 'waiting' && current.toolCallId === entry.toolCallId &&
+        current.parameterDigest === entry.parameterDigest && isDeepStrictEqual(current.target, entry.target);
+    };
+    if (!entry.ownerAsk) {
+      signal.throwIfAborted();
+      const decision = await this.ports.decide(entry.target, { ...call, signal });
+      signal.throwIfAborted();
+      if (!stillWaiting()) throw new Error('Permission request expired');
+      return decision;
+    }
+    const key = childRequestKey(entry.target, call.requestId);
+    try {
+      const decision = await this.awaitOwner(entry.target, call.requestId, signal);
+      signal.throwIfAborted();
+      if (!stillWaiting()) throw new Error('Permission request expired');
+      return decision;
+    } catch (error) {
+      if (signal.aborted && !await this.transferred()) {
+        const outcome = this.disconnected.signal.aborted ? 'disconnected' : 'cancelled';
+        await this.store.update(next => {
+          withdrawClaudeRequests(next, outcome, item => item.kind === 'claudeCanUseTool' &&
+            item.vendorRequestId === call.requestId && isDeepStrictEqual(item.target, entry.target));
+          dropOwnerAnswer(next, key);
+        });
+        this.engine.flush();
+      }
+      throw error;
+    }
   }
 
   private async answered(id: string) {
     await this.store.update(state => {
-      if (state.active) state.active.live.pendingRequests = state.active.live.pendingRequests.filter(item => item.vendorRequestId !== id);
+      if (state.active) {
+        const removed = state.active.live.pendingRequests.find(item => item.vendorRequestId === id);
+        state.active.live.pendingRequests = state.active.live.pendingRequests.filter(item => item.vendorRequestId !== id);
+        dropOwnerAnswer(state, childRequestKey(state.active.live.target, id));
+        if (removed) dropApprovedPreToolUse(state, item => item.attemptId === state.active!.live.target.round.attemptId &&
+          item.toolCallId === removed.toolCallId);
+      }
       answeredClaudeRequest(state, id);
     });
     this.engine.flush();
@@ -676,8 +827,12 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
         this.replayHeld(state, held, { vendorTurnId: held.vendorTurnId, notice: vendorTurnNotice('vendorClosed') });
       }
       const round = state.active;
-      if (round) for (const request of [...round.live.pendingRequests]) {
-        enqueue(state, withdrawRequest(round, request.vendorRequestId, 'disconnected'));
+      if (round) {
+        for (const request of [...round.live.pendingRequests]) {
+          enqueue(state, withdrawRequest(round, request.vendorRequestId, 'disconnected'));
+        }
+        dropAttemptOwnerAnswers(state, round.live.target.round.attemptId);
+        dropApprovedPreToolUse(state, item => item.attemptId === round.live.target.round.attemptId);
       }
       withdrawClaudeRequests(state, 'disconnected');
     });

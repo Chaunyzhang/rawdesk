@@ -16,7 +16,7 @@ it('keeps original placement commands usable and routes qualified device, accoun
   const role = { ...world, roleId: 'editor' };
   const placement = { ...execution, workspace: { ownerDeviceId: execution.deviceId, rootId: 'drafts', relativePath: '.' } };
   const selection = { accountRef: 'account-7' };
-  const spawn = { presetRoleKey: 'editor', displayName: 'Editor' };
+  const spawn = { baseRoleId: 'editor', displayName: 'Editor' };
   const start = { occupancyGeneration: 0 };
   const replace = { occupancyGeneration: 4, selection, mode: 'carry' };
   for (const [method, params, original] of [

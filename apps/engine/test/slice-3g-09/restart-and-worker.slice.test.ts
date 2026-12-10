@@ -68,7 +68,7 @@ it('survives world database restart with partial consumed deletion, temp Worker 
       f.configure(tx, sibling, scope, '同僚', 1);
       put(tx, { domain: 'organization.worker', id: tempWorker.roleId }, {
         role: tempWorker, initiatorRole: ceo, commandId: 'spawn-temp', archived: false,
-        version: 1, presetRoleKey: 'editor', ...scope, displayName: '临时专家',
+        version: 1, baseRoleId: 'editor', ...scope, displayName: '临时专家',
       });
     });
 

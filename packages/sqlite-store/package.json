@@ -28,6 +28,10 @@
       "types": "./target/src/writer-epoch.d.ts",
       "default": "./target/src/writer-epoch.js"
     },
+    "./wal-maintenance": {
+      "types": "./target/src/wal-maintenance.d.ts",
+      "default": "./target/src/wal-maintenance.js"
+    },
     "./group-read": {
       "types": "./target/src/group-read.d.ts",
       "default": "./target/src/group-read.js"

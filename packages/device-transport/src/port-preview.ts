@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { createConnection, isIP } from 'node:net';
+import { isIP } from 'node:net';
 import { Duplex } from 'node:stream';
 import type { CommandError, ErrorCode, InstanceAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import {
@@ -9,7 +9,7 @@ import {
 } from '@rawdesk/contracts/devices';
 import { getValidator } from '@rawdesk/contracts/devices/validate';
 import type { LanPorts } from './lan.js';
-import { localFailure } from './local.js';
+import { connectWithSignal, localFailure } from './local.js';
 
 export const listPortsMethod = 'devices.listPorts';
 export const openPreviewMethod = 'devices.openPortPreview';
@@ -166,7 +166,7 @@ async function whileOpen<T>(operation: () => Promise<T>, signal: AbortSignal) {
 }
 
 async function dialTarget(address: string, port: number, signal: AbortSignal) {
-  const socket = createConnection({ host: address, port, allowHalfOpen: true, signal });
+  const socket = connectWithSignal({ host: address, port, allowHalfOpen: true }, signal);
   try { await once(socket, 'connect', { signal }); return socket; }
   catch { socket.destroy(); throw fault('EXTERNAL_UNAVAILABLE', 'listener'); }
 }

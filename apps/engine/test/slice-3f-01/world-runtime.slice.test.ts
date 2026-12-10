@@ -2,7 +2,6 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { fileURLToPath } from 'node:url';
 import { MessageChannel, Worker } from 'node:worker_threads';
 import { expect, it } from 'vitest';
 import { platformLayout, type CreateWorldRequest, type WireCommandEnvelope } from '@rawdesk/contracts/base';
@@ -11,8 +10,7 @@ import { getValidator as ownerValidator } from '@rawdesk/contracts/owner/validat
 import { operations as round } from '@rawdesk/contracts/round/operations';
 import { getValidator as roundValidator } from '@rawdesk/contracts/round/validate';
 import { engineAt, socketDirectory } from '@rawdesk/device-transport/local';
-import { worldAddressFor } from '@rawdesk/organization/preset';
-import { BUILTIN_RAW_ROLE_ID } from '@rawdesk/organization/world-preset';
+import { BUILTIN_RAW_ROLE_ID, worldAddressFor } from '@rawdesk/organization/world';
 import { createFinalReaders } from '../../src/runtime/final-reader.js';
 import { publicGroups } from '../../src/runtime/operation-groups.js';
 import { controls, maxControlIdBytes } from '../../src/runtime/owner-control.js';
@@ -26,9 +24,9 @@ function instanceFixture() {
   const instance = { deviceId: 'fixture', instanceId: basename(root) };
   const endpoint = { instanceId: instance.instanceId, instanceRoot: root };
   const options = { instance, endpoint, launch: 'first', buildId: 'test', previous: [],
-    build: { buildId: 'test', artifactDigest: '1'.repeat(64) }, presets: fileURLToPath(new URL('../../../../presets/', import.meta.url)) };
+    build: { buildId: 'test', artifactDigest: '1'.repeat(64) }, presets: '' };
   const create: CreateWorldRequest = { protocolMajor: 1, commandId: 'create-world', method: 'organization.create', target: instance,
-    params: { presetId: 'default', workspace: { ownerDeviceId: instance.deviceId, rootId: 'office', relativePath: '.' } } };
+    params: { workspace: { ownerDeviceId: instance.deviceId, rootId: 'office', relativePath: '.' } } };
   const world = worldAddressFor(create, { source: instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 });
   writeFileSync(join(root, 'local-identity.json'), JSON.stringify({ instance, key: 'fixture' }));
   const sockets = socketDirectory(endpoint);
