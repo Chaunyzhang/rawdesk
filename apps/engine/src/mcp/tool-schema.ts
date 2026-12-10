@@ -78,12 +78,30 @@ function hoistRepeated(root: Schema, defs: Fields, refHints: Map<string, string>
   const usedNames = new Set(Object.keys(defs));
   let fallbackIndex = 0;
 
+  const visitChildren = (node: Fields, visit: (child: unknown, key: string) => void) => {
+    for (const [key, value] of Object.entries(node)) {
+      if (key === 'properties' && object(value)) {
+        for (const propSchema of Object.values(value)) visit(propSchema, key);
+      } else {
+        visit(value, key);
+      }
+    }
+  };
+
   const replaceNode = (node: unknown, targetSig: string, ref: string): unknown => {
     if (Array.isArray(node)) return node.map(item => replaceNode(item, targetSig, ref));
     if (!object(node)) return node;
     if (JSON.stringify(node) === targetSig) return { $ref: ref };
-    return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, replaceNode(v, targetSig, ref)]));
+    return replaceChildren(node, targetSig, ref);
   };
+
+  const replaceChildren = (node: Fields, targetSig: string, ref: string): Fields =>
+    Object.fromEntries(Object.entries(node).map(([k, v]) => [
+      k,
+      k === 'properties' && object(v)
+        ? Object.fromEntries(Object.entries(v).map(([pk, pv]) => [pk, replaceNode(pv, targetSig, ref)]))
+        : replaceNode(v, targetSig, ref),
+    ]));
 
   for (;;) {
     const counts = new Map<string, number>();
@@ -96,39 +114,38 @@ function hoistRepeated(root: Schema, defs: Fields, refHints: Map<string, string>
         counts.set(sig, (counts.get(sig) ?? 0) + 1);
         if (!samples.has(sig)) samples.set(sig, node as Schema);
       }
-      for (const value of Object.values(node)) walk(value);
+      visitChildren(node, child => walk(child));
     };
     walk(current);
     for (const def of Object.values(defs)) {
-      if (object(def)) for (const value of Object.values(def)) walk(value);
+      if (object(def)) visitChildren(def, child => walk(child));
     }
 
-    let best: { sig: string; baseName: string; gain: number } | undefined;
+    let best: { sig: string; hint: string | undefined; gain: number } | undefined;
     for (const [sig, count] of counts.entries()) {
       if (count < 2) continue;
-      const baseName = refHints.get(sig) ?? ('def' + fallbackIndex);
+      const hint = refHints.get(sig);
+      const baseName = hint ?? ('def' + fallbackIndex);
       const refBytes = 17 + baseName.length + 2; // {"$ref":"#/definitions/<name>"}
       const defOverhead = baseName.length + 4;  // "<name>":...,
       const gain = (count - 1) * (sig.length - refBytes) - defOverhead;
       if (gain <= 0) continue;
       if (!best || sig.length > best.sig.length || (sig.length === best.sig.length && gain > best.gain)) {
-        best = { sig, baseName, gain };
+        best = { sig, hint, gain };
       }
     }
     if (!best) break;
 
-    let name = best.baseName;
-    if (usedNames.has(name)) {
-      if (name.startsWith('def')) {
-        while (usedNames.has('def' + fallbackIndex)) fallbackIndex++;
-        name = 'def' + fallbackIndex++;
-      } else {
-        let suffix = 2;
-        while (usedNames.has(name + suffix)) suffix++;
-        name = name + suffix;
-      }
-    } else if (name.startsWith('def')) {
-      fallbackIndex++;
+    let name: string;
+    if (best.hint === undefined) {
+      while (usedNames.has('def' + fallbackIndex)) fallbackIndex++;
+      name = 'def' + fallbackIndex++;
+    } else if (!usedNames.has(best.hint)) {
+      name = best.hint;
+    } else {
+      let suffix = 2;
+      while (usedNames.has(best.hint + suffix)) suffix++;
+      name = best.hint + suffix;
     }
     usedNames.add(name);
 
@@ -136,7 +153,7 @@ function hoistRepeated(root: Schema, defs: Fields, refHints: Map<string, string>
     current = replaceNode(current, best.sig, ref) as Schema;
     for (const key of Object.keys(defs)) {
       const def = defs[key];
-      if (object(def)) defs[key] = Object.fromEntries(Object.entries(def).map(([k, v]) => [k, replaceNode(v, best!.sig, ref)]));
+      if (object(def)) defs[key] = replaceChildren(def, best.sig, ref);
     }
     defs[name] = samples.get(best.sig)!;
   }
@@ -146,7 +163,7 @@ function hoistRepeated(root: Schema, defs: Fields, refHints: Map<string, string>
 
 // Clients receive standalone input schemas. Resolve each reference relative to its
 // source document, retaining local definitions for recursive or repeated subtrees.
-function inline(input: Schema, file: string, get: Get): Schema {
+function inline(input: Schema, file: string, get: Get, prune?: (schema: Schema) => void): Schema {
   const definitions: Fields = {};
   const recursive = new Map<string, string>();
   const refHints = new Map<string, string>();
@@ -189,6 +206,7 @@ function inline(input: Schema, file: string, get: Get): Schema {
   }
   const expanded = stripPermissionMode(expand(input, file)) as Schema;
   for (const key of Object.keys(definitions)) definitions[key] = stripPermissionMode(definitions[key]);
+  prune?.(expanded);
   return hoistRepeated(expanded, definitions, refHints);
 }
 
@@ -290,19 +308,15 @@ function roleInput(method: string, branch: Schema, get: Get, file: string): { sc
     type: 'object',
     additionalProperties: false,
     required: [...(target ? [] : ['target']), 'params', ...(branch.required ?? [])],
-    properties: { ...(keepVersion && { expectedVersion: headerFields.expectedVersion }), ...visibleFields },
+    properties: { commandId: headerFields.commandId, ...(keepVersion && { expectedVersion: headerFields.expectedVersion }), ...visibleFields },
   };
-  let schema = inline(input, file, get);
-  if (method === 'inbox.reply') {
-    const params = schema.properties!.params;
-    params.oneOf = params.oneOf.filter((option: Schema) =>
-      option.properties!.kind.enum.some((kind: string) => kind === 'answer' || kind === 'opinion'));
-    schema = hoistRepeated(
-      Object.fromEntries(Object.entries(schema).filter(([k]) => k !== 'definitions')) as Schema,
-      { ...(schema.definitions as Fields | undefined) },
-      new Map(),
-    );
-  }
+  const schema = inline(input, file, get, method === 'inbox.reply'
+    ? root => {
+        const params = root.properties!.params;
+        params.oneOf = params.oneOf.filter((option: Schema) =>
+          option.properties!.kind.enum.some((kind: string) => kind === 'answer' || kind === 'opinion'));
+      }
+    : undefined);
   return { schema, ...(target && { target }) };
 }
 
@@ -318,9 +332,11 @@ function branchShape(get: Get, schema: Schema, value: Fields): { tagged: boolean
   if (variants && !schema.properties) return variants.map(s => branchShape(get, s, value)).sort(compareShape)[0]!;
   const required: string[] = schema.required ?? [];
   const keys = new Set([...Object.keys(schema.properties ?? {}), ...required]);
-  return { tagged: Boolean(schema.properties?.kind?.enum?.includes(value.kind) ||
-      (value.kind !== undefined && schema.properties?.kind?.const === value.kind) ||
-      (value.scope !== undefined && schema.properties?.scope?.const === value.scope)),
+  const kind = schema.properties?.kind ? deref(get, schema.properties.kind) : undefined;
+  const scope = schema.properties?.scope ? deref(get, schema.properties.scope) : undefined;
+  return { tagged: Boolean(kind?.enum?.includes(value.kind) ||
+      (value.kind !== undefined && kind?.const === value.kind) ||
+      (value.scope !== undefined && scope?.const === value.scope)),
     known: [...keys].filter(key => Object.hasOwn(value, key)).length,
     missing: required.filter(key => !Object.hasOwn(value, key)).length };
 }
@@ -364,7 +380,10 @@ function diagnose(get: Get, ref: string, schema: Schema, value: unknown, issues:
   if (object(value)) {
     const variants = schema[last.keyword] as Schema[] | undefined;
     if (['oneOf', 'anyOf'].includes(last.keyword) && Array.isArray(variants)) {
-      const tags = variants.flatMap(s => deref(get, s).properties?.kind?.enum ?? []);
+      const tags = variants.flatMap(s => {
+        const kind = deref(get, s).properties?.kind;
+        return kind ? (deref(get, kind).enum ?? []) : [];
+      });
       if (tags.length && Object.hasOwn(value, 'kind') && !tags.includes(value.kind))
         return { path: '/kind', hint: 'Allowed kind values: ' + tags.join(', ') };
       if (variants.every(s => { const d = deref(get, s); return Object.keys(d).length === 1 && d.required; })) {
@@ -382,7 +401,8 @@ function diagnose(get: Get, ref: string, schema: Schema, value: unknown, issues:
       return { path: '', hint: 'Choose one input shape' + (shapes.length ? ': ' + shapes.join(' or ') : '') };
     }
     if (last.keyword === 'not' && schema.not) {
-      const banned = (schema.not.anyOf ?? [schema.not]) as Schema[];
+      const notSchema = deref(get, schema.not);
+      const banned = (notSchema.anyOf ?? [notSchema]) as Schema[];
       const keys = banned.map(s => deref(get, s)).find(s => s.required?.every((k: string) => Object.hasOwn(value, k)))?.required;
       if (keys?.length === 1) return { path: '/' + escape(keys[0]!), hint: 'Omit ' + keys[0] + ' for this input' };
     }
@@ -418,8 +438,8 @@ function buildTool(branch: MethodBranch, get: Get, file: string, fallback: strin
   const validate = createValidators(id, [{ ...inputSchema, $id: id }]);
   const check = validate('#');
   return { inputSchema, description: descriptions[method] ?? fallback, ...(target && { target }), check(command: WireCommandEnvelope) {
-    // Strip commandId/envelope metadata omitted from tool schemas; validate selfTarget target separately before stripping.
-    const { protocolMajor: _major, method: _method, commandId: _commandId, ...rest } = command;
+    // Validate selfTarget RoleAddress separately before stripping target for the standalone schema check.
+    const { protocolMajor: _major, method: _method, ...rest } = command;
     let input: Record<string, unknown> = rest;
     if (target === 'role') {
       if (!roleTarget(command.target)) {

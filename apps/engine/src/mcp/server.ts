@@ -133,10 +133,8 @@ async function rpc(tools: ReturnType<typeof createSessionTools>, session: Sessio
             params: { pluginId: pluginTool.pluginId, name: pluginTool.name, input: args },
           }
         : (() => {
-            // Proxy request owns commandId; ignore any legacy commandId field supplied inside tool arguments.
-            const { commandId: _ignoredCommandId, ...toolArgs } = args;
-            const target = Object.hasOwn(toolArgs, 'target') ? undefined : tools.defaultTarget(method!, session);
-            return { ...toolArgs, ...(target && { target }), commandId, protocolMajor: 1, method: method! };
+            const target = Object.hasOwn(args, 'target') ? undefined : tools.defaultTarget(method!, session);
+            return { commandId, ...args, ...(target && { target }), protocolMajor: 1, method: method! };
           })();
       try {
         const result = await callSessionTool(tools, command as WireCommandEnvelope, session, verifyWorkspace);

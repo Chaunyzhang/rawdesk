@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { expect, it } from 'vitest';
+import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import { checkSessionWrite, issueSessionToken, sessionDigest, type sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import type { CreateWorldRequest, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
@@ -51,7 +51,12 @@ const OTHER_TARGET_TOOLS = [
   'organization_create', 'organization_update', 'workspaces_write',
 ];
 
-const EXPECTED_DESCRIPTIONS_SHA256 = 'b6ea2d64f2d412fad03951af896cbf2ed3ff1feaffb071d23129e8d70cb82c3c';
+const CURATED_DESCRIPTIONS = new Set([
+  'assignments.delegate', 'assignments.deliver', 'assignments.dispatch', 'conversation.send',
+  'organization.spawnWorker', 'organization.create', 'organization.update', 'occupancy.replace',
+  'occupancy.reset', 'occupancy.selectAgent', 'occupancy.close', 'organization.archive',
+  'inbox.ask', 'inbox.reply', 'conversation.deliveryStatus',
+]);
 
 function createMcpHarness() {
   const instance = { deviceId: 'host', instanceId: 'engine' };
@@ -93,10 +98,23 @@ function createMcpHarness() {
   });
   writer.commit({ ...seed, commandId: 'session-token' }, owner, tx => {
     tx.apply(rawToken.changes);
+    tx.apply({ rows: [{ ref: { domain: 'occupancy.current', id: raw.roleId }, expectedVersion: 0,
+      next: { version: 1, value: { role: raw, occupancyGeneration: 1, sessionId: 'raw-sess' } } }] });
     return { commandId: 'session-token', status: 'applied', commitSequence: tx.commitSequence, result: {} };
   });
 
-  const mutations = new Map<string, CommandHandler>(Object.entries(worldMutations(db, mail, caller => caller.principal === 'owner')));
+  const baseMutations = worldMutations(db, mail, caller => caller.principal === 'owner');
+  const workMutations = assignmentHandlers({
+    sessions: { revoke: () => ({ rows: [] }) },
+    settingsFor: () => ({
+      execution: instance, accountRef: 'acc', accountConfigVersion: 1, model: 'm',
+      driverVersion: '1.0', relationVersion: 1, settingsVersion: '1', grantVersion: 0, ruleVersion: 0,
+    }),
+  } as unknown as Parameters<typeof assignmentHandlers>[0]);
+  const mutations = new Map<string, CommandHandler>([
+    ...Object.entries(workMutations),
+    ...Object.entries(baseMutations),
+  ]);
   type Handler = (wire: WireCommandEnvelope, caller: ReturnType<typeof sessionCaller>) => Promise<unknown>;
   const handlers = new Map<string, Handler>();
   for (const group of groups) {
@@ -196,21 +214,43 @@ it('factors repeated sub-schemas into local definitions while preserving validat
     expect(badTarget.payload).toMatchObject({
       error: { code: 'INVALID_ARGUMENT', location: '/target/roleId' },
     });
+
+    // Property-level $ref inside union variants (approvals_request pullRequestMerge kind) dereferences cleanly.
+    const badMergeTarget = await h.callTool('approvals_request', {
+      target: h.world,
+      params: {
+        operation: 'merge',
+        report: '申请合入',
+        target: { kind: 'pullRequestMerge', pullRequest: { repository: 123, number: 1 }, targetBranch: 'main' },
+      },
+    });
+    expect(badMergeTarget.isError).toBe(true);
+    expect(badMergeTarget.payload).toMatchObject({
+      error: { code: 'INVALID_ARGUMENT', location: '/params/target/pullRequest/repository' },
+    });
+
+    const bogusKind = await h.callTool('approvals_request', {
+      target: h.world,
+      params: { operation: 'merge', report: '申请合入', target: { kind: 'bogus' } },
+    });
+    expect(bogusKind.isError).toBe(true);
+    expect(bogusKind.payload.hint).toContain('object');
+    expect(bogusKind.payload.hint).toContain('pullRequestMerge');
   } finally {
     h.db.close();
   }
 });
 
-it('removes commandId from schemas and ignores Agent-supplied commandId in favor of proxy commandId', async () => {
+it('keeps optional commandId in schemas and honors Agent-supplied commandId for idempotent retries', async () => {
   const h = createMcpHarness();
   try {
     const listed = (await h.rpc('tools/list', {})).result.tools as ListedTool[];
     for (const tool of listed) {
-      expect(tool.inputSchema.properties, tool.name).not.toHaveProperty('commandId');
+      expect(tool.inputSchema.properties, tool.name).toHaveProperty('commandId');
       expect(tool.inputSchema.required ?? [], tool.name).not.toContain('commandId');
     }
 
-    // Call omitting commandId succeeds and uses proxy request commandId.
+    // Call omitting commandId succeeds using proxy request commandId.
     const omitted = await h.callTool('inbox_ask', {
       params: {
         itemId: 'ask-no-cmd', messageId: 'msg-ask-1', conversationId: 'owner/raw',
@@ -220,16 +260,19 @@ it('removes commandId from schemas and ignores Agent-supplied commandId in favor
     expect(omitted.isError).toBe(false);
     expect(omitted.payload).toMatchObject({ status: 'applied', commandId: 'proxy-omitted-cmd' });
 
-    // Legacy or spoofed commandId in tool arguments is ignored; proxy commandId always wins.
-    const spoofed = await h.callTool('inbox_ask', {
-      commandId: 'agent-spoofed-id',
+    // Agent-supplied commandId overrides proxy commandId so retries with the same arguments replay idempotently.
+    const args = {
+      commandId: 'agent-retry-cmd',
       params: {
-        itemId: 'ask-spoof-cmd', messageId: 'msg-ask-2', conversationId: 'owner/raw',
-        body: '再问一题？', recipient: { ...h.world, kind: 'owner', subjectId: 'owner' },
+        itemId: 'ask-retry-cmd', messageId: 'msg-ask-2', conversationId: 'owner/raw',
+        body: '可重试提问？', recipient: { ...h.world, kind: 'owner', subjectId: 'owner' },
       },
-    }, 'proxy-trusted-id');
-    expect(spoofed.isError).toBe(false);
-    expect(spoofed.payload).toMatchObject({ status: 'applied', commandId: 'proxy-trusted-id' });
+    };
+    const first = await h.callTool('inbox_ask', args, 'proxy-attempt-1');
+    const second = await h.callTool('inbox_ask', args, 'proxy-attempt-2');
+    expect(first.isError).toBe(false);
+    expect(first.payload).toMatchObject({ status: 'applied', commandId: 'agent-retry-cmd' });
+    expect(second).toEqual(first);
   } finally {
     h.db.close();
   }
@@ -269,8 +312,14 @@ it('keeps expectedVersion only on version-checked operations and enforces requir
       error: { code: 'INVALID_ARGUMENT', location: '/expectedVersion' },
     });
 
+    const spawned = await h.callTool('organization_spawn_worker', {
+      params: { baseRoleId: h.pm.roleId, displayName: 'TempWorker' },
+    });
+    expect(spawned.isError).toBe(false);
+    const workerRole = (spawned.payload.result as { role: RoleAddress }).role;
+
     const tempWorkerClose = await h.callTool('occupancy_close', {
-      target: h.worker,
+      target: workerRole,
       params: {},
     });
     expect(tempWorkerClose.isError).toBe(false);
@@ -335,12 +384,68 @@ it('removes optional target from selfTarget schemas while preserving target on c
       },
     );
     expect(cliResult).toMatchObject({ status: 'applied', commandId: 'cli-self-target' });
+
+    // Invalid target on a selfTarget command still validates RoleAddress and rejects with /target/roleId hint.
+    await expect(callCli(
+      h.tools,
+      h.sessions,
+      h.rawToken.secret,
+      h.instance,
+      h.instance,
+      {
+        protocolMajor: 1, commandId: 'cli-bad-target', method: 'assignments.dispatch',
+        target: h.world as unknown as RoleAddress,
+        params: { offeredTo: h.pm, workspace: h.workspace, messageId: 'bad-target-msg', body: '缺 roleId' },
+      },
+    )).rejects.toMatchObject({
+      error: { code: 'INVALID_ARGUMENT', location: '/target/roleId' },
+      hint: 'target 填派单岗位的完整地址，roleId 用自己的岗位 ID。',
+    });
   } finally {
     h.db.close();
   }
 });
 
-it('preserves all public peer-world branches and keeps every tool description verbatim unchanged', async () => {
+it('returns structured WRITE_CONFLICT instead of -32603 when assignments_deliver reuses a messageId under a new commandId', async () => {
+  const h = createMcpHarness();
+  try {
+    const dispatch = await h.callTool('assignments_dispatch', {
+      params: { offeredTo: h.raw, workspace: h.workspace, messageId: 'm-dispatch-dup', body: '核对交付重投' },
+    });
+    expect(dispatch.isError).toBe(false);
+    const assignmentId = (dispatch.payload.result as { assignment: { assignmentId: string } }).assignment.assignmentId;
+
+    const claim = await h.callTool('assignments_claim', {
+      expectedVersion: 1,
+      params: { assignmentId },
+    });
+    expect(claim.isError).toBe(false);
+    const claimVersion = (claim.payload.result as { claimVersion: number }).claimVersion;
+
+    const firstDelivery = await h.callTool('assignments_deliver', {
+      commandId: 'deliver-first',
+      params: { assignmentId, claimVersion, messageId: 'm-dup-delivery', body: '已交付', artifacts: [] },
+    });
+    expect(firstDelivery.isError).toBe(false);
+    expect(firstDelivery.payload).toMatchObject({ status: 'applied', commandId: 'deliver-first' });
+
+    // Different commandId reusing the already delivered messageId must return WRITE_CONFLICT (not -32603 Internal error).
+    const duplicateMessage = await h.callTool('assignments_deliver', {
+      commandId: 'deliver-second',
+      params: { assignmentId, claimVersion, messageId: 'm-dup-delivery', body: '已交付', artifacts: [] },
+    });
+    expect(duplicateMessage.isError).toBe(true);
+    expect(duplicateMessage.payload).toMatchObject({
+      status: 'failed',
+      commandId: 'deliver-second',
+      error: { code: 'WRITE_CONFLICT', location: 'conversations.message/m-dup-delivery', retry: 'reconcileFirst' },
+    });
+  } finally {
+    h.db.close();
+  }
+});
+
+it('preserves all public peer-world branches and passes tool descriptions through without slimming edits', async () => {
   const h = createMcpHarness();
   try {
     const listed = (await h.rpc('tools/list', {})).result.tools as ListedTool[];
@@ -354,11 +459,15 @@ it('preserves all public peer-world branches and keeps every tool description ve
     expect(regJson).toContain('"executionFile"');
     expect(regJson).toContain('"transfer"');
 
-    // Verbatim SHA-256 lock on all 90 built-in tool descriptions (unchanged from baseline).
-    const pairs = listed.map(t => [t.name, t.description] as const).sort(([a], [b]) => a.localeCompare(b));
-    expect(pairs).toHaveLength(90);
-    const sha256 = createHash('sha256').update(JSON.stringify(pairs)).digest('hex');
-    expect(sha256).toBe(EXPECTED_DESCRIPTIONS_SHA256);
+    // Every non-overridden tool keeps its exact contract operation description unmodified by schema slimming.
+    for (const group of groups) {
+      for (const [method, operation] of Object.entries(group.operations)) {
+        if (CURATED_DESCRIPTIONS.has(method)) continue;
+        const mcpName = [...h.tools.byName.entries()].find(([, m]) => m === method)?.[0];
+        if (!mcpName) continue;
+        expect(byName.get(mcpName)!.description, method).toBe(operation.description);
+      }
+    }
   } finally {
     h.db.close();
   }

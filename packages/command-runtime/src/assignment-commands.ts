@@ -21,7 +21,7 @@ import { readNodeScopeCapabilities } from '@rawdesk/organization/world';
 import { appointCreatedRole, organizationReadPort } from './organization-commands.js';
 import { enforceConstraints, subjectOrgId, type ConstraintPort } from './constraint-port.js';
 import { admitRound } from './admit-round.js';
-import { recordedAssignmentAction, type CollaborationRequest } from './collaboration-ports.js';
+import { ensureFreshMailDelivery, recordedAssignmentAction, type CollaborationRequest } from './collaboration-ports.js';
 import type { CommandHandler } from './execute.js';
 import type { AuthenticatedCaller, DomainChanges, RowRef, TransactionReader, VersionedRow, WriteTransaction } from './ports.js';
 import type { ArtifactPort, SessionCallPort, WorkerPort, WorkRequest } from './work-ports.js';
@@ -215,6 +215,7 @@ function mail(tx: TransactionReader, request: WireCommandEnvelope, sender: Messa
   });
   // Filing the origin copy of an open offer does not address a worker.
   const addressed = sent.wakeRecipients.filter(to => mentions.some(role => isDeepStrictEqual(role, to)));
+  ensureFreshMailDelivery(tx, sent.message, request.commandId, addressed);
   return combine(sent.changes, ...addressed.flatMap(to => [
     markMailPending(sent.message, to, tx.readRow(mailWakeupRef(to))?.version ?? 0),
     recordDelivery(tx, queuedDelivery(sent.message, to)),
