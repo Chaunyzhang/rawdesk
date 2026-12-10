@@ -44,16 +44,16 @@ function publishFixtureExecutable(source, destination) {
   }
 }
 
-const updaterScratch = join(root, 'apps/supervisor/target/test/stage-3/task-6/updater');
+const updaterScratch = join(root, 'apps/supervisor/target/test/updater');
 const supervisorFixture = join(root, 'apps/supervisor/target/test/fixtures');
-const keyAgentFixture = join(root, 'packages/system-integrations/target/test/task-s1owner');
-const wireFixture = join(root, 'packages/contracts/target/test/task-6');
+const keyAgentFixture = join(root, 'packages/system-integrations/target/test/key-agent');
+const wireFixture = join(root, 'packages/contracts/target/test/wire-peer');
 const ownerSigningFixture = join(root, 'packages/system-integrations/target/test/owner-signing');
 const deviceFixture = join(root, 'packages/system-integrations/target/test/devices');
 const installFixture = join(root, 'packages/system-integrations/target/test/install');
 const processIdentityFixture = join(root, 'packages/process-platform/target/test');
 const fixtures = {
-  'task6-wire-proof': join(wireFixture, process.platform === 'win32' ? 'task6-wire-proof.exe' : 'task6-wire-proof'),
+  'wire-peer-proof': join(wireFixture, process.platform === 'win32' ? 'wire-peer-proof.exe' : 'wire-peer-proof'),
   'confirmation-proof': join(keyAgentFixture, 'confirmation-proof'),
   'key-agent-build': join(keyAgentFixture, '.build/debug'),
   'updater-build': join(updaterScratch, 'build/debug'),
@@ -147,16 +147,16 @@ function updaterSwift(command, ...args) {
 // only：要准备的夹具名（fixtures 的键）。不传就全部准备（整仓全量）；门槛只传选中测试用到的。
 export function buildTestFixtures(only) {
   const want = (...names) => !only || names.some(name => only.has(name));
-  if (want('task6-wire-proof')) {
+  if (want('wire-peer-proof')) {
   const wireOutput = execFileSync('cargo', ['build', '--locked', '--manifest-path',
     'packages/contracts/test/wire/wire-peer/Cargo.toml', '--message-format=json'], {
     cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'],
   });
   const wireExe = wireOutput.trim().split('\n').map(line => JSON.parse(line))
-    .find(message => message.executable && message.target?.name === 'task6-wire-proof')?.executable;
-  if (!wireExe) throw Error('Cargo did not emit the task6-wire-proof executable');
+    .find(message => message.executable && message.target?.name === 'wire-peer-proof')?.executable;
+  if (!wireExe) throw Error('Cargo did not emit the wire-peer-proof executable');
   mkdirSync(wireFixture, { recursive: true });
-  publishFixtureExecutable(wireExe, fixtures['task6-wire-proof']);
+  publishFixtureExecutable(wireExe, fixtures['wire-peer-proof']);
   }
 
   if (process.platform === 'win32' && want('vendor.exe')) {

@@ -16,7 +16,7 @@ import { operations as ownerOps } from '@rawdesk/contracts/owner/operations';
 let peer: string | undefined;
 
 function sendToRust(frame: unknown) {
-  const bin = peer ?? (peer = String(testFixture('task6-wire-proof')));
+  const bin = peer ?? (peer = String(testFixture('wire-peer-proof')));
   return spawnSync(bin, [], { input: JSON.stringify(frame), encoding: 'utf8' });
 }
 

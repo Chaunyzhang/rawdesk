@@ -1,5 +1,5 @@
 [package]
-name = "task6-wire-proof"
+name = "wire-peer-proof"
 version = "0.0.0"
 edition = "2021"
 publish = false
