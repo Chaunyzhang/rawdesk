@@ -10,7 +10,7 @@ fn round_trip<T: DeserializeOwned + Serialize>(wire: &Value) -> T {
 
 #[test]
 fn both_readers_keep_the_original_round_file_version_and_contiguous_position() {
-    let samples: Value = from_str(include_str!("wire.json")).unwrap();
+    let samples: Value = from_str(include_str!("remote-wire.json")).unwrap();
     let local = round_trip::<driver::OpenRoundV2>(&samples["localOpen"]);
     assert_eq!(local.permit.binding.execution.instance_id, "studio");
     let remote = round_trip::<harness::RemoteOpenRound>(&samples["remoteOpen"]);
@@ -40,7 +40,7 @@ fn both_readers_keep_the_original_round_file_version_and_contiguous_position() {
 
 #[test]
 fn readers_keep_the_open_directory_and_the_receipt_identity_across_reconnect() {
-    let samples: Value = from_str(include_str!("wire.json")).unwrap();
+    let samples: Value = from_str(include_str!("remote-wire.json")).unwrap();
     let listing = round_trip::<work::WorkspaceListing>(&samples["listing"]);
     let read = round_trip::<work::WorkspaceFileContents>(&samples["readFile"]);
     assert!(listing.entries.is_empty());

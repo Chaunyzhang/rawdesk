@@ -947,7 +947,7 @@ mod tests {
 
     fn sample_ack() -> RemoteArchiveAck {
         let wire: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../packages/contracts/test/stage-3/task-1b/wire.json"
+            "../../../packages/contracts/test/execution/remote-wire.json"
         ))
         .unwrap();
         serde_json::from_value(wire["archiveAck"].clone()).unwrap()

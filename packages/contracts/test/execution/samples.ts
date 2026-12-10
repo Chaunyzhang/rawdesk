@@ -10,7 +10,7 @@ export const samples: {
   chunkProgress: ChunkProgress;
   listing: OperationTypes['workspaces.list']['result']; readFile: OperationTypes['workspaces.read']['result'];
   cliRpc: RemoteSessionRPC; rpcLookup: RemoteSessionRPCLookup; missingReply: RemoteSessionRPCReply;
-} = JSON.parse(readFileSync(new URL('../stage-3/task-1b/wire.json', import.meta.url), 'utf8'));
+} = JSON.parse(readFileSync(new URL('./remote-wire.json', import.meta.url), 'utf8'));
 
 export const world = { deviceId: 'desk', instanceId: 'studio', worldId: 'press' };
 export const execution = { deviceId: 'worker-box', instanceId: 'exec-blue' };
