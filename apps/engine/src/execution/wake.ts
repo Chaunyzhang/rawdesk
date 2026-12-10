@@ -20,6 +20,7 @@ import type { PendingOriginal } from './pending-recovery.js';
 import type { RowRef, TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import type { BudgetPort } from '@rawdesk/command-runtime/round-ports';
 import { dispatchStatus, occupancyOf } from '@rawdesk/occupancy/close-worker';
+import { seatExecutionScope } from '@rawdesk/occupancy/accounts';
 import { bind } from '@rawdesk/occupancy/attempt';
 import { grantRef } from '@rawdesk/privacy/grant';
 import { BUILTIN_RAW_ROLE_ID, scopeCarriesCredentials } from '@rawdesk/organization/world';
@@ -518,7 +519,7 @@ export function nextMail(db: DatabaseSync, tx: TransactionReader, role: RoleAddr
   const { mail: first, assignment } = firstEntry;
   const scope = mailScope(tx, role, first, assignment);
   const placed = currentPlacement(tx, role);
-  const seatScope = role.roleId === BUILTIN_RAW_ROLE_ID ? { scope: 'world' as const, worldId: role.worldId } : scope;
+  const seatScope = seatExecutionScope(role, scope);
   const workspace = placedMailWorkspace(db, tx, role, first, placed, assignment) ?? seatWorkspace(db, tx, role, seatScope);
   const selection = first.groupId || first.relationId ? roleAssignmentRelations(tx, role, seatScope, first, 'mail') : {};
   return { role, first, selection: { scope, workspace, ...groupFields(selection) }, readWatermark, candidates };
@@ -550,7 +551,7 @@ export function pendingOccurrenceSelection(db: DatabaseSync, tx: TransactionRead
   if (!occurrence || occurrence.round || occurrence.dueAtMs > request.nowMs || !isDeepStrictEqual(occurrence.role, role) ||
       !occurrenceReady(db, tx, occurrence, request.boundary)) return;
   const scope = workScope(tx, occurrence.scope);
-  const seatScope: ExecutionScope = role.roleId === BUILTIN_RAW_ROLE_ID ? { scope: 'world', worldId: role.worldId } : scope;
+  const seatScope = seatExecutionScope(role, scope);
   const placed = currentPlacement(tx, role);
   const explicit = role.roleId === BUILTIN_RAW_ROLE_ID ? undefined : occurrence.workspace;
   const selected = placed && explicit?.ownerDeviceId !== placed.execution.deviceId ? placed.workspace : explicit;
@@ -602,9 +603,7 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   if (!selected) return;
   const { scope, workspace } = selected;
   const { roleInput } = request;
-  const seatScope: ExecutionScope = round.role.roleId === BUILTIN_RAW_ROLE_ID
-    ? { scope: 'world', worldId: round.role.worldId }
-    : scope;
+  const seatScope = seatExecutionScope(round.role, scope);
   if (roleInput && (!isDeepStrictEqual(roleInput.scope, seatScope) || !isDeepStrictEqual(roleInput.workspace, workspace))) {
     throw new Error('Configured role input differs from the selected wake');
   }

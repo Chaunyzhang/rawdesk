@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { RoleAddress } from '@rawdesk/contracts/base';
+import type { ExecutionScope, RoleAddress } from '@rawdesk/contracts/base';
 import type { AccountBinding, AccountRegistration, AgentBinding, AgentModelTable, AgentRef, HarnessSelection, RegisteredAccount } from '@rawdesk/contracts/harness';
 
 type AccountReader = {
@@ -88,6 +88,13 @@ export function registerAccount(tx: AccountReader, registration: AccountRegistra
   return { result, changes: { rows }, pending: false };
 }
 
+export function seatExecutionScope(role: RoleAddress, scope: ExecutionScope): ExecutionScope;
+export function seatExecutionScope(role: RoleAddress, scope: AccountBinding['scope']): AccountBinding['scope'];
+export function seatExecutionScope(role: RoleAddress, scope: AccountBinding['scope']): AccountBinding['scope'] {
+  // Built-in `raw` owns the whole world seat; any caller-supplied node scope stays normalized to world.
+  return role.roleId === 'raw' ? { scope: 'world', worldId: role.worldId } : scope;
+}
+
 export function accountBindingRef(role: RoleAddress, scope: AccountBinding['scope']) {
   return { domain: 'occupancy.accountBinding', id: JSON.stringify([role.roleId, scope.scope, scope.scope === 'node' ? scope.scopeId : null]) };
 }
@@ -134,7 +141,8 @@ export function inheritedBindingChange(role: RoleAddress, scope: AccountBinding[
 // The first idle binding and Task-25's placement publication use the same
 // conditional write. A pending handoff receipt is never the effective binding.
 export function accountBindingChange(binding: AccountBinding) {
-  const { handoffId: _handoffId, ...effective } = binding;
+  const { handoffId: _handoffId, ...rawEffective } = binding;
+  const effective = { ...rawEffective, scope: seatExecutionScope(rawEffective.role, rawEffective.scope) };
   return { rows: [rowChange(accountBindingRef(effective.role, effective.scope), effective.version - 1, effective)] };
 }
 

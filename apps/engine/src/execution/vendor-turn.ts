@@ -11,8 +11,9 @@ import type { DeclineVendorTurn, VendorTurnReport } from '@rawdesk/contracts/har
 import type { VendorTurnCause } from '@rawdesk/contracts/original';
 import type { RoundAttempt, RoundPermit } from '@rawdesk/contracts/round';
 import { currentRef, placementRef, releaseUnsentAttempt, type Occupant } from '@rawdesk/occupancy/attempt';
+import { seatExecutionScope } from '@rawdesk/occupancy/accounts';
 import { releaseUnsentPermit } from '@rawdesk/budget/reserve';
-import { BUILTIN_RAW_ROLE_ID, scopeCarriesCredentials } from '@rawdesk/organization/world';
+import { scopeCarriesCredentials } from '@rawdesk/organization/world';
 import { windowsForIds } from './account-config.js';
 import { accountProfileSnapshotRef, readOriginalAccountSnapshot } from './account-recovery.js';
 import { InvalidDriverReport } from './ingest.js';
@@ -229,7 +230,7 @@ export function prepareAdoption({ db, idle, prepareWake, now = Date.now }: Adopt
     return 'declined' as const;
   }
   const { scope } = parent;
-  const seatScope: ExecutionScope = role.roleId === BUILTIN_RAW_ROLE_ID ? { scope: 'world', worldId: role.worldId } : scope;
+  const seatScope = seatExecutionScope(role, scope);
   const { workspace } = parent.intent;
   const canCarryCredentials = scopeCarriesCredentials(tx, seatScope);
   const credentials = canCarryCredentials ? profile.credentials?.[seatScope.scope === 'world' ? 'world' : seatScope.scopeId] ?? {} : {};

@@ -6,6 +6,7 @@ import { workDirectory } from '@rawdesk/command-runtime/assignment-commands';
 import { organizationReadPort } from '@rawdesk/command-runtime/organization-commands';
 import { revokeSessionTokens } from '@rawdesk/command-runtime/session-caller';
 import { saveRoleRelations } from '@rawdesk/occupancy/applied-settings';
+import { seatExecutionScope } from '@rawdesk/occupancy/accounts';
 import { prepareOccupant, type OccupantSettings } from '@rawdesk/occupancy/attempt';
 import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { skillVersions } from '@rawdesk/command-runtime/skill-commands';
@@ -22,7 +23,7 @@ export interface RoleSelection {
 // Only the relationships of this seat and selection enter its frozen input.
 export function settingsFor(tx: TransactionReader, role: RoleAddress, selection: RoleSelection) {
   const isRaw = role.roleId === BUILTIN_RAW_ROLE_ID;
-  const scope: ExecutionScope = isRaw ? { scope: 'world', worldId: role.worldId } : selection.scope;
+  const scope = seatExecutionScope(role, selection.scope);
   const subject = { kind: 'role' as const, id: role.roleId };
   const seat = organizationObject(tx, subject);
   if (!seat || role.worldId !== tx.world.worldId || scope.worldId !== role.worldId ||
@@ -69,9 +70,7 @@ export function prepareRoleSession(db: DatabaseSync, tx: WriteTransaction, role:
   options: { hotReload?: boolean; reopen?: boolean; resumeRefused?: boolean; explicitSelection?: boolean; selectedModel?: string } = {}) {
   const seat = organizationObject(tx, { kind: 'role', id: role.roleId });
   if (!seat || seat.archived) return;
-  const seatScope: ExecutionScope = role.roleId === BUILTIN_RAW_ROLE_ID
-    ? { scope: 'world', worldId: role.worldId }
-    : input.scope;
+  const seatScope = seatExecutionScope(role, input.scope);
   const desired = { ...account, ...seatScope, relationVersion: input.relationVersion, settingsVersion: input.settingsVersion,
     model: options.selectedModel ?? account.model };
   const holder = prepareOccupant(tx, role, desired, options);

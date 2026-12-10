@@ -630,7 +630,9 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     };
     const role = (key: string) => ({ ...world, roleId: presetRoleId(world.worldId, key) });
     const scope = { scope: 'node', worldId: world.worldId, scopeId: businessId };
-    const select = (target: typeof world, loginRef?: string) => cmd('occupancy.selectAgent', target, { scope, agent: { execution: local, driverId: driver },
+    const select = (target: ReturnType<typeof role>, loginRef?: string) => cmd('occupancy.selectAgent', target, {
+      scope: target.roleId === 'raw' ? { scope: 'world', worldId: world.worldId } : scope,
+      agent: { execution: local, driverId: driver },
       ...(loginRef && { loginRef }), model: 'fixture-model', occupancyGeneration: 0 }, 0);
     let accountRef: string;
     if (directSelection) {

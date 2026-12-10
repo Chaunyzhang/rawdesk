@@ -7,7 +7,7 @@ import { getValidator } from '@rawdesk/contracts/harness/validate';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import {
   accountBindingChange, agentBindingRef, checkSelection, readAccountBinding, readRegisteredAccount, registerAccount, sameAgent,
-  selectAccount, type AccountIdentityEvidence, type ModelFacts,
+  seatExecutionScope, selectAccount, type AccountIdentityEvidence, type ModelFacts,
 } from '@rawdesk/occupancy/accounts';
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { currentRef, decideSessionLifetime, placementRef, type Occupant } from '@rawdesk/occupancy/attempt';
@@ -72,7 +72,7 @@ export function bindRegisteredAccount(commandId: string, selected: ReturnType<ty
     return failure(commandId, 'INVALID_ARGUMENT', 'params.selection.driverId');
   const checked = checkSelection(selectAccount({ ...selection, driverId }, previous()), facts?.(selected.account));
   if ('invalid' in checked) return failure(commandId, 'INVALID_ARGUMENT', 'params.selection.' + checked.invalid, checked.hint);
-  const binding = { ...proposed, selection: checked };
+  const binding = { ...proposed, scope: seatExecutionScope(proposed.role, proposed.scope), selection: checked };
   return { result: binding, changes: accountBindingChange(binding), status: 'applied' as const };
 }
 
@@ -90,7 +90,7 @@ export function accountHandlers(ports: AccountCommandPorts) {
   };
   function decideBinding(tx: TransactionReader, request: HarnessRequest<'occupancy.selectAgent'>, caller: AuthenticatedCaller, selection: HarnessSelection) {
     const { target, commandId, expectedVersion, params: { occupancyGeneration, carryContext } } = request;
-    const scope = readExecutionScope(tx.world.worldId, request.params.scope);
+    const scope = seatExecutionScope(target, readExecutionScope(tx.world.worldId, request.params.scope));
     if (!canAppointRole(tx, target)) return failure(commandId, 'NOT_FOUND', 'target.roleId');
     if (scope.scope === 'node') {
       const node = organizationObject(tx, { kind: 'node', id: scope.scopeId });
@@ -179,14 +179,16 @@ export function accountHandlers(ports: AccountCommandPorts) {
       if (wire.method !== 'occupancy.selectAgent' || !validRole(wire.target) || !validScope(wire.params?.scope))
         throw failure(wire.commandId, 'INVALID_ARGUMENT', 'params');
       const { target, params } = wire as HarnessRequest<'occupancy.selectAgent'>;
-      return agentBindingRef(target, params.scope);
+      const scope = params.scope.worldId === target.worldId ? seatExecutionScope(target, params.scope) : params.scope;
+      return agentBindingRef(target, scope);
     },
     decide(tx, wire, caller) {
       if (wire.method !== 'occupancy.selectAgent' || !validate(wire)) return failure(wire.commandId, 'INVALID_ARGUMENT', 'params');
       const request = wire as HarnessRequest<'occupancy.selectAgent'>;
-      const { commandId, target, params: { agent, loginRef, scope, occupancyGeneration, model, reasoningEffort, permissionMode } } = request;
+      const { commandId, target, params: { agent, loginRef, occupancyGeneration, model, reasoningEffort, permissionMode } } = request;
       const denied = checkHarnessCaller(request, caller);
       if (denied) return failure(commandId, denied, 'target');
+      const scope = seatExecutionScope(target, readExecutionScope(tx.world.worldId, request.params.scope));
       if (caller.principal === 'role' && permissionMode !== undefined)
         return failure(commandId, 'ACCESS_DENIED', 'params.permissionMode');
       const prior = readAccountBinding(tx, target, scope)?.selection;

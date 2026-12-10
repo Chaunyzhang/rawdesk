@@ -13,9 +13,9 @@ import { checkRemoteOpenRound, type RemoteOpenRound } from '@rawdesk/contracts/d
 import { getValidator as driverValidator } from '@rawdesk/contracts/driver/validate';
 import { openRoundDigest } from '@rawdesk/contracts/harness';
 import type { LedgerScope, RoundAttempt } from '@rawdesk/contracts/round';
-import { BUILTIN_RAW_ROLE_ID, scopeCarriesBudget, scopeCarriesCredentials } from '@rawdesk/organization/world';
+import { scopeCarriesBudget, scopeCarriesCredentials } from '@rawdesk/organization/world';
 import { roundDeliveryRef, returnUnsentDelivery } from '@rawdesk/conversations/delivery';
-import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
+import { readRegisteredAccount, seatExecutionScope } from '@rawdesk/occupancy/accounts';
 import type { Occupant } from '@rawdesk/occupancy/attempt';
 import { dispatchStatus } from '@rawdesk/occupancy/close-worker';
 import { claimHandoffInput } from '@rawdesk/occupancy/handoff';
@@ -106,7 +106,7 @@ export function admitLocalRound(deps: LocalRoundDeps, tx: WriteTransaction, { cu
   const { round } = request;
   const { role } = round;
   if (!unsent) {
-    const readiness = checkRoleReadiness(tx, role, role.roleId === 'raw' ? { scope: 'world', worldId: role.worldId } : scope, {
+    const readiness = checkRoleReadiness(tx, role, seatExecutionScope(role, scope), {
       instance: deps.options.instance,
       instanceRoot: deps.options.endpoint.instanceRoot,
     });
@@ -308,7 +308,7 @@ function prepareRemote(deps: PeerWake, tx: WriteTransaction, role: RoleAddress, 
   if (!prepared) return;
   const { account, profile, estimate, windows, input, round, tree } = prepared;
   const { currency } = moneyLedgers(tx, selected.scope, seat.accountRef, account.registration.authMode === 'apiKey');
-  const seatScope: ExecutionScope = role.roleId === BUILTIN_RAW_ROLE_ID ? { scope: 'world', worldId: role.worldId } : selected.scope;
+  const seatScope = seatExecutionScope(role, selected.scope);
   const scopeKey = seatScope.scope === 'world' ? 'world' : seatScope.scopeId;
   const requested = (canCarryScopeCredentials(tx, seatScope) ? link.credentialRefs?.[scopeKey] ?? [] : []).map(item =>
     typeof item === 'string' ? { credentialRef: item, resourceKind: 'credential' as const } : item);
@@ -518,9 +518,7 @@ export async function drivePeerRound(deps: PeerWake, role: RoleAddress, unsent?:
     const selected = summary ? summary.session : unsent ?? (occurrence ? pendingOccurrenceSelection(deps.db, tx, role,
       { ...occurrence, boundary: round => safeWakeBoundary(deps.db, tx, round) }) : nextMailSelection(deps.db, tx, role));
     if (!selected?.scope) return 'handled';
-    const seatScope: ExecutionScope = role.roleId === BUILTIN_RAW_ROLE_ID
-      ? { scope: 'world', worldId: role.worldId }
-      : selected.scope;
+    const seatScope = seatExecutionScope(role, selected.scope);
     const appointed = !summary && !unsent ? roleAgent(tx, role, seatScope, true) : undefined;
     const selection = appointed?.source === 'explicit' ? appointed.selection : undefined;
     if (selection?.accountRef === seat.accountRef) {
