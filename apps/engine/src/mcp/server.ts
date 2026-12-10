@@ -139,10 +139,8 @@ async function rpc(tools: ReturnType<typeof createSessionTools>, session: Sessio
             return { ...toolArgs, ...(target && { target }), commandId, protocolMajor: 1, method: method! };
           })();
       try {
-        const wire = mcpToolCommand(command as WireCommandEnvelope);
-        const result = await tools.call(wire, session, verifyWorkspace);
-        const payload = mcpToolResult(wire, result);
-        return reply({ content: [{ type: 'text', text: JSON.stringify(payload) }],
+        const result = await callSessionTool(tools, command as WireCommandEnvelope, session, verifyWorkspace);
+        return reply({ content: [{ type: 'text', text: JSON.stringify(result) }],
           isError: object(result) && (result.status === 'failed' || result.status === 'needsReconciliation') });
       } catch (reason) {
         if (object(reason) && object(reason.error) && baseValidator('#/definitions/CommandError')(reason.error)) {
@@ -162,9 +160,15 @@ function httpReply(status: string, json?: unknown) {
   return Buffer.from(headers + '\r\n\r\n' + body).toString('base64');
 }
 
+export async function callSessionTool(tools: ReturnType<typeof createSessionTools>, command: WireCommandEnvelope,
+  session: SessionToken, verifyWorkspace?: SessionTargetCheck) {
+  const wire = mcpToolCommand(command);
+  return mcpToolResult(wire, await tools.call(wire, session, verifyWorkspace));
+}
+
 export function callCli(tools: ReturnType<typeof createSessionTools>, identity: Pick<SessionCallPort, 'authenticate'>,
   secret: string, peer: InstanceAddress, local: InstanceAddress, command: WireCommandEnvelope, verifyWorkspace?: SessionTargetCheck) {
-  return tools.call(command, authenticateSession(identity, secret, peer, local, command?.commandId), verifyWorkspace);
+  return callSessionTool(tools, command, authenticateSession(identity, secret, peer, local, command?.commandId), verifyWorkspace);
 }
 
 export function createSessionServer(tools: ReturnType<typeof createSessionTools>,

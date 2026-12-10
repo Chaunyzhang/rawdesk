@@ -1,7 +1,8 @@
 import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { getValidator as baseValidator } from '@rawdesk/contracts/base/validate';
 import { createValidators } from '@rawdesk/contracts/validation';
-import { isWorkspaceTool, localFailure } from '@rawdesk/device-transport/local';
+import { isWorkspaceTool, localFailure, targetDefaultKind, type TargetDefault } from '@rawdesk/device-transport/local';
+export type { TargetDefault };
 
 type Get = (ref: string) => ReturnType<typeof baseValidator>;
 type Schema = Parameters<typeof createValidators>[1][number];
@@ -196,15 +197,8 @@ export const upfrontTools = new Set(['assignments.delegate', 'assignments.delive
 
 // The session token already proves the caller, so an omitted target means the caller's own world, instance or role.
 // Role-addressed methods default to the caller only where a role acts for itself; reading another role keeps target required.
-export type TargetDefault = 'role' | 'world' | 'instance';
-const selfTarget = (method: string) => /^(assignments|wakeups)\./.test(method) ||
-  ['organization.spawnWorker', 'inbox.ask', 'inbox.requestMaterial', 'artifacts.register'].includes(method);
 function targetDefault(method: string, ref: unknown): TargetDefault | undefined {
-  if (typeof ref !== 'string') return undefined;
-  if (ref.endsWith('#/definitions/WorldAddress')) return 'world';
-  if (ref.endsWith('#/definitions/InstanceAddress')) return isWorkspaceTool(method) ? undefined : 'instance';
-  if (ref.endsWith('#/definitions/RoleAddress') && selfTarget(method)) return 'role';
-  return undefined;
+  return targetDefaultKind(method, ref);
 }
 
 const descriptions: Record<string, string> = {

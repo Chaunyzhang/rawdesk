@@ -5,7 +5,8 @@ import type { ActivitySnapshot, CreateWorldRequest, InstanceAddress, WireCommand
 import { worldAddressFor } from '@rawdesk/organization/world';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
-import { createSessionTools, sessionHttpReply } from '../../src/mcp/server.js';
+import { callCli, createSessionTools, sessionHttpReply } from '../../src/mcp/server.js';
+import { failure } from '../../src/execution/broker.js';
 import { readWorldActivity } from '../../src/runtime/activity-page.js';
 import { groups, worldSessions } from '../../src/runtime/readers.js';
 import type { PublicRead } from '../../src/runtime/world-views.js';
@@ -390,5 +391,101 @@ it('caps MCP default activity_query pages at 20 entries even when total byte siz
     for (const id of shortIds) expect(allReturned).toContain(id);
   } finally {
     h.close();
+  }
+});
+
+it('applies identical activity.query/readRounds defaults and hints through callCli and failure as MCP', async () => {
+  const instance: InstanceAddress = { deviceId: 'host', instanceId: 'engine' };
+  const owner = { source: instance, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
+  const workspace = { ownerDeviceId: instance.deviceId, rootId: 'repo', relativePath: '.' };
+  const seed: CreateWorldRequest = {
+    protocolMajor: 1,
+    method: 'organization.create',
+    commandId: 'setup-cli-mcp',
+    target: instance,
+    params: { workspace },
+  };
+  const world = worldAddressFor(seed, owner);
+  const role = { ...world, roleId: 'raw' };
+  const db = openWorldDatabase({ path: ':memory:', world });
+  try {
+    const writer = worldTransactions(db, world, checkSessionWrite);
+    const mail = mailHandlers(world);
+    expect(execute(writer, seed, owner, mail('organization.create')).status).toBe('applied');
+    const rawToken = issueSessionToken({
+      role,
+      execution: instance,
+      sessionId: 'raw-session-cli',
+      occupancyGeneration: 1,
+      scope: 'world',
+      worldId: world.worldId,
+      tree: { treeId: 'raw-tree', launchId: 'launch-cli', treeGeneration: 1 },
+    });
+    writer.commit({ ...seed, commandId: 'token-cli' }, owner, tx => {
+      tx.apply(rawToken.changes);
+      return { commandId: 'token-cli', status: 'applied', commitSequence: tx.commitSequence, result: {} };
+    });
+
+    for (let i = 1; i <= 25; i++) {
+      const cmdId = `act-cli-${i}`;
+      writer.commit({ ...seed, commandId: cmdId }, owner, tx => {
+        tx.apply({ events: [{ eventId: `ev-${i}`, kind: 'round.dispatch', target: role, data: { n: i }, commandId: cmdId }] });
+        return { commandId: cmdId, status: 'applied', commitSequence: tx.commitSequence, result: {} };
+      });
+    }
+
+    let seenReadRoundsMaxBytes: unknown;
+    type Handler = (wire: WireCommandEnvelope, caller: ReturnType<typeof sessionCaller>) => Promise<unknown>;
+    const handlers = new Map<string, Handler>();
+    handlers.set('activity.query', async (request, caller) => readWorldActivity(
+      db,
+      world,
+      { request: request as PublicRead['request'], caller, trustedOwner: false },
+      { connectionGeneration: 1 },
+    ));
+    handlers.set('conversation.readRounds', async request => {
+      seenReadRoundsMaxBytes = request.params.maxBytes;
+      return { watermark: 1, entries: [], position: { complete: true } };
+    });
+    handlers.set('organization.update', async request => ({
+      commandId: request.commandId,
+      status: 'failed',
+      error: { code: 'INVALID_ARGUMENT', retry: 'correctInput', location: 'params.changes.office', correlationId: request.commandId },
+    }));
+
+    const tools = createSessionTools(groups, handlers);
+    const sessions = worldSessions(db);
+
+    const cliActivity = await callCli(tools, sessions, rawToken.secret, instance, instance, {
+      protocolMajor: 1, commandId: 'cli-act', method: 'activity.query', target: world, params: {},
+    }) as ActivitySnapshot;
+    expect(cliActivity.events).toHaveLength(20);
+    expect(cliActivity.events.some(e => e.kind === 'activity.roleSnapshot')).toBe(false);
+
+    await callCli(tools, sessions, rawToken.secret, instance, instance, {
+      protocolMajor: 1, commandId: 'cli-rounds', method: 'conversation.readRounds', target: role, params: {},
+    });
+    expect(seenReadRoundsMaxBytes).toBe(16000);
+
+    const cliUpdateErr = await callCli(tools, sessions, rawToken.secret, instance, instance, {
+      protocolMajor: 1,
+      commandId: 'cli-hint',
+      method: 'organization.update',
+      target: world,
+      expectedVersion: 1,
+      params: { subject: { kind: 'node', id: 'n1' }, changes: { office: workspace } },
+    }) as { hint?: string };
+    expect(cliUpdateErr.hint).toBe('给节点设工作目录请用 changes.roots，填写 preferredRoot 和 roots 列表。');
+
+    const brokerErr = failure({
+      error: { code: 'INVALID_ARGUMENT', retry: 'correctInput', location: 'expectedVersion', correlationId: 'old' },
+      hint: '缺少 expectedVersion。',
+    }, 'cmd-hint');
+    expect(brokerErr).toEqual({
+      error: { code: 'INVALID_ARGUMENT', retry: 'correctInput', location: 'expectedVersion', correlationId: 'cmd-hint' },
+      hint: '缺少 expectedVersion。',
+    });
+  } finally {
+    db.close();
   }
 });
