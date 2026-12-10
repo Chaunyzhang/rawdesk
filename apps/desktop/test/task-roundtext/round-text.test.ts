@@ -116,7 +116,7 @@ it('lists a temporary worker once, under the workers, even when the engine also 
     organization: { ...base.organization, worlds: [{ ...org, roles: [...org.roles, { address: worker.worker.role, displayName: worker.displayName }] }, ...base.organization.worlds.slice(1)] },
   };
   const s = sidebarView(w);
-  const everywhere = [...s.top, ...s.workers, ...s.businesses.flatMap((b) => [...b.roles, ...b.workers])].filter((x) => x.id === worker.worker.role.roleId);
+  const everywhere = [...s.top, ...s.workers, ...s.orgs.flatMap((o) => [...o.roles, ...o.workers])].filter((x) => x.id === worker.worker.role.roleId);
   expect(everywhere).toHaveLength(1);
   expect(s.top.some((x) => x.id === worker.worker.role.roleId)).toBe(false);
 });

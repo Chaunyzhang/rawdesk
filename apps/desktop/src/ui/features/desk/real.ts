@@ -7,16 +7,16 @@ import type { PickedFolder } from './actions.js';
 import { emptyManage, position, worlds, type AgentSeat, type AgentSource, type ChatWorld, type ManageData, type OrgChartData, type PermissionMode, type Sending, type TemplateInfo, type TemplatePluginItem, type World } from './fixtures.js';
 import { effortName, harnessName } from './agents.js';
 import { errorText, repeats, type EngineOp, type Notice, type Repeat, type Subject } from './ops.js';
-import { analyzeSubagents, permissionAnswers, permissionAsk, relayOf, supervision } from './view.js';
+import { analyzeSubagents, hierarchyEdges, permissionAnswers, permissionAsk, relayOf } from './view.js';
 import { dispatchedIn } from './dispatch.js';
 import { staleDraft, type SeenDraft } from './draft-gate.js';
 import type { NotificationStatus, WakeStatus } from '@rawdesk/contracts/collaboration';
 import type { RecoveryStatus } from '@rawdesk/contracts/harness';
 import type { AssignmentView } from '@rawdesk/contracts/work';
-import type { OrganizationRelation, PluginInfo, PluginListResult, RevisionSummary } from '@rawdesk/contracts/organization';
+import type { OrganizationRelation, PluginInfo, PluginListResult, PluginToolList, RevisionSummary } from '@rawdesk/contracts/organization';
 import type { Route } from './live.js';
 import { Levels } from './levels.js';
-import { engineSubject, ledgerKind, nodeOf, nodeScope, scopeOf, supervises, worldScope } from './scope.js';
+import { engineSubject, ledgerKind, nodeOf, nodeScope, scopeOf, worldScope } from './scope.js';
 
 /*
  * preload 的类型是 legacy 视图，页面的 view 函数按 wire 视图写；view 读的字段两边一样，这里在边界上转一次。
@@ -109,6 +109,8 @@ export class RealDesk {
   /** 上次拉取模板列表与组织图时的插件/组织指纹，避免每次 1.5s 轮询重复发 tools.call */
   private pluginFingerprint = '';
   private orgChartFingerprint = '';
+  /** 进入架构页后是否已经做过一次补读（停留期间不再按 1.5s 无条件重读） */
+  private orgPageSynced = false;
 
   constructor() {
     const base = structuredClone(worlds.typical);
@@ -161,7 +163,9 @@ export class RealDesk {
   }
 
   go(route: Partial<Route>) {
-    this.route = this.levels.follow(this.route, route, this.world);
+    const next = this.levels.follow(this.route, route, this.world);
+    if (next.page !== 'org') this.orgPageSynced = false;
+    this.route = next;
     this.changed();
     this.watch();
     void this.refresh();
@@ -910,13 +914,14 @@ export class RealDesk {
     );
   }
 
-  /** 读取插件列表、可用模板及各组织的组织图 */
+  /** 读取插件列表、插件工具清单、可用模板及各组织的组织图 */
   private async readPluginsAndTemplates(company: CreatedOrganization) {
     const instance = { deviceId: company.world.deviceId, instanceId: company.world.instanceId };
     const needUninstalled = this.route.settings === 'templates';
-    const [activeRes, allRes] = await Promise.all([
+    const [activeRes, allRes, toolsRes] = await Promise.all([
       desk.organization().query({ method: 'plugins.list', target: instance, params: {} }),
       needUninstalled ? desk.organization().query({ method: 'plugins.list', target: instance, params: { includeUninstalled: true } }) : Promise.resolve(undefined),
+      desk.organization().query({ method: 'tools.list', target: instance, params: {} }),
     ]);
     if (!activeRes.ok) {
       if (needUninstalled) this.manage.errors.plugins = `无法读取模板列表：${errorText(activeRes.error)}`;
@@ -965,12 +970,18 @@ export class RealDesk {
     this.manage.pluginErrors = Array.isArray(allVal?.errors) ? allVal.errors : Array.isArray(activeVal.errors) ? activeVal.errors : [];
     delete this.manage.errors.plugins;
 
-    const fingerprint = JSON.stringify(activePlugins.map((p) => [p.id, p.version, p.available]));
-    const hasAvailableTemplate = activePlugins.some((p) => p.kind === 'template' && p.available);
-    const hasAvailableModule = activePlugins.some((p) => p.kind === 'module' && p.available);
+    const rawTools = toolsRes.ok ? (toolsRes.value as Partial<PluginToolList> | undefined)?.tools : undefined;
+    const toolNames = new Set(Array.isArray(rawTools) ? rawTools.map((t) => t.name) : []);
+    const hasTemplatesList = toolNames.has('templates.list');
+    const hasOrgChart = toolNames.has('templates.orgChart');
+
+    const fingerprint = JSON.stringify({
+      plugins: activePlugins.map((p) => [p.id, p.version, p.available]),
+      tools: [...toolNames].sort(),
+    });
     if (fingerprint !== this.pluginFingerprint || this.manage.templates === undefined) {
       this.pluginFingerprint = fingerprint;
-      if (hasAvailableTemplate && hasAvailableModule) {
+      if (hasTemplatesList) {
         await this.readTemplates(company);
       } else {
         this.manage.templates = [];
@@ -987,13 +998,32 @@ export class RealDesk {
       this.orgChartFingerprint = '';
       return;
     }
-    if (!hasAvailableModule) {
+    if (!hasOrgChart) {
       this.manage.orgCharts.clear();
-      this.orgChartFingerprint = `${fingerprint}|none`;
+      this.orgChartFingerprint = `${fingerprint}|no-orgchart`;
       return;
     }
-    const orgFp = `${fingerprint}|${activeOrgs.map((o) => `${o.id}:${o.revision}:${o.plugin?.id ?? ''}`).join(',')}`;
-    if (this.route.page === 'org' || orgFp !== this.orgChartFingerprint || activeOrgs.some((o) => !this.manage.orgCharts.has(o.id))) {
+    const objects = company.structure?.objects ?? [];
+    const relKey = (rels: readonly OrganizationRelation[] | undefined) =>
+      (rels ?? []).map((e) => `${e.relationId}:${e.kind}:${e.from.kind}/${e.from.id}->${e.to.kind}/${e.to.id}`).sort().join(';');
+    const orgFp = `${fingerprint}|${activeOrgs
+      .map((o) => {
+        const orgObj = objects.find((obj) => obj.subject.kind === 'org' && obj.subject.id === o.id);
+        const orgNodes = objects.filter((obj) => obj.subject.kind === 'node' && obj.orgId === o.id);
+        const orgNodeIds = new Set(orgNodes.map((n) => n.subject.id));
+        const orgRoles = objects.filter(
+          (obj) =>
+            obj.subject.kind === 'role' &&
+            (obj.orgId === o.id || (nodeOf(obj.values.executionScope) !== undefined && orgNodeIds.has(nodeOf(obj.values.executionScope)!))),
+        );
+        const nodeFp = orgNodes.map((n) => `${n.subject.id}:${n.version}:${n.archived ? 1 : 0}:${relKey(n.values.relations)}`).sort().join(',');
+        const roleFp = orgRoles.map((r) => `${r.subject.id}:${r.version}:${r.archived ? 1 : 0}:${relKey(r.values.relations)}`).sort().join(',');
+        return `${o.id}:${o.revision}:${o.plugin?.id ?? ''}:${orgObj?.version ?? 0}:${relKey(orgObj?.values.relations)}|${nodeFp}|${roleFp}`;
+      })
+      .join('||')}`;
+    const enteringOrgPage = this.route.page === 'org' && !this.orgPageSynced;
+    if (this.route.page === 'org') this.orgPageSynced = true;
+    if (enteringOrgPage || orgFp !== this.orgChartFingerprint || activeOrgs.some((o) => !this.manage.orgCharts.has(o.id))) {
       this.orgChartFingerprint = orgFp;
       await this.readOrgCharts(company, activeOrgs.map((o) => o.id));
     }
@@ -1029,10 +1059,17 @@ export class RealDesk {
     );
   }
 
-  /** 组织里承载预算的节点 ID */
+  /** 组织里承载预算的节点 ID（与引擎一致，严格 === true） */
   private businesses(): string[] {
     const objects = this.company?.structure?.objects ?? [];
-    return objects.filter((o) => o.subject.kind === 'node' && !o.archived && o.carriesBudget !== false).map((o) => o.subject.id);
+    return objects.filter((o) => o.subject.kind === 'node' && !o.archived && o.carriesBudget === true).map((o) => o.subject.id);
+  }
+
+  /** 组织在已安装模板中声明的层级链接种类（来自 templates.orgChart） */
+  private hierarchyLinkKindsOf(orgId: string | undefined): readonly string[] {
+    if (!orgId) return [];
+    const chart = this.manage.orgCharts.get(orgId);
+    return chart?.templateInstalled ? chart.hierarchyLinkKinds : [];
   }
 
   private object(kind: Subject['kind'], objectId: string) {
@@ -1078,25 +1115,31 @@ export class RealDesk {
   }
 
   /**
-   * 换上级：优先写在岗位所属组织对象（org）的 relations 上，不属于组织时写在世界对象上；
-   * 岗位自己身上也有指向它的就先去掉，保证一个岗位只有一个上级。
+   * 换上级：使用模板在 templates.orgChart 里声明的 hierarchyLinkKinds[0] 写入所属组织对象的 relations；
+   * 拿不到层级链接种类（模板已卸或非模板组织）时只读不写，避免猜模板链接名。
    */
   private async setSupervisor(company: CreatedOrganization, roleId: string, supervisorId: string | undefined, explicitOrgId?: string) {
     const target = company.world;
-    const pointsHere = (e: OrganizationRelation) => e.kind === supervises && e.to.kind === 'role' && e.to.id === roleId;
     const self = this.object('role', roleId);
+    const orgId = explicitOrgId ?? self?.orgId;
+    const kinds = this.hierarchyLinkKindsOf(orgId);
+    const primaryKind = kinds[0];
+    if (!orgId || !primaryKind) {
+      return { ok: false as const, text: '无法修改上级：所属组织模板未安装或未声明层级链接' };
+    }
+    const kindSet = new Set(kinds);
+    const pointsHere = (e: OrganizationRelation) => kindSet.has(e.kind) && e.to.kind === 'role' && e.to.id === roleId;
     const selfEdges = self?.values.relations ?? [];
     if (self && selfEdges.some(pointsHere)) {
       const x = await this.command('organization', 'organization.update', target, { subject: { kind: 'role', id: roleId }, changes: { relations: selfEdges.filter((e) => !pointsHere(e)) } }, self.version);
       if (!x.ok) return x;
     }
-    const orgId = explicitOrgId ?? self?.orgId;
-    const orgObj = orgId ? this.object('org', orgId) : undefined;
+    const orgObj = this.object('org', orgId);
     const holder = orgObj ?? this.object('company', target.worldId);
-    const holderSubject = orgObj ? { kind: 'org' as const, id: orgId! } : { kind: 'world' as const, id: target.worldId };
+    const holderSubject = orgObj ? { kind: 'org' as const, id: orgId } : { kind: 'world' as const, id: target.worldId };
     const kept = (holder?.values.relations ?? []).filter((e) => !pointsHere(e));
     const edge: OrganizationRelation[] = supervisorId
-      ? [{ relationId: JSON.stringify([supervises, supervisorId, roleId]), ...(orgId ? { orgId } : {}), kind: supervises, from: { kind: 'role', id: supervisorId }, to: { kind: 'role', id: roleId } }]
+      ? [{ relationId: JSON.stringify([primaryKind, supervisorId, roleId]), orgId, kind: primaryKind, from: { kind: 'role', id: supervisorId }, to: { kind: 'role', id: roleId } }]
       : [];
     return this.command('organization', 'organization.update', target, { subject: holderSubject, changes: { relations: [...kept, ...edge] } }, holder?.version);
   }
@@ -1139,10 +1182,13 @@ export class RealDesk {
         outcome = await this.command('organization', 'organization.update', company.world, { subject, changes: { displayName: op.displayName, responsibility: op.responsibility } }, roleObject?.version);
         done = '已保存';
         break;
-      case 'role.supervisor':
-        outcome = await this.setSupervisor(company, op.roleId, op.supervisorId);
+      case 'role.supervisor': {
+        const res = await this.setSupervisor(company, op.roleId, op.supervisorId);
+        if ('text' in res) return this.say({ tone: 'error', text: res.text });
+        outcome = res;
         done = op.supervisorId ? '已更新上级' : '已移除上级';
         break;
+      }
       case 'role.defaultRoot':
         outcome = await this.command('organization', 'organization.update', company.world, { subject, changes: { defaultRoot: op.root } }, roleObject?.version);
         done = '已更新默认目录';
@@ -1290,11 +1336,14 @@ export class RealDesk {
           // 上级要是不在新的范围、也不是世界直属，一并去掉，到“上级”重挑
           await this.readOrganization(company);
           const objects = this.company?.structure?.objects ?? [];
-          const boss = supervision(objects).find((e) => e.to.id === op.roleId)?.from.id;
+          const orgId = objects.find((o) => o.subject.kind === 'role' && o.subject.id === op.roleId)?.orgId;
+          const kinds = this.hierarchyLinkKindsOf(orgId);
+          const boss = hierarchyEdges(objects, orgId, kinds).find((e) => e.to.id === op.roleId)?.from.id;
           const bossNode = boss ? nodeOf(objects.find((o) => o.subject.kind === 'role' && o.subject.id === boss)?.values.executionScope) : undefined;
           if (boss && bossNode !== undefined && bossNode !== op.businessId) {
-            const cut = await this.setSupervisor(this.company ?? company, op.roleId, undefined);
-            done = cut.ok ? `${done}，已移除原上级` : `${done}，无法移除原上级：${errorText(cut.error, cut.hint)}`;
+            const cut = await this.setSupervisor(this.company ?? company, op.roleId, undefined, orgId);
+            if ('text' in cut) done = `${done}，${cut.text}`;
+            else done = cut.ok ? `${done}，已移除原上级` : `${done}，无法移除原上级：${errorText(cut.error, cut.hint)}`;
           }
         }
         break;
@@ -1496,7 +1545,9 @@ export class RealDesk {
         if (outcome.ok && op.supervisorId) {
           await this.readOrganization(company);
           const linked = await this.setSupervisor(this.company ?? company, roleId, op.supervisorId, op.orgId);
-          if (!linked.ok) done = `已创建岗位“${op.name}”，无法设置上级：${errorText(linked.error, linked.hint)}`;
+          if (!linked.ok) {
+            done = 'text' in linked ? `已创建岗位“${op.name}”，${linked.text}` : `已创建岗位“${op.name}”，无法设置上级：${errorText(linked.error, linked.hint)}`;
+          }
         }
         if (outcome.ok) this.orgChartFingerprint = '';
         break;

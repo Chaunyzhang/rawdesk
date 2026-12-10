@@ -37,6 +37,7 @@ export interface OrgPick {
     }[];
     roles: readonly { id: string; name: string }[];
     primaryNodeId?: string;
+    canEditSupervisor?: boolean;
   }[];
 }
 
@@ -136,6 +137,7 @@ export function AddRoleDialog({ org, orgId = '', nodeId = '', onClose }: { org: 
 
   const selectedOrg = org.orgs.find((o) => o.id === whereOrg);
   const scopeNodes = selectedOrg?.kind === 'org' ? selectedOrg.nodes.filter((n) => n.carriesBudget || n.carriesCredentials) : [];
+  const canEditSupervisor = selectedOrg?.canEditSupervisor === true;
   const bosses = [...(selectedOrg?.roles ?? []), ...org.top];
   const errors = { name: name.trim() ? undefined : '请输入名称', duty: duty.trim() ? undefined : '请输入职责' };
 
@@ -152,7 +154,7 @@ export function AddRoleDialog({ org, orgId = '', nodeId = '', onClose }: { org: 
             ...(whereNode ? { nodeId: whereNode } : {}),
             name: name.trim(),
             responsibility: duty.trim(),
-            ...(boss ? { supervisorId: boss } : {}),
+            ...(canEditSupervisor && boss ? { supervisorId: boss } : {}),
           }),
         )
       }
@@ -185,9 +187,11 @@ export function AddRoleDialog({ org, orgId = '', nodeId = '', onClose }: { org: 
           />
         </FormRow>
       )}
-      <FormRow label="上级">
-        <Select label="上级" value={boss} options={[{ value: '', label: '无' }, ...bosses.map((r) => ({ value: r.id, label: r.name }))]} onChange={setBoss} />
-      </FormRow>
+      {canEditSupervisor && (
+        <FormRow label="上级">
+          <Select label="上级" value={boss} options={[{ value: '', label: '无' }, ...bosses.map((r) => ({ value: r.id, label: r.name }))]} onChange={setBoss} />
+        </FormRow>
+      )}
       <FormRow label="名称" error={check.show(errors.name)}>
         <Input label="名称" value={name} onChange={(e) => setName(e.target.value)} />
       </FormRow>

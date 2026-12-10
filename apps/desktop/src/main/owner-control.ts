@@ -17,6 +17,7 @@ import {
   type OwnerResult,
 } from '../preload/owner.js';
 import { protocolMajor, type DesktopInstance, type Shell } from './shell.js';
+import { carriedHint } from '../shared/hint.js';
 
 type Operations = OwnerOperationTypes & RoundOperationTypes;
 type OwnerMethod = keyof Operations;
@@ -114,11 +115,6 @@ export function nativeFailure(reason: unknown, location: string): CommandError &
 
 const carriedError = (reason: unknown): CommandError | undefined =>
   (reason as { error?: CommandError } | undefined)?.error;
-
-const carriedHint = (reason: unknown): string | undefined =>
-  typeof (reason as { hint?: unknown } | undefined)?.hint === 'string'
-    ? (reason as { hint: string }).hint
-    : undefined;
 
 const failed = (commandId: string, error: CommandError, hint?: string): FailedReceipt =>
   ({ commandId, status: 'failed', error, ...(hint !== undefined ? { hint } : {}) });

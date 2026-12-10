@@ -669,17 +669,26 @@ function world(a: Amount, org: OrgShape): World {
       carriesCredentials: true,
       values: { displayName: businessNames[b] ?? `节点 ${b + 1}`, executionScope: { scope: 'node', worldId, scopeId: `business-${b}` } },
     })),
-    ...roles.map((x): OrganizationObject => ({
-      subject: { kind: 'role', id: x.id },
-      version: 1,
-      archived: false,
-      ...(x.business ? { orgId: orgByNode.get(x.business)! } : {}),
-      settings: { selectedConfiguration: 'daily', configurations: [{ name: 'daily' }] },
-      values: {
-        displayName: x.displayName,
-        executionScope: x.business ? { scope: 'node', worldId, scopeId: x.business } : { scope: 'world', worldId },
-      },
-    })),
+    ...roles.map((x): OrganizationObject => {
+      const orgId = x.business ? orgByNode.get(x.business) : undefined;
+      const orgRoles = x.business ? roles.filter((r) => r.business === x.business) : [];
+      const defaultHelperRoleId = orgRoles.at(-1)?.id;
+      return {
+        subject: { kind: 'role', id: x.id },
+        version: 1,
+        archived: false,
+        ...(orgId ? { orgId } : {}),
+        settings: {
+          selectedConfiguration: 'daily',
+          configurations: [{ name: 'daily' }],
+          ...(defaultHelperRoleId ? { defaultHelperRoleId } : {}),
+        },
+        values: {
+          displayName: x.displayName,
+          executionScope: x.business ? { scope: 'node', worldId, scopeId: x.business } : { scope: 'world', worldId },
+        },
+      };
+    }),
   ];
 
   const created: CreatedOrganization = {

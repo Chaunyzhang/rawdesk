@@ -23,6 +23,7 @@ import { mountOwnerControl, nativeFailure, type ConnectOwner } from './main/owne
 import { protocolMajor, startShell, type LocalClient, type Shell } from './main/shell.js';
 import type { Outcome } from './preload/mail.js';
 import { decisionOperations, rulesOperations } from './renderer/approval/operations.js';
+import { carriedHint } from './shared/hint.js';
 
 // The native owner proof ships inside the signed app and loads only in this main process. It is loaded
 // on first use, so a build without it still opens; confirming then fails before anything is submitted.
@@ -142,10 +143,6 @@ const kindOf = (catalog: Catalog, method: unknown) =>
   typeof method === 'string' && Object.hasOwn(catalog, method) ? catalog[method]!.kind : undefined;
 
 const carriedError = (reason: unknown) => (reason as { error?: CommandError } | undefined)?.error;
-const carriedHint = (reason: unknown): string | undefined =>
-  typeof (reason as { hint?: unknown } | undefined)?.hint === 'string'
-    ? (reason as { hint: string }).hint
-    : undefined;
 
 // The renderer names the operation; the envelope is built here from its fields only.
 type AnyRequest = { method: string; target: unknown; params: unknown; expectedVersion?: number; commandId?: string };

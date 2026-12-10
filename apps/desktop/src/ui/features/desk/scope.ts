@@ -13,9 +13,6 @@ export const nodeScope = (worldId: string, scopeId: string) => ({ scope: 'node' 
 /** 没有节点就是世界级 */
 export const scopeOf = (worldId: string, nodeId?: string) => (nodeId === undefined ? worldScope(worldId) : nodeScope(worldId, nodeId));
 
-/** 默认链接种类名 */
-export const supervises = 'link';
-
 /** 组织对象：页面叫 company，引擎叫 world；org / node / role 原样传递 */
 export const engineSubject = <S extends { kind: string; id: string }>(s: S) => ({
   kind: s.kind === 'company' ? ('world' as const) : (s.kind as Exclude<S['kind'], 'company'>),

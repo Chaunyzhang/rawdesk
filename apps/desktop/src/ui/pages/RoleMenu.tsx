@@ -10,6 +10,8 @@ export interface RoleMenuTarget {
   paused: boolean;
   /** 临时 Worker：能收回，不能派 Worker、不能归档 */
   worker?: boolean;
+  /** 派临时 Worker 时默认参照的岗位 ID（RoleSettings.defaultHelperRoleId） */
+  defaultHelperRoleId?: string;
 }
 
 /**
@@ -70,14 +72,18 @@ export function useRoleMenu(target: RoleMenuTarget, templates: { id: string; nam
   return { button, context, active: !!at, layer };
 }
 
-/** 派出临时 Worker：名称 + 参照岗位（照它的提示词和配置干活；每次打开从头填，缺项点了才标） */
-function SpawnDialog({ target, templates, onClose }: { target: RoleMenuTarget; templates: { id: string; name: string }[]; onClose: () => void }) {
+/** 派出临时 Worker：名称 + 参照岗位（默认取发起岗位的 defaultHelperRoleId；没设时不预选，由老板自己挑） */
+export function SpawnDialog({ target, templates, onClose }: { target: RoleMenuTarget; templates: { id: string; name: string }[]; onClose: () => void }) {
   const act = useActions();
   const check = useSubmit();
   const [name, setName] = useState('');
-  const [template, setTemplate] = useState('');
-  const pick = template || templates.at(-1)?.id || '';
-  const errors = { name: name.trim() ? undefined : '请输入名称', pick: pick ? undefined : '暂无可参照的岗位' };
+  const initial = target.defaultHelperRoleId && templates.some((t) => t.id === target.defaultHelperRoleId) ? target.defaultHelperRoleId : '';
+  const [template, setTemplate] = useState(initial);
+  const pick = template;
+  const errors = {
+    name: name.trim() ? undefined : '请输入名称',
+    pick: pick ? undefined : (templates.length ? '请选择参照岗位' : '暂无可参照的岗位'),
+  };
   return (
     <Dialog
       title={`${target.name}派一个临时 Worker`}
@@ -89,7 +95,13 @@ function SpawnDialog({ target, templates, onClose }: { target: RoleMenuTarget; t
         <Input label="名称" value={name} placeholder="例如 资料检索" onChange={(e) => setName(e.target.value)} />
       </FormRow>
       <FormRow label="参照岗位" error={check.show(errors.pick)}>
-        <Select label="参照岗位" value={pick} options={templates.map((t) => ({ value: t.id, label: t.name }))} onChange={setTemplate} />
+        <Select
+          label="参照岗位"
+          value={pick}
+          placeholder="选择参照岗位"
+          options={templates.map((t) => ({ value: t.id, label: t.name }))}
+          onChange={setTemplate}
+        />
       </FormRow>
     </Dialog>
   );

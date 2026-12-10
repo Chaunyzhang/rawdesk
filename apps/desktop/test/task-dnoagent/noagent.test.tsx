@@ -285,7 +285,7 @@ it('shows neither unconnected card nor model/no-Agent button for a temporary wor
     chat: emptyWorkerChat,
   };
   const ownMissingSb = sidebarView(ownMissing, 'business-0');
-  const ownMissingWorkerRow = [...ownMissingSb.workers, ...ownMissingSb.businesses.flatMap((b) => b.workers)].find((x) => x.id === workerId)!;
+  const ownMissingWorkerRow = [...ownMissingSb.workers, ...ownMissingSb.orgs.flatMap((o) => o.workers)].find((x) => x.id === workerId)!;
   expect(ownMissingWorkerRow.harness).toBe(base.seats?.get(parentId)?.driverId);
   const ownMissingChat = chatView(ownMissing);
   expect(ownMissingChat.agent).toBeUndefined();
@@ -311,7 +311,7 @@ it('shows neither unconnected card nor model/no-Agent button for a temporary wor
     chat: emptyWorkerChat,
   };
   const bothMissingSb = sidebarView(bothMissing, 'business-0');
-  const bothMissingWorkerRow = [...bothMissingSb.workers, ...bothMissingSb.businesses.flatMap((b) => b.workers)].find((x) => x.id === workerId)!;
+  const bothMissingWorkerRow = [...bothMissingSb.workers, ...bothMissingSb.orgs.flatMap((o) => o.workers)].find((x) => x.id === workerId)!;
   expect(bothMissingWorkerRow.harness).toBeUndefined();
   expect(orgView(bothMissing).workers.find((x) => x.id === workerId)?.harness).toBeUndefined();
   const bothMissingChat = chatView(bothMissing);

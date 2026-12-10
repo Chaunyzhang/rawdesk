@@ -21,12 +21,14 @@ import {
   businessSettingsView,
   chatView,
   orgView,
+  rolePanelView,
   settingsView,
   sidebarView,
 } from '../../src/ui/features/desk/view.js';
 import { BusinessSettingsDialog } from '../../src/ui/pages/BusinessSettingsDialog.js';
 import { ChatPage } from '../../src/ui/pages/ChatPage.js';
 import { OrgPage } from '../../src/ui/pages/OrgPage.js';
+import { RoleSettingsDialog } from '../../src/ui/pages/RoleSettingsDialog.js';
 import { SettingsDialog } from '../../src/ui/pages/SettingsDialog.js';
 import { Sidebar } from '../../src/ui/pages/Sidebar.js';
 
@@ -205,6 +207,7 @@ function mountRealDesk(options: {
   created: CreatedOrganization;
   activePlugins?: PluginInfo[];
   allPlugins?: PluginInfo[];
+  tools?: { name: string; pluginId?: string }[];
   templates?: TemplateInfo[];
   orgCharts?: Map<string, OrgChartData>;
   rawMissing?: boolean;
@@ -218,6 +221,11 @@ function mountRealDesk(options: {
     { id: 'template-company', version: '0.1.0', name: '公司模板', description: '按业务与部门协作', kind: 'template', source: 'preinstalled', available: true },
   ];
   const allPlugins = options.allPlugins ?? activePlugins;
+  const listedTools = options.tools ?? [
+    { name: 'templates.list', pluginId: 'template-runner' },
+    { name: 'templates.createOrganization', pluginId: 'template-runner' },
+    { name: 'templates.orgChart', pluginId: 'template-runner' },
+  ];
   const templates = options.templates ?? [companyTemplateMeta];
   const orgCharts = options.orgCharts ?? new Map<string, OrgChartData>();
 
@@ -278,6 +286,18 @@ function mountRealDesk(options: {
         if (req.method === 'organization.read') return ok({ worlds: [options.created] });
         if (req.method === 'plugins.list') {
           return ok({ plugins: req.params?.includeUninstalled ? allPlugins : activePlugins, errors: [] });
+        }
+        if (req.method === 'tools.list') {
+          return ok({
+            tools: listedTools.map((t) => ({
+              name: t.name,
+              pluginId: t.pluginId ?? 'template-runner',
+              pluginName: '模板运行器',
+              description: '',
+              inputSchema: {},
+              mcpName: t.name.replace(/\./g, '_'),
+            })),
+          });
         }
         return ok({});
       },
@@ -508,7 +528,7 @@ it('displays plugin constraint rejection reasons for CONSTRAINT_REJECTED and CON
       if (req.method === 'organization.create') {
         return {
           commandId: 'c-rej',
-          status: 'rejected',
+          status: 'failed',
           error: { code: 'CONSTRAINT_REJECTED', retry: 'none', location: 'template-strict', correlationId: 'c1' },
           hint: '【待产品定】组织插件 template-strict 拒绝了当前操作：该组织禁止新增岗位',
         };
@@ -516,7 +536,7 @@ it('displays plugin constraint rejection reasons for CONSTRAINT_REJECTED and CON
       if (req.method === 'organization.update') {
         return {
           commandId: 'c-unavail',
-          status: 'rejected',
+          status: 'failed',
           error: { code: 'CONSTRAINT_UNAVAILABLE', retry: 'none', location: 'template-strict', correlationId: 'c2' },
           hint: '【待产品定】组织插件 template-strict 约束检查暂不可用：进程退出',
         };
@@ -525,7 +545,7 @@ it('displays plugin constraint rejection reasons for CONSTRAINT_REJECTED and CON
     },
     onMailSend: () => ({
       commandId: 'c-mail',
-      status: 'rejected',
+      status: 'failed',
       error: { code: 'CONSTRAINT_REJECTED', retry: 'none', location: 'template-strict', correlationId: 'c3' },
       hint: '【待产品定】组织插件 template-strict 拒绝了当前操作：不允许跨级发消息',
     }),
@@ -574,4 +594,107 @@ it('contains no hardcoded template layer or role names (业务/部门/Leader/PM)
     }
   }
   expect(violations).toEqual([]);
+});
+
+it('decides template listing via tools.list, avoids redundant 1.5s orgChart commands on org page, uses template hierarchyLinkKinds, and keeps uninstalled supervisors read-only', async () => {
+  // 1. 即使 plugins.list 里有 module，若 tools.list 没有 templates.list，也不调用 templates.list
+  const { created: emptyCreated } = makeCompanyWorld({ withTwoOrgs: false });
+  const { orgCommands: noToolCmds } = mountRealDesk({ created: emptyCreated, tools: [] });
+  await flush();
+  expect(noToolCmds.filter((c) => c.method === 'tools.call')).toEqual([]);
+
+  // 2. 即使 plugins.list 里没有 module 类型，只要 tools.list 声明了 templates.list，也正常拉取
+  const { desk: toolOnlyDesk, orgCommands: toolOnlyCmds } = mountRealDesk({
+    created: emptyCreated,
+    activePlugins: [{ id: 'template-company', version: '0.1.0', name: '公司模板', description: '', kind: 'template', source: 'preinstalled', available: true }],
+    tools: [{ name: 'templates.list', pluginId: 'custom-provider' }],
+  });
+  await flush();
+  expect(toolOnlyCmds.some((c) => c.method === 'tools.call' && c.params['name'] === 'templates.list')).toBe(true);
+  expect(sidebarView(toolOnlyDesk.worldFor('raw')).templates).toHaveLength(1);
+
+  // 3. 架构页停留多轮 1.5s 轮询，不重复发 templates.orgChart；改组织内岗位版本才触发重读
+  const { created, orgCharts } = makeCompanyWorld({ withTwoOrgs: true, templateInstalled: true });
+  // 改用自定义层级链接名 'manages' 验证不写死 'link'
+  const customChart = orgCharts.get('org-ecom')!;
+  orgCharts.set('org-ecom', { ...customChart, hierarchyLinkKinds: ['manages'] });
+  const { desk, orgCommands } = mountRealDesk({ created, orgCharts });
+  await flush();
+
+  desk.go({ page: 'org' });
+  await flush();
+  const afterEnterCount = orgCommands.filter((c) => c.method === 'tools.call' && c.params['name'] === 'templates.orgChart').length;
+  expect(afterEnterCount).toBeGreaterThan(0);
+
+  // 连续推进 3 个 1.5s 轮询周期，orgChart 调用次数不增加
+  await vi.advanceTimersByTimeAsync(1500);
+  await flush();
+  await vi.advanceTimersByTimeAsync(1500);
+  await flush();
+  await vi.advanceTimersByTimeAsync(1500);
+  await flush();
+  expect(orgCommands.filter((c) => c.method === 'tools.call' && c.params['name'] === 'templates.orgChart').length).toBe(afterEnterCount);
+
+  // 组织内某个岗位版本变化，下一轮应重读 orgChart
+  const pmObj = created.structure!.objects.find((o) => o.subject.kind === 'role' && o.subject.id === 'ecom-pm')!;
+  pmObj.version += 1;
+  await vi.advanceTimersByTimeAsync(1500);
+  await flush();
+  expect(orgCommands.filter((c) => c.method === 'tools.call' && c.params['name'] === 'templates.orgChart').length).toBeGreaterThan(afterEnterCount);
+
+  // 4. 修改上级使用模板声明的 hierarchyLinkKinds[0]（'manages'），不写死 'link'
+  orgCommands.length = 0;
+  await desk.engine({ kind: 'role.supervisor', roleId: 'ecom-worker', supervisorId: 'ecom-leader' });
+  const updateCmd = orgCommands.find((c) => c.method === 'organization.update');
+  const updatedRelations = ((updateCmd?.params['changes'] as { relations?: { kind: string; from: { id: string }; to: { id: string } }[] })?.relations ?? []);
+  expect(updatedRelations.some((e) => e.kind === 'manages' && e.from.id === 'ecom-leader' && e.to.id === 'ecom-worker')).toBe(true);
+
+  // 5. 模板卸掉后：rolePanelView.supervisorEditable 为 false，界面只读，且 engine({ kind: 'role.supervisor' }) 拒绝写入
+  const flatCharts = makeCompanyWorld({ withTwoOrgs: true, templateInstalled: false }).orgCharts;
+  const { desk: flatDesk, orgCommands: flatCmds } = mountRealDesk({ created, orgCharts: flatCharts });
+  await flush();
+  const rp = rolePanelView(flatDesk.worldFor('ecom-pm'), 'ecom-pm');
+  expect(rp.supervisorEditable).toBe(false);
+  const rsHtml = renderToStaticMarkup(<RoleSettingsDialog section="basics" view={rp} />);
+  expect(rsHtml).toContain('所属组织模板未安装，暂不可修改上级');
+  flatCmds.length = 0;
+  await flatDesk.engine({ kind: 'role.supervisor', roleId: 'ecom-pm', supervisorId: 'ecom-leader' });
+  expect(flatCmds.filter((c) => c.method === 'organization.update')).toEqual([]);
+  expect(flatDesk.notice?.tone).toBe('error');
+});
+
+it('treats missing carriesBudget/carriesCredentials as false, flattens standalone nodes without uninstalled tag, and deduplicates node name equal to org name in OrgPage', async () => {
+  const { created, orgCharts } = makeCompanyWorld({ withTwoOrgs: true, templateInstalled: true });
+  // 节点名改为与组织名一致（跨境电商），并新增一个缺 carriesBudget/carriesCredentials 的独立节点
+  const ecomNode = created.structure!.objects.find((o) => o.subject.kind === 'node' && o.subject.id === 'node-ecom')!;
+  ecomNode.values.displayName = '跨境电商';
+  const standaloneScope = { scope: 'node' as const, worldId: worldAddr.worldId, scopeId: 'node-solo' };
+  created.structure!.objects.push(
+    { subject: { kind: 'node', id: 'node-solo' }, version: 1, archived: false, values: { displayName: '独立空间', executionScope: standaloneScope } },
+    { subject: { kind: 'role', id: 'solo-r1' }, version: 1, archived: false, values: { displayName: '独立岗', executionScope: standaloneScope } },
+  );
+  created.roles.push({ address: roleAddr('solo-r1'), displayName: '独立岗' });
+
+  const { desk } = mountRealDesk({ created, orgCharts });
+  await flush();
+  const w = desk.worldFor('raw');
+
+  // 缺 carriesBudget / carriesCredentials 时严格 === true → false
+  const soloSettings = businessSettingsView(w, 'node-solo');
+  expect(soloSettings.carriesBudget).toBe(false);
+  expect(soloSettings.carriesCredentials).toBe(false);
+
+  // 独立节点在组织图里一律 flat，templateInstalled: false，且不出「模板未安装 · 平铺」标记
+  const ov = orgView(w);
+  const soloGroup = ov.orgs.find((o) => o.id === 'node-solo')!;
+  expect(soloGroup.mode).toBe('flat');
+  expect(soloGroup.templateInstalled).toBe(false);
+  const html = renderToStaticMarkup(<OrgPage sidebar={sidebarView(w)} org={{ groups: [], workers: 0 }} view={ov} />);
+  const soloSection = html.split('data-org-id="node-solo"')[1]?.slice(0, 800) ?? '';
+  expect(soloSection).not.toContain('模板未安装 · 平铺');
+
+  // 节点名与组织名相同时（跨境电商），卡片内只出一次“跨境电商”和类别标签“业务”
+  const ecomSection = html.split('data-org-id="org-ecom"')[1]?.split('data-org-id=')[0] ?? '';
+  expect(ecomSection.match(/跨境电商/g)?.length).toBe(1);
+  expect(ecomSection).toContain('>业务<');
 });

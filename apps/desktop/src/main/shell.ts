@@ -12,6 +12,7 @@ import {
 import { operations as organizationOperations } from '@rawdesk/contracts/organization/operations';
 import { mailChannels, mailSnapshot, mailUpdate, type DeskState, type Draft, type MailSnapshot, type MailView, type Outcome } from '../preload/mail.js';
 import type { PickedFolder } from '../preload/desk.js';
+import { carriedHint } from '../shared/hint.js';
 
 export const protocolMajor = 1;
 
@@ -175,11 +176,6 @@ const localError = (code: ErrorCode, retry: Retry): CommandError =>
 
 const carriedError = (reason: unknown): CommandError | undefined =>
   (reason as { error?: CommandError } | undefined)?.error;
-
-const carriedHint = (reason: unknown): string | undefined =>
-  typeof (reason as { hint?: unknown } | undefined)?.hint === 'string'
-    ? (reason as { hint: string }).hint
-    : undefined;
 
 // Without a definite failure the outcome is unknown. Resending the same command reads the original receipt.
 const failedCommand = (commandId: string, error: CommandError | undefined, hint?: string): FailedReceipt =>

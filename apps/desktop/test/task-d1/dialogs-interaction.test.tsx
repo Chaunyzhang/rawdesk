@@ -53,7 +53,10 @@ vi.mock('react-dom', async (importOriginal) => {
 });
 
 const { AddRoleDialog, CreateOrgDialog } = await import('../../src/ui/pages/BusinessMenu.js');
+const { SpawnDialog } = await import('../../src/ui/pages/RoleMenu.js');
 const { SettingsDialog } = await import('../../src/ui/pages/SettingsDialog.js');
+const { sidebarView } = await import('../../src/ui/features/desk/view.js');
+const { position } = await import('../../src/ui/features/desk/fixtures.js');
 
 type Props = {
   children?: ReactNode;
@@ -104,9 +107,10 @@ function findAll(node: ReactNode, pred: (el: ReactElement<Props>) => boolean): R
 beforeEach(() => {
   hooks.slots.clear();
   hooks.effects = [];
-  (globalThis as { document?: unknown }).document = { body: {} };
+  (globalThis as { document?: unknown }).document = { body: {}, querySelector: () => null };
   (globalThis as { addEventListener?: unknown }).addEventListener = () => {};
   (globalThis as { removeEventListener?: unknown }).removeEventListener = () => {};
+  (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame = () => 0;
 });
 
 it('CreateOrgDialog lists templates, calls refreshTemplates, selects one, fills name, and dispatches org.create', () => {
@@ -266,4 +270,129 @@ it('AddRoleDialog defaults to the current organization and its scope-carrying no
   expect(ops).toEqual([
     { kind: 'org.addRole', orgId: 'org-1', nodeId: 'node-1', name: '运营', responsibility: '负责投放复盘' },
   ]);
+});
+
+it('SpawnDialog defaults to initiator settings.defaultHelperRoleId within own org, scopes candidates to own org + top, and requires explicit pick when unset', () => {
+  const ops: EngineOp[] = [];
+  hooks.actions = { engine: (op: EngineOp) => ops.push(op) } as unknown as Actions;
+
+  const worldAddr = { deviceId: 'dev-1', instanceId: 'inst-1', worldId: 'w-1' };
+  const roleAddr = (roleId: string) => ({ ...worldAddr, roleId });
+  const wScope = { scope: 'world' as const, worldId: 'w-1' };
+  const ecomScope = { scope: 'node' as const, worldId: 'w-1', scopeId: 'node-ecom' };
+  const mediaScope = { scope: 'node' as const, worldId: 'w-1', scopeId: 'node-media' };
+
+  const world = {
+    now: 0,
+    organization: {
+      worlds: [
+        {
+          world: worldAddr,
+          version: 1,
+          roles: [
+            { address: roleAddr('raw'), displayName: 'RAW' },
+            { address: roleAddr('ecom-leader'), displayName: '跨境 Leader' },
+            { address: roleAddr('ecom-pm'), displayName: '跨境 PM' },
+            { address: roleAddr('ecom-worker'), displayName: '跨境 Worker' },
+            { address: roleAddr('media-leader'), displayName: '内容 Leader' },
+            { address: roleAddr('media-worker'), displayName: '内容 Worker' },
+          ],
+          structure: {
+            orgs: [
+              { id: 'org-ecom', displayName: '跨境电商', plugin: { id: 'template-company', version: '0.1.0' }, revision: 1, archived: false },
+              { id: 'org-media', displayName: '内容', plugin: { id: 'template-company', version: '0.1.0' }, revision: 1, archived: false },
+            ],
+            objects: [
+              { subject: { kind: 'world' as const, id: 'w-1' }, version: 1, archived: false, values: { displayName: '我的世界', executionScope: wScope } },
+              { subject: { kind: 'node' as const, id: 'node-ecom' }, version: 1, archived: false, orgId: 'org-ecom', kind: 'business', carriesBudget: true, carriesCredentials: true, values: { displayName: '跨境电商', executionScope: ecomScope } },
+              { subject: { kind: 'node' as const, id: 'node-media' }, version: 1, archived: false, orgId: 'org-media', kind: 'business', carriesBudget: true, carriesCredentials: true, values: { displayName: '内容', executionScope: mediaScope } },
+              { subject: { kind: 'role' as const, id: 'raw' }, version: 1, archived: false, values: { displayName: 'RAW', executionScope: wScope } },
+              { subject: { kind: 'role' as const, id: 'ecom-leader' }, version: 1, archived: false, orgId: 'org-ecom', values: { displayName: '跨境 Leader', executionScope: ecomScope } },
+              {
+                subject: { kind: 'role' as const, id: 'ecom-pm' },
+                version: 1,
+                archived: false,
+                orgId: 'org-ecom',
+                settings: { defaultHelperRoleId: 'ecom-worker' },
+                values: { displayName: '跨境 PM', executionScope: ecomScope },
+              },
+              { subject: { kind: 'role' as const, id: 'ecom-worker' }, version: 1, archived: false, orgId: 'org-ecom', values: { displayName: '跨境 Worker', executionScope: ecomScope } },
+              { subject: { kind: 'role' as const, id: 'media-leader' }, version: 1, archived: false, orgId: 'org-media', values: { displayName: '内容 Leader', executionScope: mediaScope } },
+              { subject: { kind: 'role' as const, id: 'media-worker' }, version: 1, archived: false, orgId: 'org-media', values: { displayName: '内容 Worker', executionScope: mediaScope } },
+            ],
+          },
+        },
+      ],
+    },
+    occupancy: new Map(),
+    workers: {
+      position: position('w'),
+      workers: [
+        {
+          displayName: '临时帮手',
+          conversationId: 'owner/tmp-1',
+          occupancy: { role: roleAddr('tmp-1'), commitSequence: 1, occupancyGeneration: 0, paused: false },
+          worker: { role: roleAddr('tmp-1'), initiatorRole: roleAddr('ecom-pm'), commandId: 's1', baseRoleId: 'ecom-worker', archived: false, version: 1, worldId: 'w-1', scope: 'node' as const, scopeId: 'node-ecom' },
+        },
+      ],
+    },
+    inbox: { items: [], position: position('in') },
+    approvals: new Map(),
+    chat: {
+      roleId: 'ecom-pm',
+      conversation: { messages: [], deliveries: [], position: position('c') },
+      deliveries: { messages: [], corrections: [], processed: [], position: position('d') },
+      rounds: { rounds: [], position: position('r') },
+    },
+    rules: { version: 1, rules: [] },
+    grants: { grants: [], position: position('g') },
+    org: { groups: [], workers: 0 },
+  };
+
+  // 1. sidebarView 读到 PM 的 defaultHelperRoleId，且临时 Worker 顺着正式岗位也继承该值
+  const sb = sidebarView(world, 'org-ecom');
+  const ecomOrg = sb.orgs.find((o) => o.id === 'org-ecom')!;
+  const pmRow = ecomOrg.roles.find((r) => r.id === 'ecom-pm')!;
+  expect(pmRow.defaultHelperRoleId).toBe('ecom-worker');
+  expect(ecomOrg.workers[0]?.defaultHelperRoleId).toBe('ecom-worker');
+
+  // 2. 候选列表只含本组织岗位 + 世界直属（RAW），不含“内容”组织的岗位
+  const candidates = [...ecomOrg.roles, ...sb.top].map((r) => ({ id: r.id, name: r.name }));
+  expect(candidates.map((c) => c.id)).toEqual(['ecom-leader', 'ecom-pm', 'ecom-worker', 'raw']);
+  expect(candidates.some((c) => c.id.startsWith('media-'))).toBe(false);
+
+  // 3. 打开 SpawnDialog：默认选中本组织的 ecom-worker（不是 candidates.at(-1) 的 raw，也不是另一组织的 media-worker）
+  const pmUi = () => (
+    <SpawnDialog
+      target={{ id: pmRow.id, name: pmRow.name, paused: false, ...(pmRow.defaultHelperRoleId ? { defaultHelperRoleId: pmRow.defaultHelperRoleId } : {}) }}
+      templates={candidates}
+      onClose={() => {}}
+    />
+  );
+  let tree = renderTree(pmUi());
+  findAll(tree, (el) => el.type === 'input' && el.props['aria-label'] === '名称')[0]!.props.onChange?.({ target: { value: '调研帮手' } });
+  tree = renderTree(pmUi());
+  findAll(tree, (el) => el.type === 'form')[0]!.props.onSubmit?.({ preventDefault: () => {} });
+
+  expect(ops).toEqual([
+    { kind: 'worker.spawn', parentRoleId: 'ecom-pm', displayName: '调研帮手', baseRoleId: 'ecom-worker' },
+  ]);
+
+  // 4. 没有 defaultHelperRoleId 时不预选，直接提交应被 errors.pick 拦住
+  hooks.slots.clear();
+  ops.length = 0;
+  const leaderUi = () => (
+    <SpawnDialog
+      target={{ id: 'ecom-leader', name: '跨境 Leader', paused: false }}
+      templates={candidates}
+      onClose={() => {}}
+    />
+  );
+  let tree2 = renderTree(leaderUi());
+  findAll(tree2, (el) => el.type === 'input' && el.props['aria-label'] === '名称')[0]!.props.onChange?.({ target: { value: '未选底板' } });
+  tree2 = renderTree(leaderUi());
+  findAll(tree2, (el) => el.type === 'form')[0]!.props.onSubmit?.({ preventDefault: () => {} });
+  tree2 = renderTree(leaderUi());
+  expect(ops).toEqual([]);
+  expect(textOf(tree2)).toContain('请选择参照岗位');
 });

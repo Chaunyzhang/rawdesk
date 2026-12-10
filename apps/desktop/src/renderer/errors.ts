@@ -69,8 +69,9 @@ const versionText = (version: number, requiredVersion: number, locale: Locale) =
   locale === 'zh' ? `（当前版本 ${version}，需要版本 ${requiredVersion}）` : ` (version ${version} found, version ${requiredVersion} required)`;
 
 export function errorMessage(error: Pick<CommandError, 'code' | 'retry'> & FailureDetail, locale: Locale): string {
-  if ((error.code === 'CONSTRAINT_REJECTED' || error.code === 'CONSTRAINT_UNAVAILABLE') && error.hint?.trim()) {
-    return error.hint.replace(/^【待产品定】/, '').trim() || error.hint.trim();
+  const detail = error.hint?.trim();
+  if ((error.code === 'CONSTRAINT_REJECTED' || error.code === 'CONSTRAINT_UNAVAILABLE') && detail) {
+    return detail;
   }
   const hint = retryText[error.retry][locale];
   let text = errorText[error.code][locale];

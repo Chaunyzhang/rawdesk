@@ -1,6 +1,7 @@
 import type { CommandError, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { IrreversibleRule } from '@rawdesk/contracts/approval';
 import type { RoleSettings, WorkspaceRoots } from '@rawdesk/contracts/organization';
+import { cleanHint } from '../../../shared/hint.js';
 
 /** 右边停靠栏开着哪一个：派单与交货、岗位概况 */
 export type DockPanel = 'assignment' | 'role';
@@ -140,12 +141,6 @@ const codes: Record<string, string> = {
   PEER_IDENTITY_MISMATCH: '对方设备身份不符',
   CONSTRAINT_REJECTED: '操作被组织约束拒绝',
   CONSTRAINT_UNAVAILABLE: '组织约束检查不可用，操作未执行',
-};
-
-const cleanHint = (hint: string | undefined): string | undefined => {
-  const trimmed = hint?.trim();
-  if (!trimmed) return undefined;
-  return trimmed.replace(/^【待产品定】/, '').trim() || trimmed;
 };
 
 /** 引擎错误翻成一句人话；本人确认模块缺失单独说（开发版没有，Chaunyzhang/rawdesk#7）；约束拒绝与插件报错直接展示插件给出的原因 */

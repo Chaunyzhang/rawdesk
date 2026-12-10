@@ -60,12 +60,15 @@ export function App({ screen }: { screen: string }) {
     case 'stats':
       return <StatsPage sidebar={side} stats={statsView(w, '7d')} />;
     case 'settings':
+      // 审批规则（老板 2026-12-06 按主体分层后在世界设置里）
       return <ChatPage sidebar={sidebarView(typical)} chat={chatView(typical)} modal={<CompanySettingsDialog section="rules" view={companySettingsView(typical)} />} />;
     case 'grants': {
+      // 凭据授权按节点给，在节点设置弹窗里（Spec §3 对象归属）
       const nodeId = sidebarView(typical).orgs[0]?.primaryNodeId ?? '';
       return <ChatPage sidebar={sidebarView(typical)} chat={chatView(typical)} modal={<BusinessSettingsDialog section="grants" view={businessSettingsView(typical, nodeId)} />} />;
     }
     case 'level': {
+      // 侧栏在组织二级页（老板 2026-12-06）：用超多数据里岗位和临时 Worker 最多的那个组织
       const many = withTemplates(worlds.many);
       const orgId = sidebarView(many).orgs[0]?.id;
       return <ChatPage sidebar={sidebarView(many, orgId)} chat={chatView(many)} />;

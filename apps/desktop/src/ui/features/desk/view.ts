@@ -8,7 +8,7 @@ import type { Stage } from '@rawdesk/contracts/update';
 import type { AssignmentView } from '@rawdesk/contracts/work';
 import type { AgentSeat, AgentSource, ChatWorld, OrgChartRoleNode, PermissionMode, TemplateInfo, TemplatePluginItem, World } from './fixtures.js';
 import { repeats, type Repeat } from './ops.js';
-import { nodeOf, supervises } from './scope.js';
+import { nodeOf } from './scope.js';
 import { toolInput, workText } from './work-text.js';
 import { dispatchReceiptsIn, type DispatchReceipt, type RoleNotReadyReason } from './dispatch.js';
 import { isGlobalSystemKind, isRoleSystemKind, isSystemKind, isSystemMessageOpen } from './system-item.js';
@@ -64,24 +64,28 @@ export interface RoleView {
 
 /** 侧栏里的一个岗位 */
 export interface RoleRow extends RoleView {
-  /** 它派出的、没归档的临时 Worker 个数 */
+  /** 它派出的、没归档的临时 Worker 个数（侧栏不再用：Worker 在“临时 Worker”块里逐个列出） */
   workers: number;
-  /** 在组里第几层：0 是顶层，下级每层 +1 */
+  /** 在组里第几层：0 是组里没有上级的，下级每层 +1（架构页按层缩进；侧栏不缩进，老板 2026-12-06） */
   depth: number;
   /** 用的哪家 Agent（harness 原名）；没选 Agent 时没有，侧栏和组织图行首留空 */
   harness?: string;
+  /** 派临时 Worker 时默认参照的岗位 ID（RoleSettings.defaultHelperRoleId） */
+  defaultHelperRoleId?: string;
 }
 
 /** 侧栏只标这两种（老板 2026-12-04 定，Spec §7）；待核对、暂停、在等、空闲都不标 */
 export type SidebarMark = 'waiting' | 'running';
 const sidebarMarks: readonly SidebarMark[] = ['waiting', 'running'];
 
-/** 侧栏里的一个临时 Worker */
+/** 侧栏里的一个临时 Worker（老板 2026-12-06：在“临时 Worker”块里逐个列出没归档的） */
 export interface WorkerRow extends RoleView {
   /** 用的哪家 Agent：自己没设就跟派它的岗位；都没选 Agent 时没有 */
   harness?: string;
   /** 派它的岗位名 */
   parent: string;
+  /** 顺着找到的正式岗位的默认帮手 ID（RoleSettings.defaultHelperRoleId） */
+  defaultHelperRoleId?: string;
 }
 
 /** 组织下的一个活跃节点 */
@@ -101,13 +105,15 @@ export interface OrgGroup {
   kind: 'org' | 'node';
   name: string | undefined;
   pluginId?: string;
+  /** 模板已安装且声明了层级链接种类，允许编辑岗位上下级 */
+  canEditSupervisor: boolean;
   /** 组织下的活跃节点 */
   nodes: OrgNodeSummary[];
   /** 属于本组织但不归属具体节点的岗位 */
   orgRoles: RoleRow[];
   /** 组织里的全部岗位 */
   roles: RoleRow[];
-  /** 派它的岗位在这个组织里、没归档的临时 Worker，按派出先后 */
+  /** 派它的岗位在这个组织里、没归档的临时 Worker，按派出先后（引擎列表的顺序） */
   workers: WorkerRow[];
   /** 首页组织行上的标记：组织里（含 Worker）最急的那种（等你 > 在干活）；都没有就是 undefined */
   mark?: SidebarMark;
@@ -117,13 +123,11 @@ export interface OrgGroup {
   primaryNodeId?: string;
 }
 
-export type BusinessGroup = OrgGroup;
-
 export interface SidebarView {
   company: string | undefined;
   /** 要老板处理的总数（接口只给分页列表，没有总数：这里数的是已加载的那一页） */
   inbox: number;
-  /** 侧栏在哪一层：undefined 是首页，否则是组织 id */
+  /** 侧栏在哪一层（老板 2026-12-06：首页 + 组织二级页）：undefined 是首页，否则是组织 id */
   level: string | undefined;
   /** 世界级岗位（例如 RAW，不属于任何组织） */
   top: RoleRow[];
@@ -131,8 +135,6 @@ export interface SidebarView {
   workers: WorkerRow[];
   /** 世界里的活跃组织列表 */
   orgs: OrgGroup[];
-  /** 与 orgs 相同，保留字段名兼容现有视图读取 */
-  businesses: OrgGroup[];
   /** 当前已安装且可用的组织模板列表（templates.list） */
   templates: TemplateInfo[];
   templatesLoaded: boolean;
@@ -163,8 +165,8 @@ function ownerOf(w: Pick<World, 'workers'>, roleId: string): string {
 }
 
 /**
- * 一个人在侧栏哪一层：属于某个活跃组织时是该组织 id，临时 Worker 随派它的正式岗位，
- * 世界级（如 RAW）和已归档组织的是 undefined，即首页。
+ * 一个人在侧栏哪一层（老板 2026-12-06）：组织岗位是那个组织，临时 Worker 算派它的岗位所在组织，
+ * 世界级（如 RAW，和组织已归档的）是 undefined，即首页。
  */
 export function levelOf(w: Pick<World, 'organization' | 'workers'>, roleId: string): string | undefined {
   const structure = w.organization.worlds[0]?.structure;
@@ -182,10 +184,19 @@ export function levelOf(w: Pick<World, 'organization' | 'workers'>, roleId: stri
   return undefined;
 }
 
+/** 组织在已安装模板里声明的层级链接种类（来自 templates.orgChart）；模板未安装或未声明时为空 */
+export function hierarchyKindsOf(w: World, orgId: string | undefined): readonly string[] {
+  if (!orgId) return [];
+  const chart = w.manage?.orgCharts.get(orgId);
+  if (!chart?.templateInstalled) return [];
+  return chart.hierarchyLinkKinds;
+}
+
 /**
- * 侧栏按组织列：
- *   - 首页：世界级岗位（RAW 等）→ 世界级临时 Worker → 每个组织一行；
- *   - 组织二级页：该组织的节点与岗位 → 该组织的临时 Worker。
+ * 侧栏照组织画（Spec §7；老板 2026-12-06 改成首页 + 组织二级页，不缩进、不折叠）：
+ *   - 首页：世界级岗位（RAW 等）→ 世界级岗位派出的临时 Worker → 每个组织一行；
+ *   - 组织二级页：该组织的节点与岗位（按模板组织图树序排，无树时平铺）→ 该组织的临时 Worker。
+ * 位置不随状态变、不按最近排；临时 Worker 归派它的岗位所在那一层。level 是路由里侧栏在哪一层，组织已不在（归档了）就回首页。
  */
 export function sidebarView(w: World, level?: string): SidebarView {
   const worldSnap = w.organization.worlds[0];
@@ -194,12 +205,12 @@ export function sidebarView(w: World, level?: string): SidebarView {
   const activeOrgIds = new Set(activeOrgs.map((o) => o.id));
   const activeNodes = objects.filter((o) => o.subject.kind === 'node' && !o.archived);
   const nodeById = new Map(activeNodes.map((n) => [n.subject.id, n]));
+  const roleObjById = new Map(objects.filter((o) => o.subject.kind === 'role').map((o) => [o.subject.id, o]));
   const view = (id: string, name: string): RoleView => ({ id, name, status: agentStatus(w.occupancy.get(id)) });
 
   const roleNodeOf = new Map<string, string | undefined>();
   const roleGroupOf = new Map<string, string | undefined>();
-  for (const o of objects) {
-    if (o.subject.kind !== 'role') continue;
+  for (const o of roleObjById.values()) {
     const scopeNodeId = nodeOf(o.values.executionScope);
     const scopeNode = scopeNodeId ? nodeById.get(scopeNodeId) : undefined;
     roleNodeOf.set(o.subject.id, scopeNode?.subject.id);
@@ -214,49 +225,26 @@ export function sidebarView(w: World, level?: string): SidebarView {
     }
   }
 
-  const below = new Map<string, string[]>();
-  const hasBoss = new Set<string>();
-  for (const o of objects) {
-    for (const edge of o.values.relations ?? []) {
-      if (edge.kind !== supervises || edge.from.kind !== 'role' || edge.to.kind !== 'role') continue;
-      below.set(edge.from.id, [...(below.get(edge.from.id) ?? []), edge.to.id]);
-      hasBoss.add(edge.to.id);
-    }
-  }
   const dispatched = new Map<string, number>();
   for (const x of w.workers.workers) if (!x.worker.archived) dispatched.set(x.worker.initiatorRole.roleId, (dispatched.get(x.worker.initiatorRole.roleId) ?? 0) + 1);
 
   const roles = worldSnap?.roles ?? [];
+  const defaultHelperOf = (id: string): string | undefined => roleObjById.get(ownerOf(w, id))?.settings?.defaultHelperRoleId;
   const row = (id: string, depth: number): RoleRow => {
     const harness = harnessName(w, id);
+    const defaultHelperRoleId = defaultHelperOf(id);
     return {
       ...view(id, roles.find((r) => r.address.roleId === id)?.displayName ?? id),
       workers: dispatched.get(id) ?? 0,
       depth,
       ...(harness ? { harness } : {}),
+      ...(defaultHelperRoleId ? { defaultHelperRoleId } : {}),
     };
-  };
-  /** 按关系排一组岗位：先放组里没有上级（或上级不在组里）的，下级紧跟其后 */
-  const ordered = (ids: string[]): RoleRow[] => {
-    const inGroup = new Set(ids);
-    const out: [string, number][] = [];
-    const visit = (id: string, depth: number) => {
-      if (out.some(([x]) => x === id)) return;
-      out.push([id, depth]);
-      for (const next of below.get(id) ?? []) if (inGroup.has(next)) visit(next, depth + 1);
-    };
-    for (const id of ids) {
-      const bosses = [...below.entries()].filter(([, v]) => v.includes(id)).map(([k]) => k);
-      if (!hasBoss.has(id) || !bosses.some((b) => inGroup.has(b))) visit(id, 0);
-    }
-    for (const id of ids) visit(id, 0);
-    return out.map(([id, depth]) => row(id, depth));
   };
 
-  /** 若模板给出了组织图树，按树序排；模板已卸（templateInstalled === false）则平铺 */
+  /** 若模板给出了组织图树，按树序排；模板已卸或拿不到树时平铺 */
   const orderedForOrg = (orgId: string, ids: string[]): RoleRow[] => {
     const chart = w.manage?.orgCharts.get(orgId);
-    if (chart && !chart.templateInstalled) return ids.map((id) => row(id, 0));
     if (chart?.templateInstalled && chart.trees.length > 0) {
       const inGroup = new Set(ids);
       const out: [string, number][] = [];
@@ -272,29 +260,32 @@ export function sidebarView(w: World, level?: string): SidebarView {
       for (const id of ids) if (!seen.has(id)) out.push([id, 0]);
       return out.map(([id, depth]) => row(id, depth));
     }
-    return ordered(ids);
+    return ids.map((id) => row(id, 0));
   };
 
-  // 临时 Worker 只画在“临时 Worker”下，不当正式岗位画一遍
+  // 临时 Worker 在引擎的岗位表里也有一条（5815fe8 实测：RAW 派出的 Worker 在 roles 里）：只画在“临时 Worker”下，不再当正式岗位画一遍（老板 2026-12-08：“出现两个……选中也是同时选中两个”）
   const workerIds = new Set(w.workers.workers.map((x) => x.worker.role.roleId));
   const ids = roles.map((r) => r.address.roleId).filter((id) => !workerIds.has(id));
+  // 临时 Worker 按派它的正式岗位分到世界级或某个组织；引擎没单独给 Worker 的状态时用列表里带的
   const workers = w.workers.workers
     .filter((x) => !x.worker.archived)
     .map((x) => {
       const id = x.worker.role.roleId;
       const harness = harnessName(w, id);
+      const defaultHelperRoleId = defaultHelperOf(id);
       const item: WorkerRow = {
         id,
         name: x.displayName,
         status: agentStatus(w.occupancy.get(id) ?? x.occupancy),
         ...(harness ? { harness } : {}),
+        ...(defaultHelperRoleId ? { defaultHelperRoleId } : {}),
         parent: roleName(w, x.worker.initiatorRole.roleId),
       };
       return { row: item, group: roleGroupOf.get(ownerOf(w, id)) };
     });
 
   const here = levelOf(w, w.chat.roleId);
-  const top = ordered(ids.filter((id) => roleGroupOf.get(id) === undefined));
+  const top = ids.filter((id) => roleGroupOf.get(id) === undefined).map((id) => row(id, 0));
 
   const orgGroups: OrgGroup[] = activeOrgs.map((o) => {
     const groupRoleIds = ids.filter((id) => roleGroupOf.get(id) === o.id);
@@ -307,8 +298,8 @@ export function sidebarView(w: World, level?: string): SidebarView {
         name: n.values.displayName,
         ...(n.kind ? { kind: n.kind } : {}),
         kindLabel: kindLabelOf(w, o.plugin?.id, n.kind),
-        carriesBudget: n.carriesBudget !== false,
-        carriesCredentials: n.carriesCredentials !== false,
+        carriesBudget: n.carriesBudget === true,
+        carriesCredentials: n.carriesCredentials === true,
         roles: allRows.filter((r) => roleNodeOf.get(r.id) === n.subject.id),
       }));
     const assignedNodeIds = new Set(orgNodes.map((n) => n.id));
@@ -326,6 +317,7 @@ export function sidebarView(w: World, level?: string): SidebarView {
       kind: 'org',
       name: o.displayName,
       ...(o.plugin?.id ? { pluginId: o.plugin.id } : {}),
+      canEditSupervisor: hierarchyKindsOf(w, o.id).length > 0,
       nodes: orgNodes,
       orgRoles,
       roles: allRows,
@@ -336,25 +328,26 @@ export function sidebarView(w: World, level?: string): SidebarView {
     };
   });
 
-  // 未归属任何组织的独立活跃节点（如手工构建的测试世界）
+  // 未归属任何组织的独立活跃节点（无模板，一律平铺）
   const standaloneNodes: OrgGroup[] = activeNodes
     .filter((n) => !n.orgId)
     .map((n) => {
-      const rows = ordered(ids.filter((id) => roleGroupOf.get(id) === n.subject.id));
+      const rows = ids.filter((id) => roleGroupOf.get(id) === n.subject.id).map((id) => row(id, 0));
       const crew = workers.filter((x) => x.group === n.subject.id).map((x) => x.row);
       const mark = sidebarMarks.find((m) => [...rows, ...crew].some((x) => x.status === m));
       return {
         id: n.subject.id,
         kind: 'node',
         name: n.values.displayName,
+        canEditSupervisor: false,
         nodes: [
           {
             id: n.subject.id,
             name: n.values.displayName,
             ...(n.kind ? { kind: n.kind } : {}),
             kindLabel: DEFAULT_NODE_KIND_LABEL,
-            carriesBudget: n.carriesBudget !== false,
-            carriesCredentials: n.carriesCredentials !== false,
+            carriesBudget: n.carriesBudget === true,
+            carriesCredentials: n.carriesCredentials === true,
             roles: rows,
           },
         ],
@@ -382,7 +375,6 @@ export function sidebarView(w: World, level?: string): SidebarView {
     top,
     workers: topWorkers,
     orgs,
-    businesses: orgs,
     templates: w.manage?.templates ?? [],
     templatesLoaded: w.manage?.templates !== undefined,
     ...(w.manage?.errors.templates ? { templatesError: w.manage.errors.templates } : {}),
@@ -1658,9 +1650,13 @@ type Objects = NonNullable<NonNullable<World["organization"]["worlds"][0]>['stru
 
 const objectsOf = (w: World): Objects => w.organization.worlds[0]?.structure?.objects ?? [];
 
-/** 全部上下级边（kind=supervises，岗位 → 岗位）；预设建的存在公司对象上，Worker 和后来改的可能在岗位自己身上 */
-export function supervision(objects: Objects): OrganizationRelation[] {
-  return objects.flatMap((o) => o.values.relations ?? []).filter((e) => e.kind === supervises && e.from.kind === 'role' && e.to.kind === 'role');
+/** 按模板声明的层级链接种类筛选岗位 → 岗位边；未声明时不猜，返回空数组 */
+export function hierarchyEdges(objects: Objects, orgId: string | undefined, linkKinds: readonly string[]): OrganizationRelation[] {
+  if (!linkKinds.length) return [];
+  const kinds = new Set(linkKinds);
+  return objects
+    .flatMap((o) => o.values.relations ?? [])
+    .filter((e) => kinds.has(e.kind) && e.from.kind === 'role' && e.to.kind === 'role' && (!orgId || !e.orgId || e.orgId === orgId));
 }
 
 // ---------- 停靠栏：岗位设置 ----------
@@ -1702,13 +1698,21 @@ export interface RolePanelView {
   folders: FolderView[];
   /** 上级岗位 ID；空 = 没有上级 */
   supervisor: string;
-  /** 能当它上级的：同一业务的岗位和公司直属岗位，不含自己和自己的下级 */
+  /** 模板已安装且声明了层级链接种类时可编辑；模板已卸或不在模板组织内时只读 */
+  supervisorEditable: boolean;
+  /** 只读模式下展示的当前上级名称（若存在指向本岗位的边） */
+  supervisorName?: string;
+  /** 能当它上级的：同一组织的岗位和世界直属岗位，不含自己和自己的下级 */
   supervisors: { id: string; name: string }[];
-  /** 岗位自己的默认目录（refKey）；空 = 没设，跟业务的首选目录 */
+  /** 岗位自己的默认目录（refKey）；空 = 没设，跟节点的首选目录 */
   defaultRoot: string;
-  /** 实际干活的目录：岗位默认目录 > 业务首选目录 > 公司办公目录 */
+  /** 实际干活的目录：岗位默认目录 > 节点首选目录 > 世界办公目录 */
   workdir?: string;
-  /** 岗位自己没设默认目录时，实际沿用的是哪一层的 */
+  /**
+   * 岗位自己没设默认目录时，实际沿用的是哪一层的（老板 2026-12-06：下层没设的沿用上一层，界面写明从哪一层沿用来）：
+   * 节点岗位沿用节点的默认目录（引擎里叫首选），节点没有、或世界直属的沿用世界的默认目录（办公目录）；哪层都没有是 undefined。
+   * 自己设了以后改不回沿用：引擎不能清掉 defaultRoot（OrganizationChanges 只能给新值）
+   */
   inherited?: { path: string; from: 'node' | 'company'; name: string; kindLabel?: string };
   /** 临时 Worker：不单独设置，设置沿用派它的正式岗位（Worker 再派的顺着往上找到正式岗位），点了去那个岗位的岗位设置 */
   parent?: { id: string; name: string };
@@ -1802,7 +1806,9 @@ export function rolePanelView(w: World, roleId: string): RolePanelView {
   const orgRecord = orgId ? orgById.get(orgId) : undefined;
   const nodeKindLabel = node ? kindLabelOf(w, orgRecord?.plugin?.id, node.kind) : undefined;
   const business = nodeId === undefined ? undefined : node?.values.displayName ?? `未命名${nodeKindLabel ?? DEFAULT_NODE_KIND_LABEL}`;
-  const edges = supervision(objects);
+  const kinds = hierarchyKindsOf(w, orgRecord?.id);
+  const supervisorEditable = kinds.length > 0;
+  const edges = hierarchyEdges(objects, orgRecord?.id, kinds);
   const below = new Set([roleId]);
   for (let grew = true; grew; ) {
     grew = false;
@@ -1813,6 +1819,14 @@ export function rolePanelView(w: World, roleId: string): RolePanelView {
       }
     }
   }
+  const supervisorId = edges.find((e) => e.to.id === roleId)?.from.id ?? '';
+  const readOnlyBossId = supervisorEditable
+    ? supervisorId
+    : orgRecord
+      ? (objects
+          .flatMap((o) => o.values.relations ?? [])
+          .find((e) => e.from.kind === 'role' && e.to.kind === 'role' && e.to.id === roleId && (!e.orgId || e.orgId === orgRecord.id))?.from.id ?? '')
+      : '';
   const temporary = new Set(w.workers.workers.map((x) => x.worker.role.roleId));
   const own = object?.values.defaultRoot;
   const preferred = node?.values.roots?.preferredRoot;
@@ -1831,7 +1845,7 @@ export function rolePanelView(w: World, roleId: string): RolePanelView {
     (o) =>
       o.subject.kind === 'node' &&
       !o.archived &&
-      (o.subject.id === nodeId || o.carriesBudget !== false || o.carriesCredentials !== false) &&
+      (o.subject.id === nodeId || o.carriesBudget === true || o.carriesCredentials === true) &&
       (!o.orgId || orgById.has(o.orgId)),
   );
   const placeLabel = (n: Objects[number]) => {
@@ -1864,7 +1878,9 @@ export function rolePanelView(w: World, roleId: string): RolePanelView {
     revisions: revisionsOf(w, `role:${roleId}`),
     skills: (object?.settings?.skills ?? []).map((k) => `${k.packageId} · ${k.version}`),
     folders: foldersOf(w),
-    supervisor: edges.find((e) => e.to.id === roleId)?.from.id ?? '',
+    supervisor: supervisorId,
+    supervisorEditable,
+    ...(readOnlyBossId ? { supervisorName: roleName(w, readOnlyBossId) } : {}),
     supervisors: objects
       .filter((o) => o.subject.kind === 'role' && !o.archived && !temporary.has(o.subject.id) && !below.has(o.subject.id))
       .filter((o) => {
@@ -2105,7 +2121,7 @@ export function businessSettingsView(w: World, id: string): BusinessSettingsView
   const sb = sidebarView(w, orgRecord?.id ?? id);
   const group = sb.orgs.find((g) => g.nodes.some((n) => n.id === id));
   const nodeSummary = group?.nodes.find((n) => n.id === id);
-  const edges = supervision(objects);
+  const edges = hierarchyEdges(objects, orgRecord?.id, hierarchyKindsOf(w, orgRecord?.id));
   const boss = (roleId: string) => edges.find((e) => e.to.id === roleId)?.from.id;
   const nodeRoleRows = nodeSummary?.roles ?? [];
   const nodeRoleIds = new Set(nodeRoleRows.map((r) => r.id));
@@ -2138,8 +2154,8 @@ export function businessSettingsView(w: World, id: string): BusinessSettingsView
     ...(node ? {} : { missing: true }),
     ...(node?.kind ? { kind: node.kind } : {}),
     kindLabel,
-    carriesBudget: node?.carriesBudget !== false,
-    carriesCredentials: node?.carriesCredentials !== false,
+    carriesBudget: node?.carriesBudget === true,
+    carriesCredentials: node?.carriesCredentials === true,
     ...(orgRecord ? { orgId: orgRecord.id, orgName: orgRecord.displayName } : {}),
     version: node?.version ?? 0,
     company: objects.find((o) => o.subject.kind === 'world')?.values.displayName ?? '',
@@ -2297,6 +2313,8 @@ export function statsView(_w: World, range: StatsRange): StatsView {
 export interface OrgRole extends RoleView {
   depth: number;
   harness?: string;
+  /** 派临时 Worker 时默认参照的岗位 ID（RoleSettings.defaultHelperRoleId） */
+  defaultHelperRoleId?: string;
 }
 
 /** 组织图树形节点（对应 templates.orgChart 的 trees） */
@@ -2324,6 +2342,7 @@ export interface OrgChartGroup {
   /** 模板在且给了树时为 tree；模板卸了或拿不到树时为 flat（平铺） */
   mode: 'tree' | 'flat';
   templateInstalled: boolean;
+  canEditSupervisor: boolean;
   nodes: OrgChartNodeItem[];
   trees: OrgTreeRole[];
   flatRoles: OrgRole[];
@@ -2334,59 +2353,40 @@ export interface OrgView {
   company: string | undefined;
   /** 世界直属岗位（如 RAW） */
   top: OrgRole[];
-  /** 每个组织的组织图（按 templates.orgChart 给的树画，模板卸了平铺） */
+  /** 每个组织的组织图（按 templates.orgChart 给的树画，模板卸了或无模板的独立节点一律平铺） */
   orgs: OrgChartGroup[];
-  /** 与 orgs 对应的简化列表，保留字段名兼容现有读取 */
-  businesses: { id: string; name: string | undefined; roles: OrgRole[] }[];
   /** 临时 Worker：挂在派它的岗位下（图标跟它的上级） */
   workers: (OrgRole & { parent: string })[];
   /** 每个岗位下一轮用的模型（次要色小字；没配置的空） */
   models: Record<string, string>;
-  /** 能当 Worker 参考的岗位（spawnWorker 的 baseRoleId） */
-  templates: { id: string; name: string }[];
 }
 
 export function orgView(w: World): OrgView {
   const s = sidebarView(w);
-  const objects = objectsOf(w);
   const roles = [...s.top, ...s.orgs.flatMap((g) => g.roles)];
   const roleById = new Map(roles.map((r) => [r.id, r]));
   const nameOf = (id: string) => roleById.get(id)?.name ?? id;
   const harnessOf = (id: string) => roleById.get(id)?.harness;
-  const strip = ({ id, name, status, depth, harness }: RoleRow): OrgRole => ({ id, name, status, depth, ...(harness ? { harness } : {}) });
-  const edges = supervision(objects);
-
-  const buildTreesFromEdges = (groupRoles: RoleRow[]): OrgTreeRole[] => {
-    const ids = new Set(groupRoles.map((r) => r.id));
-    const kids = new Map<string, string[]>();
-    const hasParent = new Set<string>();
-    for (const e of edges) {
-      if (!ids.has(e.from.id) || !ids.has(e.to.id)) continue;
-      kids.set(e.from.id, [...(kids.get(e.from.id) ?? []), e.to.id]);
-      hasParent.add(e.to.id);
-    }
-    const build = (id: string, depth: number, seen: Set<string>): OrgTreeRole => {
-      const r = roleById.get(id)!;
-      const nextSeen = new Set(seen);
-      nextSeen.add(id);
-      const children = (kids.get(id) ?? []).filter((c) => !nextSeen.has(c)).map((c) => build(c, depth + 1, nextSeen));
-      return { ...strip(r), depth, children };
-    };
-    const roots = groupRoles.filter((r) => !hasParent.has(r.id));
-    const start = roots.length ? roots : groupRoles;
-    return start.map((r) => build(r.id, 0, new Set()));
-  };
+  const strip = ({ id, name, status, depth, harness, defaultHelperRoleId }: RoleRow): OrgRole => ({
+    id,
+    name,
+    status,
+    depth,
+    ...(harness ? { harness } : {}),
+    ...(defaultHelperRoleId ? { defaultHelperRoleId } : {}),
+  });
 
   const orgs: OrgChartGroup[] = s.orgs.map((g) => {
     const nodeMap = new Map(g.nodes.map((n) => [n.id, n]));
     if (g.kind === 'node') {
-      const stripped = g.roles.map(strip);
+      const flatRoles = g.roles.map((r) => ({ ...strip(r), depth: 0 }));
       return {
         id: g.id,
         kind: 'node',
         name: g.name,
-        mode: 'tree',
-        templateInstalled: true,
+        mode: 'flat',
+        templateInstalled: false,
+        canEditSupervisor: false,
         nodes: g.nodes.map((n) => ({
           id: n.id,
           name: n.name,
@@ -2395,9 +2395,9 @@ export function orgView(w: World): OrgView {
           carriesBudget: n.carriesBudget,
           carriesCredentials: n.carriesCredentials,
         })),
-        trees: buildTreesFromEdges(g.roles),
-        flatRoles: stripped.map((r) => ({ ...r, depth: 0 })),
-        roles: stripped,
+        trees: [],
+        flatRoles,
+        roles: flatRoles,
       };
     }
 
@@ -2448,6 +2448,7 @@ export function orgView(w: World): OrgView {
         ...(g.pluginId ? { pluginId: g.pluginId } : {}),
         mode: 'tree',
         templateInstalled: true,
+        canEditSupervisor: g.canEditSupervisor,
         nodes,
         trees,
         flatRoles,
@@ -2462,6 +2463,7 @@ export function orgView(w: World): OrgView {
       ...(g.pluginId ? { pluginId: g.pluginId } : {}),
       mode: 'flat',
       templateInstalled,
+      canEditSupervisor: g.canEditSupervisor,
       nodes,
       trees: [],
       flatRoles,
@@ -2473,21 +2475,21 @@ export function orgView(w: World): OrgView {
     company: s.company,
     top: s.top.map(strip),
     orgs,
-    businesses: orgs.map((g) => ({ id: g.id, name: g.name, roles: g.roles })),
     workers: w.workers.workers
       .filter((x) => !x.worker.archived)
       .map((x) => {
         const harness = harnessName(w, x.worker.role.roleId) ?? harnessOf(x.worker.initiatorRole.roleId);
+        const defaultHelperRoleId = roleById.get(ownerOf(w, x.worker.role.roleId))?.defaultHelperRoleId;
         return {
           id: x.worker.role.roleId,
           name: x.displayName,
           status: agentStatus(x.occupancy),
           depth: 0,
           ...(harness ? { harness } : {}),
+          ...(defaultHelperRoleId ? { defaultHelperRoleId } : {}),
           parent: nameOf(x.worker.initiatorRole.roleId),
         };
       }),
-    templates: roles.map((r) => ({ id: r.id, name: r.name })),
     models: Object.fromEntries(roles.map((r) => [r.id, modelOf(w, r.id).model?.model ?? ''])),
   };
 }

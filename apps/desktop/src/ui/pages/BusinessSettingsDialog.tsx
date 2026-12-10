@@ -8,6 +8,10 @@ import { useAgentIcons } from '../shared/api/index.js';
 import { Block, Entry, Form, Line, NoFolder, Problem, RevisionList, SettingsFrame, spent, type FrameSection } from './SettingsDialog.js';
 import styles from './SettingsDialog.module.css';
 
+/**
+ * 节点设置的分区（Spec §3；老板 2026-12-06 按主体分层）：基本（名称、成员、预算）、工作目录、凭据（仅承载凭据的节点）、规则、修改记录。
+ * 预算在这里只显示本节点那一行，上限在世界设置 › 用量里改
+ */
 function sectionsOf(view: BusinessSettingsView): FrameSection<BusinessSection>[] {
   return [
     { key: 'basics', icon: Layers, label: '基本' },
@@ -116,7 +120,7 @@ function BusinessFolders({ view }: { view: BusinessSettingsView }) {
   );
 }
 
-/** 凭据：这个节点用到的每个凭据一个开关（ScopeGrant.granted）；改动要老板本人确认 */
+/** 凭据：这个节点用到的每个凭据一个开关（ScopeGrant.granted；老板 2026-12-04 定用开关不用“移除”）；改动要老板本人确认 */
 function BusinessGrants({ view }: { view: BusinessSettingsView }) {
   const run = useActions()?.engine;
   if (!view.carriesCredentials) return <Text tone="secondary">{`该${view.kindLabel}不承载凭据`}</Text>;

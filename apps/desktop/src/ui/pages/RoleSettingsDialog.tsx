@@ -44,8 +44,9 @@ function Basics({ view }: { view: RolePanelView }) {
 }
 
 /**
- * 所属范围、上级：同一组两行，选了就生效。
+ * 所属范围、上级：同一组两行，选了就生效（老板 2026-12-06：单选的下拉不配保存）。
  * 所属范围：世界直属或某个承载范围的节点（岗位对象的 executionScope）；换了以后上级要是不在新范围，引擎那边一并去掉。
+ * 上级：组织模板在且声明了层级链接种类时可改；模板已卸或非模板组织内只读不写。
  */
 function Placement({ view }: { view: RolePanelView }) {
   const run = useActions()?.engine;
@@ -64,17 +65,25 @@ function Placement({ view }: { view: RolePanelView }) {
           }}
         />
       </FormRow>
-      <FormRow label="上级">
-        <Select
-          label="上级"
-          value={boss}
-          options={[{ value: '', label: '无' }, ...view.supervisors.map((r) => ({ value: r.id, label: r.name }))]}
-          onChange={(id) => {
-            setBoss(id);
-            if (id !== view.supervisor) run?.({ kind: 'role.supervisor', roleId: view.roleId, ...(id ? { supervisorId: id } : {}) });
-          }}
+      {view.supervisorEditable ? (
+        <FormRow label="上级">
+          <Select
+            label="上级"
+            value={boss}
+            options={[{ value: '', label: '无' }, ...view.supervisors.map((r) => ({ value: r.id, label: r.name }))]}
+            onChange={(id) => {
+              setBoss(id);
+              if (id !== view.supervisor) run?.({ kind: 'role.supervisor', roleId: view.roleId, ...(id ? { supervisorId: id } : {}) });
+            }}
+          />
+        </FormRow>
+      ) : (
+        <Line
+          name="上级"
+          line={view.orgId ? '所属组织模板未安装，暂不可修改上级' : '仅模板组织内的岗位支持设置上级'}
+          end={<Text tone="secondary">{view.supervisorName ?? '无'}</Text>}
         />
-      </FormRow>
+      )}
     </Block>
   );
 }
@@ -140,8 +149,9 @@ function BasicsPage({ view }: { view: RolePanelView }) {
 const layerOf = (from: 'node' | 'company', name: string, kindLabel?: string) => `${from === 'node' ? (kindLabel ?? DEFAULT_NODE_KIND_LABEL) : '世界'}「${name}」`;
 
 /**
- * 工作目录：这个岗位的默认目录，从本机登记的目录（设置 › 文件访问）里挑，选了就生效。
- * 没设时沿用上一层，并写明从哪一层沿用。
+ * 工作目录：这个岗位的默认目录（引擎只许岗位有默认目录），从本机登记的目录（设置 › 文件访问）里挑，选了就生效。
+ * 没设时沿用上一层（老板 2026-12-06：下层没设的沿用上一层，写明从哪一层沿用来的）：按钮上写占位字“沿用节点「…」”，不当假选项；
+ * 下面一行小字写沿用来的目录。自己设了以后改不回沿用（引擎不能清掉 defaultRoot）。本机一个目录都没登记时只写一行 + “添加目录…”。
  */
 function Folders({ view }: { view: RolePanelView }) {
   const run = useActions()?.engine;

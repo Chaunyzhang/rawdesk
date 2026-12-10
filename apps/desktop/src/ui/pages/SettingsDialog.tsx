@@ -446,7 +446,8 @@ function Templates({ view }: { view: SettingsView }) {
 }
 
 /**
- * 设置 · 文件访问：允许 RawDesk 访问的文件夹。世界、节点、岗位上的“工作目录”都从这里挑。
+ * 设置 · 文件访问（原本机的“工作目录”，老板 2026-12-06 改名）：允许 RawDesk 访问的文件夹。世界、节点、岗位上的“工作目录”都从这里挑，
+ * 那几处仍叫工作目录
  */
 function Files({ view }: { view: SettingsView }) {
   const act = useActions();
