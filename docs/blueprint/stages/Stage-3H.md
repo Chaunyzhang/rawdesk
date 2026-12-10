@@ -184,6 +184,33 @@ H02 在自己的测试里用假宿主；H03 把真宿主接上。字段需要增
 - **依赖**　H03
 - **派给谁**　Gemini Neon 施工，Opus 审查。
 
+### Task-H04 — 模板只管规矩：空组织、按种类加层和岗位（老板 12-09 晚验收后确认）
+
+- **目标**　按契约「模板运行器与模板标准」「公司模板插件包」两节（12-09 晚改）：按模板建出的是空组织，层和岗位由老板或 Agent 按模板给的种类往里加；上下级、默认帮手由模板运行器按模板自动连；放错地方由运行器拒绝并说明原因。
+- **写面**
+  - 引擎：`packages/contracts/schema/organization.json`、`packages/contracts/generated/**`（节点 `parentId`；`organization.apply` 的建节点步骤加可选 `parent`、新步骤 `helper`）、`packages/domains/organization/src/**`（存 `parentId`、校验同组织且不成环；`helper` 步骤写岗位设置的 `defaultHelperRoleId`、升设置版本）、`packages/domains/extensions/src/plugin-api.ts`（快照里带 `parentId`）。不改世界库版本号（节点行是 JSON，不动表结构；要动先停下问）。
+  - 插件：`plugins/template-runner/**`、`plugins/template-company/**`、`docs/architecture/TEMPLATE_STANDARD.md`。
+  - 测试：`**/test/stage-3/task-h04/**`、`apps/engine/test/slice-3h-04/**`（新）；H02、H03 已有测试里只因「建组织不再带岗位」而失效的，改到新行为，回复逐条列出。
+- **动作**
+  1. 契约和引擎：节点 `parentId`、建节点步骤 `parent`、`helper` 步骤，`organization.read` 和插件快照读回 `parentId`。引擎只存、只校验（同组织、不成环、引用存在），不解释层级。
+  2. 模板标准：`template.json` 去掉 `nodes`、`relations`；`nodeKinds` 每种加 `parents`；`roles` 改名 `roleKinds`；`roles/<种类>.md` 开头加 `placedIn`；新增 `hierarchy`（上级种类可为 `raw` → 下级种类）。检查加：`parents`、`placedIn`、`hierarchy` 里的种类名对得上；层的挂法不成环；上下级不成环。
+  3. 运行器工具：`templates.list` 带层种类（含 `parents`）、岗位种类（含显示名、职责、`placedIn`、是否末端）和上下级；`templates.createOrganization` 只建组织；新增 `templates.addNode { orgId, kind, name, parentNodeId? }`、`templates.addRole { orgId, kind, nodeId, name? }`，规则照契约，一次 `apply` 提交；`templates.orgChart` 照旧。拒收原因和新工具说明是占位字。组织不是这个模板建的、或种类不存在、或放错层，都报出原因，零写入。
+  4. 公司模板：照契约「公司模板插件包」一节改写；岗位职责和提示词沿用原文，各加一句「要老板拿主意、做选择时，用 inbox_ask 给老板发提问卡，把选项写清；不用厂商自带的提问框（老板那边答不了）」（占位字，与 Task-ASK 给 RAW 的那句同义）。
+  5. 测试用平级模板和写错样例跟着新标准改；写错样例加「层的挂法成环」一个。
+  6. `TEMPLATE_STANDARD.md` 按新标准重写对应各节，附公司模板和平级模板例子。
+- **本地证明与完成标志**　契约退出 2、4、5 走真实引擎进程（经 CLI 或 MCP）逐条交证明：建「跨境电商」「内容」两个空组织，各加业务、部门、Leader、PM、Worker，链接和默认帮手对；放错层被拒、零写入；PM 不指定底板派出本组织的 Worker；卸模板后组织留着、不能按种类加、通用建岗位能用，装回恢复。端到端切片 ≤30 秒。
+- **依赖**　H03、Task-ASK 不冲突（ASK 不动 `plugins/**`）
+- **派给谁**　Hydrogen 施工，Opus 审查。
+
+### Task-D2 — 桌面端按种类往组织里加层和岗位
+
+- **目标**　老板在桌面端看到的和契约「桌面端」一节（12-09 晚改）一致：新建组织是空的；在组织或某一层上「新建<层种类>…」「新建岗位…」，只列模板允许放在这里的种类。
+- **写面**　桌面端基础版分支的 `apps/desktop/src/{main,ui}/**` 中侧栏、组织页、「＋」菜单相关文件，`apps/desktop/test/task-d2/**`。不碰 `apps/desktop/src/ui/extensions/`。
+- **动作**　按 `templates.list` 的层种类和岗位种类给出加层、加岗位的弹窗，调 `templates.addNode`、`templates.addRole`；空组织在侧栏组里给加第一层的入口；模板卸了以后不能按种类加，「新建岗位…」走通用操作；拒收原因照插件给的显示。界面字用占位，回复里单列。
+- **本地证明与完成标志**　门槛同桌面流水线；静态页截图对照；验收实例里老板亲测。
+- **依赖**　H04
+- **派给谁**　Gemini Neon 施工，Opus 审查。
+
 ## 10. Verification
 
 - 每单 A 层用例进仓，单文件 ≤5 秒、切片 ≤30 秒。
