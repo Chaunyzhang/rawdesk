@@ -6,8 +6,8 @@
   "status": "enforced",
   "owner": "F09",
   "b": {
-    "path": "packages/system-integrations/test/stage-3/task-3f-09/field.test.ts",
-    "name": "U07b resolves the development owner module and its compiler architecture"
+    "path": "packages/system-integrations/test/install/packaging-and-install.test.ts",
+    "name": "resolves the development owner module and its compiler architecture"
   },
   "assertion": "新增，开发安装布局解析出可加载的本人模块及对应架构。",
   "d": "安装（packages/system-integrations/test/slice-2/owner-proof-dev.slice.test.ts），跑开发本人确认切片加载实际模块，验证挑战。",

@@ -6,7 +6,7 @@
   "status": "enforced",
   "owner": "F08",
   "b": {
-    "path": "packages/sqlite-store/test/stage-2/task-i45/inbox-time.test.ts",
+    "path": "packages/sqlite-store/test/inbox/inbox-time.test.ts",
     "name": "timestamps inbox items written without optional times across read, reopen and update"
   },
   "assertion": "已有，收件项创建时间在重读后保持首次提交时间。",
