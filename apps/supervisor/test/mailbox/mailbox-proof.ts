@@ -782,8 +782,8 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
         const publish = (version: string, models: object[]) => cli('pricing', 'publish', { table: { version, vendor: driver,
           currency: 'USD', sourceRef: 'fixture-prices', tokensPerUnit: 1000000, effectiveFromMs: 0, models } });
         await publish('comparable', [
-          { model: 'a', rates: { input: 7000000, output: 1000000, cacheRead: 1000000, cacheCreation: 1000000 } },
-          { model: 'b', rates: { input: 1000000, output: 9000000, cacheRead: 1000000, cacheCreation: 1000000 } },
+          { model: 'a', rates: { input: 70000000, output: 1000000, cacheRead: 1000000, cacheCreation: 1000000 } },
+          { model: 'b', rates: { input: 1000000, output: 80000000, cacheRead: 1000000, cacheCreation: 1000000 } },
         ]);
         await cmd('conversation.send', world, { ...scope, workspace, recipients: [targetRole], mentions: [targetRole],
           messageId: 'priced', conversationId: 'pricing', body: 'meter sample' });
@@ -793,19 +793,19 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
           const statement = await cli('budget', 'read', { ...scope, accountRef, includeAccountLimits: true, consumptionId: 'round/' + view.round.attemptId });
           expect(statement.consumption?.usage?.length).toBeGreaterThan(0);
           expect(statement.consumption.postings.filter((p: any) => p.kind === 'used').map((p: any) => [p.scope.kind, p.amount]).sort())
-            .toEqual([['accountMoney', 33], ['node', 33], ['world', 33]]);
+            .toEqual([['accountMoney', 246], ['node', 246], ['world', 246]]);
           return statement;
         });
         const { consumptionId } = before.consumption;
         const { model } = before.consumption.usage[0].reading;
-        expect(before.consumption.usage).toContainEqual(expect.objectContaining({ amount: 33, pricedModel: 'b',
+        expect(before.consumption.usage).toContainEqual(expect.objectContaining({ amount: 246, pricedModel: 'b',
           meterSequence: expect.any(Number), reading: expect.objectContaining({ tokens: { input: 3, cacheRead: 2, cacheCreation: 1, output: 3 } }) }));
         const exact = [{ model, rates: { input: 2000000, output: 3000000, cacheRead: 1000000, cacheCreation: 1000000 } }];
         await publish('exact', exact);
         await publish('exact', exact);
         const after = await cli('budget', 'read', { ...scope, accountRef, includeAccountLimits: true, consumptionId });
         expect(after.consumption.postings.filter((p: any) => p.repricing).map((p: any) => [p.scope.kind, p.amount]).sort())
-          .toEqual([['accountMoney', -15], ['node', -15], ['world', -15]]);
+          .toEqual([['accountMoney', -228], ['node', -228], ['world', -228]]);
         expect(after.consumption.originalEstimate).toEqual(before.consumption.originalEstimate);
         expect(after.consumption.priceTables.map((p: any) => p.version).sort()).toEqual(['comparable', 'exact']);
       } finally { await discovery.close(); }

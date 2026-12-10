@@ -1,4 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
+import { INITIAL_PRICE_TABLES } from './initial-prices.js';
+import { decidePricePublication } from './pricing-commands.js';
 import { isCreateWorldRequest, readExecutionScope } from '@rawdesk/contracts/base';
 import type { CommandError, WorldAddress, ExecutionScope, FailedReceipt, MessageAuthor, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { HarnessSelection, RegisteredAccount } from '@rawdesk/contracts/harness';
@@ -430,9 +432,27 @@ export function organizationHandlers(
         const states = subjects.map(subject => organizationObject(seeded, subject)!);
         const change = recordChange(seeded, request, caller, states);
         if (!change) return failure(wire.commandId, 'INVALID_ARGUMENT', 'organization.sourceRole');
+        const initialPriceRows: RowChange[] = [];
+        const initialPriceEvents: NonNullable<DomainChanges['events']>[number][] = [];
+        const emptyHistory = () => [];
+        for (const table of INITIAL_PRICE_TABLES) {
+          const published = decidePricePublication(
+            seeded,
+            { commandId: wire.commandId, method: 'pricing.publish', target: request.target, params: { table } },
+            caller,
+            emptyHistory,
+            { skipSchemaValidation: true },
+          );
+          if (published.status !== 'applied') return published;
+          for (const row of published.changes.rows ?? []) {
+            byRef.set(JSON.stringify(row.ref), row.next);
+            initialPriceRows.push(row);
+          }
+          if (published.changes.events) initialPriceEvents.push(...published.changes.events);
+        }
         return { status: 'applied', result: created.result, changes: {
-          rows: [...created.changes.rows, ...change.changes.rows],
-          events: [...created.changes.events, ...change.changes.events],
+          rows: [...created.changes.rows, ...change.changes.rows, ...initialPriceRows],
+          events: [...created.changes.events, ...change.changes.events, ...initialPriceEvents],
         } };
       }
       if (!canAccess(tx, request.target, caller)) return failure(wire.commandId, 'ACCESS_DENIED', 'organization.caller');

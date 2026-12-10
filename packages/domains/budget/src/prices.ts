@@ -85,7 +85,7 @@ export function priceUsage(
       if (!chosen || total > chosen.total) chosen = { model: entry.model, total, table: candidate };
     }
   }
-  let priceBasis = exact ? basis : estimated(basis, `无公开价，采用 ${table.vendor} 同厂商最高报价 ${chosen!.model}（${chosen!.table.sourceRef}）`);
+  let priceBasis = exact ? basis : estimated(basis, `「估算 · 无公开价」，采用 ${table.vendor} 同厂商最高报价 ${chosen!.model}（${chosen!.table.sourceRef}）`);
   if (tokens.input === undefined || tokens.output === undefined) priceBasis = estimated(priceBasis, '用量分项缺测');
   return { amount: quantity(Number((chosen!.total + 500000n) / 1000000n)), basis: priceBasis,
     pricingVersion: chosen!.table.version, pricedModel: chosen!.model };

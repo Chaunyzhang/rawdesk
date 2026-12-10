@@ -1110,7 +1110,7 @@ export function openRoleActivityRead(
     }
   }
 
-  function eventQueryParts() {
+  function eventQueryParts(filter?: { kinds?: readonly string[]; excludeKinds?: readonly string[] }) {
     const { roleId, assignmentId } = scope;
     const baseSql = roleId !== undefined
       ? assignmentId !== undefined
@@ -1124,54 +1124,72 @@ export function openRoleActivityRead(
     const baseParams: (string | number)[] = roleId !== undefined ? [roleId] : [];
     const assnFilter = assignmentId !== undefined ? ' AND (ae.data_assignment_id = ? OR ae.cause_assignment_id = ?)' : '';
     const assnParams: (string | number)[] = assignmentId !== undefined ? [assignmentId, assignmentId] : [];
-    return { baseSql, col, baseParams, assnFilter, assnParams };
+    const kindParts: string[] = [];
+    const kindParams: string[] = [];
+    if (filter?.kinds?.length) {
+      kindParts.push(`e.event_json ->> '$.kind' IN (${filter.kinds.map(() => '?').join(', ')})`);
+      kindParams.push(...filter.kinds);
+    }
+    if (filter?.excludeKinds?.length) {
+      kindParts.push(`e.event_json ->> '$.kind' NOT IN (${filter.excludeKinds.map(() => '?').join(', ')})`);
+      kindParams.push(...filter.excludeKinds);
+    }
+    const kindFilter = kindParts.length ? ` AND ${kindParts.join(' AND ')}` : '';
+    return { baseSql, col, baseParams, tailSql: `${assnFilter}${kindFilter}`, tailParams: [...assnParams, ...kindParams] };
   }
 
-  function* events(after: number, before: number, beforeOrdinal?: number, beforeId?: string) {
-    const { baseSql, col, baseParams, assnFilter, assnParams } = eventQueryParts();
+  function* events(
+    after: number,
+    before: number,
+    beforeOrdinal?: number,
+    beforeId?: string,
+    filter?: { kinds?: readonly string[]; excludeKinds?: readonly string[] },
+  ) {
+    if (filter?.kinds && filter.kinds.length === 0) return;
+    const { baseSql, col, baseParams, tailSql, tailParams } = eventQueryParts(filter);
     if (beforeOrdinal === undefined || beforeId === undefined) {
       yield* iterateEventQuery(
-        `${baseSql} AND ${col}.commit_sequence > ? AND ${col}.commit_sequence <= ?${assnFilter}
+        `${baseSql} AND ${col}.commit_sequence > ? AND ${col}.commit_sequence <= ?${tailSql}
          ORDER BY ${col}.commit_sequence DESC, ${col}.ordinal DESC, ${col}.event_id DESC`,
-        [...baseParams, after, before, ...assnParams],
+        [...baseParams, after, before, ...tailParams],
       );
       return;
     }
     if (before > after) {
       yield* iterateEventQuery(
-        `${baseSql} AND ${col}.commit_sequence = ? AND ${col}.ordinal = ? AND ${col}.event_id < ?${assnFilter}
+        `${baseSql} AND ${col}.commit_sequence = ? AND ${col}.ordinal = ? AND ${col}.event_id < ?${tailSql}
          ORDER BY ${col}.event_id DESC`,
-        [...baseParams, before, beforeOrdinal, beforeId, ...assnParams],
+        [...baseParams, before, beforeOrdinal, beforeId, ...tailParams],
       );
       yield* iterateEventQuery(
-        `${baseSql} AND ${col}.commit_sequence = ? AND ${col}.ordinal < ?${assnFilter}
+        `${baseSql} AND ${col}.commit_sequence = ? AND ${col}.ordinal < ?${tailSql}
          ORDER BY ${col}.ordinal DESC, ${col}.event_id DESC`,
-        [...baseParams, before, beforeOrdinal, ...assnParams],
+        [...baseParams, before, beforeOrdinal, ...tailParams],
       );
       yield* iterateEventQuery(
-        `${baseSql} AND ${col}.commit_sequence > ? AND ${col}.commit_sequence < ?${assnFilter}
+        `${baseSql} AND ${col}.commit_sequence > ? AND ${col}.commit_sequence < ?${tailSql}
          ORDER BY ${col}.commit_sequence DESC, ${col}.ordinal DESC, ${col}.event_id DESC`,
-        [...baseParams, after, before, ...assnParams],
+        [...baseParams, after, before, ...tailParams],
       );
     }
   }
 
   function* eventChangesAfter(afterPos: ExclusivePosition, before: number) {
     if (afterPos.commitSequence > before || (afterPos.atCommitEnd === true && afterPos.commitSequence === before)) return;
-    const { baseSql, col, baseParams, assnFilter, assnParams } = eventQueryParts();
+    const { baseSql, col, baseParams, tailSql, tailParams } = eventQueryParts();
     const afterSeq = afterPos.commitSequence;
     if (afterPos.atCommitEnd !== true && typeof afterPos.ordinal === 'number') {
       yield* iterateEventQuery(
-        `${baseSql} AND ${col}.commit_sequence = ? AND ${col}.ordinal > ?${assnFilter}
+        `${baseSql} AND ${col}.commit_sequence = ? AND ${col}.ordinal > ?${tailSql}
          ORDER BY ${col}.ordinal ASC, ${col}.event_id ASC`,
-        [...baseParams, afterSeq, afterPos.ordinal, ...assnParams],
+        [...baseParams, afterSeq, afterPos.ordinal, ...tailParams],
       );
     }
     if (afterSeq < before) {
       yield* iterateEventQuery(
-        `${baseSql} AND ${col}.commit_sequence > ? AND ${col}.commit_sequence <= ?${assnFilter}
+        `${baseSql} AND ${col}.commit_sequence > ? AND ${col}.commit_sequence <= ?${tailSql}
          ORDER BY ${col}.commit_sequence ASC, ${col}.ordinal ASC, ${col}.event_id ASC`,
-        [...baseParams, afterSeq, before, ...assnParams],
+        [...baseParams, afterSeq, before, ...tailParams],
       );
     }
   }
