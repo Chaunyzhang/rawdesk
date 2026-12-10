@@ -23,7 +23,7 @@ export async function runDiagScaling(options = {}) {
     workerPath = DEFAULT_WORKER,
     dbDir,
     workDir: requestedWorkDir,
-    sizes = [5000, 10000],
+    sizes = [200, 1000],
     ops = ['wake', 'read_owner_ceo', 'read_group0', 'catchup_cold_subscribe', 'read_whole_mailbox', 'catchup_cold_activity'],
     iters = 3,
     warmup = 1,
@@ -119,7 +119,11 @@ export async function runDiagScaling(options = {}) {
         const parsed = JSON.parse(res.stdout.trim().split('\n').pop());
         diagOut.intermediate.push(parsed);
         if (verbose) {
-          console.log(`[diag] ${tier} ${op}: P50=${parsed.timingMs.p50}ms maxRSS=${parsed.memory.maxRssMB}MB`);
+          const qs = parsed.queryStats;
+          console.log(
+            `[diag] ${tier} ${op}: queries=${qs?.queryCalls ?? 'n/a'} rows=${qs?.rowsReturned ?? 'n/a'}/${qs?.rowsModified ?? 'n/a'} `
+            + `fullScans=${qs?.fullScanTables?.length ?? 0} P50=${parsed.timingMs.p50}ms maxRSS=${parsed.memory.maxRssMB}MB`,
+          );
         }
       }
     }
@@ -152,10 +156,19 @@ export async function runDiagScaling(options = {}) {
       }
       const parsed = JSON.parse(res.stdout.trim().split('\n').pop());
       const segment = parsed.writerSegments?.['envelope.delete'];
+      const qs = parsed.queryStats;
+      const txQs = parsed.txQueryStats?.['envelope.delete'];
       diagOut.envelopeDeleteBySize.push({
         tier,
         msgCount: parsed.counts.msgCount,
         deletedRows: parsed.resultSummary.deletedRows,
+        queryCalls: qs?.queryCalls ?? null,
+        rowsReturned: qs?.rowsReturned ?? null,
+        rowsModified: qs?.rowsModified ?? null,
+        fullScanTables: qs?.fullScanTables ?? [],
+        fullIndexScanTables: qs?.fullIndexScanTables ?? [],
+        txQueryCalls: txQs?.queryCalls ?? null,
+        txRowsModified: txQs?.rowsModified ?? null,
         p50Ms: parsed.timingMs.p50,
         p95Ms: parsed.timingMs.p95,
         sqlP50Ms: segment?.sqlMs?.p50 ?? null,
@@ -163,7 +176,10 @@ export async function runDiagScaling(options = {}) {
         maxRssMB: parsed.memory.maxRssMB,
       });
       if (verbose) {
-        console.log(`[diag] envelope.delete ${tier}: P50=${parsed.timingMs.p50}ms rows=${parsed.resultSummary.deletedRows}`);
+        console.log(
+          `[diag] envelope.delete ${tier}: queries=${qs?.queryCalls ?? 'n/a'} rowsModified=${qs?.rowsModified ?? 'n/a'} `
+          + `deleted=${parsed.resultSummary.deletedRows} P50=${parsed.timingMs.p50}ms`,
+        );
       }
     }
   } finally {
