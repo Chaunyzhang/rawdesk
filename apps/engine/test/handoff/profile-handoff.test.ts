@@ -373,7 +373,11 @@ it('completes Claude model-switch carry and summary via published profile + 91 t
 });
 
 it('rejects summary before acceptance without pausing dispatch when capacity is unknown or too tight, while occupancy.reset keeps pause state and legacy mode is rejected', async () => {
-  const s = await setupPublished();
+  const s = await setupPublished({
+    extraCapacities: {
+      'claude-opus-4-6': { contextTokens: 160_000, outputReserveTokens: 64_000, estimateMarginTokens: 4_000 },
+    },
+  });
   expect(await s.run('occupancy.start', editor, { occupancyGeneration: 0, selection: { accountRef: s.claudeAcc } })).toMatchObject({ status: 'applied' });
 
   // 1. Codex capacity unknown -> summary fails before acceptance; dispatch stays unpaused.
@@ -399,7 +403,7 @@ it('rejects summary before acceptance without pausing dispatch when capacity is 
   });
   expect((s.row('occupancy.dispatch', editor.roleId) as { paused?: boolean } | undefined)?.paused ?? false).toBe(false);
 
-  // 3. Claude Opus 4.6 (200k window, 64k output reserve) leaves no summary room with 91 tools -> inputTooLarge before acceptance!
+  // 3. Tight Opus 4.6 capacity (160k window, 64k output reserve) leaves no summary room -> inputTooLarge before acceptance!
   const opus46Summary = await s.run('occupancy.replace', editor, {
     occupancyGeneration: 1, carryContext: false, selection: { accountRef: s.claudeAcc, model: 'claude-opus-4-6' },
   }, 'sum-opus46');

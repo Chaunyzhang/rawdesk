@@ -89,11 +89,11 @@ function setupMcpWorld() {
   const tools = createSessionTools(groups, handlers);
   const sessions = worldSessions(db);
   let seq = 0;
-  async function rpc(secret: string, method: string, params: unknown) {
+  async function rpc(secret: string, method: string, params: unknown, commandId?: string) {
     const id = ++seq;
     const body = JSON.stringify({ jsonrpc: '2.0', id, method, params });
     const http = 'POST /' + secret + ' HTTP/1.1\r\nContent-Length: ' + Buffer.byteLength(body) + '\r\n\r\n' + body;
-    const response = await sessionHttpReply(tools, { bytesBase64: Buffer.from(http).toString('base64'), commandId: 'mcp-' + id },
+    const response = await sessionHttpReply(tools, { bytesBase64: Buffer.from(http).toString('base64'), commandId: commandId ?? ('mcp-' + id) },
       path => sessions.authenticate(sessionDigest(path), instance));
     const [status, json] = Buffer.from(response, 'base64').toString().split('\r\n\r\n');
     expect(status).toMatch(/^HTTP\/1\.1 200/);
@@ -102,8 +102,8 @@ function setupMcpWorld() {
     return reply.result as { tools?: Array<{ name: string; description: string }>; isError?: boolean; content?: Array<{ text: string }> };
   }
 
-  async function callTool(secret: string, name: string, args: object, isError = false) {
-    const result = await rpc(secret, 'tools/call', { name, arguments: args });
+  async function callTool(secret: string, name: string, args: object, isError = false, commandId?: string) {
+    const result = await rpc(secret, 'tools/call', { name, arguments: args }, commandId);
     const payload = JSON.parse(result.content![0]!.text);
     expect(Boolean(result.isError), JSON.stringify(payload)).toBe(isError);
     return payload;
@@ -173,11 +173,10 @@ it('rejects role conversation_send to owner via real MCP with zero writes while 
     ] as const) {
       const { expectedVersion, ...conv } = extra as { conversationId?: string; expectedVersion?: number };
       const failed = await f.callTool(rawSecret, 'conversation_send', {
-        commandId: 'cmd-' + label,
         target: f.world,
         ...(expectedVersion !== undefined && { expectedVersion }),
         params: { messageId: 'reusable-msg', body: '给老板的汇报', recipients: [], ...conv },
-      }, true);
+      }, true, 'cmd-' + label);
       expect(failed).toMatchObject({
         commandId: 'cmd-' + label,
         status: 'failed',
@@ -188,10 +187,9 @@ it('rejects role conversation_send to owner via real MCP with zero writes while 
 
     // 2. Role targeting its own owner/<roleId> conversation even with non-empty recipients.
     const selfOwnerConv = await f.callTool(rawSecret, 'conversation_send', {
-      commandId: 'cmd-own-conv',
       target: f.world,
       params: { messageId: 'reusable-msg', body: '带错会话号', conversationId: 'owner/raw', recipients: [f.pm] },
-    }, true);
+    }, true, 'cmd-own-conv');
     expect(selfOwnerConv).toMatchObject({
       commandId: 'cmd-own-conv',
       status: 'failed',
