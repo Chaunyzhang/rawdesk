@@ -155,12 +155,23 @@ it('uses SQLite indexes without full table scans and keeps readRoles query count
       (q.sql.includes('current_rows') && q.sql.includes('WHERE'))
     ));
   expect(indexedQueries.length).toBeGreaterThanOrEqual(8);
+  expect(indexedQueries.some(q => q.sql.includes("cr.domain='occupancy.liveResource'"))).toBe(true);
+  expect(indexedQueries.some(q => q.sql.includes('activity_role_assignments'))).toBe(true);
+  expect(indexedQueries.some(q => q.sql.includes("domain IN ('assignments.delivery','assignments.action'"))).toBe(true);
   for (const { sql, args } of indexedQueries) {
-    if (sql.includes("domain IN ('assignments.delivery','assignments.action'") && args.length === 0) continue;
     const rows = reader.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...(args as never[]));
     const details = rows.map(r => String((r as { detail: unknown }).detail)).join(' | ');
     expect(details, sql).toContain('SEARCH');
-    expect(details, sql).not.toMatch(/\bSCAN (?:events|cr|a|e|ae|are|c|activity_events|activity_role_events|activity_role_changes)\b/);
+    expect(details, sql).not.toMatch(/\bSCAN (?:events|current_rows|cr|a|e|ae|are|c|activity_events|activity_role_events|activity_role_changes|activity_role_assignments)\b/);
+    if (sql.includes("cr.domain='occupancy.liveResource'")) {
+      expect(details, sql).toContain('activity_live_resource_role');
+    }
+    if (sql.includes('activity_role_assignments')) {
+      expect(details, sql).toContain('sqlite_autoindex_activity_role_assignments_1');
+    }
+    if (sql.includes("domain IN ('assignments.delivery','assignments.action'")) {
+      expect(details, sql).toContain('activity_work_by_assignment');
+    }
     if (!sql.includes('LIMIT 1')) expect(details, sql).not.toContain('current_rows_sequence');
   }
 
