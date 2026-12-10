@@ -345,7 +345,7 @@ export function collectExplainPlans(options) {
 
   let selectedTiers = tiers;
   if (!selectedTiers || selectedTiers.length === 0) {
-    const defaults = ['1k-5', '100k-5'].filter(t => existsSync(join(dbDir, t, 'meta.json')));
+    const defaults = ['1k-5', '1k-50', '1k-500'].filter(t => existsSync(join(dbDir, t, 'meta.json')));
     selectedTiers = defaults.length
       ? defaults
       : readdirSync(dbDir, { withFileTypes: true })

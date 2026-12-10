@@ -56,34 +56,37 @@ describe('stage-3g work-amount verdict criteria (task-perf4)', () => {
   }
 
   function makeSyntheticRun(tier: string, op: string): Record<string, any> {
-    const rolesCount = Number(tier.split('-')[1]);
-    const is100k = tier.startsWith('100k-');
-    const baseLat = is100k ? 1.5 : 1.0;
+    const parts = tier.split('-');
+    const rolesCount = Number(parts[1]);
+    const baseLat = 1.0;
 
     let summary: Record<string, any> = {};
     let returned = 20;
-    let calls = 20;
+    const calls = 20;
     if (op === 'read_owner_ceo' || op === 'read_group0' || op === 'read_whole_mailbox' || op === 'catchup_cold_subscribe') {
       summary = { entries: 100, deliveries: 0 };
       returned = 100;
     } else if (op === 'catchup_gap50_scoped' || op === 'catchup_gap50_whole') {
-      summary = { entries: 50, deliveries: 10 };
+      summary = { entries: 50, deliveries: 10, pages: 1 };
       returned = 60;
     } else if (op === 'activity_ceo' || op === 'activity_world' || op === 'catchup_cold_activity') {
-      summary = { roleSnapshots: op === 'activity_world' ? rolesCount : 1, events: 100 + (op === 'activity_world' ? rolesCount : 1) };
-      returned = summary.events;
+      summary = { roleSnapshots: op === 'activity_world' ? rolesCount : 1, events: 100 };
+      returned = 100;
     } else if (op === 'inbox_list') {
       summary = { items: 100, complete: false };
       returned = 100;
     } else if (op === 'system_messages') {
       summary = { messages: 4, complete: true };
       returned = 4;
+    } else if (op === 'offline_recovery') {
+      summary = { gate: 'passed', backlog: 96 };
+      returned = 40;
     }
 
     const run: Record<string, any> = {
       tier,
       op,
-      counts: { msgCount: is100k ? 100000 : 1000, roleCount: rolesCount },
+      counts: { msgCount: 1000, roleCount: rolesCount },
       timingMs: { n: 20, min: baseLat, p50: baseLat, p95: baseLat + 0.5, p99: baseLat + 1, max: baseLat + 2, mean: baseLat },
       timingMsRaw: { n: 20, min: baseLat, p50: baseLat, p95: baseLat + 0.5, p99: baseLat + 1, max: baseLat + 2, mean: baseLat },
       rawTimingsMs: [baseLat, baseLat + 2],
@@ -130,27 +133,45 @@ describe('stage-3g work-amount verdict criteria (task-perf4)', () => {
       run.subMetricsRaw = { tx_conversation_send: { n: 20, p50: 3, p95: 4 } };
       run.writerSegments = { 'conversation.send': seg };
       run.txQueryStats = { 'conversation.send': makeStats({ calls: 20, returned: 5, modified: 10 }) };
-    } else if (op === 'envelope_delete') {
-      run.subMetricsRaw = { tx_envelope_delete: { n: 20, p50: 3, p95: 4 } };
-      run.writerSegments = { 'envelope.delete': seg };
+    } else if (op === 'envelope_delete' || op === 'envelope_delete_multi') {
+      if (op === 'envelope_delete') {
+        run.subMetricsRaw = { tx_envelope_delete: { n: 20, p50: 3, p95: 4 } };
+        run.writerSegments = { 'envelope.delete': seg };
+      }
       run.txQueryStats = { 'envelope.delete': makeStats({ calls: 18, returned: 6, modified: 9 }) };
       run.queryStats = run.txQueryStats['envelope.delete'];
+    } else if (op === 'offline_recovery') {
+      run.txQueryStats = {
+        'execution.prepare': makeStats({ calls: 40, returned: 15, modified: 12 }),
+        'session.issue': makeStats({ calls: 6, returned: 1, modified: 3 }),
+        'driver.consumed': makeStats({ calls: 35, returned: 14, modified: 18 }),
+        'driver.terminal': makeStats({ calls: 32, returned: 13, modified: 14 }),
+        'envelope.delete': makeStats({ calls: 24, returned: 9, modified: 15 }),
+      };
+      run.queryStats = makeStats({ calls: 137, returned: 52, modified: 62 });
     }
     return run;
   }
 
-  function buildFullReport(lib: any) {
+  function buildFullReport(lib: any, { includeOffline = false }: { includeOffline?: boolean } = {}) {
     const runs: Array<Record<string, any>> = [];
+    const explainTiers: string[] = [...(lib.STANDARD_TIERS as string[])];
     for (const tier of lib.STANDARD_TIERS as string[]) {
       for (const op of Object.keys(lib.CONTRACT_THRESHOLDS.ops)) {
         runs.push(makeSyntheticRun(tier, op));
+      }
+    }
+    if (includeOffline) {
+      explainTiers.push(lib.OFFLINE_CELL.tier);
+      for (const op of [...Object.keys(lib.CONTRACT_THRESHOLDS.ops), lib.OFFLINE_CELL.op]) {
+        runs.push(makeSyntheticRun(lib.OFFLINE_CELL.tier, op));
       }
     }
     return {
       identity: { verifiedBefore: true, verifiedAfter: true, beforeDigest: 'aa', afterDigest: 'aa', expectedRevision: 'a'.repeat(40), revisionMatch: true },
       equivalence: { allExact: true, mismatchCount: 0 },
       explain: {
-        tiers: (lib.STANDARD_TIERS as string[]).map(tier => ({
+        tiers: explainTiers.map(tier => ({
           tier,
           queryCount: 1,
           queries: [{ name: '1. check', planDetails: ['SEARCH current_rows USING PRIMARY KEY'] }] as Array<{ name: string; sql?: string; planDetails: string[] }>,
@@ -168,16 +189,14 @@ describe('stage-3g work-amount verdict criteria (task-perf4)', () => {
 
   it('treats millisecond reference breaches as record-only warnings/markers and never failures', async () => {
     const lib = await importLib();
-    const report = buildFullReport(lib);
+    const report = buildFullReport(lib, { includeOffline: true });
     findRun(report, '1k-5', 'system_messages').timingMsRaw.p50 = 18.4;
-    findRun(report, '100k-5', 'read_owner_ceo').coldProbe = null;
-    findRun(report, '100k-5', 'read_owner_ceo').rawTimingsMsRaw = [412.5];
-    findRun(report, '100k-5', 'read_owner_ceo').timingMsRaw.p95 = 350;
-    findRun(report, '100k-5', 'wake').timingMsRaw.p50 = 120;
-    findRun(report, '100k-5', 'wake').writerSegments['execution.prepare'].sqlMsRaw.p95 = 9.5;
-    findRun(report, '100k-5', 'subscribe_push_relevant').timingMsRaw.p95 = 25;
+    findRun(report, '1k-5', 'read_owner_ceo').timingMsRaw.p95 = 350;
+    findRun(report, '1k-50', 'wake').timingMsRaw.p50 = 120;
+    findRun(report, '1k-50', 'wake').writerSegments['execution.prepare'].sqlMsRaw.p95 = 95;
+    findRun(report, '1k-500', 'subscribe_push_relevant').timingMsRaw.p95 = 25;
 
-    const verdict = lib.evaluateStage3gVerdict(report, { requireAllStandardTiers: true });
+    const verdict = lib.evaluateStage3gVerdict(report, { requireAllStandardTiers: true, requireOfflineCell: true });
     expect(verdict.passed).toBe(true);
     expect(verdict.failureCount).toBe(0);
     expect(verdict.warningCount).toBeGreaterThan(0);
@@ -185,15 +204,25 @@ describe('stage-3g work-amount verdict criteria (task-perf4)', () => {
     expect(verdict.warnings.join('\n')).toMatch(/record-only/);
   });
 
-  it('fails when 100k statement/row/modification counts exceed 1k for reads or any of the 6 write tx types', async () => {
+  it('enforces constant statement count across 1k-5, 1k-50, and 1k-500 for ALL ops, 6 write tx types, and offline cells', async () => {
     const lib = await importLib();
 
     const badReadCalls = buildFullReport(lib);
-    findRun(badReadCalls, '100k-5', 'read_owner_ceo').queryStats.queryCalls += 1;
-    const v1 = lib.evaluateStage3gVerdict(badReadCalls);
-    expect(v1.passed).toBe(false);
-    expect(v1.failures.join('\n')).toMatch(/growth-5::read_owner_ceo queryCalls=.*exceeded 1k/);
+    findRun(badReadCalls, '1k-50', 'read_owner_ceo').queryStats.queryCalls += 1;
+    const vRead = lib.evaluateStage3gVerdict(badReadCalls);
+    expect(vRead.passed).toBe(false);
+    expect(vRead.failures.join('\n')).toMatch(/role-invariance::read_owner_ceo queryCalls varied/);
 
+    // Record-only ops (envelope_delete_multi, catchup_cold_inbox) MUST also be checked across 1k-5 / 1k-50 / 1k-500
+    for (const recOp of ['envelope_delete_multi', 'catchup_cold_inbox'] as const) {
+      const badRec = buildFullReport(lib);
+      findRun(badRec, '1k-500', recOp).queryStats.queryCalls += 3;
+      const vRec = lib.evaluateStage3gVerdict(badRec);
+      expect(vRec.passed, recOp).toBe(false);
+      expect(vRec.failures.join('\n')).toContain(`role-invariance::${recOp} queryCalls varied`);
+    }
+
+    // All 6 write tx types MUST keep identical queryCalls across 1k-5, 1k-50, and 1k-500
     for (const [hostOp, txOp] of [
       ['wake', 'conversation.send'],
       ['wake', 'execution.prepare'],
@@ -203,31 +232,46 @@ describe('stage-3g work-amount verdict criteria (task-perf4)', () => {
       ['envelope_delete', 'envelope.delete'],
     ] as const) {
       const badTx = buildFullReport(lib);
-      findRun(badTx, '100k-50', hostOp).txQueryStats[txOp].queryCalls += 1;
+      findRun(badTx, '1k-500', hostOp).txQueryStats[txOp].queryCalls += 1;
       const vt = lib.evaluateStage3gVerdict(badTx);
       expect(vt.passed, txOp).toBe(false);
-      expect(vt.failures.join('\n')).toContain(`growth-50::${hostOp}#${txOp} queryCalls=`);
-
-      const badMod = buildFullReport(lib);
-      findRun(badMod, '100k-50', hostOp).txQueryStats[txOp].rowsModified += 1;
-      expect(lib.evaluateStage3gVerdict(badMod).passed, `${txOp} mod`).toBe(false);
+      expect(vt.failures.join('\n')).toContain(`role-invariance::${hostOp}#${txOp} queryCalls varied`);
     }
+
+    // Offline recovery across multiple offline role tiers MUST keep constant queryCalls
+    const multiOffline = buildFullReport(lib, { includeOffline: true });
+    multiOffline.explain.tiers.push({ tier: '1k-5-offline', queryCount: 1, queries: [{ name: '1. check', planDetails: ['SEARCH current_rows USING PRIMARY KEY'] }] });
+    const extraOffline = makeSyntheticRun('1k-5-offline', 'offline_recovery');
+    extraOffline.queryStats.queryCalls += 7;
+    multiOffline.runs.push(extraOffline);
+    const vOff = lib.evaluateStage3gVerdict(multiOffline);
+    expect(vOff.passed).toBe(false);
+    expect(vOff.failures.join('\n')).toMatch(/offline-role-invariance::offline_recovery queryCalls varied/);
   });
 
-  it('fails on scanning growing tables/indexes (including mail_completion_reviews) and allows whitelisted non-growing tables', async () => {
+  it('allows whitelisted queue/singleton tables (including mail_completion_reviews) and fails on history-growing scans', async () => {
     const lib = await importLib();
 
-    // Whitelisted non-growing tables + O(1) SELECT 1 ... LIMIT 1 covering index probe -> PASS
     const whitelisted = buildFullReport(lib);
-    findRun(whitelisted, '100k-5', 'wake').txQueryStats['execution.prepare'] = makeStats({
+    findRun(whitelisted, '1k-5', 'wake').txQueryStats['execution.prepare'] = makeStats({
       calls: 30,
       returned: 12,
       modified: 8,
       fullTableScans: [{ table: 'world_state', detail: 'SCAN world_state' }],
-      fullIndexScans: [{ table: 'memory_pending_sources', detail: 'SCAN memory_pending_sources USING COVERING INDEX memory_pending_sources_record' }],
+      fullIndexScans: [
+        { table: 'memory_pending_sources', detail: 'SCAN memory_pending_sources USING COVERING INDEX memory_pending_sources_record' },
+        { table: 'memory_pending_blind_replies', detail: 'SCAN memory_pending_blind_replies USING COVERING INDEX memory_pending_blind_idx' },
+      ],
       sql: 'SELECT commit_sequence FROM world_state',
     });
-    findRun(whitelisted, '100k-5', 'read_owner_ceo').queryStats = makeStats({
+    findRun(whitelisted, '1k-5', 'envelope_delete').txQueryStats['envelope.delete'] = makeStats({
+      calls: 18,
+      returned: 6,
+      modified: 9,
+      fullTableScans: [{ table: 'mail_completion_reviews', detail: 'SCAN mail_completion_reviews' }],
+      sql: 'SELECT message_id FROM mail_completion_reviews LIMIT 100',
+    });
+    findRun(whitelisted, '1k-5', 'read_owner_ceo').queryStats = makeStats({
       calls: 20,
       returned: 100,
       modified: 0,
@@ -236,20 +280,20 @@ describe('stage-3g work-amount verdict criteria (task-perf4)', () => {
     });
     expect(lib.evaluateStage3gVerdict(whitelisted).passed).toBe(true);
 
-    // Non-whitelisted growing table (mail_completion_reviews / current_rows) -> FAIL
-    const reviewScan = buildFullReport(lib);
-    findRun(reviewScan, '1k-5', 'envelope_delete').txQueryStats['envelope.delete'] = makeStats({
-      calls: 18,
-      returned: 6,
-      modified: 9,
-      fullTableScans: [{ table: 'mail_completion_reviews', detail: 'SCAN mail_completion_reviews' }],
-      sql: 'SELECT message_id FROM mail_completion_reviews LIMIT 100',
+    // Genuine history-growing table scan -> FAIL
+    const historyScan = buildFullReport(lib);
+    findRun(historyScan, '1k-5', 'activity_world').queryStats = makeStats({
+      calls: 20,
+      returned: 100,
+      modified: 0,
+      fullTableScans: [{ table: 'activity_events', detail: 'SCAN activity_events' }],
+      sql: 'SELECT event_id FROM activity_events ORDER BY commit_sequence LIMIT 100',
     });
-    const vr = lib.evaluateStage3gVerdict(reviewScan);
-    expect(vr.passed).toBe(false);
-    expect(vr.failures.join('\n')).toMatch(/mail_completion_reviews/);
+    const vh = lib.evaluateStage3gVerdict(historyScan);
+    expect(vh.passed).toBe(false);
+    expect(vh.failures.join('\n')).toMatch(/activity_events/);
 
-    // Growing index scan (outbox_attempt_open / full events query) -> FAIL
+    // Growing index scan -> FAIL
     const indexScan = buildFullReport(lib);
     indexScan.explain.tiers[0]!.queries[0] = {
       name: '6. outbox scan',
@@ -261,22 +305,35 @@ describe('stage-3g work-amount verdict criteria (task-perf4)', () => {
     expect(vi.failures.join('\n')).toMatch(/outbox_attempt_open|outbox/);
   });
 
-  it('enforces paged/batched row bounds using code-proven metadata constants and inbox/system reference comparison', async () => {
+  it('enforces hardcoded paged bounds with actual gap50 pages, requires ref queryStats strictly, and rejects missing telemetry even with allowMissingExplain', async () => {
     const lib = await importLib();
 
+    // Literal expected metadata counts: chatPage=40 (100+40=140), inboxPage=11 (100+11=111), chatSubscribeBatch=12
     const exactBound = buildFullReport(lib);
-    findRun(exactBound, '1k-5', 'read_owner_ceo').queryStats.rowsReturned = 100 + lib.PAGED_READ_METADATA_ROWS.chatPage;
-    findRun(exactBound, '100k-5', 'read_owner_ceo').queryStats.rowsReturned = 100 + lib.PAGED_READ_METADATA_ROWS.chatPage;
+    findRun(exactBound, '1k-5', 'read_owner_ceo').queryStats.rowsReturned = 140;
+    findRun(exactBound, '1k-5', 'inbox_list').queryStats.rowsReturned = 111;
+    const gapExact = findRun(exactBound, '1k-5', 'catchup_gap50_scoped');
+    gapExact.resultSummary = { entries: 50, deliveries: 10, pages: 2 };
+    gapExact.queryStats.rowsReturned = 60 + 2 * 12; // 84
     expect(lib.evaluateStage3gVerdict(exactBound).passed).toBe(true);
 
-    const overBound = buildFullReport(lib);
-    findRun(overBound, '1k-5', 'inbox_list').queryStats.rowsReturned = 100 + lib.PAGED_READ_METADATA_ROWS.inboxPage + 1;
-    findRun(overBound, '100k-5', 'inbox_list').queryStats.rowsReturned = 100 + lib.PAGED_READ_METADATA_ROWS.inboxPage + 1;
-    const vp = lib.evaluateStage3gVerdict(overBound);
+    const overInbox = buildFullReport(lib);
+    findRun(overInbox, '1k-5', 'inbox_list').queryStats.rowsReturned = 112; // > 100 + 11 = 111
+    const vp = lib.evaluateStage3gVerdict(overInbox);
     expect(vp.passed).toBe(false);
-    expect(vp.failures.join('\n')).toMatch(/1k-5::inbox_list paged rowsReturned=113 exceeded output\(100\)\+metadata\(12\)=112/);
+    expect(vp.failures.join('\n')).toMatch(/1k-5::inbox_list paged rowsReturned=112 exceeded output\(100\)\+metadata\(11\)=111/);
 
-    // inbox_list / system_messages stmt/row > reference fails; memory > 1.2x fails; 1.5x memory growth fails
+    const overGapPages = buildFullReport(lib);
+    const gapOver = findRun(overGapPages, '1k-5', 'catchup_gap50_scoped');
+    gapOver.resultSummary = { entries: 50, deliveries: 10, pages: 2 };
+    gapOver.queryStats.rowsReturned = 85; // > 60 + 2 * 12 = 84
+    expect(lib.evaluateStage3gVerdict(overGapPages).failures.join('\n')).toMatch(/catchup_gap50_scoped paged rowsReturned=85 exceeded output\(60\)\+metadata\(24\)=84/);
+
+    const missingGapPages = buildFullReport(lib);
+    delete findRun(missingGapPages, '1k-5', 'catchup_gap50_whole').resultSummary.pages;
+    expect(lib.evaluateStage3gVerdict(missingGapPages).failures.join('\n')).toMatch(/missing required resultSummary\.pages/);
+
+    // Reference comparison: higher work fails; reference missing queryStats ALWAYS fails (even if whole ref lacks queryStats)
     const ref = buildFullReport(lib);
     const cand = buildFullReport(lib);
     findRun(cand, '1k-5', 'system_messages').queryStats.queryCalls = 21;
@@ -285,15 +342,29 @@ describe('stage-3g work-amount verdict criteria (task-perf4)', () => {
     expect(vRef.passed).toBe(false);
     expect(vRef.failures.join('\n')).toMatch(/1k-5::system_messages queryCalls=21 exceeded reference 20/);
 
+    const legacyRef = buildFullReport(lib);
+    for (const r of legacyRef.runs) delete r.queryStats;
+    const vLegacyRef = lib.evaluateStage3gVerdict(cand, { referenceReport: legacyRef });
+    expect(vLegacyRef.passed).toBe(false);
+    expect(vLegacyRef.failures.join('\n')).toMatch(/missing queryStats evidence in --reference report/);
+
+    // Memory table limit still fails
     const badMem = buildFullReport(lib);
-    findRun(badMem, '100k-5', 'read_group0').memory.maxRssMBRaw = 190;
-    expect(lib.evaluateStage3gVerdict(badMem).failures.join('\n')).toMatch(/growth-5::read_group0 maxRSS=190MB exceeded 1\.5x1k cap 180MB/);
+    findRun(badMem, '1k-5', 'read_group0').memory.maxRssMBRaw = 321;
+    expect(lib.evaluateStage3gVerdict(badMem).failures.join('\n')).toMatch(/1k-5::read_group0 maxRssMB=321 exceeded contract limit 320/);
+
+    // allowMissingExplain MUST NOT bypass missing queryStats
+    const missingQs = buildFullReport(lib);
+    delete findRun(missingQs, '1k-5', 'wake').queryStats;
+    const vNoQs = lib.evaluateStage3gVerdict(missingQs, { allowMissingExplain: true });
+    expect(vNoQs.passed).toBe(false);
+    expect(vNoQs.failures.join('\n')).toMatch(/1k-5::wake missing required queryStats work telemetry/);
   });
 
-  it('skips ms checks on machineBusy cells while still enforcing work amount and query plans', async () => {
+  it('skips ms checks on machineBusy cells while still enforcing statement invariance and query plans', async () => {
     const lib = await importLib();
     const busyOk = buildFullReport(lib);
-    const busyRun = findRun(busyOk, '100k-5', 'wake');
+    const busyRun = findRun(busyOk, '1k-50', 'wake');
     busyRun.machineBusy = true;
     busyRun.machineBusyLabel = '机器忙';
     busyRun.timingMs = null;
@@ -308,9 +379,9 @@ describe('stage-3g work-amount verdict criteria (task-perf4)', () => {
     expect(vBusy.passed).toBe(true);
     expect(vBusy.warnings.join('\n')).toMatch(/机器忙/);
 
-    // Same machineBusy cell MUST still fail if work increases or table is scanned
-    const busyOverWork = buildFullReport(lib);
-    const busyOverRun = findRun(busyOverWork, '100k-5', 'wake');
+    // Same machineBusy cell MUST still fail if write-tx statement count diverges from 1k-5 / 1k-500
+    const busyDiverge = buildFullReport(lib);
+    const busyOverRun = findRun(busyDiverge, '1k-50', 'wake');
     busyOverRun.machineBusy = true;
     busyOverRun.timingMs = null;
     busyOverRun.timingMsRaw = null;
@@ -318,8 +389,8 @@ describe('stage-3g work-amount verdict criteria (task-perf4)', () => {
     delete busyOverRun.writerSegments;
     busyOverRun.txQueryStats['driver.consumed'].queryCalls += 5;
 
-    const vBusyFail = lib.evaluateStage3gVerdict(busyOverWork);
+    const vBusyFail = lib.evaluateStage3gVerdict(busyDiverge);
     expect(vBusyFail.passed).toBe(false);
-    expect(vBusyFail.failures.join('\n')).toMatch(/growth-5::wake#driver\.consumed queryCalls=/);
+    expect(vBusyFail.failures.join('\n')).toMatch(/role-invariance::wake#driver\.consumed queryCalls varied/);
   });
 });

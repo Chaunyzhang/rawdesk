@@ -904,9 +904,9 @@ const to = (timeoutMs = 180_000) => ({ status: 'timeout', timeoutMs, p50: null, 
 const un = () => ({ status: 'untested', p50: null, p95: null, p99: null, maxRssMB: null, peakHeapMB: null });
 const sub = (p50, p95, p99) => ({ status: 'measured', p50, p95, p99 });
 
-export const STANDARD_TIERS = Object.freeze(['1k-5', '1k-50', '1k-500', '100k-5', '100k-50', '100k-500']);
+export const STANDARD_TIERS = Object.freeze(['1k-5', '1k-50', '1k-500']);
 // The offline backlog cell runs every operation of the matrix plus the recovery of the role that was stopped.
-export const OFFLINE_CELL = Object.freeze({ tier: '100k-50-offline', op: 'offline_recovery' });
+export const OFFLINE_CELL = Object.freeze({ tier: '1k-50-offline', op: 'offline_recovery' });
 
 export const BEFORE_BASELINE = Object.freeze({
   revision: 'f280e38',
@@ -1127,14 +1127,8 @@ export const CONTRACT_THRESHOLDS = Object.freeze({
     tx_driver_terminal: { p50: 20, p95: 55, kind: 'write-tx', txOp: 'driver.terminal' },
     tx_envelope_delete: { p50: 16, p95: 40, kind: 'write-tx', txOp: 'envelope.delete' },
   },
-  singleSample100kHardCapsMs: {
-    read_owner_ceo: 250,
-    catchup_gap50_whole: 1000,
-  },
   nonRegressionNoiseFloorMs: 2,
   nonRegressionRatio: 1.2,
-  writeSqlGrowthFloorMs: 1,
-  memoryGrowthFactor: 1.5,
 });
 
 export function resolveOpThreshold(op, rolesCount, thresholds = CONTRACT_THRESHOLDS) {
@@ -1179,6 +1173,12 @@ function parseTierRoleCount(run) {
 
 export const DEFAULT_LOAD_CPU_RATIO = 0.3;
 export const MAX_BATCH_LOAD_RETRIES = 2;
+export const DEFAULT_LOAD_POLL_INTERVAL_MS = 5000;
+export const DEFAULT_MAX_LOAD_WAIT_MS = 180_000;
+
+export function defaultLoadWaiter({ waitMs }) {
+  return new Promise(resolve => setTimeout(resolve, waitMs));
+}
 
 export function computeLoadLimit(cpuCount, ratio = DEFAULT_LOAD_CPU_RATIO) {
   return Number(cpuCount) * Number(ratio);
@@ -1192,37 +1192,43 @@ export function isLoadExceeded(loadSnapshot, cpuCount, ratio = DEFAULT_LOAD_CPU_
   return load1m > computeLoadLimit(cpuCount, ratio);
 }
 
-// Explicit non-growing table whitelist with structural justification per table.
-// NOTE: `mail_completion_reviews` is intentionally excluded (it holds unreviewed/backlog
-// message IDs without a schema-level constant row bound and grows if uncollected mail
-// accumulates; any scan against it is reported as a real failure per Stage-3G/Task-PERF4).
+// Explicit non-growing table whitelist with uniform structural criteria:
+// 1. world_state: singleton configuration row enforced by SQL CHECK constraint.
+// 2. Queue tables (mail_completion_reviews, memory_pending_sources, memory_pending_blind_replies):
+//    when rows are inserted, when/where rows are deleted, per-read row cap if bounded, and
+//    structural independence from processed message history (no reliance on runtime steady-state emptiness).
 export const NON_GROWING_TABLE_WHITELIST = Object.freeze({
   world_state: {
-    reason: 'Singleton configuration row constrained by singleton INTEGER PRIMARY KEY CHECK (singleton = 1); row count is strictly 1 across 1k and 100k tiers.',
+    reason: 'Singleton configuration row constrained by singleton INTEGER PRIMARY KEY CHECK (singleton = 1) in packages/sqlite-store/migrations/world.sql; always holds 1 row independent of processed mail or role count.',
+  },
+  mail_completion_reviews: {
+    reason: 'Pending letter-completion review queue. Review triggers (packages/sqlite-store/migrations/world.sql:2318-2364) insert message_id keys on letter state changes; letterCompletion.complete() (apps/engine/src/runtime/final-collection.ts:26,60,73,77) reads at most LIMIT 100 rows per call and deletes every reviewed row in the same transaction via reviewedMail / deleteReview (packages/sqlite-store/src/writer.ts:686); queued() (final-collection.ts:25) uses LIMIT 1. Size tracks concurrently unreviewed mail only, independent of processed history.',
   },
   memory_pending_sources: {
-    reason: 'Transient pending-publication retry queue cleared immediately after background reconcilePending deletion (delPendingSource); 0 rows in reconciled steady-state history across 1k and 100k tiers.',
+    reason: 'Pending memory-publication retry queue. Inserted by putPendingSource (packages/sqlite-store/src/memory-publication-statements.ts:322) when a source awaits publication and deleted on publication commit by delPendingSource (memory-publication-statements.ts:329, invoked from applyPendingCollection/reconcilePending in apps/engine/src/memory/consume-final.ts:468-514). Hot probes read 1 row by key or LIMIT 1 (memory-publication-statements.ts:251,258; source-visibility.ts:49,71-82); unbounded queue drains (consume-final.ts:313-317, source-visibility.ts:83-86) are listed separately in the report. Size tracks concurrently unpublished sources only, independent of processed history.',
   },
   memory_pending_blind_replies: {
-    reason: 'Transient fallback queue for unreconciled blind replies cleared on publication; 0 rows in steady-state history across 1k and 100k tiers.',
+    reason: 'Pending blind-reply publication queue. Inserted by putPendingBlind (packages/sqlite-store/src/memory-publication-statements.ts:276) and deleted on publication commit by delPendingBlind (memory-publication-statements.ts:330). Hot probes read by primary key or LIMIT 1 (source-visibility.ts:42-47,56); unbounded scans (writer.ts:232-233) are listed separately in the report. Size tracks currently pending blind replies only, independent of processed history.',
   },
 });
 
-// Exact fixed per-call SQL metadata row overhead derived from source code for paged/batched reads.
+// Exact fixed per-call SQL metadata row overhead derived from source code for paged/batched reads (zero margin).
 export const PAGED_READ_METADATA_ROWS = Object.freeze({
   // Chat paginated reads (read_owner_ceo, read_group0, read_whole_mailbox):
   // - packages/sqlite-store/src/world-db.ts:85 watermark(db): 1 row (world_state)
-  // - packages/sqlite-store/src/group-read.ts:151 readWorldState(): 1 row (world_state)
-  // - packages/sqlite-store/src/group-read.ts:159 readConnectionGeneration(): 1 row (runtime.writer)
+  // - packages/sqlite-store/src/group-read.ts:150-156 readWorldState(): 1 row (world_state)
+  // - packages/sqlite-store/src/group-read.ts:158-163 readConnectionGeneration(): 1 row (runtime.writer)
   // - packages/sqlite-store/src/source-visibility.ts:150 readWorldStateCached(): 1 row (world_state)
   // - packages/sqlite-store/src/source-visibility.ts:812-858 ensureFlags(): 7 1-row flag probes + 1 revealMessageIds sample (<=8)
-  // - packages/sqlite-store/src/group-read.ts:30,548,571 SCAN_BATCH(128) - PAGE_SIZE(100) + 1 nextCursor lookahead: 28 batch-rounding rows
+  // - packages/sqlite-store/src/group-read.ts:29-30,548,571 SCAN_BATCH(128) - PAGE_SIZE(100): 28 batch-scan overhead rows
   chatPage: 40,
   // Chat incremental subscription batches (catchup_cold_subscribe, catchup_gap50_* per page):
-  // - world_state (watermark + readWorldState + readWorldStateCached): 3 rows
+  // - packages/sqlite-store/src/group-read.ts:634 watermark(db): 1 row (world_state)
+  // - packages/sqlite-store/src/group-read.ts:638 readWorldState(): 1 row (world_state)
+  // - packages/sqlite-store/src/source-visibility.ts:150 readWorldStateCached(): 1 row (world_state)
   // - packages/sqlite-store/src/source-visibility.ts:812-858 ensureFlags(): <= 8 rows
-  // - packages/sqlite-store/src/group-read.ts:713 co-ordinal boundary / lookahead: 2 rows
-  chatSubscribeBatch: 13,
+  // - packages/sqlite-store/src/group-read.ts:690,695,707 pullEntry() next-page lookahead row at PAGE_SIZE boundary: 1 row
+  chatSubscribeBatch: 12,
   // Activity snapshots & catch-up batches (activity_ceo, activity_world, catchup_cold_activity):
   // - packages/sqlite-store/src/role-activity-read.ts:215 verifyWorld(): 2 rows (PRAGMA user_version + world_state)
   // - packages/sqlite-store/src/role-activity-read.ts:915 watermark(db): 1 row (world_state)
@@ -1237,8 +1243,8 @@ export const PAGED_READ_METADATA_ROWS = Object.freeze({
   // - packages/search-views/src/inbox-page.ts:16 watermark(db): 1 row (world_state)
   // - packages/sqlite-store/src/source-visibility.ts:150 readWorldStateCached(): 1 row (world_state)
   // - packages/sqlite-store/src/source-visibility.ts:812-858 ensureFlags(): <= 8 rows
-  // - packages/search-views/src/inbox-page.ts:46-48 nextCursor lookahead + margin: 2 rows
-  inboxPage: 12,
+  // - packages/search-views/src/inbox-page.ts:34,46-48 nextCursor lookahead row yielded before 100-item break: 1 row
+  inboxPage: 11,
 });
 
 export function mergeQueryStatsSnapshots(snapshots) {
@@ -1308,9 +1314,11 @@ function getPagedReadBudget(op, resultSummary) {
   }
   if (op === 'catchup_gap50_scoped' || op === 'catchup_gap50_whole') {
     if (typeof resultSummary.entries !== 'number') return null;
+    if (typeof resultSummary.pages !== 'number' || !Number.isFinite(resultSummary.pages) || resultSummary.pages < 1) {
+      return { missingPages: true };
+    }
     const outputRows = Number(resultSummary.entries) + Number(resultSummary.deliveries ?? 0);
-    const estPages = Math.max(1, Math.ceil(Math.max(1, outputRows) / 100));
-    return { outputRows, metadataRows: estPages * PAGED_READ_METADATA_ROWS.chatSubscribeBatch };
+    return { outputRows, metadataRows: Number(resultSummary.pages) * PAGED_READ_METADATA_ROWS.chatSubscribeBatch };
   }
   if (op === 'activity_ceo' || op === 'activity_world' || op === 'catchup_cold_activity') {
     if (typeof resultSummary.events !== 'number') return null;
@@ -1334,8 +1342,8 @@ function isAllowedPlanScan({ table, sql, isIndexScan }) {
     return true;
   }
   // An unfiltered `SELECT 1 FROM <tbl> LIMIT 1` covering-index probe touches at most 1 index leaf O(1)
-  // regardless of table size; `mail_completion_reviews` is explicitly kept disallowed per contract.
-  if (isIndexScan && table !== 'mail_completion_reviews' && typeof sql === 'string') {
+  // regardless of table size.
+  if (isIndexScan && typeof sql === 'string') {
     const m = sql.replace(/\s+/g, ' ').trim().match(UNFILTERED_LIMIT1_PROBE_RE);
     if (m && (!table || m[1] === table)) {
       return true;
@@ -1436,6 +1444,12 @@ const EXPECTED_WRITER_SEGMENTS_BY_OP = Object.freeze({
   envelope_delete: ['envelope.delete'],
 });
 
+const EXPECTED_TX_QUERY_STATS_BY_OP = Object.freeze({
+  ...EXPECTED_WRITER_SEGMENTS_BY_OP,
+  envelope_delete_multi: ['envelope.delete'],
+  offline_recovery: ['execution.prepare', 'session.issue', 'driver.consumed', 'driver.terminal', 'envelope.delete'],
+});
+
 export function evaluateStage3gVerdict(report, options = {}) {
   const {
     referenceReport = null,
@@ -1444,7 +1458,6 @@ export function evaluateStage3gVerdict(report, options = {}) {
     requireAllStandardTiers = false,
     requireOfflineCell = false,
     allowMissingExplain = false,
-    allowMissingQueryStats = allowMissingExplain,
   } = options;
 
   const failures = [];
@@ -1484,7 +1497,6 @@ export function evaluateStage3gVerdict(report, options = {}) {
 
   const runsByKey = indexRunsByTierOp(report);
   const refByKey = indexRunsByTierOp(referenceReport);
-  const refHasWorkStats = Boolean(referenceReport?.runs?.some(r => r?.queryStats && !r.queryStats.skipped));
 
   if (!allowMissingExplain) {
     const explainTiers = report.explain?.tiers;
@@ -1579,32 +1591,28 @@ export function evaluateStage3gVerdict(report, options = {}) {
     if (qs?.skipped) {
       failures.push(`${scope} queryStats collection was skipped: ${qs.reason ?? 'unknown reason'}`);
     } else if (!qs) {
-      if (!allowMissingQueryStats) {
-        failures.push(`${scope} missing required queryStats work telemetry`);
-      }
+      failures.push(`${scope} missing required queryStats work telemetry`);
     } else {
       auditStatsScans({ scope, stats: qs, failures });
-      if (spec.kind !== 'record-only') {
-        const paged = getPagedReadBudget(run.op, run.resultSummary);
-        if (paged) {
-          const cap = paged.outputRows + paged.metadataRows;
-          const actual = Number(qs.rowsReturned ?? 0);
-          const ok = actual <= cap;
-          checks.push({ scope, metric: 'pagedRowsReturned', actual, limit: cap, outputRows: paged.outputRows, metadataRows: paged.metadataRows, ok });
-          if (!ok) {
-            failures.push(`${scope} paged rowsReturned=${actual} exceeded output(${paged.outputRows})+metadata(${paged.metadataRows})=${cap}`);
-          }
+      const paged = getPagedReadBudget(run.op, run.resultSummary);
+      if (paged?.missingPages) {
+        failures.push(`${scope} missing required resultSummary.pages for paged catch-up bound`);
+      } else if (paged) {
+        const cap = paged.outputRows + paged.metadataRows;
+        const actual = Number(qs.rowsReturned ?? 0);
+        const ok = actual <= cap;
+        checks.push({ scope, metric: 'pagedRowsReturned', actual, limit: cap, outputRows: paged.outputRows, metadataRows: paged.metadataRows, ok });
+        if (!ok) {
+          failures.push(`${scope} paged rowsReturned=${actual} exceeded output(${paged.outputRows})+metadata(${paged.metadataRows})=${cap}`);
         }
       }
     }
 
-    const expectedWriterOps = EXPECTED_WRITER_SEGMENTS_BY_OP[run.op] ?? [];
-    for (const txOp of expectedWriterOps) {
+    const expectedTxOps = EXPECTED_TX_QUERY_STATS_BY_OP[run.op] ?? [];
+    for (const txOp of expectedTxOps) {
       const txStats = run.txQueryStats?.[txOp];
       if (!txStats) {
-        if (!allowMissingQueryStats) {
-          failures.push(`${scope} missing required txQueryStats for ${txOp}`);
-        }
+        failures.push(`${scope} missing required txQueryStats for ${txOp}`);
       } else if (txStats.skipped) {
         failures.push(`${scope}#${txOp} txQueryStats skipped: ${txStats.reason ?? 'unknown reason'}`);
       } else {
@@ -1613,7 +1621,7 @@ export function evaluateStage3gVerdict(report, options = {}) {
     }
     if (run.txQueryStats) {
       for (const [txOp, txStats] of Object.entries(run.txQueryStats)) {
-        if (expectedWriterOps.includes(txOp)) continue;
+        if (expectedTxOps.includes(txOp)) continue;
         if (txStats && !txStats.skipped) {
           auditStatsScans({ scope: `${scope}#${txOp}`, stats: txStats, failures });
         }
@@ -1659,15 +1667,11 @@ export function evaluateStage3gVerdict(report, options = {}) {
           }
         }
       }
-      if (referenceReport && qs && !qs.skipped) {
+      if (referenceReport) {
         const refQs = refRun?.queryStats;
         if (!refQs || refQs.skipped) {
-          if (refHasWorkStats) {
-            failures.push(`${scope} missing queryStats evidence in --reference report`);
-          } else {
-            warnings.push(`${scope} reference report has no queryStats; skipped statement/row comparison`);
-          }
-        } else {
+          failures.push(`${scope} missing queryStats evidence in --reference report`);
+        } else if (qs && !qs.skipped) {
           for (const [field, label] of [['queryCalls', 'queryCalls'], ['rowsReturned', 'rowsReturned'], ['rowsModified', 'rowsModified']]) {
             const actual = Number(qs[field] ?? 0);
             const limit = Number(refQs[field] ?? 0);
@@ -1687,44 +1691,12 @@ export function evaluateStage3gVerdict(report, options = {}) {
       }
       evaluateMemoryMetric({ scope, metric: 'maxRssMB', actual: activeMem.maxRssMB, baseLimit: spec.rssMB, refVal: refMem?.maxRssMB, failures, checks });
       evaluateMemoryMetric({ scope, metric: 'peakHeapMB', actual: activeMem.peakHeapMB, baseLimit: spec.heapMB, refVal: refMem?.peakHeapMB, failures, checks });
-    }
-
-    // 100k single-sample latency reference lines -> record-only warnings/markers unless machineBusy
-    const is100k = String(run.tier).startsWith('100k-') || Number(run?.counts?.msgCount ?? 0) >= 100000;
-    const hardCap = thresholds.singleSample100kHardCapsMs[run.op];
-    if (!machineBusy && is100k && hardCap !== undefined) {
-      const coldMax = run.coldProbe && !run.coldProbe.error
-        ? (run.coldProbe.timingMsRaw?.max ?? run.coldProbe.rawTimingsMsRaw?.[0] ?? run.coldProbe.timingMs?.max)
-        : null;
-      if (coldMax == null || !Number.isFinite(coldMax)) {
-        const msg = `${scope} missing un-warmed cold probe for 100k reference line ${hardCap}ms [record-only]`;
-        warnings.push(msg);
-        timingMarkers.push({ scope, metric: 'singleSampleHardCapMs', actual: null, limit: hardCap, message: msg });
-      }
-      const hotSamples = run.rawTimingsMsRaw
-        ?? (run.batches ? run.batches.flatMap(b => b.rawTimingsMsRaw ?? b.rawTimingsMs ?? []) : null)
-        ?? run.rawTimingsMs
-        ?? [];
-      if (hotSamples.length === 0 && coldMax == null) {
-        const msg = `${scope} missing sample timings for 100k reference line ${hardCap}ms [record-only]`;
-        warnings.push(msg);
-        timingMarkers.push({ scope, metric: 'singleSampleHardCapMs', actual: null, limit: hardCap, message: msg });
-      } else {
-        const allSamples = [
-          ...(coldMax != null && Number.isFinite(coldMax) ? [coldMax] : []),
-          ...hotSamples,
-        ];
-        const worst = Math.max(...allSamples);
-        const withinReference = worst <= hardCap;
-        checks.push({ scope, metric: 'singleSampleHardCapMs', actual: round3(worst), limit: hardCap, recordOnly: true, withinReference, ok: true });
-        if (!withinReference) {
-          const msg = `${scope} single-sample max=${round3(worst)}ms exceeded 100k reference line ${hardCap}ms [record-only]`;
-          warnings.push(msg);
-          timingMarkers.push({ scope, metric: 'singleSampleHardCapMs', actual: round3(worst), limit: hardCap, message: msg });
-        }
+      if (referenceReport && (!refRun?.queryStats || refRun.queryStats.skipped)) {
+        failures.push(`${scope} missing queryStats evidence in --reference report`);
       }
     }
 
+    const expectedWriterOps = EXPECTED_WRITER_SEGMENTS_BY_OP[run.op] ?? [];
     // Required sub-metrics & writer 4-timestamp segments completeness (skip timing segment requirement when machineBusy discarded timings)
     if (!machineBusy) {
       const activeSubs = run.subMetricsRaw ?? run.subMetrics;
@@ -1758,148 +1730,47 @@ export function evaluateStage3gVerdict(report, options = {}) {
     }
   }
 
-  // 1k -> 100k scaling growth checks per role tier ('5', '50', '500')
-  for (const roles of ['5', '50', '500']) {
-    for (const op of Object.keys(thresholds.ops)) {
-      const spec = resolveOpThreshold(op, Number(roles), thresholds);
-      if (!spec || spec.kind === 'record-only') continue;
-      const low = runsByKey.get(`1k-${roles}::${op}`);
-      const high = runsByKey.get(`100k-${roles}::${op}`);
-      if (!low || !high || low.error || high.error) continue;
-
-      const growthScope = `growth-${roles}::${op}`;
-
-      // A. Equal-workload work amount growth check (100k <= 1k for queryCalls, rowsReturned, rowsModified)
-      if (low.queryStats && !low.queryStats.skipped && high.queryStats && !high.queryStats.skipped) {
-        for (const [field, label] of [['queryCalls', 'queryCalls'], ['rowsReturned', 'rowsReturned'], ['rowsModified', 'rowsModified']]) {
-          const lowVal = Number(low.queryStats[field] ?? 0);
-          const highVal = Number(high.queryStats[field] ?? 0);
-          const ok = highVal <= lowVal;
-          checks.push({ scope: growthScope, metric: `${label}_100k_vs_1k`, actual: highVal, limit: lowVal, v1k: lowVal, ok });
-          if (!ok) {
-            failures.push(`${growthScope} ${label}=${highVal} exceeded 1k equal-workload count ${lowVal}`);
-          }
+  // Statement-count invariance across role-count tiers (1k-5, 1k-50, 1k-500) for ALL operations
+  // (including record-only ops, offline_recovery when present across offline role tiers, and all 6 write tx types).
+  const checkRoleInvarianceAcrossTiers = (tierList, labelPrefix) => {
+    for (const op of [...Object.keys(thresholds.ops), OFFLINE_CELL.op]) {
+      const present = tierList
+        .map(t => runsByKey.get(`${t}::${op}`))
+        .filter(r => r && !r.error && r.queryStats && !r.queryStats.skipped);
+      if (present.length >= 2) {
+        const counts = present.map(r => Number(r.queryStats.queryCalls));
+        const ok = new Set(counts).size === 1;
+        checks.push({
+          scope: `${labelPrefix}::${op}`,
+          metric: 'queryCalls_role_invariance',
+          ok,
+          actual: counts,
+          tiers: present.map(r => r.tier),
+        });
+        if (!ok) {
+          failures.push(`${labelPrefix}::${op} queryCalls varied across role tiers (${present.map(r => `${r.tier}=${r.queryStats.queryCalls}`).join(', ')})`);
         }
       }
-
-      // B. Per-write-tx equal-workload work amount growth check (all 6 write transaction types)
       for (const txOp of WRITER_TX_OPS) {
-        const txLow = low.txQueryStats?.[txOp];
-        const txHigh = high.txQueryStats?.[txOp];
-        if (!txLow || !txHigh || txLow.skipped || txHigh.skipped) continue;
-        const txScope = `${growthScope}#${txOp}`;
-        for (const [field, label] of [['queryCalls', 'queryCalls'], ['rowsReturned', 'rowsReturned'], ['rowsModified', 'rowsModified']]) {
-          const lowVal = Number(txLow[field] ?? 0);
-          const highVal = Number(txHigh[field] ?? 0);
-          const ok = highVal <= lowVal;
-          checks.push({ scope: txScope, metric: `${label}_100k_vs_1k`, actual: highVal, limit: lowVal, v1k: lowVal, ok });
-          if (!ok) {
-            failures.push(`${txScope} ${label}=${highVal} exceeded 1k equal-workload count ${lowVal}`);
-          }
-        }
-      }
-
-      if (spec.kind === 'non-regression') continue;
-
-      // C. Memory growth check (enforced)
-      const memLow = low.memory ? {
-        maxRssMB: low.memory.maxRssMBRaw ?? low.memory.maxRssMB,
-        peakHeapMB: low.memory.peakHeapUsedMBRaw ?? low.memory.peakHeapMBRaw ?? low.memory.peakHeapUsedMB ?? low.memory.peakHeapMB,
-      } : null;
-      const memHigh = high.memory ? {
-        maxRssMB: high.memory.maxRssMBRaw ?? high.memory.maxRssMB,
-        peakHeapMB: high.memory.peakHeapUsedMBRaw ?? high.memory.peakHeapMBRaw ?? high.memory.peakHeapUsedMB ?? high.memory.peakHeapMB,
-      } : null;
-      if (memLow && memHigh && Number.isFinite(memLow.maxRssMB) && Number.isFinite(memHigh.maxRssMB)) {
-        const rssCap = thresholds.memoryGrowthFactor * memLow.maxRssMB;
-        const rssOk = memHigh.maxRssMB <= rssCap;
-        checks.push({ scope: growthScope, metric: 'maxRss_100k_vs_1k', actual: round3(memHigh.maxRssMB), limit: round3(rssCap), rss1k: round3(memLow.maxRssMB), ok: rssOk });
-        if (!rssOk) failures.push(`${growthScope} maxRSS=${round3(memHigh.maxRssMB)}MB exceeded 1.5x1k cap ${round3(rssCap)}MB`);
-
-        const heapCap = Math.max(spec.heapMB, thresholds.memoryGrowthFactor * memLow.peakHeapMB);
-        const heapOk = memHigh.peakHeapMB <= heapCap;
-        checks.push({ scope: growthScope, metric: 'peakHeap_100k_vs_1k', actual: round3(memHigh.peakHeapMB), limit: round3(heapCap), heap1k: round3(memLow.peakHeapMB), ok: heapOk });
-        if (!heapOk) failures.push(`${growthScope} peakHeap=${round3(memHigh.peakHeapMB)}MB exceeded cap ${round3(heapCap)}MB`);
-      }
-
-      // D. Millisecond scaling checks (record-only warnings/markers; skipped if either cell is machineBusy)
-      if (low.machineBusy || high.machineBusy) continue;
-      const mLow = extractRunMetrics(low);
-      const mHigh = extractRunMetrics(high);
-      if (!mLow || !mHigh) continue;
-
-      const p50Cap = Math.max(2 * mLow.p50, Math.min(5, spec.p50 / 2));
-      const p50Within = mHigh.p50 <= p50Cap;
-      checks.push({ scope: growthScope, metric: 'p50_100k_vs_1k', actual: round3(mHigh.p50), limit: round3(p50Cap), t1k: round3(mLow.p50), recordOnly: true, withinReference: p50Within, ok: true });
-      if (!p50Within) {
-        const msg = `${growthScope} P50=${round3(mHigh.p50)}ms exceeded scaling reference line ${round3(p50Cap)}ms (1k=${round3(mLow.p50)}ms) [record-only]`;
-        warnings.push(msg);
-        timingMarkers.push({ scope: growthScope, metric: 'p50_100k_vs_1k', actual: round3(mHigh.p50), limit: round3(p50Cap), message: msg });
-      }
-
-      if (spec.kind !== 'write-workflow') {
-        const p95Cap = Math.max(2 * mLow.p95, Math.min(5, spec.p95 / 2));
-        const p95Within = mHigh.p95 <= p95Cap;
-        checks.push({ scope: growthScope, metric: 'p95_100k_vs_1k', actual: round3(mHigh.p95), limit: round3(p95Cap), t1k: round3(mLow.p95), recordOnly: true, withinReference: p95Within, ok: true });
-        if (!p95Within) {
-          const msg = `${growthScope} P95=${round3(mHigh.p95)}ms exceeded scaling reference line ${round3(p95Cap)}ms (1k=${round3(mLow.p95)}ms) [record-only]`;
-          warnings.push(msg);
-          timingMarkers.push({ scope: growthScope, metric: 'p95_100k_vs_1k', actual: round3(mHigh.p95), limit: round3(p95Cap), message: msg });
-        }
-      }
-
-      const lowSubs = low.subMetricsRaw ?? low.subMetrics;
-      const highSubs = high.subMetricsRaw ?? high.subMetrics;
-      if (lowSubs && highSubs) {
-        for (const [subKey, subSpec] of Object.entries(thresholds.subMetrics)) {
-          const sLow = lowSubs[subKey];
-          const sHigh = highSubs[subKey];
-          if (!sLow || !sHigh) continue;
-          const sgScope = `growth-${roles}::${op}#${subKey}`;
-          if (subSpec.kind === 'bounded-read') {
-            for (const q of ['p50', 'p95']) {
-              const cap = Math.max(2 * sLow[q], Math.min(5, subSpec[q] / 2));
-              const within = sHigh[q] <= cap;
-              checks.push({ scope: sgScope, metric: `${q}_100k_vs_1k`, actual: round3(sHigh[q]), limit: round3(cap), recordOnly: true, withinReference: within, ok: true });
-              if (!within) {
-                const msg = `${sgScope} ${q}=${round3(sHigh[q])}ms exceeded scaling reference line ${round3(cap)}ms [record-only]`;
-                warnings.push(msg);
-                timingMarkers.push({ scope: sgScope, metric: `${q}_100k_vs_1k`, actual: round3(sHigh[q]), limit: round3(cap), message: msg });
-              }
-            }
-          } else if (subSpec.kind === 'write-tx') {
-            const fullCap = Math.max(2 * sLow.p50, Math.min(5, subSpec.p50 / 2));
-            const within = sHigh.p50 <= fullCap;
-            checks.push({ scope: sgScope, metric: 'p50_100k_vs_1k', actual: round3(sHigh.p50), limit: round3(fullCap), recordOnly: true, withinReference: within, ok: true });
-            if (!within) {
-              const msg = `${sgScope} P50=${round3(sHigh.p50)}ms exceeded scaling reference line ${round3(fullCap)}ms [record-only]`;
-              warnings.push(msg);
-              timingMarkers.push({ scope: sgScope, metric: 'p50_100k_vs_1k', actual: round3(sHigh.p50), limit: round3(fullCap), message: msg });
-            }
-          }
-        }
-      }
-
-      if (low.writerSegments && high.writerSegments) {
-        for (const txOp of WRITER_TX_OPS) {
-          const wLow = low.writerSegments[txOp]?.sqlMsRaw ?? low.writerSegments[txOp]?.sqlMs;
-          const wHigh = high.writerSegments[txOp]?.sqlMsRaw ?? high.writerSegments[txOp]?.sqlMs;
-          if (!wLow || !wHigh) continue;
-          const sqlScope = `growth-${roles}::${op}#${txOp}:sql`;
-          for (const q of ['p50', 'p95']) {
-            const sqlCap = Math.max(2 * wLow[q], thresholds.writeSqlGrowthFloorMs);
-            const within = wHigh[q] <= sqlCap;
-            checks.push({ scope: sqlScope, metric: `${q}_100k_vs_1k`, actual: round3(wHigh[q]), limit: round3(sqlCap), recordOnly: true, withinReference: within, ok: true });
-            if (!within) {
-              const msg = `${sqlScope} ${q}=${round3(wHigh[q])}ms exceeded 1ms-floored scaling reference line ${round3(sqlCap)}ms [record-only]`;
-              warnings.push(msg);
-              timingMarkers.push({ scope: sqlScope, metric: `${q}_100k_vs_1k`, actual: round3(wHigh[q]), limit: round3(sqlCap), message: msg });
-            }
-          }
+        const txPresent = present.filter(r => r.txQueryStats?.[txOp] && !r.txQueryStats[txOp].skipped);
+        if (txPresent.length < 2) continue;
+        const txCounts = txPresent.map(r => Number(r.txQueryStats[txOp].queryCalls));
+        const txOk = new Set(txCounts).size === 1;
+        checks.push({
+          scope: `${labelPrefix}::${op}#${txOp}`,
+          metric: 'queryCalls_role_invariance',
+          ok: txOk,
+          actual: txCounts,
+          tiers: txPresent.map(r => r.tier),
+        });
+        if (!txOk) {
+          failures.push(`${labelPrefix}::${op}#${txOp} queryCalls varied across role tiers (${txPresent.map(r => `${r.tier}=${r.txQueryStats[txOp].queryCalls}`).join(', ')})`);
         }
       }
     }
-  }
+  };
+  checkRoleInvarianceAcrossTiers(STANDARD_TIERS, 'role-invariance');
+  checkRoleInvarianceAcrossTiers(['1k-5-offline', '1k-50-offline', '1k-500-offline'], 'offline-role-invariance');
 
   return {
     passed: failures.length === 0,

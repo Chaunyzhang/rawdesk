@@ -269,10 +269,10 @@ export async function runBenchWorker(options) {
   let workDirToCleanup;
 
   async function cleanupRoundWorld(w) {
-    try { w?.qs?.restore(); } catch { /* ignore */ }
-    try { w?.writerInst?.restore(); } catch { /* ignore */ }
-    try { w?.helperDb?.close(); } catch { /* ignore */ }
-    try { w?.db?.close(); } catch { /* ignore */ }
+    w?.qs?.restore();
+    w?.writerInst?.restore();
+    w?.helperDb?.close();
+    w?.db?.close();
     if (w?.workDir && existsSync(w.workDir)) {
       rmSync(w.workDir, { recursive: true, force: true });
     }
@@ -905,8 +905,8 @@ export async function runBenchWorker(options) {
         } finally {
           writerMeasuredSamples.push(...w.writerInst.samples());
           w.writerInst.restore();
-          try { w.qs?.restore(); } catch { /* ignore */ }
-          try { w.helperDb?.close(); } catch { /* ignore */ }
+          w.qs?.restore();
+          w.helperDb?.close();
           db.close();
           rmSync(w.workDir, { recursive: true, force: true });
           workDirToCleanup = undefined;
@@ -1099,11 +1099,11 @@ export async function runBenchWorker(options) {
           queryStats = qsRead.snapshot();
           txQueryStats = { 'conversation.send': sendSnap };
         } finally {
-          try { qsRead.restore(); } catch { /* ignore */ }
-          try { qsWrite.restore(); } catch { /* ignore */ }
-          try { diagHelperDb.close(); } catch { /* ignore */ }
-          try { diagReadDb.close(); } catch { /* ignore */ }
-          try { diagWriteDb.close(); } catch { /* ignore */ }
+          qsRead.restore();
+          qsWrite.restore();
+          diagHelperDb.close();
+          diagReadDb.close();
+          diagWriteDb.close();
           if (existsSync(diagCopy.workDir)) rmSync(diagCopy.workDir, { recursive: true, force: true });
         }
       }
@@ -1233,6 +1233,7 @@ export async function runBenchWorker(options) {
           // RAW's chat or RAW's whole mailbox, caught up from before the window to W, page by page.
           const scope = op === 'catchup_gap50_scoped' ? { conversationId: ownerConv } : {};
           const entries = [];
+          let pages = 0;
           let after = { commitSequence: gap50.after, atCommitEnd: true };
           for (let page = 0; ; page += 1) {
             const res = runPublicView(activeDb, activeCtx, {
@@ -1240,6 +1241,7 @@ export async function runBenchWorker(options) {
               caller: ownerCaller,
               trustedOwner: true,
             });
+            pages += 1;
             entries.push(...res.entries);
             after = res.through;
             if (res.caughtUp) break;
@@ -1247,7 +1249,7 @@ export async function runBenchWorker(options) {
           if (after.commitSequence !== gap50.watermark || after.atCommitEnd !== true) {
             throw new Error(`Catch-up ended at ${JSON.stringify(after)}, not at W ${gap50.watermark}`);
           }
-          return gap50View(entries);
+          return { ...gap50View(entries), pages };
         }
         if (op === 'catchup_cold_subscribe') {
           const res = runPublicView(activeDb, activeCtx, {
@@ -1334,7 +1336,7 @@ export async function runBenchWorker(options) {
           runOnce(warmup + iters, diagCtx, diagDb);
           queryStats = qs.snapshot();
         } finally {
-          try { qs.restore(); } catch { /* ignore */ }
+          qs.restore();
           diagDb.close();
         }
       }

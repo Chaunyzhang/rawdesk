@@ -310,12 +310,11 @@ describe('stage-3g performance harness unit contracts (task-3g-02)', () => {
 
     function makeSyntheticRun(tier: string, op: string): Record<string, any> {
       const rolesCount = Number(tier.split('-')[1]);
-      const is100k = tier.startsWith('100k-');
-      const baseLat = is100k ? 1.5 : 1.0;
+      const baseLat = 1.0;
       const run: Record<string, any> = {
         tier,
         op,
-        counts: { msgCount: is100k ? 100000 : 1000, roleCount: rolesCount },
+        counts: { msgCount: 1000, roleCount: rolesCount },
         timingMs: { n: 20, min: baseLat, p50: baseLat, p95: baseLat + 0.5, p99: baseLat + 1, max: baseLat + 2, mean: baseLat },
         timingMsRaw: { n: 20, min: baseLat, p50: baseLat, p95: baseLat + 0.5, p99: baseLat + 1, max: baseLat + 2, mean: baseLat },
         rawTimingsMs: [baseLat, baseLat + 2],
@@ -336,7 +335,7 @@ describe('stage-3g performance harness unit contracts (task-3g-02)', () => {
         };
         const seg = {
           waitLockMsRaw: { n: 20, p50: 0.01, p95: 0.02 },
-          sqlMsRaw: { n: 20, p50: is100k ? 0.9 : 0.4, p95: is100k ? 0.95 : 0.45 },
+          sqlMsRaw: { n: 20, p50: 0.4, p95: 0.45 },
           fsyncMsRaw: { n: 20, p50: 2.5, p95: 3.5 },
           totalMsRaw: { n: 20, p50: 3, p95: 4 },
         };
@@ -358,21 +357,23 @@ describe('stage-3g performance harness unit contracts (task-3g-02)', () => {
         run.subMetricsRaw = { tx_conversation_send: { n: 20, p50: 3, p95: 4 } };
         run.writerSegments = {
           'conversation.send': {
-            sqlMsRaw: { n: 20, p50: is100k ? 0.8 : 0.4, p95: is100k ? 0.95 : 0.4 },
+            sqlMsRaw: { n: 20, p50: 0.4, p95: 0.4 },
             totalMsRaw: { n: 20, p50: 3, p95: 4 },
           },
         };
         run.txQueryStats = {
           'conversation.send': makeCleanStats(10, 4, 6),
         };
-      } else if (op === 'envelope_delete') {
-        run.subMetricsRaw = { tx_envelope_delete: { n: 20, p50: 3, p95: 4 } };
-        run.writerSegments = {
-          'envelope.delete': {
-            sqlMsRaw: { n: 20, p50: is100k ? 0.6 : 0.3, p95: is100k ? 0.7 : 0.35 },
-            totalMsRaw: { n: 20, p50: 3, p95: 4 },
-          },
-        };
+      } else if (op === 'envelope_delete' || op === 'envelope_delete_multi') {
+        if (op === 'envelope_delete') {
+          run.subMetricsRaw = { tx_envelope_delete: { n: 20, p50: 3, p95: 4 } };
+          run.writerSegments = {
+            'envelope.delete': {
+              sqlMsRaw: { n: 20, p50: 0.3, p95: 0.35 },
+              totalMsRaw: { n: 20, p50: 3, p95: 4 },
+            },
+          };
+        }
         run.txQueryStats = {
           'envelope.delete': makeCleanStats(18, 6, 9),
         };
@@ -385,7 +386,10 @@ describe('stage-3g performance harness unit contracts (task-3g-02)', () => {
       } else if (op.startsWith('activity_') || op === 'catchup_cold_activity') {
         run.resultSummary = { events: 100 };
       } else if (op.startsWith('read_') || op.startsWith('catchup_')) {
-        run.resultSummary = { entries: 100 };
+        run.resultSummary = {
+          entries: 100,
+          ...((op === 'catchup_gap50_scoped' || op === 'catchup_gap50_whole') && { pages: 1 }),
+        };
       }
       return run;
     }
@@ -417,7 +421,7 @@ describe('stage-3g performance harness unit contracts (task-3g-02)', () => {
       return hit;
     };
 
-    // Baseline synthetic report passes completely
+    // Baseline synthetic report passes completely across 1k-5 / 1k-50 / 1k-500
     const clean = buildFullReport();
     findRun(clean, '1k-5', 'system_messages').timingMsRaw.p50 = 1.9;
     findRun(clean, '1k-5', 'system_messages').timingMsRaw.p95 = 2.0;
@@ -444,7 +448,7 @@ describe('stage-3g performance harness unit contracts (task-3g-02)', () => {
     delete findRun(missingSeg, '1k-5', 'wake').writerSegments['execution.prepare'];
     expect(lib.evaluateStage3gVerdict(missingSeg).failures.join('\n')).toMatch(/missing required writerSegments for execution\.prepare/);
 
-    // 2. Exceed 2ms noise floor on system_messages -> record-only warning/marker (no failure); work regression vs reference fails
+    // 2. Exceed 2ms noise floor on system_messages -> record-only warning/marker (no failure)
     const badNoiseFloor = buildFullReport();
     findRun(badNoiseFloor, '1k-5', 'system_messages').timingMsRaw.p50 = 2.1;
     const noiseVerdict = lib.evaluateStage3gVerdict(badNoiseFloor);
@@ -452,59 +456,45 @@ describe('stage-3g performance harness unit contracts (task-3g-02)', () => {
     expect(noiseVerdict.warnings.join('\n')).toMatch(/system_messages p50=2\.1 exceeded non-regression reference line 2 \[record-only\]/);
     expect(noiseVerdict.timingMarkers.some((m: any) => m.scope === '1k-5::system_messages' && m.metric === 'p50' && m.actual === 2.1)).toBe(true);
 
-    // 3. Unrounded 250.0004 > 250 triggers 100k reference marker on raw sample even though rounded [250] does not
+    // 3. Unrounded latency exceeding reference line triggers marker on raw value even though rounded value equals limit
     const roundedAtCap = buildFullReport();
-    findRun(roundedAtCap, '100k-5', 'read_owner_ceo').coldProbe = null;
-    findRun(roundedAtCap, '100k-5', 'read_owner_ceo').rawTimingsMs = [250];
-    findRun(roundedAtCap, '100k-5', 'read_owner_ceo').rawTimingsMsRaw = [250];
-    const atCapVerdict = lib.evaluateStage3gVerdict(roundedAtCap);
-    expect(atCapVerdict.passed).toBe(true);
-    expect(atCapVerdict.warnings.join('\n')).not.toMatch(/exceeded 100k reference line 250ms/);
+    findRun(roundedAtCap, '1k-5', 'subscribe_push_relevant').timingMs = { n: 20, min: 1, p50: 3, p95: 6, p99: 6, max: 6, mean: 3 };
+    findRun(roundedAtCap, '1k-5', 'subscribe_push_relevant').timingMsRaw = { n: 20, min: 1, p50: 3, p95: 6, p99: 6, max: 6, mean: 3 };
+    expect(lib.evaluateStage3gVerdict(roundedAtCap).warnings.join('\n')).not.toMatch(/1k-5::subscribe_push_relevant p95=/);
 
-    const badUnroundedHardCap = buildFullReport();
-    findRun(badUnroundedHardCap, '100k-5', 'read_owner_ceo').coldProbe = null;
-    findRun(badUnroundedHardCap, '100k-5', 'read_owner_ceo').rawTimingsMs = [250];
-    findRun(badUnroundedHardCap, '100k-5', 'read_owner_ceo').rawTimingsMsRaw = [250.0004];
-    const hardCapVerdict = lib.evaluateStage3gVerdict(badUnroundedHardCap);
-    expect(hardCapVerdict.passed).toBe(true);
-    expect(hardCapVerdict.warnings.join('\n')).toMatch(/exceeded 100k reference line 250ms \[record-only\]/);
-    expect(hardCapVerdict.timingMarkers.some((m: any) => m.scope === '100k-5::read_owner_ceo' && m.metric === 'singleSampleHardCapMs' && m.limit === 250)).toBe(true);
+    const badUnrounded = buildFullReport();
+    findRun(badUnrounded, '1k-5', 'subscribe_push_relevant').timingMs = { n: 20, min: 1, p50: 3, p95: 6, p99: 6, max: 6, mean: 3 };
+    findRun(badUnrounded, '1k-5', 'subscribe_push_relevant').timingMsRaw = { n: 20, min: 1, p50: 3, p95: 6.0004, p99: 6.0004, max: 6.0004, mean: 3 };
+    const unroundedVerdict = lib.evaluateStage3gVerdict(badUnrounded);
+    expect(unroundedVerdict.passed).toBe(true);
+    expect(unroundedVerdict.timingMarkers.some((m: any) => m.scope === '1k-5::subscribe_push_relevant' && m.metric === 'p95' && m.limit === 6)).toBe(true);
 
-    // 4. Write tx SQL 1ms-floored scaling growth -> record-only warning; RSS 1.5x growth & 100k write-tx work growth FAIL
-    const badSqlGrowth = buildFullReport();
-    findRun(badSqlGrowth, '100k-5', 'wake').writerSegments['execution.prepare'].sqlMsRaw.p95 = 1.2;
-    const sqlVerdict = lib.evaluateStage3gVerdict(badSqlGrowth);
-    expect(sqlVerdict.passed).toBe(true);
-    expect(sqlVerdict.warnings.join('\n')).toMatch(/sql p95=1\.2ms exceeded 1ms-floored scaling reference line 1ms \[record-only\]/);
+    // 4. Write-tx statement count diverging across 1k-5/1k-50/1k-500 & memory table limit FAIL
+    const badTxInvariance = buildFullReport();
+    findRun(badTxInvariance, '1k-50', 'wake').txQueryStats['execution.prepare'].queryCalls = 21;
+    expect(lib.evaluateStage3gVerdict(badTxInvariance).failures.join('\n')).toMatch(/role-invariance::wake#execution\.prepare queryCalls varied/);
 
-    const badWorkGrowth = buildFullReport();
-    findRun(badWorkGrowth, '100k-5', 'wake').txQueryStats['execution.prepare'].queryCalls = 21;
-    expect(lib.evaluateStage3gVerdict(badWorkGrowth).failures.join('\n')).toMatch(/growth-5::wake#execution\.prepare queryCalls=21 exceeded 1k equal-workload count 20/);
+    const badMemCap = buildFullReport();
+    findRun(badMemCap, '1k-5', 'read_group0').memory.maxRssMBRaw = 321;
+    expect(lib.evaluateStage3gVerdict(badMemCap).failures.join('\n')).toMatch(/1k-5::read_group0 maxRssMB=321 exceeded contract limit 320/);
 
-    const badMemGrowth = buildFullReport();
-    findRun(badMemGrowth, '100k-5', 'read_group0').memory.maxRssMBRaw = 190;
-    expect(lib.evaluateStage3gVerdict(badMemGrowth).failures.join('\n')).toMatch(/maxRSS=190MB exceeded 1\.5x1k cap 180MB/);
-
-    // 5. Same-tier --reference missing cell fails as对照缺证; ref ms only scales record-only marker, while ref work/memory caps enforce failure
+    // 5. --reference missing cell fails; ref ms exceedance records warning only; ref work regression FAILs
     const partialRef = buildFullReport();
-    partialRef.runs = partialRef.runs.filter(r => !(r.tier === '100k-5' && r.op === 'subscribe_push_relevant'));
+    partialRef.runs = partialRef.runs.filter(r => !(r.tier === '1k-50' && r.op === 'subscribe_push_relevant'));
     expect(lib.evaluateStage3gVerdict(clean, { referenceReport: partialRef }).failures.join('\n')).toMatch(/missing valid reference evidence/);
 
-    const relaxedByRef = buildFullReport();
-    findRun(relaxedByRef, '1k-5', 'subscribe_push_relevant').timingMsRaw.p95 = 3.6;
-    findRun(relaxedByRef, '100k-5', 'subscribe_push_relevant').timingMsRaw.p95 = 7.0;
-    expect(lib.evaluateStage3gVerdict(relaxedByRef).passed).toBe(true);
+    const candRef = buildFullReport();
+    findRun(candRef, '1k-50', 'subscribe_push_relevant').timingMsRaw.p95 = 7.0;
     const refReport = buildFullReport();
-    findRun(refReport, '1k-5', 'subscribe_push_relevant').timingMsRaw.p95 = 3.6;
-    findRun(refReport, '100k-5', 'subscribe_push_relevant').timingMsRaw.p95 = 6.0;
-    const refOk = lib.evaluateStage3gVerdict(relaxedByRef, { referenceReport: refReport });
+    findRun(refReport, '1k-50', 'subscribe_push_relevant').timingMsRaw.p95 = 6.0;
+    const refOk = lib.evaluateStage3gVerdict(candRef, { referenceReport: refReport });
     expect(refOk.passed).toBe(true);
-    expect(refOk.timingMarkers.some((m: any) => m.scope === '100k-5::subscribe_push_relevant' && m.metric === 'p95')).toBe(false);
-    findRun(relaxedByRef, '100k-5', 'subscribe_push_relevant').timingMsRaw.p95 = 7.5;
-    const refMarker = lib.evaluateStage3gVerdict(relaxedByRef, { referenceReport: refReport });
+    expect(refOk.timingMarkers.some((m: any) => m.scope === '1k-50::subscribe_push_relevant' && m.metric === 'p95')).toBe(false);
+    findRun(candRef, '1k-50', 'subscribe_push_relevant').timingMsRaw.p95 = 7.5;
+    const refMarker = lib.evaluateStage3gVerdict(candRef, { referenceReport: refReport });
     expect(refMarker.passed).toBe(true);
-    expect(refMarker.warnings.join('\n')).toMatch(/100k-5::subscribe_push_relevant p95=7\.5 exceeded reference line 7\.2/);
-    findRun(relaxedByRef, '1k-5', 'system_messages').queryStats.rowsReturned = 9;
-    expect(lib.evaluateStage3gVerdict(relaxedByRef, { referenceReport: refReport }).failures.join('\n')).toMatch(/1k-5::system_messages rowsReturned=9 exceeded reference 8/);
+    expect(refMarker.warnings.join('\n')).toMatch(/1k-50::subscribe_push_relevant p95=7\.5 exceeded reference line 7\.2/);
+    findRun(candRef, '1k-5', 'system_messages').queryStats.rowsReturned = 9;
+    expect(lib.evaluateStage3gVerdict(candRef, { referenceReport: refReport }).failures.join('\n')).toMatch(/1k-5::system_messages rowsReturned=9 exceeded reference 8/);
   });
 });

@@ -12,6 +12,9 @@ import {
   computeLoadLimit,
   CONTRACT_THRESHOLDS,
   DEFAULT_LOAD_CPU_RATIO,
+  DEFAULT_LOAD_POLL_INTERVAL_MS,
+  DEFAULT_MAX_LOAD_WAIT_MS,
+  defaultLoadWaiter,
   defaultRepoRoot,
   evaluateStage3gVerdict,
   identifyArtifact,
@@ -229,30 +232,50 @@ function aggregateBatches({ tier, op, coldProbe, batches, loadRetries = 0, inval
 }
 
 function buildExecutionTierGroups(targetTierSpecs) {
-  const groups = [];
-  const used = new Set();
-  for (let i = 0; i < targetTierSpecs.length; i += 1) {
-    const t = targetTierSpecs[i];
-    if (used.has(t.name)) continue;
-    const msgCount = Number(t.messageCount ?? t.msgCount);
-    if (!t.offlineBacklog && (msgCount === 1000 || msgCount === 100_000)) {
-      const peerMsgCount = msgCount === 1000 ? 100_000 : 1000;
-      const partner = targetTierSpecs.find(
-        cand => !cand.offlineBacklog && cand.rolesCount === t.rolesCount && Number(cand.messageCount ?? cand.msgCount) === peerMsgCount,
-      );
-      if (partner && !used.has(partner.name)) {
-        const pair1k = msgCount === 1000 ? t : partner;
-        const pair100k = msgCount === 100_000 ? t : partner;
-        used.add(pair1k.name);
-        used.add(pair100k.name);
-        groups.push({ roleCount: t.rolesCount, tiers: [pair1k, pair100k], interleaved: true });
-        continue;
-      }
+  return targetTierSpecs.map(t => ({ roleCount: t.rolesCount, tiers: [t], interleaved: false }));
+}
+
+async function waitForLoadBelowLimit({
+  role,
+  tier,
+  op,
+  b,
+  attempt,
+  initialSnap,
+  loadSampler,
+  loadWaiter,
+  cpuCount,
+  loadCpuRatio,
+  pollIntervalMs,
+  maxLoadWaitMs,
+  waitedSoFarMs,
+}) {
+  let waitedMs = waitedSoFarMs;
+  let polls = 0;
+  let lastSnap = initialSnap;
+  while (isLoadExceeded(lastSnap, cpuCount, loadCpuRatio)) {
+    const remaining = maxLoadWaitMs - waitedMs;
+    if (remaining <= 0) {
+      return { recovered: false, waitedMs, polls, lastSnap };
     }
-    used.add(t.name);
-    groups.push({ roleCount: t.rolesCount, tiers: [t], interleaved: false });
+    const waitMs = Math.min(pollIntervalMs, remaining);
+    waitedMs += waitMs;
+    polls += 1;
+    await loadWaiter({
+      waitMs,
+      waitedMs,
+      maxLoadWaitMs,
+      role,
+      tier,
+      op,
+      batch: b,
+      attempt,
+      loadSnapshot: lastSnap,
+      loadLimit: computeLoadLimit(cpuCount, loadCpuRatio),
+    });
+    lastSnap = await loadSampler({ phase: 'cooldown', role, tier, op, batch: b, attempt, poll: polls, waitedMs });
   }
-  return groups;
+  return { recovered: true, waitedMs, polls, lastSnap };
 }
 
 async function runBatchWithLoadRetry({
@@ -261,18 +284,32 @@ async function runBatchWithLoadRetry({
   op,
   b,
   loadSampler,
+  loadWaiter,
   cpuCount,
   loadCpuRatio,
   maxRetries,
+  loadPollIntervalMs,
+  maxLoadWaitMs,
   invokeWorker,
 }) {
   const invalidated = [];
+  let totalWaitedMs = 0;
+  let totalWaitPolls = 0;
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     const preLoad = await loadSampler({ phase: 'before', role, tier, op, batch: b, attempt });
     const res = await invokeWorker(attempt);
     const postLoad = await loadSampler({ phase: 'after', role, tier, op, batch: b, attempt });
     if (res?.error) {
-      return { error: res, attempts: attempt + 1, retriesUsed: attempt, machineBusy: false, invalidated };
+      return {
+        error: res,
+        attempts: attempt + 1,
+        retriesUsed: attempt,
+        machineBusy: false,
+        loadWaitExhausted: false,
+        waitMs: totalWaitedMs,
+        waitPolls: totalWaitPolls,
+        invalidated,
+      };
     }
     const loadSnapshots = [
       preLoad,
@@ -301,6 +338,9 @@ async function runBatchWithLoadRetry({
         attempts: attempt + 1,
         retriesUsed: attempt,
         machineBusy: false,
+        loadWaitExhausted: false,
+        waitMs: totalWaitedMs,
+        waitPolls: totalWaitPolls,
         maxLoad1m,
         invalidated,
       };
@@ -318,7 +358,42 @@ async function runBatchWithLoadRetry({
         attempts: attempt + 1,
         retriesUsed: attempt,
         machineBusy: true,
+        loadWaitExhausted: false,
+        waitMs: totalWaitedMs,
+        waitPolls: totalWaitPolls,
         maxLoad1m,
+        invalidated,
+      };
+    }
+    // Batch was invalidated by over-limit load; wait for 1m loadavg to drop back below limit before retrying.
+    const latestSnap = postLoad ?? res.load?.after ?? preLoad;
+    const cooldown = await waitForLoadBelowLimit({
+      role,
+      tier,
+      op,
+      b,
+      attempt,
+      initialSnap: latestSnap,
+      loadSampler,
+      loadWaiter,
+      cpuCount,
+      loadCpuRatio,
+      pollIntervalMs: loadPollIntervalMs,
+      maxLoadWaitMs,
+      waitedSoFarMs: totalWaitedMs,
+    });
+    totalWaitedMs = cooldown.waitedMs;
+    totalWaitPolls += cooldown.polls;
+    if (!cooldown.recovered) {
+      return {
+        accepted: { ...batchRecord, machineBusy: true },
+        attempts: attempt + 1,
+        retriesUsed: attempt,
+        machineBusy: true,
+        loadWaitExhausted: true,
+        waitMs: totalWaitedMs,
+        waitPolls: totalWaitPolls,
+        maxLoad1m: Math.max(maxLoad1m, Number(cooldown.lastSnap?.loadavg?.[0] ?? 0)),
         invalidated,
       };
     }
@@ -346,9 +421,12 @@ export async function runBench(options = {}) {
     workerRunner,
     referenceWorkerRunner,
     loadSampler = captureLoadSnapshot,
+    loadWaiter = defaultLoadWaiter,
     cpuCount: requestedCpuCount,
     loadCpuRatio = DEFAULT_LOAD_CPU_RATIO,
     maxLoadRetries = MAX_BATCH_LOAD_RETRIES,
+    loadPollIntervalMs = DEFAULT_LOAD_POLL_INTERVAL_MS,
+    maxLoadWaitMs = DEFAULT_MAX_LOAD_WAIT_MS,
     tiers: requestedTiers,
     ops: requestedOps,
     batches = 3,
@@ -458,7 +536,7 @@ export async function runBench(options = {}) {
       });
     }
 
-    // 5. Execute per-process measurements (interleaved across 1k/100k per role tier & candidate/reference per batch)
+    // 5. Execute per-process measurements (interleaved candidate/reference per batch when --reference is live)
     const runs = [];
     const refRuns = [];
     const loadLogs = [];
@@ -504,6 +582,8 @@ export async function runBench(options = {}) {
         timeoutMs,
       };
     };
+
+    let totalWaitUsedMs = 0;
 
     for (const group of tierGroups) {
       const beforeLoad = await loadSampler({ phase: 'group-before', tiers: group.tiers.map(t => t.name) });
@@ -554,7 +634,7 @@ export async function runBench(options = {}) {
           }
         }
 
-        // 5b. Interleaved batches (1k b0 -> [ref] -> 100k b0 -> [ref] -> 1k b1 -> ...)
+        // 5b. Interleaved batches (candidate b0 -> [reference b0] -> candidate b1 -> [reference b1] -> ...)
         for (let b = 0; b < batches; b += 1) {
           for (const t of activeTiers) {
             for (const role of (hasLiveReference ? ['candidate', 'reference'] : ['candidate'])) {
@@ -566,14 +646,18 @@ export async function runBench(options = {}) {
                 op,
                 b,
                 loadSampler,
+                loadWaiter,
                 cpuCount: effectiveCpuCount,
                 loadCpuRatio,
                 maxRetries: maxLoadRetries,
+                loadPollIntervalMs,
+                maxLoadWaitMs: Math.max(0, maxLoadWaitMs - totalWaitUsedMs),
                 invokeWorker: attempt => invoke(
                   role,
                   makeWorkerParams(role, { tier: t.name, op, cold: false, noQueryStats: b > 0, attempt }),
                 ),
               });
+              totalWaitUsedMs += outcome.waitMs ?? 0;
               batchSchedule.push({
                 role,
                 tier: t.name,
@@ -582,6 +666,8 @@ export async function runBench(options = {}) {
                 attempts: outcome.attempts,
                 retriesUsed: outcome.retriesUsed,
                 machineBusy: outcome.machineBusy,
+                ...(outcome.loadWaitExhausted && { loadWaitExhausted: true }),
+                ...(outcome.waitMs > 0 && { waitMs: outcome.waitMs, waitPolls: outcome.waitPolls }),
                 ...(outcome.maxLoad1m !== undefined && { maxLoad1m: round3(outcome.maxLoad1m) }),
                 ...(outcome.invalidated.length > 0 && { invalidated: outcome.invalidated }),
               });
@@ -693,10 +779,13 @@ export async function runBench(options = {}) {
         itersPerBatch: iters,
         warmupPerBatch: warmup,
         timeoutMs,
-        interleaved: true,
+        interleavedReference: hasLiveReference,
         loadLimit1m: round3(computeLoadLimit(effectiveCpuCount, loadCpuRatio)),
         loadCpuRatio,
         maxLoadRetries,
+        loadPollIntervalMs,
+        maxLoadWaitMs,
+        totalLoadWaitMs: totalWaitUsedMs,
       },
       identity: {
         expectedRevision: beforeIdentity.expectedRevision,
@@ -777,6 +866,12 @@ if (isMainModule(import.meta.url)) {
     ...(options.iters !== undefined && { iters: Number(options.iters) }),
     ...(options.warmup !== undefined && { warmup: Number(options.warmup) }),
     ...(options['timeout-ms'] !== undefined && { timeoutMs: Number(options['timeout-ms']) }),
+    ...(options['load-poll-ms'] !== undefined && { loadPollIntervalMs: Number(options['load-poll-ms']) }),
+    ...(options['max-load-wait-ms'] !== undefined
+      ? { maxLoadWaitMs: Number(options['max-load-wait-ms']) }
+      : (verdictMode === 'record-only' || process.env.VITEST === 'true')
+        ? { maxLoadWaitMs: 0 }
+        : {}),
     skipCold: options['skip-cold'] === true,
     skipSeed: options['skip-seed'] === true,
     skipEquivalence: options['skip-equivalence'] === true,
