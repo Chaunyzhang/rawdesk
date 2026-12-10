@@ -8,7 +8,7 @@ import type {
   ConversationMailState, ConversationMessageEntry, ConversationOwnerItem, ConversationOwnerItemEntry,
   ConversationRoundReplyEntry, ConversationSnapshot, ConversationUpdate, ExclusivePosition,
   FactPosition, Message, MessageAuthor, RecipientReceipt, RoleAddress, RoundChange, RoundReply,
-  WorkspaceRef, WorldAddress,
+  MessageAttachment, WorkspaceRef, WorldAddress,
 } from '@rawdesk/contracts/base';
 import type { MembershipSnapshot } from '@rawdesk/contracts/collaboration';
 import type { Correction, DeliveryLookup, DeliveryStatus, MessageDelivery, ProcessedMessage } from '@rawdesk/contracts/intervention';
@@ -183,7 +183,7 @@ function createEntryProjector(
     WHERE world_id = ? AND role_id = ? AND category = 'blindReply' AND entry_key = ?
       AND published_commit_sequence <= ?${scopedConversationId === undefined ? '' : ' AND conversation_id = ?'}`);
   const mapStmt = db.prepare(`SELECT message_id, record_id, conversation_id, sender_json, recipients_json,
-      mentions_json, group_id, relation_id, workspace_json,
+      mentions_json, group_id, relation_id, workspace_json, attachments_json,
       scope, scope_id, world_id, command_id, member_version, cause_kind, cause_id,
       reply_conversation_id, reply_id, commit_sequence, ordinal
     FROM memory_message_map WHERE message_id = ?`);
@@ -288,7 +288,7 @@ function createEntryProjector(
       const mapped = mapStmt.get(messageId) as {
         message_id: string; record_id: string; conversation_id: string; sender_json: string; recipients_json: string;
         mentions_json: string | null; group_id: string | null; relation_id: string | null; workspace_json: string | null;
-        scope: 'world' | 'node'; scope_id: string | null; world_id: string; command_id: string;
+        attachments_json: string | null; scope: 'world' | 'node'; scope_id: string | null; world_id: string; command_id: string;
         member_version: number; cause_kind: Message['causeKind'] | null; cause_id: string | null;
         reply_conversation_id: string | null; reply_id: string | null; commit_sequence: number;
       } | undefined;
@@ -333,6 +333,7 @@ function createEntryProjector(
         ...(mapped.mentions_json !== null && { mentions: JSON.parse(mapped.mentions_json) as RoleAddress[] }),
         ...(mapped.relation_id !== null && { relationId: mapped.relation_id }),
         ...(mapped.workspace_json !== null && { workspace: JSON.parse(mapped.workspace_json) as WorkspaceRef }),
+        ...(mapped.attachments_json !== null && { attachments: JSON.parse(mapped.attachments_json) as MessageAttachment[] }),
         ...(source.recordId && { recordId: source.recordId }),
       };
 

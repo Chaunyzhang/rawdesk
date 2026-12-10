@@ -25,6 +25,7 @@ import { hasRole, isClosedWorker } from '@rawdesk/organization/workers';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
 import { validateChatExclusivePosition } from '@rawdesk/sqlite-store/group-read';
 import { failure } from '../execution/broker.js';
+import { bindAttachments } from '../execution/message-attachments.js';
 import type { ReadContext } from './world-runtime.js';
 
 export function mailHandlers(world: WorldAddress, worldDirectory?: string,
@@ -69,16 +70,20 @@ export function mailHandlers(world: WorldAddress, worldDirectory?: string,
       const owner = systemNotice ? rawOwner : assertSelectableExecutionScope(tx, rawOwner);
       const directory = workDirectory(tx, owner, role, request.params.workspace);
       const membership = tx.readRow(membershipRef(conversationId));
-      const params = { ...request.params, ...owner, conversationId };
-      const decision = sendMessage({ ...request, params }, {
+      const { attachments: requestedAttachments, ...plainParams } = request.params as typeof request.params & { attachments?: unknown };
+      const attached = bindAttachments(tx, caller, owner, request.params.messageId,
+        requestedAttachments as Parameters<typeof bindAttachments>[4]);
+      const plain = { ...plainParams, ...owner, conversationId };
+      const decision = sendMessage({ ...request, params: plain }, {
         ...directory,
         sender: { ...tx.world, kind: systemNotice ? 'system' : caller.principal, subjectId: caller.subjectId },
         hasRole: role => hasRole(tx, role),
         closed: role => isClosedWorker(tx, role),
         commitSequence: tx.commitSequence,
         ...(membership && { membership: { version: membership.version, value: membership.value as ConversationMembership } }),
+        ...(attached.attachments && { attachments: attached.attachments }),
       });
-      validateGroupSelection(tx, owner, params, decision.wakeRecipients);
+      validateGroupSelection(tx, owner, plain, decision.wakeRecipients);
       if (!systemNotice) {
         const localTargets = [...request.params.recipients, ...(request.params.mentions ?? []), ...decision.wakeRecipients].filter(
           recipient => recipient.deviceId === tx.world.deviceId && recipient.instanceId === tx.world.instanceId && recipient.worldId === tx.world.worldId,
@@ -96,7 +101,7 @@ export function mailHandlers(world: WorldAddress, worldDirectory?: string,
       const wakes = decision.wakeRecipients.flatMap(recipient =>
         markMailPending(decision.message, recipient, tx.readRow(mailWakeupRef(recipient))?.version ?? 0).rows);
       return { status: 'received', result: decision.result,
-        changes: { ...decision.changes, rows: [...decision.changes.rows, ...wakes] } };
+        changes: { ...decision.changes, rows: [...decision.changes.rows, ...wakes, ...attached.rows] } };
     },
   });
   return (method: string, systemNotice = false) => {

@@ -44,6 +44,7 @@ export const publicGroups = [
     'devices.cancelMail': devices['devices.cancelMail'],
     'artifacts.read': devices['artifacts.read'],
     'artifacts.register': devices['artifacts.register'],
+    'artifacts.upload': devices['artifacts.upload'],
     'conversation.send': devices['conversation.send'],
     'conversation.deliveryStatus': devices['conversation.deliveryStatus'],
     'assignments.dispatch': devices['assignments.dispatch'],

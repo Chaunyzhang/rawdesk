@@ -1,3 +1,4 @@
+import { prepareAttachments } from './attachments.js';
 import { prepareSpeechDrafts } from '@rawdesk/contracts/harness';
 import { sameInstance } from '@rawdesk/contracts/devices';
 import { localIpcPath } from '@rawdesk/device-transport/local';
@@ -64,6 +65,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
   }
   const address: HostSession = { tree, driverLaunchId: hosts.driverLaunchId, vendorInstanceId: randomUUID() };
   let input: Socket | undefined, output: Socket | undefined;
+  let credentialsEnv: Record<string, string> | undefined;
   let closed = false, lostReported = false;
   let adapter: ReturnType<typeof vendorAdapter> | undefined;
   let runtime: Awaited<ReturnType<ReturnType<typeof vendorAdapter>['initialize']>> | undefined;
@@ -151,6 +153,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
   const readCredentials = rootCredentialReader(hosts.driverLaunchId, call);
   async function start() {
     const { environment: credentials, systemPrompt } = await readCredentials(boot.open, !!input, config.systemPrompt);
+    credentialsEnv = credentials;
     const env = await officialEnvironment(driver, config.configDir, instanceRoot);
     const args = driver === 'codex' ? await codexLaunchArgs(config.configDir, ['rawdesk']) :
       [...agyArguments, ...agyDataArguments(env, config.configDir)];
@@ -263,7 +266,12 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     driverVersion: config.driverVersion }, 1, {
     engine, accountProbe: config.account.registration.authMode === 'subscription', identityAnchor: driver === 'codex',
     io, async releaseAtSafePoint() { input?.destroy(); output?.destroy(); },
-    encoders: { ...(driver === 'agy' && { stopSubagent: frame => adapter!.execute(frame) }), ...(driver === 'codex' && { intervene: frame => adapter!.execute(frame), formReply: frame => adapter!.execute(frame) }),
+    encoders: { ...(driver === 'agy' && { stopSubagent: frame => adapter!.execute(frame) }), ...(driver === 'codex' && { intervene: async frame => adapter!.execute(frame, frame.intent.kind === 'intervene' ?
+        await prepareAttachments(initial.checkpoint, frame.intent.inputs, adapter!.acceptsImages() ? 'path' : 'none', {
+          expected: { instance: frame.permit.binding.execution, worldId: frame.permit.binding.round.role.worldId },
+          sessionId: frame.permit.binding.round.sessionId,
+          ...(credentialsEnv && { environment: credentialsEnv }),
+        }) : undefined), formReply: frame => adapter!.execute(frame) }),
       interrupt: frame => adapter!.execute(frame), permissionReply: frame => {
         const permission = executions.get(frame.header.requestId)?.permission;
         if (!sameInstance(initial.open.header.sender, binding.execution) && frame.intent.kind === 'permissionReply' &&
@@ -298,8 +306,14 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
         const submit = { kind: 'harness.execute' as const, ...command, header: frame.header, parameterDigest: executionDigest(command) };
         const [firstMail, ...rest] = frame.inputs.flatMap(input => 'messageId' in input ? [input.messageId] : []);
         if (firstMail) opening = { consumed: false, attemptId: target.round.attemptId, vendorRequestId: frame.header.requestId, messageIds: [firstMail, ...rest] };
+        const imageMode = !adapter!.acceptsImages() ? 'none' : driver === 'codex' ? 'path' : 'base64';
+        const media = await prepareAttachments(initial.checkpoint, frame.inputs, imageMode, {
+          expected: { instance: frame.permit.binding.execution, worldId: frame.permit.binding.round.role.worldId },
+          sessionId: frame.permit.binding.round.sessionId,
+          ...(credentialsEnv && { environment: credentialsEnv }),
+        });
         executions.set(frame.header.requestId, submit);
-        try { return await adapter!.execute(submit); }
+        try { return await adapter!.execute(submit, media); }
         finally { executions.delete(frame.header.requestId); }
       } };
     },
