@@ -4,6 +4,7 @@ import type * as Driver from '@rawdesk/contracts/driver';
 import type * as Owner from '@rawdesk/contracts/owner';
 import type * as Round from '@rawdesk/contracts/round';
 import type * as Tree from '@rawdesk/contracts/tree';
+import type { BudgetSource } from '@rawdesk/budget/limits';
 import type { DomainChanges, TransactionReader } from './ports.js';
 
 // The receiving process constructs this from the authenticated connection and the
@@ -97,6 +98,7 @@ export interface BudgetPort {
   consumePermit(tx: TransactionReader, permit: Round.RoundPermit): DomainChanges;
   settle(tx: TransactionReader, consumptionId: string, terminal: Driver.RoundTerminal): DomainChanges;
   correct(tx: TransactionReader, reading: Round.UsageReading): DomainChanges;
+  observeWindows?(tx: TransactionReader, accountRef: string, windows: readonly Round.WindowReading[], source?: BudgetSource): DomainChanges;
   setLimit(tx: TransactionReader, limit: Owner.BudgetLimitEdit, decision: Owner.SettingDecision): DomainChanges;
 }
 

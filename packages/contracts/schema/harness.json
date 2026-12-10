@@ -606,8 +606,7 @@
         "scope": {"$ref": "base.json#/definitions/ExecutionScope"},
         "occupancyGeneration": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
         "mode": {"$ref": "#/definitions/ReplaceOccupancyParams/properties/mode"}
-      }, "required": ["agent", "scope", "occupancyGeneration"],
-      "allOf": [{"if": {"properties": {"occupancyGeneration": {"minimum": 1}}}, "then": {"required": ["mode"]}}]
+      }, "required": ["agent", "scope", "occupancyGeneration"]
     },
     "AgentBinding": {
       "type": "object", "additionalProperties": false,

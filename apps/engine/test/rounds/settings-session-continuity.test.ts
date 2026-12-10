@@ -403,9 +403,9 @@ it('keeps sessionId across workspace, accountConfigVersion, and driverVersion ch
     params: { subject: { kind: 'world', id: e.worldAddr.worldId }, changes: { office: repo } },
   }, owner, e.handlers('organization.update')).status).toBe('applied');
   e.post(raw, rawScope, 'm2', repo);
-  const r2 = e.runRound(raw, 'claude-vs-2', 1)!;
+  const r2 = e.runRound(raw, 'claude-vs-1', 2)!;
   expect(r2.round.sessionId).toBe(s1);
-  expect(r2.wake.request.resume?.vendorSessionId).toBe('claude-vs-1');
+  expect(r2.wake.request.resume).toMatchObject({ vendorSessionId: 'claude-vs-1', generation: 2 });
   expect(r2.wake.previous).toMatchObject({ tree: r1.dispatch.frame.tree, occupancyGeneration: 1 });
 
   // 2. Bumping accountConfigVersion keeps sessionId and resumes previous vendor session.
@@ -416,9 +416,9 @@ it('keeps sessionId across workspace, accountConfigVersion, and driverVersion ch
     tx.apply(reg.changes);
   });
   e.post(raw, rawScope, 'm3', repo);
-  const r3 = e.runRound(raw, 'claude-vs-3', 1)!;
+  const r3 = e.runRound(raw, 'claude-vs-1', 3)!;
   expect(r3.round.sessionId).toBe(s1);
-  expect(r3.wake.request.resume?.vendorSessionId).toBe('claude-vs-2');
+  expect(r3.wake.request.resume).toMatchObject({ vendorSessionId: 'claude-vs-1', generation: 3 });
 
   // 3. Changing driverVersion preserves sessionId; changing execution opens a new session with sessionReason='executionChanged'.
   const latestOcc = JSON.parse(String(e.db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.current' AND id=?").get(raw.roleId)!.value_json)) as {

@@ -3,7 +3,7 @@ import { readExecutionScope } from '@rawdesk/contracts/base';
 import { isDeepStrictEqual } from 'node:util';
 import type { AccountState, AuthMode, OpenRoundRejected } from '@rawdesk/contracts/driver';
 import type {
-  BudgetLimit, BudgetReservation, LedgerScope, PermitUse, RoundBinding, RoundPermit, TokenUsage, UsageBasis, WindowReservation,
+  BudgetLimit, BudgetReservation, LedgerScope, PermitUse, RoundBinding, RoundPermit, TokenUsage, UsageBasis, WindowReading, WindowReservation,
 } from '@rawdesk/contracts/round';
 import {
   atLimit, budgetConflict, estimated, isPriorWindow, ledgerId, quantity, readLedger, resetWindow, rowChange, saveLedger, updateWindowReading,
@@ -111,6 +111,60 @@ export function observeCreditsBalance(tx: BudgetReader, accountRef: string, samp
   const changes: BudgetChanges = { rows: [], events: [] };
   const ledger = readLedger(tx, { kind: 'accountCredits', scopeId: accountRef, currency: sample.currency });
   if (applyCreditsBalance(ledger, sample)) saveLedger(changes, ledger);
+  return changes;
+}
+
+export function latestWindowReadings(accountRef: string, windows: readonly WindowReading[]): Map<string, WindowReading> {
+  const readings = new Map<string, WindowReading>();
+  for (const sample of windows) {
+    const prior = readings.get(sample.windowId);
+    if (sample.accountRef === accountRef && (!prior || prior.basis.observedAtMs <= sample.basis.observedAtMs)) {
+      readings.set(sample.windowId, sample);
+    }
+  }
+  return readings;
+}
+
+// Live rounds and probes can observe subscription windows before a limit or window reservation exists.
+// When attributed to an active consumed reservation on this account, cover its in-flight hold so
+// drivers reporting only via driver.accountState or before driver.usage neither inflate reserved nor settle as estimates.
+export function observeAccountWindows(
+  tx: BudgetReader, accountRef: string, windows: readonly WindowReading[], source?: BudgetSource,
+): BudgetChanges {
+  const changes: BudgetChanges = { rows: [], events: [] };
+  if (!windows.length) return changes;
+  const reservationIndex = source?.consumptionId ? tx.readRow({ domain: 'budget.consumption', id: source.consumptionId }) : undefined;
+  const intentId = typeof reservationIndex?.value.intentId === 'string' ? reservationIndex.value.intentId : undefined;
+  const reservationRow = intentId ? tx.readRow({ domain: 'budget.reservation', id: intentId }) : undefined;
+  const rawReservation = reservationRow?.value as StoredReservation | undefined;
+  const activeReservation = rawReservation && rawReservation.state === 'reserved' &&
+      rawReservation.permit.binding.accountRef === accountRef &&
+      !rawReservation.accountMoney && !rawReservation.creditsHold &&
+      tx.readRow({ domain: 'budget.permitUse', id: rawReservation.permit.permitId })
+    ? { version: reservationRow!.version, value: { ...rawReservation, windows: rawReservation.windows.map(w => ({ ...w })) } }
+    : undefined;
+  let reservationChanged = false;
+  for (const sample of latestWindowReadings(accountRef, windows).values()) {
+    const ledger = readLedger(tx, { kind: 'accountWindow', scopeId: accountRef, windowId: sample.windowId });
+    if (sample.basis.observedAtMs <= (ledger.value.windowObservedAtMs ?? -1)) continue;
+    const previousUsed = ledger.value.used;
+    const reset = updateWindowReading(ledger.value, sample);
+    const held = activeReservation?.value.windows.find(w => w.windowId === sample.windowId);
+    if (held && !isPriorWindow(ledger.value, held.cycle)) {
+      const remaining = held.remainingBps ?? held.reservedBps;
+      const delta = ledger.value.used - previousUsed;
+      const covered = Math.min(remaining, Math.max(0, delta));
+      ledger.value.reserved -= covered;
+      held.remainingBps = remaining - covered;
+      held.observed = true;
+      reservationChanged = true;
+    }
+    if (reset) resetWindow(ledger.value);
+    saveLedger(changes, ledger, source);
+  }
+  if (activeReservation && reservationChanged) {
+    changes.rows.push(rowChange('budget.reservation', activeReservation.value.permit.intentId, activeReservation.version, activeReservation.value));
+  }
   return changes;
 }
 

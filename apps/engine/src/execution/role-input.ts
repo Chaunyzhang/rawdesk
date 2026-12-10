@@ -64,7 +64,7 @@ export type RoleInput = ReturnType<typeof settingsFor>;
 
 // Run at a round boundary on the world writer. The caller closes the retired
 // connection after commit, before handing the new session its first input.
-export function prepareRoleSession(_db: DatabaseSync, tx: WriteTransaction, role: RoleAddress, input: RoleInput,
+export function prepareRoleSession(db: DatabaseSync, tx: WriteTransaction, role: RoleAddress, input: RoleInput,
   account: Omit<OccupantSettings, 'sessionId' | 'scope' | 'worldId' | 'scopeId' | 'relationVersion' | 'settingsVersion'>,
   options: { hotReload?: boolean; reopen?: boolean; resumeRefused?: boolean; explicitSelection?: boolean; selectedModel?: string } = {}) {
   const seat = organizationObject(tx, { kind: 'role', id: role.roleId });
@@ -77,7 +77,6 @@ export function prepareRoleSession(_db: DatabaseSync, tx: WriteTransaction, role
   const holder = prepareOccupant(tx, role, desired, options);
   if (!holder) return;
   const { sessionId, occupancyGeneration, retiredSessionId } = holder;
-  const { db } = { db: _db };
   if (retiredSessionId) {
     const tokens = db.prepare(`SELECT id FROM current_rows WHERE domain='session.token' AND value_json ->> '$.role.roleId'=?
       AND value_json ->> '$.occupancyGeneration'=? AND value_json ->> '$.sessionId'=? AND value_json ->> '$.revoked'=0`)

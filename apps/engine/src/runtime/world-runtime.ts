@@ -128,15 +128,17 @@ function roster(world: WorldAddress, snapshot: WorldSnapshot): CreatedOrganizati
     if (!owner || typeof rel.kind !== 'string' || !rel.from || !rel.to) continue;
     const existing = owner.values.relations ?? [];
     if (existing.some(edge => edge.relationId === relationId)) continue;
-    existing.push({
-      relationId,
-      ...(orgId !== undefined && { orgId }),
-      kind: rel.kind,
-      from: rel.from as OrganizationSubject,
-      to: rel.to as OrganizationSubject,
-      ...(typeof rel.responsibility === 'string' && { responsibility: rel.responsibility }),
-    });
-    owner.values.relations = existing;
+    owner.values.relations = [
+      ...existing,
+      {
+        relationId,
+        ...(orgId !== undefined && { orgId }),
+        kind: rel.kind,
+        from: rel.from as OrganizationSubject,
+        to: rel.to as OrganizationSubject,
+        ...(typeof rel.responsibility === 'string' && { responsibility: rel.responsibility }),
+      },
+    ];
   }
   const roles = objects
     .filter(object => object.subject.kind === 'role' && !object.archived)

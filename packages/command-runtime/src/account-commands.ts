@@ -17,7 +17,6 @@ import { readNodeScopeCapabilities } from '@rawdesk/organization/world';
 import type { CommandHandler } from './execute.js';
 import { checkHarnessCaller, type HarnessRequest } from './harness-ports.js';
 import type { AuthenticatedCaller, DomainChanges, TransactionReader } from './ports.js';
-import { sameInstance } from './session-caller.js';
 
 type AccountMethod = 'occupancy.registerAccount';
 
@@ -120,7 +119,7 @@ export function accountHandlers(ports: AccountCommandPorts) {
     const registered = readRegisteredAccount(tx, binding.selection.accountRef)?.account;
     const placement = tx.readRow(placementRef(target))?.value;
     const sameScope = isDeepStrictEqual(scope, originalScope);
-    const lifetime = registered && sameScope && placement?.state !== 'pendingHandoff'
+    const lifetime = registered && placement?.state !== 'pendingHandoff'
       ? decideSessionLifetime(
           current as Occupant,
           { accountRef: binding.selection.accountRef, execution: registered.registration.execution },
@@ -131,8 +130,12 @@ export function accountHandlers(ports: AccountCommandPorts) {
         ? tx.readRow({ domain: 'occupancy.attempt', id: current.attemptId })?.value
         : undefined;
       const idle = !attempt || Boolean(attempt.terminalSourceId) || attempt.state === 'released' || attempt.state === 'terminated';
+      const appliesToSeat = sameScope || (!previousSelection && (() => {
+        const home = organizationObject(tx, { kind: 'role', id: target.roleId })?.values.executionScope;
+        return !home || isDeepStrictEqual(scope, readExecutionScope(target.worldId, home));
+      })());
       const extraRows: NonNullable<DomainChanges['rows']>[number][] = [];
-      if (idle) {
+      if (idle && appliesToSeat) {
         const row = tx.readRow(currentRef(target));
         if (row) {
           const next = { ...current } as Record<string, unknown>;

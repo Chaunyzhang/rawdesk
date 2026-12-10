@@ -5,14 +5,15 @@ import { isDeepStrictEqual } from 'node:util';
 import { canonicalOwnerJSON } from '@rawdesk/command-runtime/owner-authorize';
 import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import type { AuthenticatedRoundLink } from '@rawdesk/command-runtime/round-ports';
-import type { RoleAddress } from '@rawdesk/contracts/base';
+import type { ExecutionScope, RoleAddress } from '@rawdesk/contracts/base';
 import type { HostSession, RoundRef, TreeRef, VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { DeclineVendorTurn, VendorTurnReport } from '@rawdesk/contracts/harness';
 import type { VendorTurnCause } from '@rawdesk/contracts/original';
 import type { RoundAttempt, RoundPermit } from '@rawdesk/contracts/round';
 import { currentRef, placementRef, releaseUnsentAttempt, type Occupant } from '@rawdesk/occupancy/attempt';
 import { releaseUnsentPermit } from '@rawdesk/budget/reserve';
-import { scopeCarriesCredentials } from '@rawdesk/organization/world';
+import { BUILTIN_RAW_ROLE_ID, scopeCarriesCredentials } from '@rawdesk/organization/world';
+import { windowsForIds } from './account-config.js';
 import { accountProfileSnapshotRef, readOriginalAccountSnapshot } from './account-recovery.js';
 import { InvalidDriverReport } from './ingest.js';
 import type { IdleRound } from './round-preparation.js';
@@ -228,9 +229,10 @@ export function prepareAdoption({ db, idle, prepareWake, now = Date.now }: Adopt
     return 'declined' as const;
   }
   const { scope } = parent;
+  const seatScope: ExecutionScope = role.roleId === BUILTIN_RAW_ROLE_ID ? { scope: 'world', worldId: role.worldId } : scope;
   const { workspace } = parent.intent;
-  const canCarryCredentials = scopeCarriesCredentials(tx, scope);
-  const credentials = canCarryCredentials ? profile.credentials?.[scope.scope === 'world' ? 'world' : scope.scopeId] ?? {} : {};
+  const canCarryCredentials = scopeCarriesCredentials(tx, seatScope);
+  const credentials = canCarryCredentials ? profile.credentials?.[seatScope.scope === 'world' ? 'world' : seatScope.scopeId] ?? {} : {};
   const round = unsent?.round ?? { role, attemptId: orderedUuid(), roundId: orderedUuid(), sessionId: seat.sessionId,
     occupancyGeneration: seat.occupancyGeneration };
   const request: WakeRequest = {
@@ -239,7 +241,8 @@ export function prepareAdoption({ db, idle, prepareWake, now = Date.now }: Adopt
       commandId: parent.intent.commandId },
     estimate: {
       intentId: unsent?.intentId ?? orderedUuid(), currency: profile.currency, estimatedMicros: profile.estimatedMicros,
-      ...(profile.estimatedCredits && { estimatedCredits: profile.estimatedCredits }), windows: profile.windows,
+      ...(profile.estimatedCredits && { estimatedCredits: profile.estimatedCredits }),
+      windows: windowsForIds(seat.accountWindowIds, profile.windows),
       basis: { kind: 'estimated', observedAtMs: now(), confidence: 'low', reason: '本机 Agent 的轮前用量预估', sourceRef: profile.estimateSource },
     },
   };
@@ -267,6 +270,6 @@ export function prepareAdoption({ db, idle, prepareWake, now = Date.now }: Adopt
   const config = { ...rest, model: seat.model,
     ...(typeof seat.reasoningEffort === 'string' && { reasoningEffort: seat.reasoningEffort }),
     ...(typeof seat.permissionMode === 'string' && { permissionMode: seat.permissionMode }) };
-  return { intent, scope, request, credentials, configuration: reuse.configuration, reuse, previous: undefined,
+  return { intent, scope: seatScope, request, credentials, configuration: reuse.configuration, reuse, previous: undefined,
     systemPrompt: reuse.systemPrompt, config, budget };
 }

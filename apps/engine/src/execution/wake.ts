@@ -359,6 +359,7 @@ export type WakeRequest = {
     boundary: SafeBoundary;
   };
   summary?: { handoffId: string; nowMs: number };
+  syncAccountWindows?: boolean;
   // Adopt this held vendor turn, in the scope and under the command of its parent round.
   vendorTurn?: { id: string; parentRound: RoundRef; scope: ExecutionScope; commandId: string };
 };
@@ -519,7 +520,7 @@ export function nextMail(db: DatabaseSync, tx: TransactionReader, role: RoleAddr
   const placed = currentPlacement(tx, role);
   const seatScope = role.roleId === BUILTIN_RAW_ROLE_ID ? { scope: 'world' as const, worldId: role.worldId } : scope;
   const workspace = placedMailWorkspace(db, tx, role, first, placed, assignment) ?? seatWorkspace(db, tx, role, seatScope);
-  const selection = first.groupId || first.relationId ? roleAssignmentRelations(tx, role, scope, first, 'mail') : {};
+  const selection = first.groupId || first.relationId ? roleAssignmentRelations(tx, role, seatScope, first, 'mail') : {};
   return { role, first, selection: { scope, workspace, ...groupFields(selection) }, readWatermark, candidates };
 }
 
@@ -549,11 +550,12 @@ export function pendingOccurrenceSelection(db: DatabaseSync, tx: TransactionRead
   if (!occurrence || occurrence.round || occurrence.dueAtMs > request.nowMs || !isDeepStrictEqual(occurrence.role, role) ||
       !occurrenceReady(db, tx, occurrence, request.boundary)) return;
   const scope = workScope(tx, occurrence.scope);
+  const seatScope: ExecutionScope = role.roleId === BUILTIN_RAW_ROLE_ID ? { scope: 'world', worldId: role.worldId } : scope;
   const placed = currentPlacement(tx, role);
-  const explicit = occurrence.workspace;
+  const explicit = role.roleId === BUILTIN_RAW_ROLE_ID ? undefined : occurrence.workspace;
   const selected = placed && explicit?.ownerDeviceId !== placed.execution.deviceId ? placed.workspace : explicit;
   const workspace = occurrence.kind === 'source' && (!placed || sameInstance(placed.execution, tx.world))
-    ? workDirectory(tx, scope, role, selected).workspace : selected ?? seatWorkspace(db, tx, role, scope);
+    ? workDirectory(tx, seatScope, role, selected).workspace : selected ?? seatWorkspace(db, tx, role, seatScope);
   const origin = occurrence.waitId
     ? tx.readRow({ domain: 'wakeups.waitOrigin', id: occurrence.waitId })?.value
     : occurrence.terminalAttemptId ? tx.readRow(intentRef(occurrence.terminalAttemptId))?.value : undefined;
@@ -617,10 +619,10 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   if (workspace.ownerDeviceId !== execution.deviceId) throw new Error('Workspace differs from the execution device');
   const versions = new Map<string, number>();
   let grantVersion = 0;
-  const canCarryCredentials = scopeCarriesCredentials(tx, scope);
+  const canCarryCredentials = scopeCarriesCredentials(tx, seatScope);
   const credentialOwner = request.credentialScope ?? readExecutionScope(tx.world.worldId, binding);
-  for (const credentialRef of new Set(canCarryCredentials && isDeepStrictEqual(scope, credentialOwner) ? request.credentialRefs : [])) {
-    const grant = tx.readRow(grantRef({ ...scope, execution, credentialRef }));
+  for (const credentialRef of new Set(canCarryCredentials && isDeepStrictEqual(seatScope, credentialOwner) ? request.credentialRefs : [])) {
+    const grant = tx.readRow(grantRef({ ...seatScope, execution, credentialRef }));
     versions.set(credentialRef, grant?.version ?? 0);
     // The wire binding has one target. Injection also receives every frozen row version.
     if (!grantVersion && grant?.value.granted === true) grantVersion = grant.version;
@@ -628,8 +630,9 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   // Occupancy.start includes the binding update in its admitted changes. A denied
   // reservation can still publish budget notices without changing the holder row.
   const { scope: _oldScope, worldId: _oldWorld, scopeId: _oldScopeId, ...holder } = current.value;
-  const value = { ...holder, ...seatScope, grantVersion, ...(roleInput && {
-    relationVersion: roleInput.relationVersion, settingsVersion: roleInput.settingsVersion }) };
+  const value = { ...holder, ...seatScope, grantVersion,
+    ...((summary || request.syncAccountWindows) && { accountWindowIds: estimate.windows.map(w => w.windowId) }),
+    ...(roleInput && { relationVersion: roleInput.relationVersion, settingsVersion: roleInput.settingsVersion }) };
   const admission: TransactionReader = {
     world: tx.world, commitSequence: tx.commitSequence, findReceipt: key => tx.findReceipt(key),
     readRow: ref => ref.domain === currentRef.domain && ref.id === currentRef.id
@@ -649,7 +652,7 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   const selectedEntries = pool.filter(({ mail: message, assignment }) => {
     if (!isDeepStrictEqual(mailScope(tx, round.role, message, assignment), scope)) return false;
     // A historical selector can be archived. Its own wake uses only current non-group duties.
-    if (roleInput && message.messageId !== mailWake?.first.messageId && !matchesMailGroup(tx, round.role, scope, message, roleInput)) return false;
+    if (roleInput && message.messageId !== mailWake?.first.messageId && !matchesMailGroup(tx, round.role, seatScope, message, roleInput)) return false;
     const picked = placedMailWorkspace(db, tx, round.role, message, placed, assignment) ?? (defaultWorkspace ??= seatWorkspace(db, tx, round.role, seatScope));
     return isDeepStrictEqual(picked, workspace);
   });

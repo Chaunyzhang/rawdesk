@@ -79,6 +79,29 @@ macTest('keeps RAW session on world with unchanged prompt and bills initiating n
     expect(r3.round.sessionId).toBe(sid1);
     expect(argValue(f.launches('claude').at(-1)!.argv, '--resume')).toBe(vr1.vendorSessionId);
 
+    // Public IPC occupancy.selectAgent WITHOUT mode succeeds through harnessValidator, preserves sessionId, and applies on next round.
+    expect(await f.cmd('occupancy.selectAgent', raw, {
+      agent: { execution: f.local, driverId: 'claude' },
+      loginRef: f.accounts.claude,
+      scope: worldScope,
+      occupancyGeneration: 1,
+      model: 'claude-opus-live',
+      reasoningEffort: 'high',
+    }, bindingVer())).toMatchObject({ status: 'applied', result: { state: 'active', sessionId: sid1 } });
+    expect(rawOccupant()).toMatchObject({ sessionId: sid1, occupancyGeneration: 1, model: 'claude-opus-live', reasoningEffort: 'high' });
+
+    await sendRaw(worldScope, 'raw-in-session-3b');
+    const r3b = await f.waitUntil('RAW round 3b with in-session model & effort', async () => {
+      const r = await roundsOf(); expect(r).toHaveLength(4);
+      const x = r.find(k => ![r1.round.attemptId, r2.round.attemptId, r3.round.attemptId].includes(k.round.attemptId));
+      expect(x?.terminalSourceId).toBeTruthy(); return x!;
+    });
+    expect(r3b.round.sessionId).toBe(sid1);
+    const l3b = f.launches('claude').at(-1)!;
+    expect(argValue(l3b.argv, '--resume')).toBe(vr1.vendorSessionId);
+    expect(argValue(l3b.argv, '--model')).toBe('claude-opus-live');
+    expect(argValue(l3b.argv, '--effort')).toBe('high');
+
     // Account swap with mode: 'clear' opens a new session with sessionReason='accountChanged' and new --session-id.
     expect(await f.cmd('occupancy.selectAgent', raw, {
       agent: { execution: f.local, driverId: 'claude' },
@@ -92,7 +115,7 @@ macTest('keeps RAW session on world with unchanged prompt and bills initiating n
 
     await sendRaw(worldScope, 'raw-alt-4');
     const r4 = await f.waitUntil('RAW round 4 on alt account', async () => {
-      const r = await roundsOf(); expect(r).toHaveLength(4);
+      const r = await roundsOf(); expect(r).toHaveLength(5);
       const x = r.find(k => k.round.occupancyGeneration === 2); expect(x?.terminalSourceId).toBeTruthy(); return x!;
     });
     expect(r4.round.sessionId).toBe(rawOccupant().sessionId);

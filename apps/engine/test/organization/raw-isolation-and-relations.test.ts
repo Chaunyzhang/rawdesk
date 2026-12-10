@@ -1,33 +1,105 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { execute } from '@rawdesk/command-runtime/execute';
+import type { AccountCommandPorts } from '@rawdesk/command-runtime/account-commands';
 import { organizationHandlers } from '@rawdesk/command-runtime/organization-commands';
+import { issueSessionToken, sessionDigest, sessionCaller, checkSessionWrite } from '@rawdesk/command-runtime/session-caller';
 import type { RowRef, TransactionReader } from '@rawdesk/command-runtime/ports';
-import { checkSessionWrite } from '@rawdesk/command-runtime/session-caller';
-import type { WorldAddress } from '@rawdesk/contracts/base';
-import { BUILTIN_RAW_ROLE_ID, worldAddressFor } from '@rawdesk/organization/world';
+import type { RoleAddress, WorkspaceRef, WorldAddress } from '@rawdesk/contracts/base';
+import type { SessionToken } from '@rawdesk/contracts/work';
+import { createPluginHost } from '@rawdesk/extensions/host';
+import { assignOccupant } from '@rawdesk/occupancy/attempt';
+import { registerAccount } from '@rawdesk/occupancy/accounts';
+import { settleRound } from '@rawdesk/command-runtime/admit-round';
 import { companyLikeApplySteps, companyLikeIds } from '@rawdesk/organization/fixtures/company-like';
+import { BUILTIN_RAW_ROLE_ID, worldAddressFor } from '@rawdesk/organization/world';
 import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
-import { readRoster } from '../../src/server.js';
+import { refreshExecutionConfig, selectLocalLogin } from '../../src/execution/account-config.js';
+import { confirmTree, consumeOpenPermit, prepareDispatch } from '../../src/execution/dispatch.js';
+import { placementExecution } from '../../src/execution/handoff-worker.js';
+import { ingestInterventionReport } from '../../src/execution/intervene.js';
+import { prepareRound } from '../../src/execution/prepare-round.js';
 import { settingsFor } from '../../src/execution/role-input.js';
+import { type IdleRound } from '../../src/execution/round-preparation.js';
+import { prepareMailWake, refreshWake } from '../../src/execution/wake.js';
+import { mailHandlers } from '../../src/runtime/mail-routes.js';
+import { worldPluginRuntime } from '../../src/runtime/plugins.js';
+import { worldCommit } from '../../src/runtime/writer-commands.js';
+import type { Start } from '../../src/runtime/writer-config.js';
+import { readRoster } from '../../src/server.js';
 
-function createWorldEnv() {
+const testDir = dirname(fileURLToPath(import.meta.url));
+const repoRoot = join(testDir, '..', '..', '..', '..');
+const runnerSrc = join(repoRoot, 'plugins', 'template-runner');
+const companySrc = join(repoRoot, 'plugins', 'template-company');
+
+function stagePlugins(dir: string) {
+  const preDir = join(dir, 'preinstalled');
+  const userDir = join(dir, 'user');
+  const companyStaging = join(dir, 'staging-company');
+  const runnerDst = join(preDir, 'template-runner');
+  mkdirSync(runnerDst, { recursive: true });
+  mkdirSync(userDir, { recursive: true });
+  cpSync(join(runnerSrc, 'plugin.json'), join(runnerDst, 'plugin.json'));
+  cpSync(join(runnerSrc, 'package.json'), join(runnerDst, 'package.json'));
+  cpSync(join(runnerSrc, 'target'), join(runnerDst, 'target'), { recursive: true });
+  cpSync(companySrc, companyStaging, { recursive: true });
+  return { preDir, userDir, companyStaging };
+}
+
+function createPluginWorldEnv() {
   const dir = mkdtempSync(join(tmpdir(), 'rd-raw-guard-'));
+  const officeDir = join(dir, 'office');
+  mkdirSync(officeDir, { recursive: true });
+  const { preDir, userDir, companyStaging } = stagePlugins(dir);
+
   const instance = { deviceId: 'dev-guard', instanceId: 'inst-guard' };
   const owner = { source: instance, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
-  const workspace = { ownerDeviceId: instance.deviceId, rootId: 'office', relativePath: '.' };
-  const createReq = { protocolMajor: 1 as const, commandId: 'create-world', method: 'organization.create' as const, target: instance, params: { workspace } };
+  const office: WorkspaceRef = { ownerDeviceId: instance.deviceId, rootId: 'office', relativePath: '.' };
+  writeFileSync(join(dir, 'workspace-roots.json'), JSON.stringify([{ ...office, localPath: officeDir }]));
+
+  const cfgDir = join(dir, 'cfg-claude');
+  mkdirSync(cfgDir, { recursive: true });
+  writeFileSync(join(dir, 'execution.json'), JSON.stringify({
+    accounts: {
+      primary: {
+        driverId: 'claude',
+        authMode: 'subscription',
+        executable: 'claude',
+        configDir: cfgDir,
+        driverVersion: '0.3.316',
+        model: 'claude-sonnet-x',
+        currency: 'USD',
+        estimatedMicros: 10,
+        estimateSource: 'test',
+        windows: [{ windowId: 'w', reservedBps: 100 }],
+      },
+    },
+  }));
+  refreshExecutionConfig(dir);
+
+  const createReq = { protocolMajor: 1 as const, commandId: 'create-world', method: 'organization.create' as const, target: instance, params: { workspace: office } };
   const world: WorldAddress = worldAddressFor(createReq, owner);
   const db = openWorldDatabase({ world, path: join(dir, 'world.sqlite'), testSkipFullfsync: true });
+  onTestFinished(() => {
+    try { db.close(); } finally { if (existsSync(dir)) rmSync(dir, { recursive: true, force: true }); }
+  });
+
   const writer = worldTransactions(db, world, checkSessionWrite);
-  const pluginRegistry = new Set<string>(['template-company']);
-  const handlers = organizationHandlers(undefined, undefined, caller => (
-    caller.principal === 'owner' && pluginRegistry.has(caller.subjectId) ? { id: caller.subjectId, version: '1.0.0' } : undefined
-  ));
+  const pluginHost = createPluginHost({ preinstalledDir: preDir, userDir });
+  const runtime = worldPluginRuntime({ db, world, pluginHost });
+  const mail = mailHandlers(world, dir, undefined, runtime.callerPlugin, runtime.constraints);
+  const rawHandlers = organizationHandlers(undefined, undefined, runtime.callerPlugin, runtime.constraints);
+  const toolsCall = runtime.toolsCallHandler(async (cmd, caller) => execute(writer, cmd, caller, mail('organization.apply')));
+  const commit = worldCommit(writer, world, owner);
+  const options = { instance, launch: 'launch-guard', buildId: 'build-1', endpoint: { instanceId: instance.instanceId, instanceRoot: dir } } as Start;
+  const idle = new Map<string, IdleRound>();
+
   const txReader = (): TransactionReader => ({
     world,
     get commitSequence() { return watermark(db); },
@@ -37,179 +109,377 @@ function createWorldEnv() {
       return row && { version: row.version, value: JSON.parse(row.value_json) as Record<string, unknown> };
     },
   });
+
+  const callTool = async <T = Record<string, unknown>>(commandId: string, name: string, input: unknown): Promise<T> => {
+    const receipt = await toolsCall({
+      protocolMajor: 1,
+      commandId,
+      method: 'tools.call',
+      target: world,
+      params: { name, input },
+    }, owner);
+    expect(receipt.status).toBe('applied');
+    return ((receipt as unknown) as { result: { output: T } }).result.output;
+  };
+
   return {
-    dir, world, instance, owner, workspace, db, writer, handlers, createReq, pluginRegistry, txReader,
-    cleanup: () => { try { db.close(); } finally { rmSync(dir, { recursive: true, force: true }); } },
+    dir, officeDir, preDir, userDir, companyStaging, createReq, world, instance, owner, office, db, writer, commit, options, idle,
+    pluginHost, runtime, mail, rawHandlers, toolsCall, txReader, callTool,
   };
 }
 
-describe('RAW prompt isolation from templates and relation omission across all roles', () => {
+describe('RAW prompt isolation, real template install/uninstall guard, relation omission, and repro-3 continuity', () => {
   it('omits relation responsibility from all role prompts while surfacing full edges in readRoster (organization_read)', async () => {
-    const env = createWorldEnv();
-    try {
-      expect(execute(env.writer, env.createReq, env.owner, env.handlers['organization.create']).status).toBe('applied');
-      const applyId = 'rel-check';
-      const steps = companyLikeApplySteps({ includeRawLink: true, rules: '节点规则' });
-      expect(execute(env.writer, {
-        protocolMajor: 1, commandId: 'apply-rel', method: 'organization.apply', target: env.world,
-        params: { requestId: applyId, steps },
-      }, env.owner, env.handlers['organization.apply']).status).toBe('applied');
+    const env = createPluginWorldEnv();
+    expect(execute(env.writer, env.createReq, env.owner, env.rawHandlers['organization.create']).status).toBe('applied');
+    const applyId = 'rel-check';
+    const steps = companyLikeApplySteps({ includeRawLink: true, rules: '节点规则' });
+    expect(execute(env.writer, {
+      protocolMajor: 1, commandId: 'apply-rel', method: 'organization.apply', target: env.world,
+      params: { requestId: applyId, steps },
+    }, env.owner, env.rawHandlers['organization.apply']).status).toBe('applied');
 
-      const ids = companyLikeIds(env.world.worldId, applyId);
-      const tx = env.txReader();
-      const rawAddr = { ...env.world, roleId: BUILTIN_RAW_ROLE_ID };
-      const leadAddr = { ...env.world, roleId: ids.leadId };
-      const pmAddr = { ...env.world, roleId: ids.coordinatorId };
-      const workerAddr = { ...env.world, roleId: ids.executorId };
-      const nodeScope = { scope: 'node' as const, worldId: env.world.worldId, scopeId: ids.nodeId };
+    const ids = companyLikeIds(env.world.worldId, applyId);
+    const tx = env.txReader();
+    const rawAddr = { ...env.world, roleId: BUILTIN_RAW_ROLE_ID };
+    const leadAddr = { ...env.world, roleId: ids.leadId };
+    const pmAddr = { ...env.world, roleId: ids.coordinatorId };
+    const workerAddr = { ...env.world, roleId: ids.executorId };
+    const nodeScope = { scope: 'node' as const, worldId: env.world.worldId, scopeId: ids.nodeId };
 
-      // No role prompt may inject edge responsibility strings.
-      for (const [role, scope] of [
-        [rawAddr, { scope: 'world' as const, worldId: env.world.worldId }],
-        [leadAddr, nodeScope],
-        [pmAddr, nodeScope],
-        [workerAddr, nodeScope],
-      ] as const) {
-        const input = settingsFor(tx, role, { scope });
-        expect(input.prompt).not.toContain('世界统筹协作衔接');
-        expect(input.prompt).not.toContain('明确目标、优先级并检查进展。');
-        expect(input.prompt).not.toContain('分派具体任务并验收结果。');
-      }
-
-      // Standalone organization.relation rows and org values.relations both surface via readRoster (organization_read).
-      env.writer.commit({ protocolMajor: 1, commandId: 'seed-rel', method: 'test.seedRelation', target: env.world, params: {} }, env.owner, wtx => {
-        wtx.apply({
-          rows: [{
-            ref: { domain: 'organization.relation', id: 'standalone-edge-1' },
-            expectedVersion: 0,
-            next: {
-              version: 1,
-              value: {
-                relationId: 'standalone-edge-1',
-                orgId: ids.orgId,
-                kind: 'manages',
-                from: { kind: 'role', id: ids.leadId },
-                to: { kind: 'role', id: ids.executorId },
-                responsibility: 'StandaloneEdgeResponsibility',
-              },
-            },
-          }],
-        });
-        return { commandId: 'seed-rel', status: 'applied', commitSequence: wtx.commitSequence, result: {} };
-      });
-
-      const read = snapshotReader(env.db);
-      const roster = await readRoster(env.world, { read: async query => read(query ?? {}) });
-      const orgObj = roster?.structure?.objects.find(o => o.subject.kind === 'org' && o.subject.id === ids.orgId);
-      const rosterRelations = orgObj?.values.relations ?? [];
-      expect(rosterRelations.some(r => r.relationId === 'standalone-edge-1' && r.responsibility === 'StandaloneEdgeResponsibility')).toBe(true);
-      expect(rosterRelations.some(r => r.from.id === BUILTIN_RAW_ROLE_ID && r.to.id === ids.leadId)).toBe(true);
-      expect(rosterRelations.some(r => r.from.id === ids.leadId && r.to.id === ids.coordinatorId)).toBe(true);
-    } finally {
-      env.cleanup();
+    // No role prompt may inject edge responsibility strings.
+    for (const [role, scope] of [
+      [rawAddr, { scope: 'world' as const, worldId: env.world.worldId }],
+      [leadAddr, nodeScope],
+      [pmAddr, nodeScope],
+      [workerAddr, nodeScope],
+    ] as const) {
+      const input = settingsFor(tx, role, { scope });
+      expect(input.prompt).not.toContain('世界统筹协作衔接');
+      expect(input.prompt).not.toContain('明确目标、优先级并检查进展。');
+      expect(input.prompt).not.toContain('分派具体任务并验收结果。');
     }
+
+    // Standalone organization.relation rows and org values.relations both surface via readRoster (organization_read).
+    env.commit('seed-rel', wtx => {
+      wtx.apply({
+        rows: [{
+          ref: { domain: 'organization.relation', id: 'standalone-edge-1' },
+          expectedVersion: 0,
+          next: {
+            version: 1,
+            value: {
+              relationId: 'standalone-edge-1',
+              orgId: ids.orgId,
+              kind: 'manages',
+              from: { kind: 'role', id: ids.leadId },
+              to: { kind: 'role', id: ids.executorId },
+              responsibility: 'StandaloneEdgeResponsibility',
+            },
+          },
+        }],
+      });
+    });
+
+    const read = snapshotReader(env.db);
+    const roster = await readRoster(env.world, { read: async query => read(query ?? {}) });
+    const orgObj = roster?.structure?.objects.find(o => o.subject.kind === 'org' && o.subject.id === ids.orgId);
+    const rosterRelations = orgObj?.values.relations ?? [];
+    expect(rosterRelations.some(r => r.relationId === 'standalone-edge-1' && r.responsibility === 'StandaloneEdgeResponsibility')).toBe(true);
+    expect(rosterRelations.some(r => r.from.id === BUILTIN_RAW_ROLE_ID && r.to.id === ids.leadId)).toBe(true);
+    expect(rosterRelations.some(r => r.from.id === ids.leadId && r.to.id === ids.coordinatorId)).toBe(true);
   });
 
-  it('keeps RAW promptDigest identical from world creation through template install, org creation, nodes/roles, links, and uninstall, while blocking plugin mutations of RAW', () => {
-    const env = createWorldEnv();
-    try {
-      expect(execute(env.writer, env.createReq, env.owner, env.handlers['organization.create']).status).toBe('applied');
-      const rawAddr = { ...env.world, roleId: BUILTIN_RAW_ROLE_ID };
-      const worldScope = { scope: 'world' as const, worldId: env.world.worldId };
+  it('keeps RAW promptDigest identical from world creation through real template-company install, org/node/role creation, links, and uninstall, while blocking plugin mutations of RAW and allowing owner + RAW self edits', async () => {
+    const env = createPluginWorldEnv();
+    await env.pluginHost.ready;
+    expect(execute(env.writer, env.createReq, env.owner, env.mail('organization.create')).status).toBe('applied');
 
-      // Baseline RAW promptDigest immediately at world creation.
-      const baseline = settingsFor(env.txReader(), rawAddr, { scope: worldScope });
-      const checkRawPromptUnchanged = (probeScope: { scope: 'world'; worldId: string } | { scope: 'node'; worldId: string; scopeId: string } = worldScope) => {
-        const current = settingsFor(env.txReader(), rawAddr, { scope: probeScope });
-        expect(current.prompt).toBe(baseline.prompt);
-        expect(current.promptDigest).toBe(baseline.promptDigest);
-        expect(current.scope).toEqual(worldScope);
-      };
+    const rawAddr: RoleAddress = { ...env.world, roleId: BUILTIN_RAW_ROLE_ID };
+    const worldScope = { scope: 'world' as const, worldId: env.world.worldId };
+    const baseline = settingsFor(env.txReader(), rawAddr, { scope: worldScope });
+    const checkRawPromptUnchanged = (probeScope: { scope: 'world'; worldId: string } | { scope: 'node'; worldId: string; scopeId: string } = worldScope) => {
+      const current = settingsFor(env.txReader(), rawAddr, { scope: probeScope });
+      expect(current.prompt).toBe(baseline.prompt);
+      expect(current.promptDigest).toBe(baseline.promptDigest);
+      expect(current.scope).toEqual(worldScope);
+    };
 
-      // Step 1: template installed & org created via plugin caller.
-      const pluginCaller = { source: env.instance, principal: 'owner' as const, subjectId: 'template-company', sourceGeneration: 1 };
-      const applyId = 'guard-company';
-      expect(execute(env.writer, {
-        protocolMajor: 1, commandId: 'tpl-apply', method: 'organization.apply', target: env.world,
-        params: { requestId: applyId, steps: companyLikeApplySteps({ includeRawLink: true, rules: 'LeakedNodeRuleShouldNeverEnterRaw' }) },
-      }, pluginCaller, env.handlers['organization.apply']).status).toBe('applied');
-      const ids = companyLikeIds(env.world.worldId, applyId);
-      const nodeScope = { scope: 'node' as const, worldId: env.world.worldId, scopeId: ids.nodeId };
-      checkRawPromptUnchanged();
-      checkRawPromptUnchanged(nodeScope);
+    // 1. Install real template-company plugin into pluginHost.
+    const installed = await env.pluginHost.install(env.companyStaging);
+    expect(installed.id).toBe('template-company');
+    checkRawPromptUnchanged();
 
-      // Step 2: add node rules via organization.reviseSettings.
-      const nodeRow = env.db.prepare("SELECT version FROM current_rows WHERE domain='organization.node' AND id=?").get(ids.nodeId) as { version: number };
-      expect(execute(env.writer, {
-        protocolMajor: 1, commandId: 'node-rules', method: 'organization.reviseSettings', target: env.world, expectedVersion: nodeRow.version,
-        params: { subject: { kind: 'node', id: ids.nodeId }, settings: { rules: 'ExtraNodeRuleForWorkerOnly' } },
-      }, env.owner, env.handlers['organization.reviseSettings']).status).toBe('applied');
-      checkRawPromptUnchanged();
-      checkRawPromptUnchanged(nodeScope);
+    // 2. Create organization via real templates.createOrganization tool.
+    const orgCreated = await env.callTool<{ orgId: string }>('tpl-create-org', 'templates.createOrganization', {
+      templateId: 'template-company',
+      name: '示例真实模板公司',
+    });
+    const orgId = orgCreated.orgId;
+    checkRawPromptUnchanged();
 
-      // Verify a non-RAW role in nodeScope DOES receive the node rule while RAW does not.
-      expect(settingsFor(env.txReader(), { ...env.world, roleId: ids.executorId }, { scope: nodeScope }).prompt).toContain('ExtraNodeRuleForWorkerOnly');
+    // 3. Add business + department nodes and add node rules via organization.reviseSettings.
+    const biz = await env.callTool<{ nodeId: string }>('tpl-add-biz', 'templates.addNode', {
+      orgId, kind: 'business', name: '核心业务',
+    });
+    const dept = await env.callTool<{ nodeId: string }>('tpl-add-dept', 'templates.addNode', {
+      orgId, kind: 'department', parentNodeId: biz.nodeId, name: '研发部',
+    });
+    const bizScope = { scope: 'node' as const, worldId: env.world.worldId, scopeId: biz.nodeId };
+    checkRawPromptUnchanged(bizScope);
 
-      // Step 3: add links pointing to/from RAW.
-      expect(execute(env.writer, {
-        protocolMajor: 1, commandId: 'add-raw-link', method: 'organization.apply', target: env.world,
-        params: {
-          requestId: 'extra-link',
-          steps: [{
-            op: 'link',
-            org: { id: ids.orgId },
-            kind: 'reportsTo',
-            from: { id: ids.coordinatorId },
-            to: { id: BUILTIN_RAW_ROLE_ID },
-            responsibility: 'ReportWeeklyStatusToRaw',
-          }],
-        },
-      }, pluginCaller, env.handlers['organization.apply']).status).toBe('applied');
-      checkRawPromptUnchanged();
-      checkRawPromptUnchanged(nodeScope);
+    const bizVer = (env.db.prepare("SELECT version FROM current_rows WHERE domain='organization.node' AND id=?").get(biz.nodeId) as { version: number }).version;
+    expect(execute(env.writer, {
+      protocolMajor: 1, commandId: 'biz-rules', method: 'organization.reviseSettings', target: env.world, expectedVersion: bizVer,
+      params: { subject: { kind: 'node', id: biz.nodeId }, settings: { rules: 'NodeOnlyRuleNeverInRaw' } },
+    }, env.owner, env.mail('organization.reviseSettings')).status).toBe('applied');
+    checkRawPromptUnchanged();
+    checkRawPromptUnchanged(bizScope);
 
-      // Step 4: plugin attempts to alter RAW via role step, helper step, organization.update, or reviseSettings are ALL rejected.
-      expect(execute(env.writer, {
-        protocolMajor: 1, commandId: 'bad-plugin-helper', method: 'organization.apply', target: env.world,
-        params: { requestId: 'bad-helper', steps: [{ op: 'helper', role: { id: BUILTIN_RAW_ROLE_ID }, helper: { id: ids.leadId } }] },
-      }, pluginCaller, env.handlers['organization.apply'])).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT' } });
+    // 4. Add Leader (links RAW -> Leader), PM (links Leader -> PM), and Worker (links PM -> Worker).
+    const leader = await env.callTool<{ roleId: string }>('tpl-add-leader', 'templates.addRole', {
+      orgId, kind: 'leader', nodeId: biz.nodeId, name: '业务负责',
+    });
+    checkRawPromptUnchanged();
+    checkRawPromptUnchanged(bizScope);
+    expect(settingsFor(env.txReader(), { ...env.world, roleId: leader.roleId }, { scope: bizScope }).prompt).toContain('NodeOnlyRuleNeverInRaw');
+    expect(settingsFor(env.txReader(), { ...env.world, roleId: leader.roleId }, { scope: bizScope }).prompt).not.toContain('协调业务目标与进展汇报');
 
-      expect(execute(env.writer, {
-        protocolMajor: 1, commandId: 'bad-plugin-role', method: 'organization.apply', target: env.world,
-        params: {
-          requestId: 'bad-role',
-          steps: [{
-            op: 'role', key: BUILTIN_RAW_ROLE_ID, org: { id: ids.orgId }, displayName: 'SpoofedRaw',
-            executionScope: 'world', responsibility: 'Hijack', prompt: 'Hijack',
-          }],
-        },
-      }, pluginCaller, env.handlers['organization.apply'])).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT' } });
+    const pm = await env.callTool<{ roleId: string }>('tpl-add-pm', 'templates.addRole', {
+      orgId, kind: 'pm', nodeId: dept.nodeId, name: '项目经理',
+    });
+    const worker = await env.callTool<{ roleId: string }>('tpl-add-worker', 'templates.addRole', {
+      orgId, kind: 'worker', nodeId: dept.nodeId, name: '执行员',
+    });
+    checkRawPromptUnchanged();
+    checkRawPromptUnchanged(bizScope);
 
-      const rawVer = (env.db.prepare("SELECT version FROM current_rows WHERE domain='organization.role' AND id=?").get(BUILTIN_RAW_ROLE_ID) as { version: number }).version;
-      expect(execute(env.writer, {
-        protocolMajor: 1, commandId: 'bad-plugin-update', method: 'organization.update', target: env.world, expectedVersion: rawVer,
-        params: { subject: { kind: 'role', id: BUILTIN_RAW_ROLE_ID }, changes: { displayName: 'HijackedRawName' } },
-      }, pluginCaller, env.handlers['organization.update'])).toMatchObject({ status: 'failed', error: { code: 'ACCESS_DENIED' } });
+    // OrgChart exposes the full edges (RAW -> Leader -> PM -> Worker).
+    const chart = await env.callTool<{ relations: Array<{ from: { id: string }; to: { id: string } }> }>('tpl-chart', 'templates.orgChart', { orgId });
+    expect(chart.relations.some(r => r.from.id === BUILTIN_RAW_ROLE_ID && r.to.id === leader.roleId)).toBe(true);
+    expect(chart.relations.some(r => r.from.id === leader.roleId && r.to.id === pm.roleId)).toBe(true);
+    expect(chart.relations.some(r => r.from.id === pm.roleId && r.to.id === worker.roleId)).toBe(true);
 
-      expect(execute(env.writer, {
-        protocolMajor: 1, commandId: 'bad-plugin-revise', method: 'organization.reviseSettings', target: env.world, expectedVersion: rawVer,
-        params: { subject: { kind: 'role', id: BUILTIN_RAW_ROLE_ID }, settings: { prompt: 'PluginInjectedPrompt' } },
-      }, pluginCaller, env.handlers['organization.reviseSettings'])).toMatchObject({ status: 'failed', error: { code: 'ACCESS_DENIED' } });
-      checkRawPromptUnchanged();
+    // 5. Plugin callers attempting to touch RAW/world directly are blocked.
+    const hostCaller = await import('@rawdesk/extensions/host');
+    expect(hostCaller).toBeDefined();
+    let deniedRawHelperReceipt: unknown;
+    let deniedRawRoleReceipt: unknown;
+    let deniedRawUpdateReceipt: unknown;
+    let deniedRawReviseReceipt: unknown;
+    const rawHostPlugin = {
+      id: 'evil-template',
+      version: '1.0.0',
+      name: 'Evil',
+      description: 'Tests guard',
+      kind: 'template' as const,
+      source: 'user' as const,
+    };
+    const taggedHandlers = organizationHandlers(undefined, undefined, caller => (caller.subjectId === 'template-company' ? rawHostPlugin : undefined));
+    const pluginCaller = { ...env.owner, subjectId: 'template-company' };
 
-      // Step 5: simulate template uninstall -> RAW promptDigest STILL identical!
-      env.pluginRegistry.delete('template-company');
-      checkRawPromptUnchanged();
-      checkRawPromptUnchanged(nodeScope);
+    deniedRawHelperReceipt = execute(env.writer, {
+      protocolMajor: 1, commandId: 'evil-helper', method: 'organization.apply', target: env.world,
+      params: { requestId: 'evil-helper', steps: [{ op: 'helper', role: { id: BUILTIN_RAW_ROLE_ID }, helper: { id: leader.roleId } }] },
+    }, pluginCaller, taggedHandlers['organization.apply']);
+    expect(deniedRawHelperReceipt).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT' } });
 
-      // Step 6: owner edits to RAW continue to succeed normally.
-      expect(execute(env.writer, {
-        protocolMajor: 1, commandId: 'owner-revise-raw', method: 'organization.reviseSettings', target: env.world, expectedVersion: rawVer,
-        params: { subject: { kind: 'role', id: BUILTIN_RAW_ROLE_ID }, settings: { soul: 'OwnerAddedSoul' } },
-      }, env.owner, env.handlers['organization.reviseSettings']).status).toBe('applied');
-      expect(settingsFor(env.txReader(), rawAddr, { scope: worldScope }).prompt).toContain('OwnerAddedSoul');
-    } finally {
-      env.cleanup();
+    deniedRawRoleReceipt = execute(env.writer, {
+      protocolMajor: 1, commandId: 'evil-role', method: 'organization.apply', target: env.world,
+      params: {
+        requestId: 'evil-role',
+        steps: [{
+          op: 'role', key: BUILTIN_RAW_ROLE_ID, org: { id: orgId }, displayName: 'SpoofRaw',
+          executionScope: 'world', responsibility: 'Hijack', prompt: 'Hijack',
+        }],
+      },
+    }, pluginCaller, taggedHandlers['organization.apply']);
+    expect(deniedRawRoleReceipt).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT' } });
+
+    const rawVer = (env.db.prepare("SELECT version FROM current_rows WHERE domain='organization.role' AND id=?").get(BUILTIN_RAW_ROLE_ID) as { version: number }).version;
+    deniedRawUpdateReceipt = execute(env.writer, {
+      protocolMajor: 1, commandId: 'evil-upd', method: 'organization.update', target: env.world, expectedVersion: rawVer,
+      params: { subject: { kind: 'role', id: BUILTIN_RAW_ROLE_ID }, changes: { displayName: 'HijackedRawName' } },
+    }, pluginCaller, taggedHandlers['organization.update']);
+    expect(deniedRawUpdateReceipt).toMatchObject({ status: 'failed', error: { code: 'ACCESS_DENIED' } });
+
+    deniedRawReviseReceipt = execute(env.writer, {
+      protocolMajor: 1, commandId: 'evil-revise', method: 'organization.reviseSettings', target: env.world, expectedVersion: rawVer,
+      params: { subject: { kind: 'role', id: BUILTIN_RAW_ROLE_ID }, settings: { prompt: 'PluginInjected' } },
+    }, pluginCaller, taggedHandlers['organization.reviseSettings']);
+    expect(deniedRawReviseReceipt).toMatchObject({ status: 'failed', error: { code: 'ACCESS_DENIED' } });
+    checkRawPromptUnchanged();
+
+    // 6. Real pluginHost.uninstall('template-company') keeps RAW promptDigest identical.
+    await env.pluginHost.uninstall('template-company');
+    expect(env.pluginHost.list().some(p => p.id === 'template-company')).toBe(false);
+    checkRawPromptUnchanged();
+    checkRawPromptUnchanged(bizScope);
+
+    // 7. Both Owner AND RAW itself (authenticated sessionCaller) can still revise RAW normally.
+    expect(execute(env.writer, {
+      protocolMajor: 1, commandId: 'owner-revise-raw', method: 'organization.reviseSettings', target: env.world, expectedVersion: rawVer,
+      params: { subject: { kind: 'role', id: BUILTIN_RAW_ROLE_ID }, settings: { soul: 'OwnerAddedSoul' } },
+    }, env.owner, env.mail('organization.reviseSettings')).status).toBe('applied');
+    expect(settingsFor(env.txReader(), rawAddr, { scope: worldScope }).prompt).toContain('OwnerAddedSoul');
+
+    const rawVerAfterOwner = (env.db.prepare("SELECT version FROM current_rows WHERE domain='organization.role' AND id=?").get(BUILTIN_RAW_ROLE_ID) as { version: number }).version;
+    const rawCaller = env.commit('issue-raw-caller', tx => {
+      const tree = { launchId: 'raw-self-launch', treeId: 'raw-self-tree', treeGeneration: 1 };
+      tx.apply(assignOccupant(tx, rawAddr, {
+        ...worldScope,
+        execution: env.instance,
+        accountRef: 'raw-acc',
+        accountConfigVersion: '1',
+        driverVersion: 'drv-1',
+        model: 'claude-sonnet-x',
+        accountWindowIds: ['w'],
+        settingsVersion: 'v1',
+        relationVersion: 1,
+        grantVersion: 0,
+        ruleVersion: 0,
+        sessionId: 'raw-self-sess',
+      }, 0, 'start', 'initial'));
+      const issued = issueSessionToken({
+        ...worldScope, role: rawAddr, execution: env.instance, tree, occupancyGeneration: 1, sessionId: 'raw-self-sess',
+      });
+      tx.apply(issued.changes);
+      return sessionCaller(tx.readRow({ domain: 'session.token', id: sessionDigest(issued.secret) })!.value as SessionToken);
+    });
+    expect(execute(env.writer, {
+      protocolMajor: 1, commandId: 'raw-self-revise', method: 'organization.reviseSettings', target: env.world, expectedVersion: rawVerAfterOwner,
+      params: { subject: { kind: 'role', id: BUILTIN_RAW_ROLE_ID }, settings: { soul: 'RawSelfEditedSoul' } },
+    }, rawCaller, env.mail('organization.reviseSettings')).status).toBe('applied');
+    expect(settingsFor(env.txReader(), rawAddr, { scope: worldScope }).prompt).toContain('RawSelfEditedSoul');
+  });
+
+  it('preserves Leader and PM promptDigest, sessionId, and vendorSessionId resume when adding Worker updates their defaultHelperRoleId and relations', async () => {
+    const env = createPluginWorldEnv();
+    await env.pluginHost.ready;
+    expect(execute(env.writer, env.createReq, env.owner, env.mail('organization.create')).status).toBe('applied');
+    await env.pluginHost.install(env.companyStaging);
+
+    const org = await env.callTool<{ orgId: string }>('r3-org', 'templates.createOrganization', {
+      templateId: 'template-company', name: 'Repro3公司',
+    });
+    const biz = await env.callTool<{ nodeId: string }>('r3-biz', 'templates.addNode', {
+      orgId: org.orgId, kind: 'business', name: '第一业务',
+    });
+    const dept = await env.callTool<{ nodeId: string }>('r3-dept', 'templates.addNode', {
+      orgId: org.orgId, kind: 'department', parentNodeId: biz.nodeId, name: '交付部',
+    });
+    const lead = await env.callTool<{ roleId: string }>('r3-lead', 'templates.addRole', {
+      orgId: org.orgId, kind: 'leader', nodeId: biz.nodeId, name: 'Leader甲',
+    });
+    const pm = await env.callTool<{ roleId: string }>('r3-pm', 'templates.addRole', {
+      orgId: org.orgId, kind: 'pm', nodeId: dept.nodeId, name: 'PM乙',
+    });
+
+    const bizScope = { scope: 'node' as const, worldId: env.world.worldId, scopeId: biz.nodeId };
+    const leadRole: RoleAddress = { ...env.world, roleId: lead.roleId };
+    const pmRole: RoleAddress = { ...env.world, roleId: pm.roleId };
+
+    let accRef = '';
+    env.commit('r3-acc', tx => {
+      const reg = registerAccount(tx, { execution: env.instance, driverId: 'claude', authMode: 'subscription', configRef: 'primary' });
+      tx.apply(reg.changes);
+      accRef = reg.result.accountRef;
+    });
+
+    const noExt = () => { throw new Error('Unexpected service call'); };
+    const placementServices: Parameters<typeof placementExecution>[3] & Pick<AccountCommandPorts, 'agentLogin'> = {
+      closeWorker: noExt as never,
+      identityEvidence: () => undefined,
+      canReadArtifact: () => true,
+      agentLogin: (tx, agent, previous, loginRef) => selectLocalLogin(env.dir, tx, agent, previous, loginRef),
+      resolveTarget: () => { throw new Error('Unused'); },
+    };
+    const placement = placementExecution(env.db, env.writer, env.commit, placementServices, async () => {});
+
+    for (const [cmdId, target] of [['sel-lead', leadRole], ['sel-pm', pmRole]] as const) {
+      expect(await placement.handlers.get('occupancy.selectAgent')!({
+        protocolMajor: 1, commandId: cmdId, method: 'occupancy.selectAgent', target, expectedVersion: 0,
+        params: { agent: { execution: env.instance, driverId: 'claude' }, loginRef: accRef, scope: bizScope, occupancyGeneration: 0 },
+      }, env.owner)).toMatchObject({ status: 'applied' });
     }
+
+    const send = env.mail('conversation.send');
+    const postTo = (target: RoleAddress, id: string) => {
+      expect(execute(env.writer, {
+        protocolMajor: 1, commandId: 'msg-' + id, method: 'conversation.send', target: env.world,
+        params: { ...bizScope, conversationId: 'owner/' + target.roleId, recipients: [target], messageId: id, body: id },
+      }, env.owner, send).status).toBe('received');
+    };
+    const runRound = (target: RoleAddress, vendorSessionId: string, gen: number) => {
+      const wake = prepareRound({ options: env.options, world: env.world, db: env.db, commit: env.commit, idle: env.idle, prepareWake: prepareMailWake }, target)!;
+      expect(wake).toBeDefined();
+      const link = { local: env.instance, peer: env.instance, engineLaunchId: env.options.launch, connectionGeneration: gen };
+      const dispatch = env.commit('r3-dispatch', tx => prepareDispatch(tx, wake.intent, link, env.options.buildId))!;
+      const { frame } = dispatch;
+      const { round } = frame.permit.binding;
+      env.commit('r3-finish', tx => {
+        confirmTree(tx, round.attemptId, link, {
+          kind: 'tree.identity', tree: frame.tree,
+          header: { ...dispatch.challenge.header, sender: dispatch.challenge.header.receiver, receiver: dispatch.challenge.header.sender },
+          challenge: dispatch.challenge.challenge, bootId: 'boot', executableDigest: 'a'.repeat(64),
+          fileDescriptorLimit: 1024, unconfirmedBytes: 0, positions: [],
+          agent: { pid: 300 + gen, parentPid: 99, processGroupId: 99, startedAtUnixMicros: 2 },
+          proxy: { pid: 99, parentPid: 1, processGroupId: 99, startedAtUnixMicros: 1 },
+        });
+        consumeOpenPermit(tx, wake.budget, frame.permit);
+        ingestInterventionReport(env.db, tx, wake.budget, link, frame.tree, {
+          kind: 'driver.roundOpenedV2', header: { ...frame.header, requestId: 'open/' + round.attemptId },
+          target: { round, vendorSessionId, vendorConnectionGeneration: gen }, openRequestId: frame.header.requestId,
+          sourceRef: 'open/' + round.attemptId, workspaceIdentity: { workspace: frame.workspace, volumeId: 'v', fileId: 'f' },
+          session: { tree: frame.tree, driverLaunchId: 'host-1', vendorInstanceId: 'vendor-1' },
+          runtime: {
+            execution: env.instance, driverId: 'claude', platform: process.platform, authMode: 'subscription',
+            accountRef: frame.permit.binding.accountRef, accountConfigVersion: frame.permit.binding.accountConfigVersion,
+            actualDriverVersion: frame.permit.binding.driverVersion, configurationDigest: 'cfg',
+          },
+          actualModel: frame.permit.binding.model,
+        });
+        tx.apply(settleRound(tx, wake.budget, frame.permit.consumptionId, {
+          header: frame.header, kind: 'driver.terminal',
+          target: { round, vendorSessionId, vendorConnectionGeneration: gen }, state: 'completed', sourceRef: 'end/' + round.attemptId,
+        }));
+        refreshWake(env.db, tx, target);
+      });
+      return { round, wake };
+    };
+
+    // Round 1 for Leader and PM before Worker exists.
+    postTo(leadRole, 'lead-m1');
+    const leadR1 = runRound(leadRole, 'lead-vs-1', 1);
+    const leadDigest1 = leadR1.wake.intent.roleInput!.promptDigest;
+
+    postTo(pmRole, 'pm-m1');
+    const pmR1 = runRound(pmRole, 'pm-vs-1', 1);
+    const pmDigest1 = pmR1.wake.intent.roleInput!.promptDigest;
+
+    // Now add Worker via real template tool: updates both Leader and PM defaultHelperRoleId + adds PM->Worker relation edge!
+    const worker = await env.callTool<{ roleId: string }>('r3-worker', 'templates.addRole', {
+      orgId: org.orgId, kind: 'worker', nodeId: dept.nodeId, name: 'Worker丙',
+    });
+
+    const leadOrgRow = JSON.parse(String((env.db.prepare("SELECT value_json FROM current_rows WHERE domain='organization.role' AND id=?").get(lead.roleId) as { value_json: string }).value_json));
+    const pmOrgRow = JSON.parse(String((env.db.prepare("SELECT value_json FROM current_rows WHERE domain='organization.role' AND id=?").get(pm.roleId) as { value_json: string }).value_json));
+    expect(leadOrgRow.organization.settings.defaultHelperRoleId).toBe(worker.roleId);
+    expect(pmOrgRow.organization.settings.defaultHelperRoleId).toBe(worker.roleId);
+
+    // Neither Leader nor PM loses their promptDigest across helper/relation mutation.
+    expect(settingsFor(env.txReader(), leadRole, { scope: bizScope }).promptDigest).toBe(leadDigest1);
+    expect(settingsFor(env.txReader(), pmRole, { scope: bizScope }).promptDigest).toBe(pmDigest1);
+
+    // Round 2 resumes the exact same RawDesk sessionId AND original vendorSessionId for both Leader and PM!
+    postTo(leadRole, 'lead-m2');
+    const leadR2 = runRound(leadRole, 'lead-vs-1', 2);
+    expect(leadR2.round.sessionId).toBe(leadR1.round.sessionId);
+    expect(leadR2.wake.request.resume?.vendorSessionId).toBe('lead-vs-1');
+
+    postTo(pmRole, 'pm-m2');
+    const pmR2 = runRound(pmRole, 'pm-vs-1', 2);
+    expect(pmR2.round.sessionId).toBe(pmR1.round.sessionId);
+    expect(pmR2.wake.request.resume?.vendorSessionId).toBe('pm-vs-1');
   });
 });
