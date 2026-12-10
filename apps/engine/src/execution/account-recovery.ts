@@ -564,7 +564,8 @@ export async function recheckAccountWake(db: DatabaseSync, request: WakeRequest 
       origin, true, observed.state.state, observed.authenticated ?? true, retry ? 'retry' : true);
     if ('observeCredits' in ports.budget) applyAccountBalance(tx, account.accountRef, observed, ports.budget as ReturnType<typeof createBudgetPort>);
     if (!('estimate' in request)) return;
-    const resume = cold ? { vendorSessionId: session.vendorSessionId, generation: session.vendorConnectionGeneration + 1 } : request.resume;
+    const resume = cold ? { vendorSessionId: session.vendorSessionId, generation: session.vendorConnectionGeneration + 1,
+      ...(originalTree && { sourceTree: originalTree }) } : request.resume;
     const intent = prepareMailWake(db, tx, ports.budget, { ...request, ...(selection.mail && { mailSelection: selection.mail }),
       ...(cold && equal(tree, originalTree) && { tree: { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 } }), ...(resume && { resume }) });
     if (intent) {

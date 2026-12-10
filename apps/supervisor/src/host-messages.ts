@@ -95,14 +95,31 @@ export function reportMessages(deps: {
   closeToolReports: ReturnType<typeof hostTools>['closeToolReports']; writerCall: WriterCall; onError(error: unknown): void;
 }): Record<string, HostMessageHandler> {
   const { closeToolReports, writerCall, onError } = deps;
-  const failure: HostMessageHandler = async ({ current, send, releaseOpen, handedOver, reportLoss }, message) => {
+  const failure: HostMessageHandler = async ({ current, original, opening, beginOpenFailure, send, releaseOpen, handedOver, reportLoss }, message) => {
     const observation = current.observation;
     const source = hostObservationRequest(current);
     const failedOpen = message.params?.openFailed === true;
-    if (failedOpen) await releaseOpen();
-    if (handedOver()) await reportLoss(String(message.params?.reason || message.method), observation, source).catch(onError);
-    else send(message);
-    if (failedOpen) current.socket?.end();
+    // A resumed open always reports its own outcome, after any vendor loss it caused; only that outcome names a refusal.
+    if (message.method === 'unconfirmed' && original?.resume && opening?.() && !failedOpen) return;
+    if (handedOver()) {
+      if (failedOpen) await releaseOpen();
+      await reportLoss(String(message.params?.reason || message.method), observation, source).catch(onError);
+      if (failedOpen) current.socket?.end();
+    } else {
+      if (failedOpen) beginOpenFailure?.();
+      send(message);
+      if (failedOpen) {
+        const sock = current.socket;
+        if (sock) {
+          const closed = typeof sock.once === 'function' && !sock.closed && !sock.destroyed
+            ? new Promise<void>(resolve => sock.once('close', () => resolve()))
+            : undefined;
+          await closed;
+          sock.end();
+        }
+        await releaseOpen();
+      }
+    }
   };
   const relay: HostMessageHandler = ({ send }, message) => send(message);
   return {

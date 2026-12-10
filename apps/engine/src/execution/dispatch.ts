@@ -1,14 +1,14 @@
 import type { PendingOriginal } from './pending-recovery.js';
 import { sameInstance } from '@rawdesk/contracts/devices';
-import { launchRef } from './peer-placement.js';
+import { launchRef, type Launch } from './peer-placement.js';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { readExecutionScope, type Message } from '@rawdesk/contracts/base';
+import { readExecutionScope, type CommandError, type Message } from '@rawdesk/contracts/base';
 import type { ControlResponse, DriverCheckpoint, RoundPermit, VendorRoundRef } from '@rawdesk/contracts/driver';
 import { adoptDigest, hostOpenDigest, openRoundDigest, type AdoptVendorTurn, type HostOpen, type OccurrenceInput,
   type OpenRound as HarnessOpen } from '@rawdesk/contracts/harness';
 import { getValidator as driverValidator } from '@rawdesk/contracts/driver/validate';
-import type { RoundAttempt } from '@rawdesk/contracts/round';
+import type { RoundAttempt, RoundRef, TreeRef } from '@rawdesk/contracts/round';
 import type { TreeChallenge, TreeIdentityReport } from '@rawdesk/contracts/tree';
 import { getValidator as treeValidator } from '@rawdesk/contracts/tree/validate';
 import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
@@ -16,6 +16,7 @@ import { checkInboundHeader, type AuthenticatedRoundLink, type BudgetPort, type 
 import { grantRef } from '@rawdesk/privacy/grant';
 import { injectCredentials, type AuthenticatedExecution } from '@rawdesk/privacy/injection';
 import { releaseUnsentAttempt } from '@rawdesk/occupancy/attempt';
+import { dispatchStatus } from '@rawdesk/occupancy/close-worker';
 import { scopeCarriesCredentials } from '@rawdesk/organization/world';
 import { detailsRef, openReminder, organizationName } from '@rawdesk/owner-inbox/system-messages';
 import { record } from '@rawdesk/owner-inbox/item';
@@ -24,7 +25,7 @@ import { occurrenceRef } from '@rawdesk/wakeups/occurrences';
 import { InvalidDriverReport, invalidReportItemId } from './ingest.js';
 import { lostRoundRef } from './hand-over.js';
 import { rememberProviderHost } from './provider-requests.js';
-import { attemptRef, intentRef, put, reconnectRef, requeueUnsentMail, type MailIntent } from './wake.js';
+import { settleSummary, attemptRef, intentRef, put, reconnectRef, requeueUnsentMail, type MailIntent } from './wake.js';
 import { countUnsent, unsentBody, unsentKind, unsentReminderId } from './unsent-streak.js';
 
 export function consumeOpenPermit(tx: WriteTransaction, budget: BudgetPort, permit: RoundPermit) {
@@ -158,7 +159,70 @@ export function confirmTree(tx: WriteTransaction, attemptId: string, link: Authe
   put(tx, ref, { ...send, identity });
 }
 
-type UnconfirmedSend = { attemptId: string; reason: string; invalidFormat?: boolean; originalLink?: HarnessOpen['header'] };
+type UnconfirmedSend = {
+  attemptId: string; reason: string; invalidFormat?: boolean; openFailed?: boolean;
+  resumeRefused?: CommandError; originalLink?: HarnessOpen['header'];
+};
+
+export class UnconfirmedOpenError extends Error {
+  constructor(reason: string, readonly openFailed: boolean) { super(reason); }
+}
+
+export const resumeRefusedRef = (round: Pick<RoundRef, 'role' | 'sessionId' | 'occupancyGeneration'>, vendorSessionId: string) =>
+  ({ domain: 'execution.resumeRefused', id: JSON.stringify([round.role.roleId, round.sessionId, round.occupancyGeneration, vendorSessionId]) });
+
+const refusalReasons: Record<string, string> = {
+  'execution.resume.sessionMissing': '执行机上的厂商找不到原会话',
+  'execution.resume': '执行机上的厂商不支持续开原会话',
+  'execution.resume.vendorSessionId': '执行机上的厂商续开的不是原会话',
+  'execution.resume.sourceTree': '执行机没能证实上一轮的进程树已经退出',
+};
+export const isResumeRefusal = (error: CommandError) => Object.hasOwn(refusalReasons, error.location);
+
+export function resumeRefusalError(reason: string, correlationId: string): CommandError | undefined {
+  const kind = /Resume refused: (missingSession|incompatible|sessionMismatch)\b/.exec(reason)?.[1];
+  if (!kind) return;
+  const code = kind === 'missingSession' ? 'NOT_FOUND' : kind === 'incompatible' ? 'PROTOCOL_UNSUPPORTED' : 'PEER_IDENTITY_MISMATCH';
+  const location = kind === 'missingSession' ? 'execution.resume.sessionMissing'
+    : kind === 'incompatible' ? 'execution.resume' : 'execution.resume.vendorSessionId';
+  return { code, location, correlationId, retry: 'none' };
+}
+
+export const sourcePendingRef = (round: Pick<RoundRef, 'role' | 'sessionId' | 'occupancyGeneration'>, sourceTree: TreeRef) =>
+  ({ domain: 'execution.sourcePending', id: JSON.stringify([round.role.roleId, round.sessionId, round.occupancyGeneration, sourceTree.launchId]) });
+
+// The executor proved before input that this round could not continue the original vendor session.
+// Mail is already back in the queue. When the vendor refused the handle itself, record the owner-visible failure
+// and keep this seat generation from opening that handle again or a blank session. Missing source-tree evidence
+// is not a failure of the handle: the seat waits until the executor shows that tree retired.
+export function recordResumeRefusal(tx: WriteTransaction, intent: MailIntent, error: CommandError, launch?: Launch) {
+  const { round } = intent;
+  const sourceUnproven = error.location === 'execution.resume.sourceTree';
+  // The record keeps the connection generation that was refused and the seat's dispatch version at that time.
+  if (intent.resume && !sourceUnproven) put(tx, resumeRefusedRef(round, intent.resume.vendorSessionId), { attemptId: round.attemptId, error,
+    generation: intent.resume.generation, dispatchVersion: dispatchStatus(tx, round.role).version });
+  if (intent.resume?.sourceTree && sourceUnproven && launch) put(tx, sourcePendingRef(round, intent.resume.sourceTree), { attemptId: round.attemptId, launch });
+  // A summary round carries no mail. Its handoff fails with the session it could not continue.
+  if (intent.summary) {
+    const summary = tx.readRow({ domain: 'occupancy.summary', id: round.role.roleId })?.value as Parameters<typeof settleSummary>[1] | undefined;
+    if (summary?.attemptId === round.attemptId) settleSummary(tx, summary, { reason: 'sessionUnavailable' });
+    return;
+  }
+  if (sourceUnproven) return;
+  const reason = refusalReasons[error.location]!;
+  const roleName = organizationName(tx, 'role', round.role.roleId) ?? '这个岗位';
+  const body = roleName + ' 的尝试 ' + round.attemptId + ' 没能接上原会话：' + reason + '。这一轮没有发出，来信已放回队列。';
+  const itemId = invalidReportItemId(round.attemptId);
+  const details = { reason, bodyAtFailure: body, attemptId: round.attemptId, unsent: true, error };
+  const noticeRef = { domain: 'owner-inbox.item', id: itemId };
+  const previous = tx.readRow(noticeRef);
+  const attempt = tx.readRow(attemptRef(round.attemptId))!.value as RoundAttempt;
+  if (previous) {
+    put(tx, noticeRef, { ...previous.value, body, status: 'open' });
+    put(tx, detailsRef(itemId), details);
+  } else tx.apply(record(tx, { itemId, sourceId: round.attemptId, kind: 'execution.invalidReport', ...readExecutionScope(round.role.worldId, attempt.binding),
+    sourceRole: round.role, conversationId: intent.conversationId, body, details, status: 'open', visibility: 'owner' }));
+}
 
 function originalSend(tx: WriteTransaction, id: string) {
   const intent = tx.readRow(intentRef(id))?.value as MailIntent | undefined;
@@ -308,6 +372,10 @@ export function markUnconfirmed(tx: WriteTransaction, send: UnconfirmedSend & { 
     put(tx, lostRoundRef(attemptId), { reason, hostLost: send.hostLost === true, invalidFormat: send.invalidFormat === true });
     return;
   }
+  if (!remote && unsent && send.resumeRefused && intent.resume) {
+    recordResumeRefusal(tx, intent, send.resumeRefused);
+    return;
+  }
   const roleName = organizationName(tx, 'role', intent.round.role.roleId) ?? '这个岗位';
   // Unsent rounds of one role share one counted reminder (including invalidFormat); remote attempts keep invalidReport.
   if (unsent) {
@@ -356,8 +424,12 @@ export async function dispatchWake(dispatch: NonNullable<ReturnType<typeof prepa
   try { await ports.open(dispatch.frame, dispatch.challenge); }
   catch (error) {
     const attemptId = dispatch.frame.permit.binding.round.attemptId;
+    const reason = error instanceof Error ? error.message : String(error);
     const invalidFormat = error instanceof SyntaxError || (error instanceof InvalidDriverReport && error.message === 'Invalid driver report');
-    await ports.unconfirmed({ attemptId, originalLink: dispatch.frame.header, reason: error instanceof Error ? error.message : String(error), ...(invalidFormat && { invalidFormat }) });
+    const openFailed = error instanceof UnconfirmedOpenError && error.openFailed;
+    const resumeRefused = openFailed ? resumeRefusalError(reason, dispatch.frame.header.requestId) : undefined;
+    await ports.unconfirmed({ attemptId, originalLink: dispatch.frame.header, reason,
+      ...(invalidFormat && { invalidFormat }), ...(openFailed && { openFailed }), ...(resumeRefused && { resumeRefused }) });
     throw error;
   }
 }

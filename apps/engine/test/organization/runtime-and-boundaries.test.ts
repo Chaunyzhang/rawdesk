@@ -125,7 +125,7 @@ function signedProof(
 }
 
 describe('runtime prompts, delegate helpers, capability gates, and tool schema', () => {
-  it('1. appends empty-world hint to RAW iff no active org exists, removes it on apply, and injects node rules + rulesVersion', async () => {
+  it('1. keeps empty-world hint verbatim in RAW settings after org apply without concatenating relation responsibilities, and injects node rules + rulesVersion', async () => {
     const { db, writer, world, mutations, readTx, currentRoster } = createWorldEnv();
     try {
       const raw: RoleAddress = { ...world, roleId: BUILTIN_RAW_ROLE_ID };
@@ -176,10 +176,10 @@ describe('runtime prompts, delegate helpers, capability gates, and tool schema',
       const coordinator: RoleAddress = { ...world, roleId: ids.coordinatorId };
       const nodeScope: ExecutionScope = { scope: 'node', worldId: world.worldId, scopeId: ids.nodeId };
 
-      // Empty-world prompt is now gone from RAW, leaving exact baseline RAW prompt (+ link responsibility)
+      // Empty-world prompt stays verbatim in RAW settings and org link responsibilities are not concatenated into RAW.
       const afterRawSettings = settingsFor(readTx(), raw, { scope: worldScope });
-      const expectedAfterPrompt = [baselineResponsibility, '世界统筹协作衔接', baselineDefaultPrompt].join('\n\n');
-      expect(afterRawSettings.prompt).toBe(expectedAfterPrompt);
+      expect(afterRawSettings.prompt).toBe(beforeRawSettings.prompt);
+      expect(afterRawSettings.promptDigest).toBe(beforeRawSettings.promptDigest);
 
       // Coordinator receives soul, node rules & rulesVersion; carrying node defaults roots to office
       const nodeState = organizationObject(readTx(), { kind: 'node', id: ids.nodeId })!;

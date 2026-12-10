@@ -82,6 +82,8 @@ export interface HostSession {
   dir: string;
   send(message: object): void;
   opened(): void;
+  opening?(): boolean;
+  beginOpenFailure?(): void;
   handedOver(): boolean;
   reportLoss(reason: string, observation: unknown, source: ReturnType<typeof hostObservationRequest>): Promise<unknown>;
   releaseOpen(): Promise<void>;
@@ -124,12 +126,14 @@ export function hostSessions(deps: {
         void reportLoss('已与接回的宿主失去连接', current.observation).catch(onError);
     };
     let opening = !!original;
+    let failingOpen = false;
     let failedRelease: Promise<void> | undefined;
     const releaseOpen = () => failedRelease ??= releaseSeatTree({ ...current.seat, tree: current.tree }).catch(onError);
     const closed = () => {
       done.resolve();
       disconnected();
-      if (opening && !current.closing && hosts.get(launchId) === current) void releaseOpen();
+      if (failingOpen) return;
+      if (opening && !current.closing && !socket?.writableEnded && hosts.get(launchId) === current) void releaseOpen();
       if (failedRelease) void failedRelease.then(() => socket?.end());
       else socket?.end();
     };
@@ -184,7 +188,8 @@ export function hostSessions(deps: {
     }
     const streams = hostStreams({ current, hosts, instanceRoot, dir, local, send, currentCall, onError });
     const session: HostSession = {
-      current, previous, original, versionRoot, dir, send, handedOver, reportLoss, releaseOpen,
+      current, previous, original, versionRoot, dir, send, handedOver, reportLoss, releaseOpen, opening: () => opening,
+      beginOpenFailure: () => { failingOpen = true; },
       opened() {
         opening = false;
         if (original) current.vendor?.onRecycle(transferLiveTree(current, original, {

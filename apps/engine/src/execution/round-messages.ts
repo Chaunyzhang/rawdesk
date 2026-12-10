@@ -12,7 +12,7 @@ import type { TreeChallenge } from '@rawdesk/contracts/tree';
 import type { Commit, WriterState } from '../runtime/writer-commands.js';
 import type { DraftSink } from '../runtime/round-updates.js';
 import { reportWithApprovals } from './approval-commands.js';
-import { confirmTree, consumeOpenPermit, injectForOpen } from './dispatch.js';
+import { confirmTree, consumeOpenPermit, injectForOpen, UnconfirmedOpenError } from './dispatch.js';
 import { InvalidDriverReport } from './ingest.js';
 import { ingestControlResponse, lookupIssuedIntervention } from './intervene.js';
 import type { LiveControl } from './round-control.js';
@@ -73,7 +73,7 @@ export const roundLinkMessages: Record<string, RoundMessageHandler> = {
     return { method: 'sealed', id };
   },
   opened() {},
-  unconfirmed(_context, { params }) { throw new Error(params?.reason || 'Driver launch unconfirmed'); },
+  unconfirmed(_context, { params }) { throw new UnconfirmedOpenError(params?.reason || 'Driver launch unconfirmed', params?.openFailed === true); },
   invalidDriverReport(_context, { params }) { throw new InvalidDriverReport(params?.reason || 'Invalid driver report'); },
 };
 

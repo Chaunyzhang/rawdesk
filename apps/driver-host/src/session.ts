@@ -246,7 +246,7 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
         (this.config && !isDeepStrictEqual(this.config, config))) {
       throw new Error('Resolved launch configuration does not match the permit or running CLI');
     }
-    if (!this.sdk && !isDeepStrictEqual(frame.header.sender, frame.header.receiver)) {
+    if (!this.sdk && (config.resumeSession || !isDeepStrictEqual(frame.header.sender, frame.header.receiver))) {
       this.initializing = true;
       this.config = config;
       this.owner = binding.round;
