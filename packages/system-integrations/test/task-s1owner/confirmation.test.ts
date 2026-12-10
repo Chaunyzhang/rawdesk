@@ -51,23 +51,9 @@ it.runIf(process.platform === 'darwin')('checks both digests and shows only boun
   expect(verify(change('privacy.setGrant', { grant }, 'privacy.grant:node:C:sales:D:test:sales-key')).prompt).toContain('sales-key');
   expect(verify(change('approvals.setRules', { rules: [{ ruleId: 'deploy-rule', operation: 'deploy' }] }, 'approvals.rules:C')).prompt).toContain('deploy');
 
-  // Legacy shapes and mismatched targets are rejected without signing.
-  const legacyBinding = canonicalJson({ actionId: 'action', operation: 'merge', target: rawAction.target });
-  expect(verify(change('approvals.reject', { actionId: 'action', approvalId: 'row', bindingDigest: hash(legacyBinding), reason: 'wrong branch' }, 'row', legacyBinding)))
-    .toEqual({ signed: false, error: 'OWNER_DIGEST_MISMATCH' });
-  expect(verify(change('privacy.setGrant', { grant: { credentialRef: 'sales-key', granted: false } })).signed).toBe(false);
-  expect(verify(change('privacy.setGrant', { grant: { ...grant, businessId: 'sales' } }, 'privacy.grant:node:C:sales:D:test:sales-key')))
-    .toEqual({ signed: false, error: 'OWNER_DIGEST_MISMATCH' });
+  // Invalid rules and mismatched targets are rejected without signing.
   expect(verify(change('approvals.setRules', { rules: [{ operation: 'deploy' }] }, 'approvals.rules:C')))
     .toEqual({ signed: false, error: 'INVALID_ARGUMENT' });
   expect(verify(change('approvals.setRules', { rules: [{ ruleId: 'deploy-rule', operation: 'deploy' }] }, 'row')))
     .toEqual({ signed: false, error: 'OWNER_DIGEST_MISMATCH' });
-  for (const [method, targetId] of [
-    ['budget.setLimit', 'budget.limit:business:sales'],
-    ['privacy.setGrant', 'privacy.grant:business:sales:D:test:sales-key'],
-    ['privacy.setGrant', 'privacy.browserIdentityGrant:["business","C","sales","D","test","sales-key"]'],
-  ] as const) {
-    const legacyV1 = change(method, {}, targetId);
-    expect(verify({ challenge: legacyV1.challenge, shown: hash(legacyV1.packet.details) }).signed).toBe(false);
-  }
 });

@@ -6,11 +6,11 @@
   "status": "enforced",
   "owner": "F10",
   "b": {
-    "path": "apps/supervisor/test/stage-3/task-3f-10/field.test.ts",
+    "path": "apps/supervisor/test/hosts/host-recycle-generation.test.ts",
     "name": "completes recycle only on the replacement carrier and the original adopt request"
   },
   "assertion": "新增，进展事件推进回收，只有对应代次的回收回执才可完成。",
-  "d": "回收（apps/supervisor/test/stage-2/task-wire/mailbox-recycle.slice.test.ts、apps/supervisor/test/stage-3/slice-3f-10/delivery-timing.slice.test.ts），换代后原信只读一次，退出时按 PID 清理。",
+  "d": "回收（apps/supervisor/test/stage-2/task-wire/recycle.slice.test.ts 的 hands off active trees and child stop across shared-host recycle、apps/supervisor/test/stage-3/slice-3f-10/delivery-timing.slice.test.ts），换代后原信只读一次，退出时按 PID 清理。",
   "f": {
     "status": "待原现场核验",
     "evidence": null,

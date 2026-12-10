@@ -34,13 +34,13 @@ try {
   const split = pids(), targets = new Set(split);
   for (const id of targets) seen.add(id);
   assert.deepEqual([...targets].map(id => split.filter(x => x === id).length), [2, 2]);
-  for (const tree of group.trees) {
+  await Promise.all(group.trees.map(async tree => {
     const { identity } = await group.sample(tree);
     assert.deepEqual(identity.proxy, tree.identity.proxy);
     assert.deepEqual(identity.agent, tree.identity.agent);
     assert.deepEqual(identity.activeRound, tree.identity.activeRound);
     assert.equal(group.peer(tree).checkpoint.host.generation, 3);
-  }
+  }));
   console.log('RSS handoffs, 4 original active rounds', { original, first, split, generations: 3 });
 } finally { await group.close(); }
 for (const id of seen) assert.ok(gone(id), 'still alive: ' + id);

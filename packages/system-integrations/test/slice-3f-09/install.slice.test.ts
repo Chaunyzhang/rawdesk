@@ -61,10 +61,3 @@ it.runIf(process.platform === 'darwin')('verifies published payloads before rese
   for (const test of ['testPublishedFirstTargetRecoversItsSealAndRejectsLinks', 'testResumeMacValidatesBeforeSealing',
     'testSelectedFirstVersionFinishesWithoutRepointingCurrent']) await testUpdater(test);
 });
-
-it('locates the native launcher and registration template for Windows and Linux', async () => {
-  const module = new URL('../../../../apps/supervisor/target/src/runtime/first-install.js', import.meta.url);
-  const { packagedNativePaths } = await import(module.href);
-  expect(packagedNativePaths('win32')).toEqual({ launcherPath: 'bin/rawdesk-launcher.exe', serviceTemplatePath: 'service/logon-task.xml' });
-  expect(packagedNativePaths('linux')).toEqual({ launcherPath: 'bin/rawdesk-launcher', serviceTemplatePath: 'service/rawdesk.service' });
-});

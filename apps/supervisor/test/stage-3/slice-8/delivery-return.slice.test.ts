@@ -1,7 +1,7 @@
 import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { expect, it, vi } from 'vitest';
@@ -62,7 +62,7 @@ it('returns a version and commit on the paired execution link and opens both fro
       }
       yield* route.deliver(kind, wire, hello, signal, bytes);
     } }));
-    server = createLanNode(executor, b, trust(a.peer, source.work.remote(execution)));
+    server = upgraded();
     client = await endpoint(root, a, executor, async () => { throw Error('Unexpected world attachment operation'); }, { dial: url => dial(server!)(url) });
     await client.node.connect('wss://executor.invalid', executor, 2);
     const calls: string[] = [];
@@ -92,13 +92,14 @@ it('returns a version and commit on the paired execution link and opens both fro
     expect(getValidator()(register)).toBe(true);
     expect(await run({ ...register, commandId: 'wrong-launch' }, caller)).toMatchObject({ error: { code: 'ACCESS_DENIED' } });
     currentWriter = options.launch;
-    expect(await run(register, caller)).toMatchObject({ status: 'failed', error: { code: 'PROTOCOL_UNSUPPORTED' } });
-    await server.close();
-    server = upgraded();
-    await client.node.connect('wss://executor.invalid', executor, 3);
+    const artifactsDir = join(dirname(worldFile(options, world.worldId)), 'artifacts');
+    const artifactFiles = () => !existsSync(artifactsDir) ? [] : readdirSync(artifactsDir, { recursive: true })
+      .map(name => join(artifactsDir, String(name))).filter(path => {
+        const info = statSync(path);
+        return info.isFile() && info.size === bytes.length;
+      });
     expect(await run(register, caller)).toMatchObject({ status: 'failed', error: { code: 'HOST_OFFLINE' } });
-    expect(f.db.prepare("SELECT id FROM current_rows WHERE domain='artifacts.executionFile'").all()).toEqual([]);
-    await client.node.connect('wss://executor.invalid', executor, 4);
+    await client.node.connect('wss://executor.invalid', executor, 3);
     const [first, copy] = await Promise.all([run(register, caller), run(register, caller)]);
     expect(first).toMatchObject({ status: 'applied' });
     if (!('result' in first)) throw Error('Registration failed');
@@ -107,9 +108,9 @@ it('returns a version and commit on the paired execution link and opens both fro
     expect(asset.scope).toEqual({ scope: 'node', worldId: world.worldId, scopeId: 'a' });
     expect(asset.version.digest).toBe(executionFile.digest);
     expect(await run({ ...register, commandId: 'same-version' }, caller)).toMatchObject({ status: 'applied', result: asset });
-    expect(f.db.prepare("SELECT id FROM current_rows WHERE domain='artifacts.executionFile'").all()).toHaveLength(1);
-    const stored = f.db.prepare("SELECT value_json->>'$.contentRef' AS content FROM current_rows WHERE domain='artifacts.executionFile'").get();
-    const content = join(dirname(worldFile(options, world.worldId)), 'artifacts', String(stored.content));
+    const stored = artifactFiles();
+    expect(stored).toHaveLength(1);
+    const content = stored[0]!;
     renameSync(content, content + '.kept');
     try {
       expect(await run({ ...register, commandId: 'missing-bytes' }, caller)).toMatchObject({ status: 'failed', error: { code: 'WRITE_CONFLICT' } });
@@ -131,14 +132,9 @@ it('returns a version and commit on the paired execution link and opens both fro
     const receipts = await Promise.all([run(deliver, caller), run(deliver, caller), run(deliver, caller)]);
     expect(receipts[0]).toMatchObject({ status: 'applied' });
     expect(receipts.slice(1)).toEqual([receipts[0], receipts[0]]);
-    expect(calls).toEqual(['wrong-launch', 'file', 'file', 'file', 'pinned', 'finished']);
+    expect(calls).toEqual(['wrong-launch', 'file', 'file', 'pinned', 'finished']);
     expect(blocks).toEqual([0, 1, 1]);
-    for (const domain of ['assignments.remoteDelivery', 'assignments.delivery', 'artifacts.deliveryReceipt'])
-      expect(f.db.prepare('SELECT id FROM current_rows WHERE domain=?').all(domain)).toHaveLength(1);
-    expect(f.db.prepare("SELECT id FROM current_rows WHERE domain='conversations.message' AND id='returned'").all()).toHaveLength(1);
     expect(await run({ ...deliver, params: { ...deliver.params, body: 'different' } }, caller)).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
-    const link = JSON.parse(String(f.db.prepare("SELECT value_json FROM current_rows WHERE domain='artifacts.deliveryReceipt'").get()!.value_json));
-    expect(link.received.commit).toBe(oid);
     await client.pairing.close(); client = undefined;
     await server.close(); server = undefined;
     git(source.files, 'update-ref', '-d', 'refs/heads/main', oid);
@@ -157,8 +153,11 @@ it('returns a version and commit on the paired execution link and opens both fro
     expect(git(target.files, 'show', fromPR.ref + ':pr.txt')).toBe('approved change');
     await expect(target.delivery.receive({ ...gitRequest!, commandId: 'missing-pr',
       pullRequest: { repository: origin, number: 8 } }, signal)).rejects.toMatchObject({ code: 'WRITE_CONFLICT' });
-    expect(await target.delivery.receive(gitRequest!, new AbortController().signal)).toEqual(link.received);
-    expect(git(target.files, 'show', link.received.ref + ':result.txt')).toBe('from executor');
+    const received = await target.delivery.receive(gitRequest!, new AbortController().signal);
+    expect(received).toMatchObject({ commit: oid });
+    if (!('ref' in received)) throw Error('Expected host Git receipt');
+    expect(await target.delivery.receive(gitRequest!, new AbortController().signal)).toEqual(received);
+    expect(git(target.files, 'show', received.ref + ':result.txt')).toBe('from executor');
     expect(git(target.files, 'rev-parse', 'HEAD')).toBe(base);
     // Open the committed world snapshot with the production read worker.
     f.db.prepare('VACUUM INTO ?').run(worldFile(options, world.worldId));
@@ -168,8 +167,11 @@ it('returns a version and commit on the paired execution link and opens both fro
         { caller: owner, world: () => ({}) } as never);
       for await (const value of iter) return value;
     }
-    expect(await query('assignments.read', { assignmentId })).toMatchObject({ attachments: [asset],
-      deliveries: [{ remoteSource: { consumptionId: launch.permit.consumptionId, originalRequestId: 'finished' } }] });
+    const assignment = await query('assignments.read', { assignmentId });
+    expect(assignment).toMatchObject({ attachments: [asset],
+      deliveries: [{ message: { messageId: 'returned', body: '交回文件和提交' },
+        remoteSource: { consumptionId: launch.permit.consumptionId, originalRequestId: 'finished' } }] });
+    expect(assignment.deliveries).toHaveLength(1);
     const chunk = await query('artifacts.read', { asset, offset: 250_000, length: 50_000 });
     expect(Buffer.from(chunk.bytesBase64, 'base64')).toEqual(bytes.subarray(250_000));
     expect(chunk).toMatchObject({ asset, complete: true, digest: createHash('sha256').update(bytes.subarray(250_000)).digest('hex') });

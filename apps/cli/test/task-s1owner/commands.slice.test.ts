@@ -151,7 +151,7 @@ it.runIf(process.platform === 'darwin')('runs owner commands through the CLI ent
     if (existsSync(root)) rmSync(socketDirectory(endpoint), { recursive: true, force: true });
     rmSync(dir, { recursive: true, force: true });
   }
-}, 60_000);
+}, 20_000);
 
 it('reports a local missing file without suggesting desktop confirmation', async () => {
   const output = vi.spyOn(console, 'log').mockImplementation(() => {});

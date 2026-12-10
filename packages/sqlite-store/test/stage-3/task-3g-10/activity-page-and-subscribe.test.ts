@@ -120,88 +120,60 @@ it('uses SQLite indexes without full table scans and keeps readRoles query count
     });
   });
 
-  // EXPLAIN QUERY PLAN checks for exact production SQL across events, role-changes, and all batched current_rows queries.
-  const checkPlan = (sql: string, params: (string | number)[], extra?: (details: string) => void) => {
-    const rows = reader.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params);
+  // Capture real production SQL from openRoleActivityRead and verify EXPLAIN QUERY PLAN uses indexes without table scans.
+  const captured: { sql: string; args: unknown[] }[] = [];
+  const captureDb = new DatabaseSync(db.location()!, { readOnly: true });
+  try {
+    const orig = captureDb.prepare.bind(captureDb);
+    captureDb.prepare = ((sql: string) => {
+      const stmt = orig(sql);
+      for (const method of ['get', 'all', 'iterate'] as const) {
+        const fn = stmt[method].bind(stmt);
+        (stmt as unknown as Record<string, unknown>)[method] = (...args: unknown[]) => {
+          captured.push({ sql, args });
+          return (fn as (...a: unknown[]) => unknown)(...args);
+        };
+      }
+      return stmt;
+    }) as typeof captureDb.prepare;
+    const capturedGlobal = openRoleActivityRead(captureDb, { world }, ownerViewer);
+    void capturedGlobal.readRoles(roles);
+    void [...capturedGlobal.events(0, 10)];
+    void [...capturedGlobal.eventChangesAfter({ commitSequence: 0, atCommitEnd: true }, 10)];
+    void [...capturedGlobal.roleChangesAfter({ commitSequence: 0, atCommitEnd: true }, 10)];
+    const capturedScoped = openRoleActivityRead(captureDb, { world, roleId: 'r-00' }, ownerViewer);
+    void [...capturedScoped.events(0, 10)];
+    void [...capturedScoped.eventChangesAfter({ commitSequence: 0, atCommitEnd: true }, 10)];
+    void [...capturedScoped.roleChangesAfter({ commitSequence: 0, atCommitEnd: true }, 10)];
+  } finally {
+    captureDb.close();
+  }
+  const indexedQueries = captured.filter(q =>
+    /\bFROM\b/.test(q.sql) && (
+      q.sql.includes('activity_role_events') || q.sql.includes('activity_events') ||
+      q.sql.includes('activity_role_changes') || q.sql.includes('activity_role_assignments') ||
+      (q.sql.includes('current_rows') && q.sql.includes('WHERE'))
+    ));
+  expect(indexedQueries.length).toBeGreaterThanOrEqual(8);
+  expect(indexedQueries.some(q => q.sql.includes("cr.domain='occupancy.liveResource'"))).toBe(true);
+  expect(indexedQueries.some(q => q.sql.includes('activity_role_assignments'))).toBe(true);
+  expect(indexedQueries.some(q => q.sql.includes("domain IN ('assignments.delivery','assignments.action'"))).toBe(true);
+  for (const { sql, args } of indexedQueries) {
+    const rows = reader.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...(args as never[]));
     const details = rows.map(r => String((r as { detail: unknown }).detail)).join(' | ');
-    expect(details).toContain('SEARCH');
-    expect(details).not.toContain('SCAN events');
-    expect(details).not.toContain('SCAN current_rows');
-    expect(details).not.toContain('current_rows_sequence');
-    extra?.(details);
-  };
-
-  checkPlan(
-    `SELECT e.event_json, are.ordinal FROM activity_role_events are
-     JOIN events e USING (event_id)
-     WHERE are.role_id = ? AND are.commit_sequence > ? AND are.commit_sequence <= ?
-     ORDER BY are.commit_sequence DESC, are.ordinal DESC, are.event_id DESC`,
-    ['r-00', 0, 10],
-    d => expect(d).not.toContain('activity_events'),
-  );
-  checkPlan(
-    `SELECT e.event_json, ae.ordinal FROM activity_events ae JOIN events e USING (event_id)
-     WHERE ae.commit_sequence > ? AND ae.commit_sequence <= ?
-     ORDER BY ae.commit_sequence DESC, ae.ordinal DESC, ae.event_id DESC`,
-    [0, 10],
-  );
-  checkPlan(
-    `SELECT commit_sequence, role_id FROM activity_role_changes
-     WHERE role_id = ? AND commit_sequence >= ? AND commit_sequence <= ?
-     ORDER BY commit_sequence ASC`,
-    ['r-00', 0, 10],
-  );
-  checkPlan(
-    `SELECT cr.domain,cr.version,cr.value_json,cr.commit_sequence,j.value AS aid
-     FROM json_each(?) j CROSS JOIN current_rows cr
-     WHERE cr.domain IN ('assignments.delivery','assignments.action','assignments.todo','assignments.graph')
-       AND json_extract(cr.value_json,'$.assignmentId') = j.value
-     ORDER BY cr.commit_sequence,cr.id`,
-    [JSON.stringify(['assn-r-00'])],
-  );
-  checkPlan(
-    `SELECT cr.id,cr.value_json FROM json_each(?) j CROSS JOIN current_rows cr
-     WHERE cr.domain='execution.providerRequest' AND cr.value_json ->> '$.attemptId' = j.value
-     ORDER BY cr.commit_sequence,cr.id`,
-    [JSON.stringify(['att-r-00'])],
-  );
-  checkPlan(
-    `SELECT cr.value_json FROM json_each(?) j CROSS JOIN current_rows cr
-     WHERE cr.domain='execution.reconciliation' AND cr.value_json ->> '$.decision.round.attemptId' = j.value
-     ORDER BY cr.commit_sequence,cr.id`,
-    [JSON.stringify(['att-r-00'])],
-  );
-  checkPlan(
-    `SELECT j.value AS rid, cr.value_json FROM json_each(?) j CROSS JOIN current_rows cr
-     WHERE cr.domain='wakeups.wait' AND cr.value_json ->> '$.status'='pending'
-       AND cr.value_json ->> '$.role.roleId' = j.value
-     ORDER BY cr.commit_sequence,cr.id`,
-    [JSON.stringify(roles)],
-  );
-  checkPlan(
-    `SELECT j.value AS rid, cr.value_json FROM json_each(?) j CROSS JOIN current_rows cr
-     WHERE cr.domain='wakeups.occurrence' AND cr.value_json ->> '$.status'='pending'
-       AND cr.value_json ->> '$.role.roleId' = j.value
-     ORDER BY cr.commit_sequence,cr.id`,
-    [JSON.stringify(roles)],
-  );
-  checkPlan(
-    `SELECT j.value ->> '$[0]' AS rid, cr.value_json FROM json_each(?) j CROSS JOIN current_rows cr
-     WHERE cr.domain='occupancy.liveResource'
-       AND cr.value_json ->> '$.resource.target.round.role.roleId' = j.value ->> '$[0]'
-       AND cr.value_json ->> '$.resource.target.round.occupancyGeneration' = j.value ->> '$[1]'
-     ORDER BY cr.commit_sequence,cr.id`,
-    [JSON.stringify(roles.map(id => [id, 1]))],
-    d => expect(d).toContain('activity_live_resource_role'),
-  );
-  checkPlan(
-    `SELECT ara.role_id,ara.assignment_id FROM json_each(?) j
-     CROSS JOIN activity_role_assignments ara ON ara.role_id = j.value
-     CROSS JOIN current_rows a ON a.domain='assignments.assignment' AND a.id=ara.assignment_id
-     ORDER BY a.commit_sequence,a.id`,
-    [JSON.stringify(roles)],
-    d => expect(d).toContain('sqlite_autoindex_activity_role_assignments_1'),
-  );
+    expect(details, sql).toContain('SEARCH');
+    expect(details, sql).not.toMatch(/\bSCAN (?:events|current_rows|cr|a|e|ae|are|c|activity_events|activity_role_events|activity_role_changes|activity_role_assignments)\b/);
+    if (sql.includes("cr.domain='occupancy.liveResource'")) {
+      expect(details, sql).toContain('activity_live_resource_role');
+    }
+    if (sql.includes('activity_role_assignments')) {
+      expect(details, sql).toContain('sqlite_autoindex_activity_role_assignments_1');
+    }
+    if (sql.includes("domain IN ('assignments.delivery','assignments.action'")) {
+      expect(details, sql).toContain('activity_work_by_assignment');
+    }
+    if (!sql.includes('LIMIT 1')) expect(details, sql).not.toContain('current_rows_sequence');
+  }
 
   // Constant SQL statement count & execution count across role counts (including interrupts, waits, occurrences, liveResources, and batched deliveries).
   const isVisibilityProbe = (sql: string) =>

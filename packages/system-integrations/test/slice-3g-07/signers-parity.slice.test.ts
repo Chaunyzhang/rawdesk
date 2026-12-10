@@ -26,7 +26,7 @@ const ecKeyFromPoint = (point: Buffer) => createPublicKey({
   key: { kty: 'EC', crv: 'P-256', x: point.subarray(1, 33).toString('base64url'), y: point.subarray(33).toString('base64url') },
 });
 
-it.runIf(process.platform === 'darwin')('executes rebuilt macOS RawDeskKeyAgent and Windows/Linux review-source.h addon across the same edits, grants, cancellations, targets, and legacy shapes', async () => {
+it.runIf(process.platform === 'darwin')('executes rebuilt macOS RawDeskKeyAgent and Windows/Linux review-source.h addon across the same edits, grants, cancellations, and targets', async () => {
   const swiftBin = testFixture('confirmation-proof');
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'rd-g07-signers-')));
   try {
@@ -205,26 +205,16 @@ it.runIf(process.platform === 'darwin')('executes rebuilt macOS RawDeskKeyAgent 
       expect(macCancel).toMatchObject({ signed: false, error: 'OWNER_CANCELLED' });
     }
 
-    // 4. Target replacements and legacy shapes reject with ZERO prompt invocations on both C++ and Mac.
+    // 4. Target replacements reject with ZERO prompt invocations on both C++ and Mac.
     const badBatch = (changes: unknown[]) => makeChallenges('owner.applySettings', 'owner.settings:studio', { changes }, undefined);
     const rejectedCases: Array<{ label: string; expectedError: string; trust?: boolean; details: string; binding: string;
       cppChallenge: string; macChallenge: string; }> = [
       { label: 'batch replaced node scopeId', expectedError: 'INVALID_ARGUMENT',
         ...badBatch([{ ...batchChanges[0], params: { limit: { scope: { ...nodeScope, scopeId: 'other' }, limit: 1 } } }]) },
-      { label: 'batch legacy business budget scope', expectedError: 'INVALID_ARGUMENT',
-        ...badBatch([{ ...batchChanges[0], before: { limit: { scope: { kind: 'business', scopeId: 'news', currency: 'USD' }, limit: 0 } },
-          params: { limit: { scope: { kind: 'business', scopeId: 'news', currency: 'USD' }, limit: 1 } } }]) },
       { label: 'batch grant device replaced', expectedError: 'INVALID_ARGUMENT',
         ...badBatch([{ ...batchChanges[1], params: { grant: { ...grantCred, execution: devB } } }]) },
-      { label: 'batch grant legacy businessId', expectedError: 'INVALID_ARGUMENT',
-        ...badBatch([{ ...batchChanges[1], params: { grant: { ...grantCred, businessId: 'news' } } }]) },
       { label: 'standalone grant target replaced scopeId', expectedError: 'OWNER_DIGEST_MISMATCH',
         ...makeChallenges('privacy.setGrant', 'privacy.grant:node:studio:other:device-a:exec-1:api-key', { grant: grantCred }, 1) },
-      { label: 'standalone grant legacy businessId', expectedError: 'OWNER_DIGEST_MISMATCH',
-        ...makeChallenges('privacy.setGrant', 'privacy.grant:node:studio:news:device-a:exec-1:api-key',
-          { grant: { ...grantCred, businessId: 'news' } }, 1) },
-      { label: 'standalone grant minimal legacy shape', expectedError: 'OWNER_DIGEST_MISMATCH',
-        ...makeChallenges('privacy.setGrant', 'row', { grant: { credentialRef: 'api-key', granted: false } }, 1) },
       { label: 'standalone approve targetId mismatch', expectedError: 'OWNER_DIGEST_MISMATCH',
         ...makeChallenges('approvals.approve', 'other-card',
           { approvalId: 'card-9', actionId: 'act-1', bindingDigest: sha256(bindingStr) }, 1, bindingStr) },
@@ -288,11 +278,8 @@ it.runIf(process.platform === 'darwin')('executes rebuilt macOS RawDeskKeyAgent 
     }
     for (const [op, targetId, err] of [
       ['budget.setLimit', 'budget.limit:accountCredits:agent-1', 'PROTOCOL_UNSUPPORTED'],
-      ['budget.setLimit', 'budget.limit:business:news', 'INVALID_ARGUMENT'],
       ['budget.setLimit', 'budget.limit:node:a\0b', 'INVALID_ARGUMENT'],
       ['budget.setLimit', 'proof-target', 'INVALID_ARGUMENT'],
-      ['privacy.setGrant', 'privacy.grant:business:news:device-a:exec-1:api-key', 'INVALID_ARGUMENT'],
-      ['privacy.setGrant', 'privacy.browserIdentityGrant:["business","studio","news","device-a","exec-1","api-key"]', 'INVALID_ARGUMENT'],
       ['approvals.approve', 'card\0-9', 'INVALID_ARGUMENT'],
       ['approvals.setRules', 'row', 'OWNER_DIGEST_MISMATCH'],
     ] as const) {

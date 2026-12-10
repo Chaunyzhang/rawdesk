@@ -404,4 +404,4 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
   }
   if (failures.length === 1) throw failures[0];
   if (failures.length > 1) throw new AggregateError(failures, 'Wakeups fixture failed');
-}, 60_000);
+}, 20_000);

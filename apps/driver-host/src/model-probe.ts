@@ -8,11 +8,6 @@ import { codexLaunchArgs, codexPermissionModes } from '@rawdesk/driver-codex/cap
 import { listCodexModels } from '@rawdesk/driver-codex/models';
 
 type Config = { driverId: string; executable: string; configDir: string; timeoutMs?: number };
-const defaultTimeoutMs = 8000;
-
-function resolveTimeoutMs(value: unknown) {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : defaultTimeoutMs;
-}
 
 // No thread is started. Only initialize and model/list are sent.
 async function codexModels(config: Config, cwd: string, timeoutMs: number) {
@@ -56,7 +51,7 @@ async function codexModels(config: Config, cwd: string, timeoutMs: number) {
 
 export async function queryInstalledModels(input: string) {
   const config: Config = JSON.parse(input);
-  const timeoutMs = resolveTimeoutMs(config.timeoutMs);
+  const timeoutMs = config.timeoutMs ?? 8000;
   const cwd = process.cwd();
   const observedAtMs = Date.now();
   let models;

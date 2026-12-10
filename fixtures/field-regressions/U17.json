@@ -6,7 +6,7 @@
   "status": "enforced",
   "owner": "F04",
   "b": {
-    "path": "apps/engine/test/stage-3/task-i17/agents.test.ts",
+    "path": "apps/engine/test/agents/work-directories-and-handoff.test.ts",
     "name": "keeps the ledger ID and configuration revision of a handwritten single-login installation when its role selects Claude"
   },
   "assertion": "已有，直接选 Agent 能取得登录去向并任命，重选保留既有账号账本 ID 与配置版本。",

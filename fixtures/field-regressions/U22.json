@@ -6,15 +6,15 @@
   "status": "enforced",
   "owner": "i19",
   "b": {
-    "path": "apps/engine/test/stage-3/task-i19/organization-notice.test.ts",
-    "name": "#19 keeps RAW and owner edits to the PM prompt and model in notifications and restorable revisions"
+    "path": "apps/engine/test/organization/organization-notice.test.ts",
+    "name": "keeps RAW and owner edits to the PM prompt and model in notifications and restorable revisions"
   },
   "assertion": "老板待办和对话只返回真实问题卡。两种修改各发一条具名系统通知，无待处理状态或待办推送，修订保留作者、字段和上一版本并可恢复。",
   "proof": {
     "red": "08800c4：同一 B 用例在两个岗位对话中读到组织变更卡，单卡查询也能读到，CEO 变更为 open，正文要求查看。",
     "green": "i19 主线合入 cbab3fa（合并 F08 D 切片 4eecf60）：同一 B 用例覆盖 CEO 和老板修改，待办、对话（含岗位间卡片对老板透明）、单卡（系统通知返 ACCESS_DENIED）、系统订阅、修订与恢复在 4eecf60 通过。 Stage-3G G04/G11/G16 将用例与条目按 ceo→raw 统一，在 build/int2 复验 RAW 与老板修改 PM 配置的待办、对话、系统通知、ACCESS_DENIED 及修订恢复通过。"
   },
-  "d": "读侧与控制（apps/engine/test/slice-3f-08/views.slice.test.ts、apps/supervisor/test/slice-ichain/chain.test.ts），通过公开查询核对岗位对话、系统通知和修订记录，再恢复 PM 的旧提示词和模型配置。",
+  "d": "读侧与修订通知（apps/engine/test/slice-3f-08/views.slice.test.ts、apps/engine/test/slice-3h-04/e2e-template-rules.slice.test.ts），通过公开查询核对组织设置修订、系统通知与修订记录（restoreVersion 回退由 B 用例覆盖）。",
   "f": {
     "status": "待原现场核验",
     "evidence": null,

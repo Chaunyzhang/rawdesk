@@ -305,7 +305,7 @@ macTest('hands off each SDK session at its own safe point and resumes the same C
     try { for (const close of cleanups.reverse()) await close(); }
     finally { await rm(root, { recursive: true, force: true }); }
   }
-}, 120_000);
+}, 20_000);
 
 macTest('preserves a pending canUseTool across a planned handoff and withdraws a successor request exactly once on EOF', async () => {
   const root = await mkdtemp(join(tmpdir(), 's7-permission-'));
@@ -353,4 +353,4 @@ macTest('preserves a pending canUseTool across a planned handoff and withdraws a
     try { for (const close of cleanups.reverse()) await close(); }
     finally { await rm(root, { recursive: true, force: true }); }
   }
-}, 60_000);
+}, 20_000);

@@ -4,19 +4,19 @@ import ts from 'typescript';
 import { dispatchSlice } from './test-field-regressions.mjs';
 
 export const commonTests = [
-  'apps/engine/test/stage-3/task-i18/relay.test.ts',
-  'apps/engine/test/s1view/round-history.test.ts',
-  'apps/engine/test/stage-2/task-4/world-evidence.test.ts',
-  'apps/engine/test/stage-2/task-11/provider-requests.test.ts',
-  'apps/engine/test/stage-3/task-h03/contracts-cli-and-packaging.test.ts',
-  'apps/engine/test/task-18/intervene.test.ts',
-  'packages/command-runtime/test/stage-2/task-32/accounts.test.ts',
+  'apps/engine/test/mailbox/relay.test.ts',
+  'apps/engine/test/reads/round-history.test.ts',
+  'apps/engine/test/owner/world-evidence.test.ts',
+  'apps/engine/test/rounds/provider-requests.test.ts',
+  'apps/engine/test/organization/plugin-contracts-and-boundaries.test.ts',
+  'apps/engine/test/mailbox/intervene.test.ts',
+  'packages/command-runtime/test/budget/accounts.test.ts',
   'packages/domains/privacy/test/task-10/injection.test.ts',
   'packages/driver-agy/test/stage-2/task-10/acp.test.ts',
-  'packages/driver-claude/test/stage-2/task-8/control.test.ts',
+  'packages/driver-claude/test/control/control.test.ts',
   'packages/driver-codex/test/stage-2/task-9/codex.test.ts',
   'packages/search-views/test/stage-2/task-29/role-activity.test.ts',
-  'packages/sqlite-store/test/task-2/fault-replay.test.ts',
+  'packages/sqlite-store/test/transactions/fault-replay.test.ts',
 ];
 
 export const commonChecks = [
@@ -27,7 +27,7 @@ export const commonChecks = [
 
 const proxy = 'apps/tree-proxy';
 // Process-spawning test files that do not follow the *.slice.test.ts suffix.
-export const mailboxSliceTest = 'apps/supervisor/test/stage-2/task-wire/mailbox.test.ts';
+export const mailboxSliceTest = 'apps/supervisor/test/mailbox/mailbox.test.ts';
 // These inputs are exercised by the gate and its own proofs. Build and
 // packaging scripts remain shared inputs to the workspace projects.
 const gateScripts = new Set(['scripts/test.mjs', 'scripts/test-common.mjs', 'scripts/test-field-regressions.mjs']);
