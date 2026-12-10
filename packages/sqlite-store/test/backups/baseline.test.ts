@@ -16,7 +16,7 @@ import { applyBaselineMutation, baselineManifestFile, prepareBaseline, retention
 import { verifyBaseline } from '@rawdesk/sqlite-store/backup/verify';
 import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
-import { caller, world, letter } from '../task-2/letter.js';
+import { caller, world, letter } from '../letter.js';
 
 // Use the engine's installed artifact store, as in production wiring.
 const engine = createRequire(new URL('../../../../apps/engine/package.json', import.meta.url));

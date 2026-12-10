@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
 import { prepareBaseline, type BaselinePreparation } from '@rawdesk/sqlite-store/backup/snapshot';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
-import { world } from '../task-2/letter.js';
+import { world } from '../letter.js';
 
 it.each([true, false])('reads the copied ticket with the optional copy observer enabled=%s', async observed => {
   const root = await mkdtemp(join(tmpdir(), 'pressure-baseline-'));

@@ -6,7 +6,7 @@ import { execute } from '@rawdesk/command-runtime/execute';
 import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
 import { startWorldReader } from '@rawdesk/sqlite-store/read-worker';
 import { worldTransactions, startWorldWriter } from '@rawdesk/sqlite-store/writer';
-import { caller, world, letter, letterHandler } from '../task-2/letter.js';
+import { caller, world, letter, letterHandler } from '../letter.js';
 
 const dirs: string[] = [];
 function database() {

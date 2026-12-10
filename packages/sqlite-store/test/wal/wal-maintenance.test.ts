@@ -9,7 +9,7 @@ import { Worker } from 'node:worker_threads';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { planWalMaintenance, startWalMaintenance, type WalMaintenanceState } from '@rawdesk/sqlite-store/wal-maintenance';
 import { checkpointWorld, openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
-import { world } from '../task-2/letter.js';
+import { world } from '../letter.js';
 
 const MiB = 1024 * 1024;
 const moveBytes = 64 * MiB;

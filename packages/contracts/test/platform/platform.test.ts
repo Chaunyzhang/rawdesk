@@ -1,0 +1,52 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { expect, expectTypeOf, it } from 'vitest';
+import { canonicalJson, platformLayout } from '@rawdesk/contracts/base';
+import { getValidator as base } from '@rawdesk/contracts/base/validate';
+import { getValidator as update } from '@rawdesk/contracts/update/validate';
+import type { NativeInstallPort } from '@rawdesk/contracts/update';
+
+it('resolves Mac, Windows and Linux instance layouts and endpoints', () => {
+  const mac = platformLayout('darwin');
+  expect(mac.instanceRoot('/user', 'dev')).toBe('/user/Library/Application Support/RawDesk/instances/dev');
+  expect(mac.worldDatabase('name / one')).toBe('worlds/world-name%20%2F%20one/world.sqlite');
+  expect(mac.localEndpoint('501', 'digest', 'launch-1')).toBe('/tmp/rd-501-digest/e-launch-1.sock');
+  const linux = platformLayout('linux');
+  expect(linux.instanceRoot('/user', 'dev', '')).toBe('/user/.local/share/rawdesk/instances/dev');
+  expect(linux.instanceRoot('/user', 'dev', '/data')).toBe('/data/rawdesk/instances/dev');
+  expect(linux.instanceFiles.launcher).toBe('bin/rawdesk-launcher');
+  expect(linux.serviceManager).toBe('systemdUser');
+  const windows = platformLayout('win32');
+  expect(windows.serviceManager).toBe('windowsLogonTask');
+  expect(windows.instanceRoot('C:\\Users\\test', 'dev', '')).toBe('C:\\Users\\test\\AppData\\Local\\RawDesk\\instances\\dev');
+  type SelectInput = Parameters<NativeInstallPort['selectVersion']>[0];
+  expectTypeOf<{ target: { platform: 'win32'; arch: 'x64' }; instanceRoot: string; versionDirectory: string }>().toExtend<SelectInput>();
+  expectTypeOf<{ target: { platform: 'win32'; arch: 'x64' }; versionDirectory: string }>().not.toExtend<SelectInput>();
+  expect(windows.instanceRoot('C:/Users/test', 'dev', 'D:/Local')).toBe('D:/Local\\RawDesk\\instances\\dev');
+  expect(windows.worldDatabase('C:\\instance', 'a/b')).toBe('C:\\instance\\worlds\\world-a%2Fb\\world.sqlite');
+  expect(windows.instanceFiles.launcher).toBe('bin\\rawdesk-launcher.exe');
+  expect(windows.localEndpoint('S-1-5-21', 'one', 'supervisor')).toBe('\\\\.\\pipe\\rawdesk-S-1-5-21-one-s');
+  expect(windows.localEndpoint('S-1-5-21', 'two', 'supervisor')).not.toBe(windows.localEndpoint('S-1-5-21', 'one', 'supervisor'));
+  const config = base('#/definitions/InstanceConfiguration');
+  for (const mode of ['world', 'executor']) {
+    expect(config({ address: { deviceId: 'host', instanceId: 'prod' }, kind: 'production', mode })).toBe(true);
+    expect(config({ address: { deviceId: 'host', instanceId: 'local-test' }, kind: 'test', mode })).toBe(true);
+    expect(config({ address: { deviceId: 'host', instanceId: 'prod' }, kind: 'test', mode })).toBe(false);
+  }
+});
+
+it('requires the named digest and executable paths on portable builds', () => {
+  const { build } = JSON.parse(readFileSync(new URL('../../../../fixtures/upgrades/manifest-signatures.json', import.meta.url), 'utf8'));
+  const portable = update('#/definitions/SignedPlatformBuild');
+  expect(portable(build)).toBe(true);
+  const namedMac = { ...build, manifest: { ...build.manifest, artifactDigestFormat: 'darwin-v1' } };
+  expect(portable(namedMac)).toBe(true);
+  expect(createHash('sha256').update(canonicalJson(build.manifest)).digest('hex')).toBe(build.proof.manifestDigest);
+  for (const platform of ['win32', 'linux']) {
+    const manifest = { ...build.manifest, platform, artifactDigestFormat: 'portable-v2', executablePaths: ['bin/工具'] };
+    expect(portable({ ...build, manifest })).toBe(true);
+    expect(portable({ ...build, manifest: { ...build.manifest, platform } })).toBe(false);
+    expect(portable({ ...build, manifest: { ...build.manifest, platform, artifactDigestFormat: 'portable-v2' } })).toBe(false);
+    expect(portable({ ...build, manifest: { ...manifest, executablePaths: ['../escape'] } })).toBe(false);
+  }
+});

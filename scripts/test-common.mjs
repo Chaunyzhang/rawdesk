@@ -11,11 +11,11 @@ export const commonTests = [
   'apps/engine/test/organization/plugin-contracts-and-boundaries.test.ts',
   'apps/engine/test/mailbox/intervene.test.ts',
   'packages/command-runtime/test/budget/accounts.test.ts',
-  'packages/domains/privacy/test/task-10/injection.test.ts',
+  'packages/domains/privacy/test/injection/injection.test.ts',
   'packages/driver-agy/test/acp/acp.test.ts',
   'packages/driver-claude/test/control/control.test.ts',
   'packages/driver-codex/test/protocol/codex.test.ts',
-  'packages/search-views/test/stage-2/task-29/role-activity.test.ts',
+  'packages/search-views/test/activity/role-activity.test.ts',
   'packages/sqlite-store/test/transactions/fault-replay.test.ts',
 ];
 
