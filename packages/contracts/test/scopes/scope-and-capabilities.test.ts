@@ -27,6 +27,9 @@ const { accountHandlers } = engineRequire('@rawdesk/command-runtime/account-comm
 const { organizationHandlers } = engineRequire('@rawdesk/command-runtime/organization-commands') as {
   organizationHandlers: () => Record<string, unknown>;
 };
+const { pricingHandlers } = engineRequire('@rawdesk/command-runtime/pricing-commands') as {
+  pricingHandlers: (history: () => unknown[]) => Record<string, unknown>;
+};
 const { executeSetGrant, issueOwnerChallenge } = engineRequire('@rawdesk/command-runtime/owner-authorize') as {
   issueOwnerChallenge: (writer: unknown, command: unknown, caller: unknown, control: unknown, now?: () => number) => { status: string; result?: Record<string, unknown> };
   executeSetGrant: (writer: unknown, command: unknown, caller: unknown, control: unknown, now?: () => number) => { status: string; result?: Record<string, unknown>; error?: Record<string, unknown> };
@@ -198,6 +201,17 @@ it.each([
 
     // 4. Round admission charges ONLY applicable ledger buckets (and neither refuses all non-selectable node usage).
     if (ctx.budget || ctx.cred) {
+      const pricing = pricingHandlers(() => []);
+      expect(execute(writer, {
+        protocolMajor: 1, commandId: 'pub-m1', method: 'pricing.publish', target: actualWorld,
+        params: {
+          table: {
+            version: 'fixture-m1', vendor: 'codex', currency: 'USD', sourceRef: 'fixture-prices',
+            tokensPerUnit: 1_000_000, effectiveFromMs: 0,
+            models: [{ model: 'm1', rates: { input: 5_000_000, output: 5_000_000, cacheRead: 0, cacheCreation: 0 } }],
+          },
+        },
+      }, caller, pricing['pricing.publish']).status).toBe('applied');
       writer.commit({ protocolMajor: 1, method: 'test.round', commandId: 'r-1', target: actualWorld, params: {} }, caller, tx => {
         const reg = registerAccount(tx, { execution: source, driverId: 'codex', configRef: 'c1', authMode: 'apiKey' });
         tx.apply(reg.changes);
