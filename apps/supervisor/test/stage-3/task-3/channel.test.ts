@@ -208,30 +208,33 @@ it.each(['command', 'query'] as const)('reports a server-side %s deadline even i
     } finally { timeout.mockRestore(); }
   }));
 
-it('a completed RPC sends no cancel, and a cancelled write can fail later', () =>
-  withExecutor(async ({ client, peer, wire }) => {
-    const original = WebSocket.prototype.send, cancel = vi.fn(), writing = Promise.withResolvers<(err: Error) => void>();
+it('a completed RPC does not cancel on the peer, while an aborted in-flight RPC cancels on the peer', () =>
+  withExecutor(async ({ client, peer, ports, wire }) => {
+    const signals = new Map<string, AbortSignal>(), started = Promise.withResolvers<void>(), cancelled = Promise.withResolvers<void>();
     const second = { ...wire, commandId: randomUUID() }, stop = new AbortController();
-    const send = vi.spyOn(WebSocket.prototype, 'send').mockImplementation(function (this: unknown, ...args: unknown[]) {
-      const frame = JSON.parse(String(args[0]));
-      if (frame.type === 'cancel') cancel();
-      if (frame.type === 'call' && frame.wire.commandId === second.commandId) {
-        writing.resolve(args[1] as (err: Error) => void);
+    const deliver = ports.deliver.bind(ports);
+    const spy = vi.spyOn(ports, 'deliver').mockImplementation(async function* (kind, req, hello, signal, bytes) {
+      signals.set(req.commandId, signal);
+      if (req.commandId === second.commandId) {
+        signal.addEventListener('abort', () => cancelled.resolve(), { once: true });
+        started.resolve();
+        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
         return;
       }
-      return original.apply(this, args);
+      yield* deliver(kind, req, hello, signal, bytes);
     });
     try {
       await expect(client.request(peer, 'query', wire)).resolves.toEqual({});
-      expect(cancel).not.toHaveBeenCalled();
+      await expect(client.request(peer, 'query', { ...wire, commandId: randomUUID() })).resolves.toEqual({});
+      expect(signals.get(wire.commandId)?.aborted).toBe(false);
+
       const reply = client.request(peer, 'query', second, undefined, stop.signal);
-      const rejectWrite = await writing.promise;
+      await started.promise;
       stop.abort();
       await expect(reply).rejects.toMatchObject({ error: { code: 'HOST_OFFLINE', correlationId: second.commandId } });
-      rejectWrite(Error('closed during write'));
-      await new Promise<void>(resolve => setImmediate(resolve));
-      expect(cancel).toHaveBeenCalledOnce();
-    } finally { send.mockRestore(); }
+      await cancelled.promise;
+      expect(signals.get(second.commandId)?.aborted).toBe(true);
+    } finally { spy.mockRestore(); }
   }));
 
 it('a pong after waking cannot renew revoked trust', async () => {

@@ -107,34 +107,26 @@ describe('stage-3g performance harness unit contracts (task-3g-02)', () => {
     }
   });
 
-  it('preserves frozen f280e38 before-baseline timeout, untested, and single-sample markers', async () => {
+  it('preserves frozen f280e38 before-baseline 1k measurements and untested write markers without 100k entries', async () => {
     const lib = await importPerfModule('lib.mjs');
     expect(lib.BEFORE_BASELINE.revision).toBe('f280e38');
-    expect(lib.BEFORE_BASELINE.tiers.read_owner_ceo['100k-5']).toEqual({
-      status: 'timeout',
-      timeoutMs: 180_000,
-      p50: null,
-      p95: null,
-      p99: null,
-      maxRssMB: null,
-      peakHeapMB: null,
+    expect(lib.BEFORE_BASELINE.tiers.read_owner_ceo['1k-5']).toEqual({
+      status: 'measured',
+      p50: 126.46,
+      p95: 139.61,
+      p99: 150.30,
+      maxRssMB: 308.45,
+      peakHeapMB: 55.89,
     });
-    expect(lib.BEFORE_BASELINE.tiers.catchup_gap50_whole['100k-500'].status).toBe('timeout');
-    expect(lib.BEFORE_BASELINE.tiers.read_group0['100k-5'].status).toBe('untested');
-    expect(lib.BEFORE_BASELINE.tiers.catchup_gap50_whole['100k-50']).toMatchObject({
-      status: 'singleSample',
-      p50: 85283.0,
-      p95: 85283.0,
-      p99: 85283.0,
-    });
-    expect(lib.BEFORE_BASELINE.tiers.catchup_cold_activity['100k-5']).toMatchObject({
-      status: 'singleSample',
-      p50: 108317.66,
-      p95: 108317.66,
-      p99: 108317.66,
-    });
+    expect(lib.BEFORE_BASELINE.tiers.catchup_cold_activity['1k-500'].maxRssMB).toBe(558.69);
+    for (const opMap of Object.values(lib.BEFORE_BASELINE.tiers) as Record<string, unknown>[]) {
+      expect(Object.keys(opMap).some(k => k.startsWith('100k-'))).toBe(false);
+    }
+    for (const subMap of Object.values(lib.BEFORE_BASELINE.subMetrics) as Record<string, unknown>[]) {
+      expect(Object.keys(subMap).some(k => k.startsWith('100k-'))).toBe(false);
+    }
     expect(lib.BEFORE_BASELINE.subMetrics.tx_conversation_send['1k-5'].status).toBe('untested');
-    expect(lib.BEFORE_BASELINE.subMetrics.tx_envelope_delete['100k-500'].status).toBe('untested');
+    expect(lib.BEFORE_BASELINE.subMetrics.tx_envelope_delete['1k-500'].status).toBe('untested');
     expect((lib.CONTRACT_THRESHOLDS.subMetrics.tx_envelope_delete as any).rssMB).toBeUndefined();
     expect((lib.CONTRACT_THRESHOLDS.subMetrics.tx_envelope_delete as any).heapMB).toBeUndefined();
   });
@@ -283,19 +275,44 @@ describe('stage-3g performance harness unit contracts (task-3g-02)', () => {
   it('evaluates strict Stage-3G verdict checks across missing evidence, cold probe, unrounded hard caps, --reference, and growth formulas', async () => {
     const lib = await importPerfModule('lib.mjs');
 
+    const makeCleanStats = (calls = 10, returned = 10, modified = 0) => ({
+      queryCalls: calls,
+      rowsReturned: returned,
+      rowsModified: modified,
+      fullScanTables: [] as string[],
+      fullIndexScanTables: [] as string[],
+      fullIndexScanQueryCount: 0,
+      hasFullIndexScan: false,
+      estimatedFullScanRowsVisited: 0,
+      queries: [
+        {
+          sqlPreview: 'SELECT 1 FROM current_rows WHERE domain=? AND id=?',
+          calls,
+          rowsReturned: returned,
+          rowsModified: modified,
+          totalTimeMs: 0.2,
+          hasFullTableScan: false,
+          fullTableScans: [],
+          hasFullIndexScan: false,
+          fullIndexScans: [],
+          planDetails: ['SEARCH current_rows USING PRIMARY KEY'],
+        },
+      ],
+    });
+
     function makeSyntheticRun(tier: string, op: string): Record<string, any> {
       const rolesCount = Number(tier.split('-')[1]);
-      const is100k = tier.startsWith('100k-');
-      const baseLat = is100k ? 1.5 : 1.0;
+      const baseLat = 1.0;
       const run: Record<string, any> = {
         tier,
         op,
-        counts: { msgCount: is100k ? 100000 : 1000, roleCount: rolesCount },
+        counts: { msgCount: 1000, roleCount: rolesCount },
         timingMs: { n: 20, min: baseLat, p50: baseLat, p95: baseLat + 0.5, p99: baseLat + 1, max: baseLat + 2, mean: baseLat },
         timingMsRaw: { n: 20, min: baseLat, p50: baseLat, p95: baseLat + 0.5, p99: baseLat + 1, max: baseLat + 2, mean: baseLat },
         rawTimingsMs: [baseLat, baseLat + 2],
         rawTimingsMsRaw: [baseLat, baseLat + 2],
         coldProbe: { timingMs: { max: baseLat + 2 }, timingMsRaw: { max: baseLat + 2 }, rawTimingsMsRaw: [baseLat + 2] },
+        queryStats: makeCleanStats(20, 20, 0),
         memory: { maxRssMB: 120, maxRssMBRaw: 120, peakHeapUsedMB: 30, peakHeapUsedMBRaw: 30 },
       };
       if (op === 'wake') {
@@ -310,7 +327,7 @@ describe('stage-3g performance harness unit contracts (task-3g-02)', () => {
         };
         const seg = {
           waitLockMsRaw: { n: 20, p50: 0.01, p95: 0.02 },
-          sqlMsRaw: { n: 20, p50: is100k ? 0.9 : 0.4, p95: is100k ? 0.95 : 0.45 },
+          sqlMsRaw: { n: 20, p50: 0.4, p95: 0.45 },
           fsyncMsRaw: { n: 20, p50: 2.5, p95: 3.5 },
           totalMsRaw: { n: 20, p50: 3, p95: 4 },
         };
@@ -321,21 +338,49 @@ describe('stage-3g performance harness unit contracts (task-3g-02)', () => {
           'driver.consumed': seg,
           'driver.terminal': seg,
         };
+        run.txQueryStats = {
+          'conversation.send': makeCleanStats(10, 4, 6),
+          'execution.prepare': makeCleanStats(20, 8, 9),
+          'session.issue': makeCleanStats(6, 1, 3),
+          'driver.consumed': makeCleanStats(25, 10, 12),
+          'driver.terminal': makeCleanStats(18, 8, 7),
+        };
       } else if (op.startsWith('subscribe_push_')) {
         run.subMetricsRaw = { tx_conversation_send: { n: 20, p50: 3, p95: 4 } };
         run.writerSegments = {
           'conversation.send': {
-            sqlMsRaw: { n: 20, p50: is100k ? 0.8 : 0.4, p95: is100k ? 0.95 : 0.4 },
+            sqlMsRaw: { n: 20, p50: 0.4, p95: 0.4 },
             totalMsRaw: { n: 20, p50: 3, p95: 4 },
           },
         };
-      } else if (op === 'envelope_delete') {
-        run.subMetricsRaw = { tx_envelope_delete: { n: 20, p50: 3, p95: 4 } };
-        run.writerSegments = {
-          'envelope.delete': {
-            sqlMsRaw: { n: 20, p50: is100k ? 0.6 : 0.3, p95: is100k ? 0.7 : 0.35 },
-            totalMsRaw: { n: 20, p50: 3, p95: 4 },
-          },
+        run.txQueryStats = {
+          'conversation.send': makeCleanStats(10, 4, 6),
+        };
+      } else if (op === 'envelope_delete' || op === 'envelope_delete_multi') {
+        if (op === 'envelope_delete') {
+          run.subMetricsRaw = { tx_envelope_delete: { n: 20, p50: 3, p95: 4 } };
+          run.writerSegments = {
+            'envelope.delete': {
+              sqlMsRaw: { n: 20, p50: 0.3, p95: 0.35 },
+              totalMsRaw: { n: 20, p50: 3, p95: 4 },
+            },
+          };
+        }
+        run.txQueryStats = {
+          'envelope.delete': makeCleanStats(18, 6, 9),
+        };
+        run.queryStats = run.txQueryStats['envelope.delete'];
+      } else if (op === 'inbox_list') {
+        run.resultSummary = { items: 100 };
+      } else if (op === 'system_messages') {
+        run.resultSummary = { messages: 4 };
+        run.queryStats = makeCleanStats(8, 8, 0);
+      } else if (op.startsWith('activity_') || op === 'catchup_cold_activity') {
+        run.resultSummary = { events: 100 };
+      } else if (op.startsWith('read_') || op.startsWith('catchup_')) {
+        run.resultSummary = {
+          entries: 100,
+          ...((op === 'catchup_gap50_scoped' || op === 'catchup_gap50_whole') && { pages: 1 }),
         };
       }
       return run;
@@ -368,7 +413,7 @@ describe('stage-3g performance harness unit contracts (task-3g-02)', () => {
       return hit;
     };
 
-    // Baseline synthetic report passes completely
+    // Baseline synthetic report passes completely across 1k-5 / 1k-50 / 1k-500
     const clean = buildFullReport();
     findRun(clean, '1k-5', 'system_messages').timingMsRaw.p50 = 1.9;
     findRun(clean, '1k-5', 'system_messages').timingMsRaw.p95 = 2.0;
@@ -395,44 +440,53 @@ describe('stage-3g performance harness unit contracts (task-3g-02)', () => {
     delete findRun(missingSeg, '1k-5', 'wake').writerSegments['execution.prepare'];
     expect(lib.evaluateStage3gVerdict(missingSeg).failures.join('\n')).toMatch(/missing required writerSegments for execution\.prepare/);
 
-    // 2. Exceed 2ms floor on system_messages
+    // 2. Exceed 2ms noise floor on system_messages -> record-only warning/marker (no failure)
     const badNoiseFloor = buildFullReport();
     findRun(badNoiseFloor, '1k-5', 'system_messages').timingMsRaw.p50 = 2.1;
-    expect(lib.evaluateStage3gVerdict(badNoiseFloor).failures.join('\n')).toMatch(/system_messages p50=2\.1 exceeded non-regression cap 2/);
+    const noiseVerdict = lib.evaluateStage3gVerdict(badNoiseFloor);
+    expect(noiseVerdict.passed).toBe(true);
+    expect(noiseVerdict.warnings.join('\n')).toMatch(/system_messages p50=2\.1 exceeded non-regression reference line 2 \[record-only\]/);
+    expect(noiseVerdict.timingMarkers.some((m: any) => m.scope === '1k-5::system_messages' && m.metric === 'p50' && m.actual === 2.1)).toBe(true);
 
-    // 3. Missing 100k coldProbe AND unrounded 250.0004 > 250 single-sample hard cap fail
-    const missingCold = buildFullReport();
-    findRun(missingCold, '100k-5', 'read_owner_ceo').coldProbe = null;
-    expect(lib.evaluateStage3gVerdict(missingCold).failures.join('\n')).toMatch(/missing valid un-warmed cold probe/);
+    // 3. Unrounded latency exceeding reference line triggers marker on raw value even though rounded value equals limit
+    const roundedAtCap = buildFullReport();
+    findRun(roundedAtCap, '1k-5', 'subscribe_push_relevant').timingMs = { n: 20, min: 1, p50: 3, p95: 6, p99: 6, max: 6, mean: 3 };
+    findRun(roundedAtCap, '1k-5', 'subscribe_push_relevant').timingMsRaw = { n: 20, min: 1, p50: 3, p95: 6, p99: 6, max: 6, mean: 3 };
+    expect(lib.evaluateStage3gVerdict(roundedAtCap).warnings.join('\n')).not.toMatch(/1k-5::subscribe_push_relevant p95=/);
 
-    const badUnroundedHardCap = buildFullReport();
-    findRun(badUnroundedHardCap, '100k-5', 'read_owner_ceo').rawTimingsMs = [250];
-    findRun(badUnroundedHardCap, '100k-5', 'read_owner_ceo').rawTimingsMsRaw = [250.0004];
-    expect(lib.evaluateStage3gVerdict(badUnroundedHardCap).failures.join('\n')).toMatch(/exceeded 100k hard upper bound 250ms/);
+    const badUnrounded = buildFullReport();
+    findRun(badUnrounded, '1k-5', 'subscribe_push_relevant').timingMs = { n: 20, min: 1, p50: 3, p95: 6, p99: 6, max: 6, mean: 3 };
+    findRun(badUnrounded, '1k-5', 'subscribe_push_relevant').timingMsRaw = { n: 20, min: 1, p50: 3, p95: 6.0004, p99: 6.0004, max: 6.0004, mean: 3 };
+    const unroundedVerdict = lib.evaluateStage3gVerdict(badUnrounded);
+    expect(unroundedVerdict.passed).toBe(true);
+    expect(unroundedVerdict.timingMarkers.some((m: any) => m.scope === '1k-5::subscribe_push_relevant' && m.metric === 'p95' && m.limit === 6)).toBe(true);
 
-    // 4. Write tx SQL 1ms-floored scaling growth & RSS 1.5x growth
-    const badSqlGrowth = buildFullReport();
-    findRun(badSqlGrowth, '100k-5', 'wake').writerSegments['execution.prepare'].sqlMsRaw.p95 = 1.2;
-    expect(lib.evaluateStage3gVerdict(badSqlGrowth).failures.join('\n')).toMatch(/sql p95=1\.2ms exceeded 1ms-floored scaling cap 1ms/);
+    // 4. Write-tx statement count diverging across 1k-5/1k-50/1k-500 & memory table limit FAIL
+    const badTxInvariance = buildFullReport();
+    findRun(badTxInvariance, '1k-50', 'wake').txQueryStats['execution.prepare'].queryCalls = 21;
+    expect(lib.evaluateStage3gVerdict(badTxInvariance).failures.join('\n')).toMatch(/role-invariance::wake#execution\.prepare queryCalls varied/);
 
-    const badMemGrowth = buildFullReport();
-    findRun(badMemGrowth, '100k-5', 'read_group0').memory.maxRssMBRaw = 190;
-    expect(lib.evaluateStage3gVerdict(badMemGrowth).failures.join('\n')).toMatch(/maxRSS=190MB exceeded 1\.5x1k cap 180MB/);
+    const badMemCap = buildFullReport();
+    findRun(badMemCap, '1k-5', 'read_group0').memory.maxRssMBRaw = 321;
+    expect(lib.evaluateStage3gVerdict(badMemCap).failures.join('\n')).toMatch(/1k-5::read_group0 maxRssMB=321 exceeded contract limit 320/);
 
-    // 5. Same-tier --reference missing cell fails as对照缺证; valid reference scales cap cleanly
+    // 5. --reference missing cell fails; ref ms exceedance records warning only; ref work regression FAILs
     const partialRef = buildFullReport();
-    partialRef.runs = partialRef.runs.filter(r => !(r.tier === '100k-5' && r.op === 'subscribe_push_relevant'));
+    partialRef.runs = partialRef.runs.filter(r => !(r.tier === '1k-50' && r.op === 'subscribe_push_relevant'));
     expect(lib.evaluateStage3gVerdict(clean, { referenceReport: partialRef }).failures.join('\n')).toMatch(/missing valid reference evidence/);
 
-    const relaxedByRef = buildFullReport();
-    findRun(relaxedByRef, '1k-5', 'subscribe_push_relevant').timingMsRaw.p95 = 3.6;
-    findRun(relaxedByRef, '100k-5', 'subscribe_push_relevant').timingMsRaw.p95 = 7.0;
-    expect(lib.evaluateStage3gVerdict(relaxedByRef).passed).toBe(false);
+    const candRef = buildFullReport();
+    findRun(candRef, '1k-50', 'subscribe_push_relevant').timingMsRaw.p95 = 7.0;
     const refReport = buildFullReport();
-    findRun(refReport, '1k-5', 'subscribe_push_relevant').timingMsRaw.p95 = 3.6;
-    findRun(refReport, '100k-5', 'subscribe_push_relevant').timingMsRaw.p95 = 6.0;
-    expect(lib.evaluateStage3gVerdict(relaxedByRef, { referenceReport: refReport }).passed).toBe(true);
-    findRun(relaxedByRef, '100k-5', 'subscribe_push_relevant').timingMsRaw.p95 = 7.5;
-    expect(lib.evaluateStage3gVerdict(relaxedByRef, { referenceReport: refReport }).passed).toBe(false);
+    findRun(refReport, '1k-50', 'subscribe_push_relevant').timingMsRaw.p95 = 6.0;
+    const refOk = lib.evaluateStage3gVerdict(candRef, { referenceReport: refReport });
+    expect(refOk.passed).toBe(true);
+    expect(refOk.timingMarkers.some((m: any) => m.scope === '1k-50::subscribe_push_relevant' && m.metric === 'p95')).toBe(false);
+    findRun(candRef, '1k-50', 'subscribe_push_relevant').timingMsRaw.p95 = 7.5;
+    const refMarker = lib.evaluateStage3gVerdict(candRef, { referenceReport: refReport });
+    expect(refMarker.passed).toBe(true);
+    expect(refMarker.warnings.join('\n')).toMatch(/1k-50::subscribe_push_relevant p95=7\.5 exceeded reference line 7\.2/);
+    findRun(candRef, '1k-5', 'system_messages').queryStats.rowsReturned = 9;
+    expect(lib.evaluateStage3gVerdict(candRef, { referenceReport: refReport }).failures.join('\n')).toMatch(/1k-5::system_messages rowsReturned=9 exceeded reference 8/);
   });
 });

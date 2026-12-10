@@ -1,4 +1,3 @@
-import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { execute } from '@rawdesk/command-runtime/execute';
@@ -173,7 +172,7 @@ it('strictly distinguishes driver.accepted from driver.consumed, avoids no-op re
   }
 });
 
-it('handles intervention batches without copying bodies, blocks post-send reissue, preserves needsReconciliation and evidenceRef under late replays, and supports partial consumption', () => {
+it('handles intervention batches without copying bodies, blocks post-send reissue, and ignores replays after consumption', () => {
   const f = running();
   f.post(scope, 'i1', repo, editor);
   f.post(scope, 'i2', repo, editor);
@@ -181,34 +180,28 @@ it('handles intervention batches without copying bodies, blocks post-send reissu
   const promptId = frame.header.requestId;
   expect(frame.intent.kind === 'intervene' && frame.intent.inputs.map(i => i.messageId)).toEqual(['i1', 'i2']);
 
-  // execution.mailBatch never stores inputs/body or redundant top-level attemptId; attemptBatch index row exists
   const storedBatch = f.row(batchRef(promptId).domain, promptId) as Record<string, unknown>;
   expect(storedBatch).not.toHaveProperty('inputs');
   expect(storedBatch).not.toHaveProperty('attemptId');
   expect(f.row('execution.attemptBatch', JSON.stringify([f.round.attemptId, promptId]))).toEqual({ promptId });
 
-  // While unsent and in-flight, issuedIntervention succeeds by reading live conversations.message
   const beforeSend = f.write(tx => issuedIntervention(tx, promptId, f.round, link));
   expect(beforeSend?.intent.kind === 'intervene' && beforeSend.intent.inputs.map(i => i.messageId)).toEqual(['i1', 'i2']);
 
-  // hostReceipt / vendorAccepted only marks 'received', wait-boundary sees both unconfirmed
   f.write(tx => recordMailSend(tx, frame, { state: 'vendorAccepted', sourceRef: 'host/acc' }));
   expect(f.row('conversations.delivery', deliveryRef('i1', editor.roleId).id)?.status).toBe('received');
   expect(f.row('conversations.delivery', deliveryRef('i2', editor.roleId).id)?.status).toBe('received');
   expect(f.write(tx => liveBoundaryBlockers(f.db, tx, f.target).map(b => b.requestId))).toEqual(['i1', 'i2']);
   expect(f.check(promptId)).toMatchObject({ result: { state: 'pending' } });
 
-  // mailNotSent after vendorAccepted must conflict; issuedIntervention must refuse once sendEvidence exists
   expect(() => f.write(tx => mailNotSent(tx, promptId))).toThrow('Conflicting mail send receipt');
   expect(() => f.write(tx => issuedIntervention(tx, promptId, f.round, link))).toThrow('No issued intervention on this connection');
 
-  // Consume only i1, delete i1's 4 rows
   f.report({ kind: 'driver.consumed', header: header('i1-con'), target: f.target,
     vendorRequestId: promptId, messageIds: ['i1'], evidenceRef: 'ev/i1' });
   deletePerLetterRows(f, 'i1', editor.roleId);
   const pairI1 = deliveryRef('i1', editor.roleId).id;
 
-  // Late driver.accepted & late recordMailSend replay must NOT crash, resurrect i1, or bump mailBatch version
   const batchVersionBeforeReplay = rowVersion(f, batchRef(promptId).domain, promptId);
   f.report({ kind: 'driver.accepted', header: header('i1-late-acc'), target: f.target,
     vendorRequestId: promptId, messageIds: ['i1'], evidenceRef: 'ev/late' });
@@ -219,8 +212,15 @@ it('handles intervention batches without copying bodies, blocks post-send reissu
   expect(rowCount(f, 'conversations.roundDelivery', pairI1)).toBe(0);
   expect(rowCount(f, 'execution.mailInput', pairI1)).toBe(0);
   expect((f.row(batchRef(promptId).domain, promptId) as RoundBatch | undefined)?.letters?.i1).toEqual({ state: 'consumed', evidenceRef: 'ev/i1' });
+});
 
-  // Rejection preserves needsReconciliation & first evidenceRef across late vendorAccepted/driver.accepted while round is still inRound
+it('preserves rejection evidence on intervention batches and holds terminal unconsumed mail until abandoned', () => {
+  const f = running();
+  f.post(scope, 'i2', repo, editor);
+  const frame = f.write(tx => takeHarnessMail(f.db, tx, f.round, link, 'inRound'))!;
+  const promptId = frame.header.requestId;
+  f.write(tx => recordMailSend(tx, frame, { state: 'vendorAccepted', sourceRef: 'host/acc' }));
+
   f.post(scope, 'r1', repo, editor);
   const rFrame = f.write(tx => takeHarnessMail(f.db, tx, f.round, link, 'inRound'))!;
   const rPrompt = rFrame.header.requestId;
@@ -230,7 +230,6 @@ it('handles intervention batches without copying bodies, blocks post-send reissu
   expect(f.row('conversations.roundDelivery', deliveryRef('r1', editor.roleId).id)).toMatchObject({ state: 'needsReconciliation', evidenceRef: 'vendor/rejected' });
   expect((f.row(batchRef(rPrompt).domain, rPrompt) as RoundBatch | undefined)?.letters?.r1).toEqual({ state: 'needsReconciliation', evidenceRef: 'vendor/rejected' });
 
-  // Terminal ends round with i2 still unconsumed -> i2 moves to needsReconciliation, requestFinding -> unknown, boundary blocked until abandon
   f.report({ kind: 'driver.terminal', header: header('end-partial'), target: f.target, state: 'completed', sourceRef: 'end/p' });
   expect(f.row('conversations.roundDelivery', deliveryRef('i2', editor.roleId).id)).toMatchObject({ state: 'needsReconciliation' });
   expect(f.check(promptId)).toMatchObject({ result: { state: 'unknown' } });
@@ -240,11 +239,14 @@ it('handles intervention batches without copying bodies, blocks post-send reissu
   expect(f.write(tx => liveBoundaryBlockers(f.db, tx, f.target))).toEqual([]);
 });
 
-it('keeps letters and roundDelivery consistent when driver.accepted recovers an active needsReconciliation round vs leaving a detached round unconfirmed', () => {
-  const peerHdr = (requestId: string): D.FrameHeader => ({
+function peerFrameHeader(requestId: string): D.FrameHeader {
+  return {
     protocolMajor: 1, sender: peerExec, receiver: host,
     engineLaunchId: peerLink.engineLaunchId, connectionGeneration: peerLink.connectionGeneration, requestId,
-  });
+  };
+}
+
+it('recovers an active needsReconciliation round on driver.accepted for open and intervention batches', () => {
   const f = fixture();
   try {
     const rem = openRemote(f);
@@ -254,21 +256,18 @@ it('keeps letters and roundDelivery consistent when driver.accepted recovers an 
     const report = (data: Parameters<typeof ingestInterventionReport>[5]) =>
       f.write(tx => ingestInterventionReport(f.db, tx, rem.budget, peerLink, tree, data, 1000));
 
-    // Move active remote round into needsReconciliation while reservation stays 'reserved' and occupancy.current holds round
     f.write(tx => markUnconfirmed(tx, { attemptId: round.attemptId, reason: 'lost remote open ACK' }));
     expect(row('occupancy.attempt', round.attemptId)?.state).toBe('needsReconciliation');
 
-    // driver.accepted recovers attempt.state to 'inRound'; BOTH openInput.letters and roundDelivery must become 'vendorAccepted'
-    report({ kind: 'driver.accepted', header: peerHdr('rec-open'), target, vendorRequestId: 'open-rec', messageIds: ['original'], evidenceRef: 'ev/rec-open' });
+    report({ kind: 'driver.accepted', header: peerFrameHeader('rec-open'), target, vendorRequestId: 'open-rec', messageIds: ['original'], evidenceRef: 'ev/rec-open' });
     expect(row('occupancy.attempt', round.attemptId)?.state).toBe('inRound');
     expect((row(openInputRef(round.attemptId).domain, round.attemptId) as RoundBatch | undefined)?.letters?.original)
       .toEqual({ state: 'vendorAccepted', evidenceRef: 'ev/rec-open' });
     expect(row('conversations.roundDelivery', deliveryRef('original', editor.roleId).id))
       .toMatchObject({ state: 'vendorAccepted', evidenceRef: 'ev/rec-open' });
 
-    // Also verify active intervention batch during needsReconciliation recovers both batch.letters and roundDelivery together
     report({
-      kind: 'driver.roundOpenedV2', header: peerHdr('opened-r2'), target,
+      kind: 'driver.roundOpenedV2', header: peerFrameHeader('opened-r2'), target,
       session: { tree, driverLaunchId: 'fixture-driver', vendorInstanceId: 'vendor-r2' },
       openRequestId: launch.header.requestId, sourceRef: 'raw/open-r2',
       runtime: {
@@ -282,7 +281,7 @@ it('keeps letters and roundDelivery consistent when driver.accepted recovers an 
     const ivFrame = f.write(tx => takeHarnessMail(f.db, tx, round, peerLink, 'inRound'))!;
     f.write(tx => markUnconfirmed(tx, { attemptId: round.attemptId, reason: 'lost remote iv ACK' }));
     expect(row('occupancy.attempt', round.attemptId)?.state).toBe('needsReconciliation');
-    report({ kind: 'driver.accepted', header: peerHdr('rec-iv-acc'), target, vendorRequestId: ivFrame.header.requestId, messageIds: ['rec-iv'], evidenceRef: 'ev/rec-iv' });
+    report({ kind: 'driver.accepted', header: peerFrameHeader('rec-iv-acc'), target, vendorRequestId: ivFrame.header.requestId, messageIds: ['rec-iv'], evidenceRef: 'ev/rec-iv' });
     expect(row('occupancy.attempt', round.attemptId)?.state).toBe('inRound');
     expect((row(batchRef(ivFrame.header.requestId).domain, ivFrame.header.requestId) as RoundBatch | undefined)?.letters?.['rec-iv'])
       .toEqual({ state: 'vendorAccepted', evidenceRef: 'ev/rec-iv' });
@@ -291,8 +290,9 @@ it('keeps letters and roundDelivery consistent when driver.accepted recovers an 
   } finally {
     f.db.close();
   }
+});
 
-  // Conversely, when remote attempt is detached from occupancy.current and stays needsReconciliation, BOTH sides are written as needsReconciliation
+it('leaves a detached needsReconciliation round unconfirmed on late driver.accepted', () => {
   const det = fixture();
   try {
     const remDet = openRemote(det);
@@ -306,7 +306,7 @@ it('keeps letters and roundDelivery consistent when driver.accepted recovers an 
       });
     });
     det.write(tx => ingestInterventionReport(det.db, tx, remDet.budget, peerLink, detTree, {
-      kind: 'driver.accepted', header: peerHdr('det-open'), target: detTarget,
+      kind: 'driver.accepted', header: peerFrameHeader('det-open'), target: detTarget,
       vendorRequestId: 'det-req', messageIds: ['original'], evidenceRef: 'ev/det-open',
     }, 1000));
     expect(det.write(tx => tx.readRow({ domain: 'occupancy.attempt', id: detRound.attemptId })?.value.state)).toBe('needsReconciliation');
@@ -319,10 +319,9 @@ it('keeps letters and roundDelivery consistent when driver.accepted recovers an 
   }
 });
 
-it('exercises interrupt withdrawnBeforeSend, markUnconfirmed, handoff retireInputs, peerRoundAction failed, and peerOpenRecovery', async () => {
+it('releases the attempt and returns mail when interrupted before send', () => {
   const f = fixture();
   try {
-    // 1. interruptHandler (withdrawnBeforeSend) before open send -> returns mail & releases attempt
     f.post(scope, 'withdraw-msg', repo, editor);
     const withdrawnRound = f.write(tx => {
       const sel = nextMailSelectionForWithdraw(f, tx);
@@ -343,8 +342,15 @@ it('exercises interrupt withdrawnBeforeSend, markUnconfirmed, handoff retireInpu
     expect(interruptRes).toMatchObject({ status: 'applied', result: { cancelState: 'withdrawnBeforeSend' } });
     expect(f.write(tx => tx.readRow({ domain: 'occupancy.attempt', id: withdrawnRound.attemptId })?.value.state)).toBe('released');
     expect(f.write(tx => tx.readRow(inputRef(deliveryRef('withdraw-msg', editor.roleId)))?.value.attemptId)).toBeNull();
+  } finally {
+    f.db.close();
+  }
+});
 
-    // 2. Before consumeOpenPermit (notSent on markUnconfirmed): returned to mailbox
+it('distinguishes unsent vs vendorAccepted open mail across markUnconfirmed and requeueUnsentMail', () => {
+  const f = fixture();
+  try {
+    f.post(scope, 'withdraw-msg', repo, editor);
     const localUnsent = f.write(tx => {
       const sel = nextMailSelectionForWithdraw(f, tx);
       const roleInput = settingsFor(tx, editor, sel);
@@ -363,7 +369,6 @@ it('exercises interrupt withdrawnBeforeSend, markUnconfirmed, handoff retireInpu
     expect(f.write(tx => tx.readRow({ domain: 'occupancy.attempt', id: localUnsent.attemptId })?.value.state)).toBe('released');
     expect(f.write(tx => tx.readRow(inputRef(deliveryRef('withdraw-msg', editor.roleId)))?.value.attemptId)).toBeNull();
 
-    // 3. driver.accepted retains input across markUnconfirmed & requeueUnsentMail
     const consumedOpen = f.open(editor, scope, repo);
     f.write(tx => {
       const target: D.VendorRoundRef = { round: consumedOpen.round, vendorSessionId: consumedOpen.round.sessionId, vendorConnectionGeneration: 1 };
@@ -384,134 +389,134 @@ it('exercises interrupt withdrawnBeforeSend, markUnconfirmed, handoff retireInpu
       expect(tx.readRow(inputRef(deliveryRef('withdraw-msg', editor.roleId)))?.value.attemptId).toBe(consumedOpen.round.attemptId);
       expect(tx.readRow(deliveryRef('withdraw-msg', editor.roleId))?.value.status).toBe('received');
     });
-
-    // 4. peerRoundAction ('failed' both unused -> releases & with openInput -> needsReconciliation) and peerOpenRecovery ('rejected' with openInput -> needsReconciliation)
-    for (const hasOpenInput of [false, true]) {
-      const fp = fixture();
-      try {
-        fp.post(scope, 'peer-m', repo, editor);
-        const { round: pRound, launch, pRoute } = fp.write(tx => {
-          const workspace = { ...repo, ownerDeviceId: peerExec.deviceId };
-          const reg = registerAccount(tx, { execution: peerExec, driverId: 'codex', configRef: 'c', authMode: 'subscription' });
-          tx.apply(reg.changes);
-          put(tx, trustRef(peerExec), { peer: peerDesc, paired: true, decisionId: 'paired', connectionGeneration: 1 });
-          const roleInput = settingsFor(tx, editor, { scope, workspace });
-          const seat = prepareRoleSession(fp.db, tx, editor, roleInput, { ...account, accountRef: reg.result.accountRef, execution: peerExec }, { hotReload: true })!;
-          tx.apply(seatChange(tx, editor, seat.occupancyGeneration, peerExec, workspace));
-          const round = { role: editor, sessionId: seat.sessionId, occupancyGeneration: seat.occupancyGeneration, attemptId: randomUUID(), roundId: randomUUID() };
-          const tree = { treeId: 't-' + round.attemptId, treeGeneration: 1, launchId: seat.sessionId };
-          prepareMailWake(fp.db, tx, fp.budget, {
-            round, tree, workspace, roleInput, credentialRefs: [],
-            estimate: { intentId: round.attemptId, currency: 'USD', estimatedMicros: 10, windows: [{ windowId: 'w', reservedBps: 1 }], basis: { kind: 'estimated', sourceRef: 'e', observedAtMs: 1 } },
-          });
-          const pRoute = peerRoute(1, link.engineLaunchId, reg.result.accountRef);
-          const h = { sender: host, receiver: peerExec, protocolMajor: 1, requestId: round.attemptId, engineLaunchId: pRoute.engineLaunchId, connectionGeneration: 1 };
-          const open = takeOpen(tx, round.attemptId, { local: host, peer: peerExec, ...h }, { kind: 'tree.challenge', challenge: 'n', tree, header: h }, 'b')!;
-          const launch = { tree, header: h, permit: open.permit, parameterDigest: openRoundDigest(open), workspace: open.workspace };
-          put(tx, launchRef(round.attemptId), launch);
-          put(tx, { domain: 'execution.peerOpenContext', id: round.attemptId }, { open, account: reg.result, challenge: { kind: 'tree.challenge', challenge: 'n', tree, header: h }, credentialNames: {} });
-          if (hasOpenInput) {
-            put(tx, openInputRef(round.attemptId), { vendorRequestId: 'v-open', target: { round, vendorSessionId: round.sessionId, vendorConnectionGeneration: 1 }, messageIds: ['peer-m'] });
-          }
-          return { round, launch, pRoute };
-        });
-
-        fp.write(tx => peerRoundAction(tx, fp.db, pRoute, launch, 'failed', { uncertain: false }));
-        const afterFailed = fp.write(tx => tx.readRow({ domain: 'occupancy.attempt', id: pRound.attemptId })?.value.state);
-        const boundAfterFailed = fp.write(tx => tx.readRow(inputRef(deliveryRef('peer-m', editor.roleId)))?.value.attemptId);
-        if (!hasOpenInput) {
-          expect(afterFailed).toBe('released');
-          expect(boundAfterFailed).toBeNull();
-        } else {
-          expect(afterFailed).toBe('needsReconciliation');
-          expect(boundAfterFailed).toBe(pRound.attemptId);
-
-          // Also exercise peerOpenRecovery (reconcileRetiredLaunch) returning 'rejected' while openInput exists
-          const rejection: D.OpenRoundRejected = {
-            kind: 'driver.openRejected', attemptId: pRound.attemptId, permitId: launch.permit.permitId,
-            dispatch: 'notSent',
-            header: { ...launch.header, sender: peerExec, receiver: host },
-            error: { code: 'HOST_OFFLINE', retry: 'none', location: 'execution.openRound', correlationId: launch.header.requestId },
-          };
-          const peerPort: PeerExecutionPort = {
-            connect: async () => ({ ...pRoute, estimate: pRoute.estimate }),
-            open: async () => { throw new Error('unused'); },
-            lookup: async () => ({ launch, state: 'rejected', rejection }),
-            release: async () => { throw new Error('unused'); },
-          };
-          await reconcileRetiredLaunch({
-            options: { buildId: 'build' },
-            world, db: fp.db, commit: (m, fn) => worldCommit(fp.writer, world, owner)(m, fn), peer: peerPort,
-            state: { active: true, closing: false, relinquished: false }, prepareWake: prepareMailWake,
-          }, launch);
-          expect(fp.write(tx => tx.readRow({ domain: 'occupancy.attempt', id: pRound.attemptId })?.value.state)).toBe('needsReconciliation');
-          expect(fp.write(tx => tx.readRow(inputRef(deliveryRef('peer-m', editor.roleId)))?.value.attemptId)).toBe(pRound.attemptId);
-        }
-      } finally {
-        fp.db.close();
-      }
-    }
-
-    // 5. Handoff / retireInputs keeps possiblySent & vendorAccepted after partial consumed+deletion
-    const f2 = fixture(openWorldDatabase({ path: ':memory:', world }));
-    try {
-      const writer2 = worldTransactions(f2.db, world, checkPlacementWrite);
-      let accRef = '';
-      writer2.commit({ protocolMajor: 1, commandId: 'reg', method: 'test.reg', target: world, params: {} }, owner, tx => {
-        const reg = registerAccount(tx, { execution: host, driverId: 'claude', configRef: 'c', authMode: 'subscription' });
-        tx.apply(reg.changes);
-        accRef = reg.result.accountRef;
-        return { commandId: 'reg', commitSequence: tx.commitSequence, result: {}, status: 'applied' };
-      });
-      const services = {
-        resolveTarget: () => ({ ...account, accountRef: accRef, driverId: 'claude', workspace: repo,
-          carry: { configurationDigest: 'c', contextTokens: 16000, outputReserveTokens: 256, estimateMarginTokens: 256, toolDescriptions: 'memory.graph' } }),
-        canReadArtifact: () => true,
-        closeWorker: async () => {},
-      };
-      const handlers = placementCommands(f2.db, services as any);
-      expect(execute(writer2, {
-        protocolMajor: 1, commandId: 'start-seat', target: editor, method: 'occupancy.start',
-        params: { occupancyGeneration: 0, selection: { accountRef: accRef, model: account.model } },
-      }, owner, handlers['occupancy.start']!).status).toBe('applied');
-
-      f2.post(scope, 'h-open', repo, editor);
-      const hOpen = f2.open(editor, scope, repo, false, { ...account, accountRef: accRef });
-      f2.accept(hOpen.frame);
-      const hTarget: D.VendorRoundRef = { round: hOpen.round, vendorSessionId: hOpen.round.sessionId, vendorConnectionGeneration: 1 };
-
-      f2.post(scope, 'h1', repo, editor);
-      f2.post(scope, 'h2', repo, editor);
-      const hFrame = f2.write(tx => takeHarnessMail(f2.db, tx, hOpen.round, link, 'inRound'))!;
-      f2.write(tx => recordMailSend(tx, hFrame, { state: 'possiblySent', sourceRef: 'wire/p' }));
-      f2.write(tx => ingestInterventionReport(f2.db, tx, f2.budget, link, hOpen.frame.tree, {
-        kind: 'driver.consumed', header: header('h1-con'), target: hTarget,
-        vendorRequestId: hFrame.header.requestId, messageIds: ['h1'], evidenceRef: 'ev/h1',
-      }));
-      deletePerLetterRows(f2, 'h1', editor.roleId);
-      const reset = execute(writer2, {
-        protocolMajor: 1, commandId: 'reset-role', target: editor, method: 'occupancy.reset',
-        params: { occupancyGeneration: hOpen.round.occupancyGeneration },
-      }, owner, handlers['occupancy.reset']!);
-      expect(reset.status).toBe('received');
-      if ('error' in reset) throw reset.error;
-      const handoffId = (reset.result as { handoffId: string }).handoffId;
-      const worker = placementWorker(f2.db, worldCommit(writer2, world, owner), async () => {});
-      await worker.resume(handoffId);
-      const read2 = (domain: string, id: string) => f2.write(tx => tx.readRow({ domain, id })?.value);
-      expect(rowCount(f2, 'conversations.delivery', deliveryRef('h1', editor.roleId).id)).toBe(0);
-      // The possibly sent h2 goes to the incoming session with a note, not left on the old attempt (boss 2026-12-09).
-      expect(read2('execution.mailInput', deliveryRef('h2', editor.roleId).id)?.attemptId).toBeNull();
-      expect(read2('conversations.roundDelivery', deliveryRef('h2', editor.roleId).id)).toEqual(expect.objectContaining({ state: 'nextRound' }));
-      expect(read2('execution.handOver', deliveryRef('h2', editor.roleId).id)).toMatchObject({ fromAttemptId: hOpen.round.attemptId, count: 1 });
-      expect(read2('occupancy.attempt', hOpen.round.attemptId)).toMatchObject({ state: 'terminated' });
-      expect((read2(batchRef(hFrame.header.requestId).domain, hFrame.header.requestId) as RoundBatch | undefined)?.letters?.h1).toEqual({ state: 'consumed', evidenceRef: 'ev/h1' });
-      expect((read2(batchRef(hFrame.header.requestId).domain, hFrame.header.requestId) as RoundBatch | undefined)?.letters?.h2).toMatchObject({ state: 'needsReconciliation' });
-    } finally {
-      f2.db.close();
-    }
   } finally {
     f.db.close();
+  }
+});
+
+it('transitions peerRoundAction and peerOpenRecovery between released and needsReconciliation by openInput presence', async () => {
+  for (const hasOpenInput of [false, true]) {
+    const fp = fixture();
+    try {
+      fp.post(scope, 'peer-m', repo, editor);
+      const { round: pRound, launch, pRoute } = fp.write(tx => {
+        const workspace = { ...repo, ownerDeviceId: peerExec.deviceId };
+        const reg = registerAccount(tx, { execution: peerExec, driverId: 'codex', configRef: 'c', authMode: 'subscription' });
+        tx.apply(reg.changes);
+        put(tx, trustRef(peerExec), { peer: peerDesc, paired: true, decisionId: 'paired', connectionGeneration: 1 });
+        const roleInput = settingsFor(tx, editor, { scope, workspace });
+        const seat = prepareRoleSession(fp.db, tx, editor, roleInput, { ...account, accountRef: reg.result.accountRef, execution: peerExec }, { hotReload: true })!;
+        tx.apply(seatChange(tx, editor, seat.occupancyGeneration, peerExec, workspace));
+        const round = { role: editor, sessionId: seat.sessionId, occupancyGeneration: seat.occupancyGeneration, attemptId: randomUUID(), roundId: randomUUID() };
+        const tree = { treeId: 't-' + round.attemptId, treeGeneration: 1, launchId: seat.sessionId };
+        prepareMailWake(fp.db, tx, fp.budget, {
+          round, tree, workspace, roleInput, credentialRefs: [],
+          estimate: { intentId: round.attemptId, currency: 'USD', estimatedMicros: 10, windows: [{ windowId: 'w', reservedBps: 1 }], basis: { kind: 'estimated', sourceRef: 'e', observedAtMs: 1 } },
+        });
+        const pRoute = peerRoute(1, link.engineLaunchId, reg.result.accountRef);
+        const h = { sender: host, receiver: peerExec, protocolMajor: 1, requestId: round.attemptId, engineLaunchId: pRoute.engineLaunchId, connectionGeneration: 1 };
+        const open = takeOpen(tx, round.attemptId, { local: host, peer: peerExec, ...h }, { kind: 'tree.challenge', challenge: 'n', tree, header: h }, 'b')!;
+        const launch = { tree, header: h, permit: open.permit, parameterDigest: openRoundDigest(open), workspace: open.workspace };
+        put(tx, launchRef(round.attemptId), launch);
+        put(tx, { domain: 'execution.peerOpenContext', id: round.attemptId }, { open, account: reg.result, challenge: { kind: 'tree.challenge', challenge: 'n', tree, header: h }, credentialNames: {} });
+        if (hasOpenInput) {
+          put(tx, openInputRef(round.attemptId), { vendorRequestId: 'v-open', target: { round, vendorSessionId: round.sessionId, vendorConnectionGeneration: 1 }, messageIds: ['peer-m'] });
+        }
+        return { round, launch, pRoute };
+      });
+
+      fp.write(tx => peerRoundAction(tx, fp.db, pRoute, launch, 'failed', { uncertain: false }));
+      const afterFailed = fp.write(tx => tx.readRow({ domain: 'occupancy.attempt', id: pRound.attemptId })?.value.state);
+      const boundAfterFailed = fp.write(tx => tx.readRow(inputRef(deliveryRef('peer-m', editor.roleId)))?.value.attemptId);
+      if (!hasOpenInput) {
+        expect(afterFailed).toBe('released');
+        expect(boundAfterFailed).toBeNull();
+      } else {
+        expect(afterFailed).toBe('needsReconciliation');
+        expect(boundAfterFailed).toBe(pRound.attemptId);
+
+        const rejection: D.OpenRoundRejected = {
+          kind: 'driver.openRejected', attemptId: pRound.attemptId, permitId: launch.permit.permitId,
+          dispatch: 'notSent',
+          header: { ...launch.header, sender: peerExec, receiver: host },
+          error: { code: 'HOST_OFFLINE', retry: 'none', location: 'execution.openRound', correlationId: launch.header.requestId },
+        };
+        const peerPort: PeerExecutionPort = {
+          connect: async () => ({ ...pRoute, estimate: pRoute.estimate }),
+          open: async () => { throw new Error('unused'); },
+          lookup: async () => ({ launch, state: 'rejected', rejection }),
+          release: async () => { throw new Error('unused'); },
+        };
+        await reconcileRetiredLaunch({
+          options: { buildId: 'build' },
+          world, db: fp.db, commit: (m, fn) => worldCommit(fp.writer, world, owner)(m, fn), peer: peerPort,
+          state: { active: true, closing: false, relinquished: false }, prepareWake: prepareMailWake,
+        }, launch);
+        expect(fp.write(tx => tx.readRow({ domain: 'occupancy.attempt', id: pRound.attemptId })?.value.state)).toBe('needsReconciliation');
+        expect(fp.write(tx => tx.readRow(inputRef(deliveryRef('peer-m', editor.roleId)))?.value.attemptId)).toBe(pRound.attemptId);
+      }
+    } finally {
+      fp.db.close();
+    }
+  }
+});
+
+it('retires partially consumed handoff batches and hands possibly-sent mail to the next session', async () => {
+  const f2 = fixture(openWorldDatabase({ path: ':memory:', world }));
+  try {
+    const writer2 = worldTransactions(f2.db, world, checkPlacementWrite);
+    let accRef = '';
+    writer2.commit({ protocolMajor: 1, commandId: 'reg', method: 'test.reg', target: world, params: {} }, owner, tx => {
+      const reg = registerAccount(tx, { execution: host, driverId: 'claude', configRef: 'c', authMode: 'subscription' });
+      tx.apply(reg.changes);
+      accRef = reg.result.accountRef;
+      return { commandId: 'reg', commitSequence: tx.commitSequence, result: {}, status: 'applied' };
+    });
+    const services = {
+      resolveTarget: () => ({ ...account, accountRef: accRef, driverId: 'claude', workspace: repo,
+        carry: { configurationDigest: 'c', contextTokens: 16000, outputReserveTokens: 256, estimateMarginTokens: 256, toolDescriptions: 'memory.graph' } }),
+      canReadArtifact: () => true,
+      closeWorker: async () => {},
+    };
+    const handlers = placementCommands(f2.db, services as any);
+    expect(execute(writer2, {
+      protocolMajor: 1, commandId: 'start-seat', target: editor, method: 'occupancy.start',
+      params: { occupancyGeneration: 0, selection: { accountRef: accRef, model: account.model } },
+    }, owner, handlers['occupancy.start']!).status).toBe('applied');
+
+    f2.post(scope, 'h-open', repo, editor);
+    const hOpen = f2.open(editor, scope, repo, false, { ...account, accountRef: accRef });
+    f2.accept(hOpen.frame);
+    const hTarget: D.VendorRoundRef = { round: hOpen.round, vendorSessionId: hOpen.round.sessionId, vendorConnectionGeneration: 1 };
+
+    f2.post(scope, 'h1', repo, editor);
+    f2.post(scope, 'h2', repo, editor);
+    const hFrame = f2.write(tx => takeHarnessMail(f2.db, tx, hOpen.round, link, 'inRound'))!;
+    f2.write(tx => recordMailSend(tx, hFrame, { state: 'possiblySent', sourceRef: 'wire/p' }));
+    f2.write(tx => ingestInterventionReport(f2.db, tx, f2.budget, link, hOpen.frame.tree, {
+      kind: 'driver.consumed', header: header('h1-con'), target: hTarget,
+      vendorRequestId: hFrame.header.requestId, messageIds: ['h1'], evidenceRef: 'ev/h1',
+    }));
+    deletePerLetterRows(f2, 'h1', editor.roleId);
+    const reset = execute(writer2, {
+      protocolMajor: 1, commandId: 'reset-role', target: editor, method: 'occupancy.reset',
+      params: { occupancyGeneration: hOpen.round.occupancyGeneration },
+    }, owner, handlers['occupancy.reset']!);
+    expect(reset.status).toBe('received');
+    if ('error' in reset) throw reset.error;
+    const handoffId = (reset.result as { handoffId: string }).handoffId;
+    const worker = placementWorker(f2.db, worldCommit(writer2, world, owner), async () => {});
+    await worker.resume(handoffId);
+    const read2 = (domain: string, id: string) => f2.write(tx => tx.readRow({ domain, id })?.value);
+    expect(rowCount(f2, 'conversations.delivery', deliveryRef('h1', editor.roleId).id)).toBe(0);
+    expect(read2('execution.mailInput', deliveryRef('h2', editor.roleId).id)?.attemptId).toBeNull();
+    expect(read2('conversations.roundDelivery', deliveryRef('h2', editor.roleId).id)).toEqual(expect.objectContaining({ state: 'nextRound' }));
+    expect(read2('execution.handOver', deliveryRef('h2', editor.roleId).id)).toMatchObject({ fromAttemptId: hOpen.round.attemptId, count: 1 });
+    expect(read2('occupancy.attempt', hOpen.round.attemptId)).toMatchObject({ state: 'terminated' });
+    expect((read2(batchRef(hFrame.header.requestId).domain, hFrame.header.requestId) as RoundBatch | undefined)?.letters?.h1).toEqual({ state: 'consumed', evidenceRef: 'ev/h1' });
+    expect((read2(batchRef(hFrame.header.requestId).domain, hFrame.header.requestId) as RoundBatch | undefined)?.letters?.h2).toMatchObject({ state: 'needsReconciliation' });
+  } finally {
+    f2.db.close();
   }
 });
 
@@ -519,10 +524,9 @@ function nextMailSelectionForWithdraw(f: ReturnType<typeof fixture>, tx: Paramet
   return { scope, workspace: repo, ...tx.readRow({ domain: 'organization.role', id: editor.roleId })?.value && {} };
 }
 
-it('resolves control activity, real G06 corrections, and excludes mailNotSent dispatching corrections from readRoundActivity', () => {
+it('resolves control activity and memory-reconciled corrections while excluding mailNotSent dispatch corrections from readRoundActivity', () => {
   const f = fixture();
   try {
-    const presetsDir = fileURLToPath(new URL('../../../../../presets', import.meta.url));
     const sendMail = interventionMailHandler(mailHandlers(world)('conversation.send'));
 
     f.post(scope, 'action-origin', repo, editor);

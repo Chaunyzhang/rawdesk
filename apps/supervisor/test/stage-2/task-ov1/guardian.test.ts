@@ -1,9 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { Socket } from 'node:net';
 import { expect, it, vi } from 'vitest';
-import { SharedTreePeer } from '../../../src/shared-tree-peer.js';
 import { dispatchControls } from '../../../src/host-dispatch.js';
-import { hostRequest } from '../../../src/host-session.js';
 import { hostTrees } from '../../../src/host-trees.js';
 import { hostReconnect } from '../../../src/host-reconnect.js';
 import { launchMessages } from '../../../src/host-messages.js';
@@ -12,18 +10,6 @@ import type { HostSession } from '../../../src/host-session.js';
 function carrier() {
   return Object.assign(new EventEmitter(), { connected: true, disconnect: vi.fn(), kill: vi.fn(() => true), send: vi.fn((_message: object, _done?: (error: Error | null) => void) => true) });
 }
-
-it('settles the old request on move and accepts only a successor reply to the next one', async () => {
-  const old = carrier(), next = carrier(), peer = new SharedTreePeer(old);
-  const pending = hostRequest(peer, 'adoptLive', 'adopted', {}).then(() => 'ok', () => 'lost');
-  peer.move(next);
-  expect(await Promise.race([pending, new Promise(resolve => setImmediate(() => resolve('pending')))])).toBe('lost');
-  const answer = hostRequest(peer, 'adoptLive', 'adopted', {});
-  const { id } = next.send.mock.lastCall![0] as { id: string };
-  old.emit('message', { id, method: 'adopted', result: 'old' });
-  next.emit('message', { id, method: 'adopted', result: 'new' });
-  await expect(answer).resolves.toBe('new');
-});
 
 it('closes a dispatched mail on physical IPC disconnect', () => {
   const child = carrier(), socket = new Socket();

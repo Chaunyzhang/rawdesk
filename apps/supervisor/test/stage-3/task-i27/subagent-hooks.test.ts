@@ -51,11 +51,11 @@ function setup(gate: (method: string) => unknown = () => ({ kind: 'unlisted' }),
   return { tools, host, hosts, peer, ledger, hook, tracked, report, bind };
 }
 
-it('admits a hook from the ended round on the same seat, and refuses another session (review #4.1)', async () => {
+it('admits a hook from the ended round on the same seat, and refuses another session or generation', async () => {
   const f = setup();
   expect(await f.hook('same-seat')).toEqual({ id: 'p-same-seat', result: { kind: 'unlisted' } });
-  expect(await f.hook('other-session', {}, { ...roundA, sessionId: 'session-2' })).toHaveProperty('error');
-  expect(await f.hook('other-generation', {}, { ...roundA, occupancyGeneration: 2 })).toHaveProperty('error');
+  expect(await f.hook('other-session', {}, { ...roundA, sessionId: 'session-2' })).toEqual({ id: 'p-other-session', error: 'ACCESS_DENIED' });
+  expect(await f.hook('other-generation', {}, { ...roundA, occupancyGeneration: 2 })).toEqual({ id: 'p-other-generation', error: 'ACCESS_DENIED' });
 });
 
 it('forgets a call the engine refused, and keeps a background subagent call past its round terminal', async () => {
@@ -74,18 +74,18 @@ it('forgets a call the engine refused, and keeps a background subagent call past
   expect(await f.tracked('child-call')).toBe(false);
 });
 
-it('keeps an allowed direct git call when the hook reply is acknowledged before the wrapper starts (review #1.1)', async () => {
+it('keeps an allowed direct git call when the hook reply is acknowledged before the wrapper starts', async () => {
   const dispatch = { binding: { actionId: 'direct', expiresAtMs: Date.now() + 60_000 }, consumption: { consumptionId: 'c' } };
   const f = setup(method => method === 'admit' ? { kind: 'dispatch', dispatch } : {});
   expect(await f.hook('direct', { tool: 'Bash', input: { command: 'git push origin main' }, child: true }))
     .toMatchObject({ result: { kind: 'dispatch' } });
-  f.report('driver.vendorReply', { vendorRequestId: 'r-direct', outcome: 'acknowledged' });
-  f.report('driver.terminal');
+  await f.report('driver.vendorReply', { vendorRequestId: 'r-direct', outcome: 'acknowledged' });
+  await f.report('driver.terminal');
   expect(f.ledger.mock.calls.map(call => call[1])).not.toContain('record');
   // A rejected reply still withdraws the unused permission.
-  f.report('driver.vendorReply', { vendorRequestId: 'r-direct', outcome: 'rejected' });
-  await vi.waitFor(() => expect(f.ledger.mock.calls.find(call => call[1] === 'record')?.[3])
-    .toMatchObject({ result: { state: 'notApplied', consumptionId: 'c' } }));
+  await f.report('driver.vendorReply', { vendorRequestId: 'r-direct', outcome: 'rejected' });
+  expect(f.ledger.mock.calls.find(call => call[1] === 'record')?.[3])
+    .toMatchObject({ result: { state: 'notApplied', consumptionId: 'c' } });
 });
 
 // The direct git call is allowed; by the time its wrapper connects, the engine refuses it (the subagent stopped).
@@ -121,7 +121,7 @@ async function refusedAtWrapper(record: () => unknown = () => ({})) {
 }
 const records = (f: ReturnType<typeof setup>) => f.ledger.mock.calls.filter(call => call[1] === 'record').map(call => call[3]);
 
-it('closes an allowed direct git call as not applied when the engine refuses it at the wrapper (review 2a #4)', async () => {
+it('closes an allowed direct git call as not applied when the engine refuses it at the wrapper', async () => {
   const { f, reply } = await refusedAtWrapper();
   expect(JSON.parse(reply)).toMatchObject({ exitCode: 1, reason: '原工具请求已关闭。' });
   expect(records(f)).toEqual([{ result: { actionId: 'direct', consumptionId: 'c', state: 'notApplied', reason: '原工具请求已关闭。' } }]);
@@ -131,7 +131,7 @@ it('closes an allowed direct git call as not applied when the engine refuses it 
   expect(records(f)).toHaveLength(1);
 });
 
-it('keeps the unused permission open to close later when writing not-applied fails (review r5 #3)', async () => {
+it('keeps the unused permission open to close later when writing not-applied fails', async () => {
   let fail = true;
   const { f, reply } = await refusedAtWrapper(() => {
     if (fail) { fail = false; throw new Error('writer unreachable'); }
@@ -139,13 +139,13 @@ it('keeps the unused permission open to close later when writing not-applied fai
   });
   expect(reply).toBe('');
   // The callback's own reply then closes the call, and the consumed approval is closed as unused.
-  f.report('driver.vendorReply', { vendorRequestId: 'r-direct', outcome: 'rejected' });
-  await vi.waitFor(() => expect(records(f)).toHaveLength(2));
+  await f.report('driver.vendorReply', { vendorRequestId: 'r-direct', outcome: 'rejected' });
+  expect(records(f)).toHaveLength(2);
   expect(records(f)[1]).toMatchObject({ result: { consumptionId: 'c', state: 'notApplied' } });
   expect(await f.tracked('direct')).toBe(false);
 });
 
-it('moves round A\'s calls to the host of the next round only on the same seat (review 2a #5, host-session.ts adopt)', async () => {
+it('moves round A\'s calls to the host of the next round only on the same seat', async () => {
   for (const [next, moved] of [[{ ...roundB }, true], [{ ...roundB, sessionId: 'session-2' }, false]] as const) {
     const f = setup(undefined, roundA);
     await f.hook('child-call', { child: true });
@@ -161,7 +161,7 @@ it('moves round A\'s calls to the host of the next round only on the same seat (
   }
 });
 
-it('keeps a call its round registered as its own once the host moves it to a backgrounded subagent before the round ends (6.6)', async () => {
+it('keeps a call its round registered as its own once the host moves it to a backgrounded subagent before the round ends', async () => {
   const f = setup(undefined, roundA);
   // Registered while the subagent still ran in the foreground: no child mark.
   await f.hook('moved');

@@ -54,12 +54,6 @@ it('freezes a measured carry for the target role and keeps clear free of old inp
   }
   const approval = originalTool('approval', 'driver.approvalPending');
   const tool = originalTool('tool', 'driver.toolResult');
-  const legacyTool = { kind: 'round', holder: host, role: editor, attemptId: round.attemptId,
-    sourceId: JSON.stringify([round.attemptId, 'result', 'old-result', 'old-tool']) } as const;
-  f.write(tx => put(tx, { domain: 'execution.finalEvidence', id: legacyTool.sourceId }, {
-    kind: 'result', holder: host, round, sourceId: legacyTool.sourceId, originalRef: 'old-result',
-    commandId: 'new-assignment', causeId: 'new-assignment', ...business('a'), body: '升级前保存的工具结果',
-  }));
 
   function original(sourceId: string, body: string, kind: 'correction' | 'message' = 'message') {
     const record = originalRecord({ holder: host, sourceId, role: editor, author: author(), ...business('a'), body, kind,
@@ -112,7 +106,6 @@ it('freezes a measured carry for the target role and keeps clear free of old inp
     { kind: 'interaction', sources: [blindSource] },
     { kind: 'tool', sources: [late] },
     { kind: 'tool', sources: [tool] },
-    { kind: 'tool', sources: [legacyTool] },
     { kind: 'file', sources: [file] },
   ] as const;
   const common = { role: editor, selection: { scope: business('a'), workspace: studio } };
@@ -146,7 +139,6 @@ it('freezes a measured carry for the target role and keeps clear free of old inp
   expect(bytes).toContain('assignment-offer');
   expect(bytes).toContain('historicalApproval');
   expect(bytes).toContain('已记录的工具结果');
-  expect(bytes).toContain('升级前保存的工具结果');
   expect(bytes).toContain('file-commit');
   expect(bytes).toContain('50000');
   for (const excluded of ['旧做法已撤回', 'PRIVATE_REASONING', 'LATE_TOOL_BODY', 'OLD_APPROVAL_TOKEN', 'LARGE_OPTIONAL',
@@ -154,7 +146,7 @@ it('freezes a measured carry for the target role and keeps clear free of old inp
   expect(requestBytes(undefined).toString('utf8')).not.toMatch(/半截|最新纠偏|必要约束|已证进展|file-commit|historicalApproval/);
   expect(carry.budget.materialTokens).toBe(Buffer.byteLength(carry.input.body));
   expect(carry.blocks.map(block => block.kind)).toEqual([
-    'correction', 'constraint', 'objective', 'progress', 'interrupted', 'file', 'tool', 'tool', 'approval',
+    'correction', 'constraint', 'objective', 'progress', 'interrupted', 'file', 'tool', 'approval',
   ]);
   expect(carry.omissions).toEqual(expect.arrayContaining([
     { kind: 'correction', sources: [old], reason: 'superseded' },

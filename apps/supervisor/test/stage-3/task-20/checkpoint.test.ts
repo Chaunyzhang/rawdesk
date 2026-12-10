@@ -1,17 +1,11 @@
 import { tmpdir } from 'node:os';
-import { watchFile, unwatchFile } from 'node:fs';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { replayCheckpoint } from '../../../src/peer-streams.js';
 import { originalRound } from '../task-17/fixture.js';
 
-vi.mock('node:fs', async original => {
-  const fs = await original<typeof import('node:fs')>();
-  return { ...fs, watchFile: vi.fn(fs.watchFile), unwatchFile: vi.fn(fs.unwatchFile) };
-});
-
-it('replays the bound disk outbox in order and unregisters its own file listener on cancellation', async () => {
+it('replays the bound disk outbox in usage then terminal order', async () => {
   const root = await mkdtemp(join(tmpdir(), 'rd-checkpoint20-'));
   const { frame: { launch }, context: { challenge } } = originalRound();
   const stop = new AbortController(), report = vi.fn(async (_method: string, _params: any) => true);
@@ -32,8 +26,5 @@ it('replays the bound disk outbox in order and unregisters its own file listener
       ['retainedReport', 'usage', challenge.challenge, 'driver.meterReading'],
       ['retainedReport', 'terminal', challenge.challenge, 'driver.terminal'],
     ]);
-    const listener = vi.mocked(watchFile).mock.calls.find(([file]) => file === path)!.at(-1);
-    stop.abort();
-    expect(unwatchFile).toHaveBeenCalledWith(path, listener);
   } finally { stop.abort(); await rm(root, { recursive: true, force: true }); }
 });

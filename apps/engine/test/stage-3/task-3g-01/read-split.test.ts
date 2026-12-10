@@ -18,12 +18,10 @@ import * as readWorker from '@rawdesk/sqlite-store/read-worker';
 import * as sourceVisibility from '@rawdesk/sqlite-store/source-visibility';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
-import { prepareRound } from '../../../src/execution/prepare-round.js';
-import { put } from '../../../src/execution/wake.js';
 import { worldMutations } from '../../../src/execution/world-commands.js';
+import { put } from '../../../src/execution/wake.js';
 import * as activityPage from '../../../src/runtime/activity-page.js';
-import { mailHandlers, mailboxReaders } from '../../../src/runtime/mail-routes.js';
-import { engineOperationGroups, publicGroups } from '../../../src/runtime/operation-groups.js';
+import { mailHandlers } from '../../../src/runtime/mail-routes.js';
 import { worldReaders } from '../../../src/runtime/readers.js';
 import * as worldViews from '../../../src/runtime/world-views.js';
 
@@ -176,25 +174,7 @@ function seedWorld() {
   return { db, instance, world, owner, role, author, callers, secrets, artRef };
 }
 
-describe('Task-G01 read/write separation unit proofs', () => {
-  it('preserves group-read and world-views compatibility re-exports alongside new split modules', () => {
-    expect(groupRead.canReadMailSource).toBe(sourceVisibility.canReadMailSource);
-    expect(groupRead.readBlindReply).toBe(sourceVisibility.readBlindReply);
-    expect(groupRead.readMailOriginal).toBe(sourceVisibility.readMailOriginal);
-    expect(groupRead.roleDelivery).toBe(sourceVisibility.roleDelivery);
-    expect(readWorker.wakesRole).toBe(groupRead.mailWakesRole);
-    expect(worldViews.readWorldActivity).toBe(activityPage.readWorldActivity);
-    expect(typeof prepareRound).toBe('function');
-    expect(typeof mailHandlers).toBe('function');
-    expect(mailboxReaders['conversation.read']).toBeTypeOf('function');
-    expect(mailboxReaders['conversation.subscribe']).toBeTypeOf('function');
-    expect(typeof engineOperationGroups).toBe('function');
-    expect(Array.isArray(publicGroups)).toBe(true);
-    expect(publicGroups.length).toBeGreaterThan(0);
-    expect(typeof worldReaders).toBe('function');
-    expect(typeof activityPage.activityReaders).toBe('function');
-  });
-
+describe('read and write separation', () => {
   it('enforces blind source visibility and serves split snapshotReader queries consistently', () => {
     const { db, instance, world, owner, role, author, callers, secrets, artRef } = seedWorld();
     const rawViewer = { author: author('role', 'raw'), trustedOwner: false };

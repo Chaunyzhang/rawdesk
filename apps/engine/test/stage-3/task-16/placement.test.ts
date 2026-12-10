@@ -216,7 +216,7 @@ it('retains the original hold and claimed mail while a remote handoff awaits the
   expect(f.row('budget.permitUse', permit.permitId)).toBeUndefined();
 });
 
-it('routes each legacy and qualified placement through the public session tool exactly once', async () => {
+it('routes each qualified placement through the public session tool exactly once', async () => {
   const base = { accountRef: 'account' };
   const methods = [
     ['organization.spawnWorker', { displayName: 'Worker', baseRoleId: 'editor' }],
@@ -230,12 +230,10 @@ it('routes each legacy and qualified placement through the public session tool e
   const session = { role: editor, execution: host, ...business('a'), occupancyGeneration: 1, sessionId: 'session',
     tokenDigest: 'a'.repeat(64), tree: { launchId: 'l', treeId: 't', treeGeneration: 1 }, revoked: false };
   const sent = [];
-  for (const [method, legacy] of methods) {
-    for (const params of [legacy, { ...legacy, ...execution, workspace, selection: base }]) {
-      const commandId = randomUUID();
-      await tools.call({ protocolMajor: 1, commandId, target: editor, method, params }, session);
-      sent.push(commandId);
-    }
+  for (const [method, baseParams] of methods) {
+    const commandId = randomUUID();
+    await tools.call({ protocolMajor: 1, commandId, target: editor, method, params: { ...baseParams, ...execution, workspace, selection: base } }, session);
+    sent.push(commandId);
   }
   expect(seen).toEqual(sent);
 });
@@ -253,7 +251,7 @@ it('uses observed target model capacity for a qualified carry replacement', asyn
   expect(f.row('occupancy.current', editor.roleId)).toMatchObject({ model: 'remote-model', driverVersion: 'observed-1' });
 });
 
-it('opens the next session with the verified H-39 registration version', async () => {
+it('opens the next session with the verified account registration version', async () => {
   const f = setup();
   applied(await f.run('occupancy.start', editor, { ...f.params, occupancyGeneration: 0 }));
   const previous = f.row('occupancy.current', editor.roleId);
