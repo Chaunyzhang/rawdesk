@@ -12,7 +12,7 @@ import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { afterAll, afterEach, beforeAll, beforeEach, expect, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, onTestFinished, vi } from 'vitest';
 import { canonicalJson, platformLayout, type InstanceAddress, type RoleAddress, type WireCommandEnvelope, type WorldAddress } from '@rawdesk/contracts/base';
 import { ownerChallengeBytes } from '@rawdesk/contracts/owner';
 import { connectLocal, connectSupervisor, localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
@@ -166,7 +166,8 @@ const real = Date.now;
 let offset = read();
 let ackedOffset = offset;
 let closed = false;
-Date.now = () => real() + offset;
+const clockNow = () => real() + offset;
+Date.now = clockNow;
 const timers = new Map(), set = globalThis.setTimeout, clear = globalThis.clearTimeout;
 const syncState = () => {
   if (closed) return;
@@ -205,7 +206,7 @@ const onClock = () => {
   try {
     for (const [timer, entry] of [...timers]) {
       if (!timers.has(timer)) continue;
-      if (entry.due <= Date.now()) {
+      if (entry.due <= clockNow()) {
         appendFileSync(file + '-fired', entry.delay + '\\n');
         entry.run();
       }
@@ -384,12 +385,13 @@ async function startLive(template: Template, register?: (session: LiveSession) =
   const trackedPids = new Set<number>();
   let disposed = false;
   const shutdown = new AbortController();
+  const failure = new AbortController();
   const aborted = new Promise<never>((_, reject) => {
     shutdown.signal.addEventListener('abort', () => reject(Error('Live setup aborted')), { once: true });
   });
   void aborted.catch(() => {});
   let generation = 1, pairedPeer: unknown, pairedAddress = '';
-  let currentDeadline = new AbortController().signal;
+  let currentDeadline = AbortSignal.any([shutdown.signal, failure.signal]);
   let waitingFor: string | undefined;
   const clocks = new Map(sites.map(site => [site, guardian(site)]));
   const versionRoots = new Map<Site, string>();
@@ -451,7 +453,6 @@ async function startLive(template: Template, register?: (session: LiveSession) =
     const wal = database + '-wal';
     const shm = database + '-shm';
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let deadline = 0;
     let notifiedBytes = -1;
     const isPending = (): boolean => {
       let walFd: number | undefined;
@@ -498,15 +499,14 @@ async function startLive(template: Template, register?: (session: LiveSession) =
         return;
       }
       if (timer) return;
-      deadline = Date.now() + 250;
       const poll = () => {
         timer = undefined;
         if (disposed) return;
-        if (!isPending() || Date.now() >= deadline) {
+        if (!isPending()) {
           publish();
           return;
         }
-        timer = setTimeout(poll, 4).unref(); // test-rules: allow 等待 SQLite F_FULLFSYNC 完成并写入 wal-index
+        timer = setTimeout(poll, 4).unref(); // test-rules: allow 外部状态轮询：等待跨进程 SQLite F_FULLFSYNC 写入 wal-index
       };
       poll();
     };
@@ -605,7 +605,11 @@ async function startLive(template: Template, register?: (session: LiveSession) =
       if (child.pid) { signal(-child.pid, 'SIGKILL'); signal(child.pid, 'SIGKILL'); }
       throw Error('Live setup aborted');
     }
-    const died = exited.then(() => { throw Error(site.id + ' exited\n' + stderr.join('')); });
+    const died = exited.then(([code, sig]) => {
+      const err = Error(`${site.id} exited (code=${code ?? 'null'}, signal=${sig ?? 'null'})\n${stderr.join('')}`);
+      if (running.get(site)?.child === child && !disposed) failure.abort(err);
+      throw err;
+    });
     void died.catch(() => {});
     await waitForSupervisor(site, died);
     if (site.mode === 'world') {
@@ -623,7 +627,7 @@ async function startLive(template: Template, register?: (session: LiveSession) =
       if (child.exitCode === null && child.signalCode === null) {
         if (child.connected) child.send('stop', () => {});
         let timer: ReturnType<typeof setTimeout> | undefined;
-        const grace = new Promise(resolve => { timer = setTimeout(resolve, 3000).unref(); }); // test-rules: allow 外部子进程正常退出超时后转强杀
+        const grace = new Promise(resolve => { timer = setTimeout(resolve, 3000).unref(); }); // test-rules: allow 收尾兜底：外部子进程正常退出超时后转强杀
         await Promise.race([exited, grace]);
         clearTimeout(timer);
         if (child.exitCode === null && child.signalCode === null) signal(-child.pid!, 'SIGKILL');
@@ -636,12 +640,12 @@ async function startLive(template: Template, register?: (session: LiveSession) =
       if (pid && signal(pid, 0)) {
         const waitExit = childExits.get(pid)?.promise;
         let timer: ReturnType<typeof setTimeout> | undefined;
-        const grace = new Promise<void>(r => { timer = setTimeout(r, 3000).unref(); }); // test-rules: allow 外部引擎进程优雅退出超时兜底
+        const grace = new Promise<void>(r => { timer = setTimeout(r, 3000).unref(); }); // test-rules: allow 收尾兜底：外部引擎进程优雅退出超时兜底
         await Promise.race([waitExit ?? new Promise<void>(() => {}), grace]);
         clearTimeout(timer);
         if (signal(pid, 0)) {
           signal(pid, 'SIGKILL');
-          if (waitExit) await Promise.race([waitExit, new Promise(r => setTimeout(r, 500).unref())]); // test-rules: allow 强杀外部引擎进程后等待退出兜底
+          if (waitExit) await Promise.race([waitExit, new Promise(r => setTimeout(r, 500).unref())]); // test-rules: allow 收尾兜底：强杀外部引擎进程后等待退出兜底
         }
       }
       rmSync(engine, { force: true });
@@ -716,7 +720,7 @@ async function startLive(template: Template, register?: (session: LiveSession) =
     }
     if (pendingExits.length) {
       let t: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([Promise.allSettled(pendingExits), new Promise(r => { t = setTimeout(r, 1500).unref(); })]); // test-rules: allow 测试清理等待子进程退出超时兜底
+      await Promise.race([Promise.allSettled(pendingExits), new Promise(r => { t = setTimeout(r, 1500).unref(); })]); // test-rules: allow 收尾兜底：测试清理等待子进程退出超时兜底
       clearTimeout(t);
     }
     for (const sock of vendorSockets) sock.destroy();
@@ -737,20 +741,18 @@ async function startLive(template: Template, register?: (session: LiveSession) =
   const nodes = liveNodes({ world, w, x, start, stop, connectPeer, getDeadline: () => currentDeadline,
     clock: clocks.get(w)!.clock, clockThreads: clocks.get(w)!.clockThreads,
     enginePidFile: join(w.instanceRoot, 'proof-engine.pid'), readInventory,
-    waitEvent(beforeSeq, timeoutMs, signalArg, what) {
+    waitEvent(beforeSeq, signalArg, what) {
       if (walNotifier.stale()) {
         walNotifier.schedule();
       }
       if (eventSeq !== beforeSeq) return Promise.resolve();
       return new Promise<void>((resolve, reject) => {
         const clean = () => {
-          clearTimeout(timer);
           hubWaiters.delete(onEvent);
           signalArg.removeEventListener('abort', onAbort);
         };
         const onEvent = () => { clean(); resolve(); };
-        const onAbort = () => { clean(); reject(Error('Live proof aborted while waiting for ' + what)); };
-        const timer = setTimeout(() => { clean(); reject(Error('Timed out after ' + timeoutMs + 'ms waiting for ' + what)); }, timeoutMs); // test-rules: allow 事件监听等待超时兜底
+        const onAbort = () => { clean(); reject(Error('Live proof aborted while waiting for ' + what, { cause: signalArg.reason })); };
         hubWaiters.add(onEvent);
         if (signalArg.aborted) onAbort();
         else signalArg.addEventListener('abort', onAbort, { once: true });
@@ -774,7 +776,7 @@ async function startLive(template: Template, register?: (session: LiveSession) =
       await Promise.all(waits);
     },
   });
-  const session = { nodes, running, cleanup, setDeadline(signal: AbortSignal) { currentDeadline = signal; }, getWaiting: () => waitingFor };
+  const session = { nodes, running, cleanup, shutdown, failure, setDeadline(signal: AbortSignal) { currentDeadline = signal; }, getWaiting: () => waitingFor };
   const onAbort = () => { void cleanup(); };
   abortSignal?.addEventListener('abort', onAbort, { once: true });
   if (abortSignal?.aborted) {
@@ -893,30 +895,34 @@ export function liveSuite() {
   }, 15_000);
 }
 
-async function runProof(session: LiveSession, proof: (nodes: Live) => Promise<void>, timeoutMs: number) {
-  const deadline = AbortSignal.timeout(timeoutMs);
-  session.setDeadline(deadline);
-  await Promise.race([proof(session.nodes), new Promise<never>((_, reject) => deadline.addEventListener('abort',
-    () => reject(Error('Live proof timed out' + (session.getWaiting() ? ' while waiting for ' + session.getWaiting() : '') +
-      '\n' + [...session.running.values()].flatMap(entry => entry.stderr).join(''))), { once: true }))]);
+async function runProof(session: LiveSession, proof: (nodes: Live) => Promise<void>) {
+  const signal = AbortSignal.any([session.shutdown.signal, session.failure.signal]);
+  session.setDeadline(signal);
+  const failed = new Promise<never>((_, reject) => {
+    const onAbort = () => {
+      const reason = signal.reason instanceof Error ? signal.reason.message : String(signal.reason ?? 'aborted');
+      reject(Error('Live proof aborted (' + reason + ')' + (session.getWaiting() ? ' while waiting for ' + session.getWaiting() : '') +
+        '\n' + [...session.running.values()].flatMap(entry => entry.stderr).join('')));
+    };
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  });
+  return Promise.race([proof(session.nodes), failed]);
 }
 
-export async function live(proof: (nodes: Live) => Promise<void>, timeoutMs?: number): Promise<void>;
-export async function live(ctx: object, proof: (nodes: Live) => Promise<void>, timeoutMs?: number): Promise<void>;
-export async function live(
-  ctxOrProof: object | ((nodes: Live) => Promise<void>),
-  proofOrTimeout?: ((nodes: Live) => Promise<void>) | number,
-  maybeTimeout?: number,
-) {
-  if (typeof proofOrTimeout !== 'function') {
-    const timeoutMs = typeof proofOrTimeout === 'number' ? proofOrTimeout : 27_000;
+export async function live(proof: (nodes: Live) => Promise<void>): Promise<void>;
+export async function live(ctx: object, proof: (nodes: Live) => Promise<void>): Promise<void>;
+export async function live(ctxOrProof: object | ((nodes: Live) => Promise<void>), proof?: (nodes: Live) => Promise<void>) {
+  if (!proof) {
     const session = await startLive(await sharedTemplate());
-    try { return await runProof(session, ctxOrProof as (nodes: Live) => Promise<void>, timeoutMs); }
-    finally { await session.cleanup(); }
+    let cleaned = false;
+    try { onTestFinished(() => cleaned ? undefined : session.cleanup()); } catch {}
+    try { return await runProof(session, ctxOrProof as (nodes: Live) => Promise<void>); }
+    finally { cleaned = true; await session.cleanup(); }
   }
   const session = suiteSessions.get(ctxOrProof);
   if (!session) throw Error('live(ctx, proof) requires liveSuite() in this suite');
-  return runProof(session, proofOrTimeout, maybeTimeout ?? 27_000);
+  return runProof(session, proof);
 }
 
 export function wire(target: object, method: string, params: Record<string, unknown> = {}, commandId: string = randomUUID()) {
@@ -925,7 +931,7 @@ export function wire(target: object, method: string, params: Record<string, unkn
 
 function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site): Promise<void>; stop(site: Site): Promise<void>;
   connectPeer(): Promise<void>; getDeadline(): AbortSignal; clock: string; clockThreads: string; enginePidFile: string; readInventory(root: string): Promise<any[]>;
-  waitEvent(beforeSeq: number, timeoutMs: number, signal: AbortSignal, what: string): Promise<void>; getSeq(): number; setWaiting(label?: string): void;
+  waitEvent(beforeSeq: number, signal: AbortSignal, what: string): Promise<void>; getSeq(): number; setWaiting(label?: string): void;
   waitTreeExit(entry: { agent?: { pid: number }; proxy?: { pid: number } }): Promise<void> }) {
   const { world, w, x } = p;
   const database = layout.worldDatabase(w.instanceRoot, world.worldId);
@@ -953,10 +959,9 @@ function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site)
     return JSON.parse(stdout);
   }
   const vendorDir = (site: Site, driver: Driver) => join(site.home, 'vendor-' + driver);
-  async function until<T>(assert: () => T | Promise<T>, timeout = 10_000, what?: string): Promise<T> {
+  async function until<T>(assert: () => T | Promise<T>, what?: string): Promise<T> {
     const signalArg = p.getDeadline();
     const label = what ?? 'condition';
-    const end = Date.now() + timeout; // test-rules: allow 计算事件等待剩余截止时间
     p.setWaiting(label);
     try {
       for (;;) {
@@ -970,28 +975,17 @@ function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site)
           if (signalArg.aborted) {
             throw Error('Aborted while waiting for ' + detail, { cause: err });
           }
-          const remaining = end - Date.now(); // test-rules: allow 计算事件等待剩余超时 milliseconds
-          if (remaining <= 0) {
-            throw Error('Timed out after ' + timeout + 'ms waiting for ' + detail, { cause: err });
-          }
           if (p.getSeq() !== beforeSeq) continue;
           try {
-            await p.waitEvent(beforeSeq, remaining, signalArg, detail);
+            await p.waitEvent(beforeSeq, signalArg, detail);
           } catch (waitErr) {
-            if (signalArg.aborted) {
-              throw Error('Aborted while waiting for ' + detail, { cause: waitErr });
-            }
-            let passedOnFallback = false;
+            let finalErr: unknown = waitErr;
             try {
               await assert();
-              passedOnFallback = true;
-            } catch (finalErr) {
-              const finalMsg = finalErr instanceof Error ? finalErr.message : String(finalErr);
-              throw Error('Timed out after ' + timeout + 'ms waiting for ' + (what ? what + ': ' + finalMsg : finalMsg), { cause: finalErr });
+            } catch (assertErr) {
+              finalErr = assertErr;
             }
-            if (passedOnFallback) {
-              throw Error('Missed wakeup: waited ' + timeout + 'ms for ' + detail + ' before timeout fallback succeeded');
-            }
+            throw Error('Aborted while waiting for ' + detail, { cause: finalErr });
           }
         }
       }
@@ -1011,7 +1005,7 @@ function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site)
     const attempt = row('occupancy.attempt', attemptId);
     if (!attempt?.tree?.launchId) return;
     const site = attempt.binding?.execution?.deviceId === w.address.deviceId && attempt.binding?.execution?.instanceId === w.address.instanceId ? w : x;
-    await waitCheckpointSettled(join(site.instanceRoot, 'trees', attempt.tree.launchId, 'driver.json'));
+    await waitCheckpointSettled(join(site.instanceRoot, 'trees', attempt.tree.launchId, 'driver.json'), p.getDeadline());
   }
   return {
     world, executor, w, x, rows, row, cli, until, settled, waitTreeExit: p.waitTreeExit,
@@ -1040,7 +1034,7 @@ function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site)
         const all = replies(role);
         expect(all.length).toBe(before + 1);
         return all.at(-1)!;
-      }, 15_000, 'reply to "' + body + '"');
+      }, 'reply to "' + body + '"');
       const id = reply.round.attemptId as string;
       await settled(id);
       return { messageId, id, reply: reply.body as string, attempt: row('occupancy.attempt', id), handle: row('execution.vendorRound', id) };
@@ -1086,7 +1080,7 @@ function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site)
         const states = readClockThreads(p.clockThreads, p.enginePidFile);
         expect(states.length).toBeGreaterThan(0);
         expect(states.every(entry => entry.offset >= offset)).toBe(true);
-      }, 3000, 'clock advance to ' + offset + 'ms');
+      }, 'clock advance to ' + offset + 'ms');
       return fired().slice(before);
     },
     get deadline() { return p.getDeadline(); },

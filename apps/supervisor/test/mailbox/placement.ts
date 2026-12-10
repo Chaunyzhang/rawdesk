@@ -14,14 +14,14 @@ interface Fixture {
   query(method: string, target: WorldAddress, params: object): Promise<any>;
   roleCall(secret: string, method: string, target: WorldAddress, params: object, version?: number): Promise<any>;
   authorise(method: string, target: string, params: Record<string, unknown>, version: number): Promise<void>;
-  waitUntil<T>(label: string, check: () => T | Promise<T>, options?: { files?: string[]; timeoutMs?: number }): Promise<T>;
+  waitUntil<T>(label: string, check: () => T | Promise<T>, options?: { files?: string[] }): Promise<T>;
   activity(roleId: string): Promise<any>;
   roundRuntime(attemptId: string): any;
   accountStateCount(attemptId: string): number;
 }
 function publicFixture(f: Fixture) {
   const until = <T>(check: () => T | Promise<T>, files: string[] = []) =>
-    f.waitUntil('placement step', check, { files, timeoutMs: 12_000 });
+    f.waitUntil('placement step', check, { files });
   const ids = mailboxCompanyIds(f.world.worldId);
   const roleIdFor = (key: string) => key === 'raw' ? 'raw'
     : key === 'missing' ? 'missing'
@@ -70,7 +70,7 @@ function publicFixture(f: Fixture) {
       const found = rounds[0];
       expect(found?.terminalSourceId, mailId).toBeTruthy();
       return found as { round: any; terminalSourceId: string; state: string; items: any[] };
-    }, { timeoutMs: 12_000 });
+    });
   }
   const token = (target: RoleAddress) => [...f.hosts.values()].find(h => h.seat.role.roleId === target.roleId)?.environment.RAWDESK_SESSION_TOKEN!;
   return { until, role, lines, register, select, bind, mail, done, token };
@@ -356,6 +356,11 @@ export async function proveVendorRecovery(f: Fixture, driver: string, release: (
     }
     if (mode === 'login') unlinkSync(join(agy ? agyHome : dir, 'logged-out'));
     if (!agy) set('mode', 'ok');
+    if (mode === 'timed') {
+      const retryAtMs = (await status()).account.retryAtMs as number;
+      expect(retryAtMs).toBe(Date.parse('2099-01-01T00:00:00Z'));
+      writeFileSync(join(f.root, 'clock-offset'), String(Date.parse('2099-01-01T00:01:00Z') - Date.now()));
+    }
     await mail(target, next);
     if (mode !== 'timed') expect(await f.cmd('occupancy.resume', target, {}, version++)).toMatchObject({ status: 'applied' });
     const resumed = await done(target, next);

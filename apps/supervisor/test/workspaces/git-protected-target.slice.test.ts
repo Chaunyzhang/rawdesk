@@ -5,7 +5,7 @@ import { expect, it } from 'vitest';
 import { address, git, incoming, repository, route, wire, workspaceNetwork } from './paired-workspaces.js';
 
 it('rejects a Git link into a target protected directory before creating the checkout or recording an incoming action', async () => {
-  const network = workspaceNetwork(), signal = AbortSignal.timeout(4500);
+  const network = workspaceNetwork(), abort = new AbortController(), { signal } = abort;
   try {
     const a = await network.start('a'), b = await network.start('b');
     const peer = await a.connect(b, signal);
@@ -35,5 +35,5 @@ it('rejects a Git link into a target protected directory before creating the che
       expect(existsSync(join(a.files, 'new-checkout'))).toBe(false);
       expect(readFileSync(join(a.endpoint.instanceRoot, 'marker.txt'), 'utf8')).toBe('private target');
     }
-  } finally { await network.close(); }
+  } finally { abort.abort(); await network.close(); }
 });

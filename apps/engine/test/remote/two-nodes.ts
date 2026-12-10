@@ -78,7 +78,7 @@ export type Open = { frame: RemoteOpenRound; context: PeerOpenContext };
 // Fields of one executor callback as the world dispatch receives it.
 export type Callback = { method: string; params: any; launch: RemoteOpenRound['launch']; peer: any };
 
-export async function waitCheckpointSettled(checkpoint: string, timeoutMs = 10_000) {
+export async function waitCheckpointSettled(checkpoint: string, signal?: AbortSignal) {
   const readState = () => existsSync(checkpoint) ? readFileSync(checkpoint, 'utf8') : undefined;
   const check = () => {
     const raw = readState();
@@ -92,6 +92,10 @@ export async function waitCheckpointSettled(checkpoint: string, timeoutMs = 10_0
     }
   };
   if (check()) return;
+  if (signal?.aborted) {
+    const state = readState() ?? 'missing';
+    throw Error('Checkpoint did not settle: ' + checkpoint + ' (' + state + ')', { cause: signal.reason });
+  }
   const dir = dirname(checkpoint);
   const treesDir = dirname(dir);
   mkdirSync(treesDir, { recursive: true });
@@ -99,17 +103,18 @@ export async function waitCheckpointSettled(checkpoint: string, timeoutMs = 10_0
     let dirWatcher: ReturnType<typeof watch> | undefined;
     let fileWatcher: ReturnType<typeof watch> | undefined;
     let treeWatcher: ReturnType<typeof watch> | undefined;
+    const onAbort = () => {
+      const state = readState() ?? 'missing';
+      stop();
+      reject(Error('Checkpoint did not settle: ' + checkpoint + ' (' + state + ')', { cause: signal?.reason }));
+    };
     const stop = () => {
-      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
       fileWatcher?.close();
       dirWatcher?.close();
       treeWatcher?.close();
     };
-    const timer = setTimeout(() => {
-      const state = readState() ?? 'missing';
-      stop();
-      reject(Error('Checkpoint did not settle in ' + timeoutMs + 'ms: ' + checkpoint + ' (' + state + ')'));
-    }, timeoutMs); // test-rules: allow 外部进程检查点事件超时兜底
+    signal?.addEventListener('abort', onAbort, { once: true });
     const attachFile = () => {
       if (fileWatcher || !existsSync(checkpoint)) return;
       fileWatcher = watch(checkpoint, { persistent: false }, eventType => {
@@ -166,7 +171,9 @@ export async function twoNodes(
     chunk: (p: Args[0], gen: number, w: Args[2], bytes: Buffer, s: AbortSignal) => node.request(p, 'chunk', w, bytes, s, gen) });
   const host = peerRoundRoute(hostEndpoint, hostRoot, () => route(left)), worker = peerRoundRoute(endpoint, execRoot, () => route(right));
   const opens: Open[] = [], calls: Callback[] = [], lookups: { launchId: string; found: any }[] = [];
-  const waiters: { test(call: Callback): boolean; done(): void }[] = [];
+  const waiters: { test(call: Callback): boolean; done(): void; abort(err: Error): void }[] = [];
+  const stop = new AbortController();
+  let closing = false;
   const dispatch = host.worldDispatch(async (_world: unknown, _engine: string, v: Callback) => {
     const seen = () => {
       calls.push(v);
@@ -198,14 +205,23 @@ export async function twoNodes(
   });
   async function call(method: string, params: object) {
     const socket = createConnection(localIpcPath(hostSockets, 'dispatch-host-process.sock'));
+    const controller = new AbortController();
+    const signal = AbortSignal.any([stop.signal, controller.signal]);
     try {
       const lines = createInterface({ input: socket });
-      const reply = once(lines, 'line', { signal: AbortSignal.timeout(8000) });
+      const closed = once(socket, 'close', { signal }).then(() => {
+        throw Error('Dispatch socket closed before reply to ' + method);
+      });
+      void closed.catch(() => {});
+      const reply = Promise.race([once(lines, 'line', { signal }), closed]);
       socket.write(JSON.stringify({ method, ...params }) + '\n');
       const result = JSON.parse((await reply)[0]);
       if (result.error) throw result;
       return result.value;
-    } finally { socket.destroy(); }
+    } finally {
+      controller.abort();
+      socket.destroy();
+    }
   }
   // Archive segments carry no launch. A predicate that cannot read a call does not match it.
   function matches(test: (call: Callback) => boolean, call: Callback) {
@@ -214,13 +230,32 @@ export async function twoNodes(
   // Resolve once the world host has answered a matching executor callback, including earlier ones.
   function callback(test: (call: Callback) => boolean, what: string) {
     if (calls.some(call => matches(test, call))) return Promise.resolve();
+    const summary = () => JSON.stringify(calls.map(call =>
+      [call.method, (call.params?.report ?? call.params)?.kind, call.launch?.permit?.binding?.round?.attemptId]));
+    if (stop.signal.aborted) return Promise.reject(Error('Aborted before executor callback: ' + what + ' among ' + summary()));
     const wait = Promise.withResolvers<void>();
-    waiters.push({ test, done: wait.resolve });
-    const timer = setTimeout(() => wait.reject(Error('No executor callback: ' + what + ' among ' +
-      JSON.stringify(calls.map(call => [call.method, (call.params?.report ?? call.params)?.kind, call.launch?.permit?.binding?.round?.attemptId])))), 10_000).unref(); // test-rules: allow 等待外部执行机回调超时兜底
-    return wait.promise.finally(() => clearTimeout(timer));
+    const entry = { test, done: wait.resolve, abort: wait.reject };
+    waiters.push(entry);
+    const failOnCrash = (child: ChildProcess) => {
+      if (!closing && ((child.exitCode !== null && child.exitCode !== 0) || child.signalCode !== null)) {
+        entry.abort(Error(`Host exited (code=${child.exitCode ?? 'null'} signal=${child.signalCode ?? 'null'}) before executor callback: ${what} among ${summary()}`));
+      }
+    };
+    if (!closing) {
+      for (const [child, exit] of hostProcesses) {
+        failOnCrash(child);
+        void exit.then(() => failOnCrash(child));
+      }
+    }
+    return wait.promise.finally(() => {
+      const idx = waiters.indexOf(entry);
+      if (idx >= 0) waiters.splice(idx, 1);
+    });
   }
   async function close() {
+    closing = true;
+    stop.abort();
+    for (const waiter of waiters.splice(0)) waiter.abort(Error('Closed while waiting for executor callback'));
     const inventory = await readInventory(execRoot).catch(() => []);
     const remaining = await readProcessSnapshot(execRoot);
     for (const entry of inventory) for (const original of [entry.agent, entry.proxy]) {
@@ -303,7 +338,7 @@ export async function twoNodes(
         .find(record => record.launch.tree.launchId === launchId);
     },
     async settled(launchId: string) {
-      await waitCheckpointSettled(join(execRoot, 'trees', launchId, 'driver.json'));
+      await waitCheckpointSettled(join(execRoot, 'trees', launchId, 'driver.json'), stop.signal);
     },
     // Send one message and open its ordinary round through the formal entry. Wait for its terminal.
     async round(role: RoleAddress, body: string) {
@@ -313,7 +348,7 @@ export async function twoNodes(
       expect(opens).toHaveLength(count + 1);
       const opened = opens.at(-1)!, id = attemptOf(opened);
       await callback(v => v.launch.permit.binding.round.attemptId === id && (v.params?.report ?? v.params)?.kind === 'driver.terminal', 'terminal of ' + body);
-      await waitCheckpointSettled(join(execRoot, 'trees', opened.frame.launch.tree.launchId, 'driver.json'));
+      await waitCheckpointSettled(join(execRoot, 'trees', opened.frame.launch.tree.launchId, 'driver.json'), stop.signal);
       return { ...opened, id, reply: fixture.rows('execution.finalEvidence').find(row => row.value.kind === 'reply' && row.value.round.attemptId === id)?.value.body };
     },
     close,

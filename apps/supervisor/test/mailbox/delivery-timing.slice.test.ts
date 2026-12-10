@@ -9,14 +9,14 @@ import { expect, it } from 'vitest';
 import { waitForFile } from '../hosts/watch-file.js';
 import { runMailbox } from './mailbox-proof.js';
 
-function waitForVendorInput(filePath: string, timeoutMs = 8000): Promise<{ id: string; body: string }[]> {
+function waitForVendorInput(filePath: string, signal?: AbortSignal): Promise<{ id: string; body: string }[]> {
   return waitForFile(filePath, () => {
     if (!existsSync(filePath)) return undefined;
     const raw = readFileSync(filePath, 'utf8');
     if (!raw.includes('\n')) return undefined;
     const lines = raw.trimEnd().split('\n').filter(Boolean);
     return lines.length > 0 ? lines.map(line => JSON.parse(line) as { id: string; body: string }) : undefined;
-  }, 'vendor input', timeoutMs);
+  }, 'vendor input', signal);
 }
 
 it('delivers a letter verbatim to vendor input once and releases the proxy process by PID on occupancy reset', async () => {
@@ -24,7 +24,7 @@ it('delivers a letter verbatim to vendor input once and releases the proxy proce
   await runMailbox('stream', {
     driver: 'claude',
     program: fileURLToPath(new URL('../delivery/chain-vendor.cjs', import.meta.url)),
-    async run({ client, world, role, workspace, scope, root }) {
+    async run({ client, world, role, workspace, scope, root, signal }) {
       const request = (method: string, params: Record<string, unknown>, target: Record<string, unknown> = role) =>
         ({ protocolMajor: 1 as const, commandId: randomUUID(), method, target, params });
       const query = (method: string, params: Record<string, unknown>, target: Record<string, unknown> = role) =>
@@ -35,20 +35,17 @@ it('delivers a letter verbatim to vendor input once and releases the proxy proce
         conversationId, includeRoundActivity: true, after: initial.resumeAfter,
       }) as Parameters<typeof client.subscribe>[0])[Symbol.asyncIterator]();
 
-      async function until(label: string, match: (update: ConversationUpdate) => boolean, timeoutMs = 8000) {
-        let timer: NodeJS.Timeout | undefined;
-        const stalled = new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(Error(label + ' timed out')), timeoutMs); // test-rules: allow 等待订阅流事件的兜底超时
-        });
-        try {
-          for (;;) {
-            const step = await Promise.race([events.next(), stalled]);
-            if (step.done) throw Error('Subscription ended before ' + label);
-            const update = step.value as ConversationUpdate;
-            if (match(update)) return update;
+      async function until(label: string, match: (update: ConversationUpdate) => boolean) {
+        for (;;) {
+          let step: IteratorResult<unknown>;
+          try {
+            step = await events.next();
+          } catch (error) {
+            throw Error(label + ' failed', { cause: error });
           }
-        } finally {
-          clearTimeout(timer);
+          if (step.done) throw Error('Subscription ended before ' + label);
+          const update = step.value as ConversationUpdate;
+          if (match(update)) return update;
         }
       }
 
@@ -63,7 +60,7 @@ it('delivers a letter verbatim to vendor input once and releases the proxy proce
         expect(receipt).toMatchObject({ commandId: sendReq.commandId, status: 'received' });
 
         const inputLog = join(root, 'account', role.roleId + '.jsonl');
-        const inputs = await waitForVendorInput(inputLog);
+        const inputs = await waitForVendorInput(inputLog, signal);
         expect(inputs).toHaveLength(1);
         const written = JSON.parse(inputs[0]!.body) as { self: unknown; inputs: unknown[] };
         expect(written.self).toEqual(role);
