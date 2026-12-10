@@ -130,7 +130,7 @@ function accountWindows(
       saveLedger(changes, ledger, budgetSource(permit, reading?.sourceId ?? closingSource!));
     }
   }
-  if (reading) {
+  if (reading && !reservation.accountMoney) {
     for (const [windowId, sample] of readings) {
       if (reservedIds.has(windowId)) continue;
       const ledger = readLedger(tx, windowScope(permit.binding, windowId));

@@ -1,20 +1,20 @@
 import { expect, it } from 'vitest';
 import { ledgerId } from '@rawdesk/budget/limits';
-import { reconcileReservation, correctUnsentSettlement, priceUsage } from '@rawdesk/budget/settle';
+import { reconcileReservation, correctUnsentSettlement } from '@rawdesk/budget/settle';
 import type { OpenRoundRejected } from '@rawdesk/contracts/driver';
 import type { LedgerScope, WindowReading } from '@rawdesk/contracts/round';
-import { basis, boss, comparable, device, editor, fixture, global, scope, tokens } from '../support/world.js';
+import { basis, boss, comparable, device, fixture, global, scope, tokens } from '../support/world.js';
 
 function alerts(db: ReturnType<typeof fixture>['db']) {
   return db.prepare("SELECT value_json FROM current_rows WHERE domain='owner-inbox.item' AND value_json->>'$.kind'='budget.alert' ORDER BY id")
     .all().map(row => {
       const item = JSON.parse(String(row.value_json)) as { itemId: string; status: string; body: string };
       const parts = JSON.parse(item.itemId) as [string, string, number, ...number[]];
-      return { itemId: item.itemId, status: item.status, body: item.body, threshold: Number(parts[parts.length - 1]) };
+      return { itemId: item.itemId, ledgerKey: parts[1], status: item.status, body: item.body, threshold: Number(parts[parts.length - 1]) };
     });
 }
 
-it('creates and settles account window ledgers even when omitted from reservation.windows and keeps money pricing intact', () => {
+it('creates and settles account window ledgers even when omitted from reservation.windows and keeps apiKey money pricing separate', () => {
   const f = fixture();
   try {
     const claudeAccount = f.register('claude', 'subscription', 'claude');
@@ -39,46 +39,91 @@ it('creates and settles account window ledgers even when omitted from reservatio
       tx.apply(f.budget.consumePermit(tx, permit));
       tx.apply(f.budget.recordMeter(tx, meter, undefined));
     });
-    // Both five_hour and unreserved seven_day must already be posted from recordMeter alone, before any observeWindows call.
+    // Both five_hour and unreserved seven_day must already be posted from recordMeter alone.
     expect(f.balance(fiveHour)).toMatchObject({ used: 9500, reserved: 0, limit: 5000 });
     expect(f.balance(sevenDay)).toMatchObject({ used: 8800, reserved: 0 });
     expect(alerts(f.db).map(a => ({ status: a.status, threshold: a.threshold }))).toEqual([
       { status: 'open', threshold: 100 },
       { status: 'open', threshold: 80 },
     ]);
-    // Live accountState with newer timestamp records windowObservedAtMs without duplicating alerts or perturbing used.
-    f.write(tx => tx.apply(f.budget.observeWindows(tx, claudeAccount, readings.map(r => ({
-      ...r, basis: { ...r.basis, observedAtMs: 2500 },
-    })), {
-      role: permit.binding.round.role, worldId: scope.worldId, scope: 'world',
-      intentId: permit.intentId, consumptionId: permit.consumptionId, sourceId: 'state-2500',
-    })));
-    // Replaying same sourceId at terminal does not double count or reduce used.
-    f.finish(permit.binding.round, {
-      consumptionId: permit.consumptionId, sourceId: 'usage-r1', model: 'm1', tokens: {}, accountWindows: readings,
-      basis: { kind: 'reported', sourceRef: 'rl-1', observedAtMs: 2000 },
-    });
+    // Terminal without accountWindows preserves reported readings.
+    f.finish(permit.binding.round);
+    expect(f.balance(fiveHour)).toMatchObject({ used: 9500, reserved: 0, basis: { kind: 'reported' } });
+    expect(f.balance(sevenDay)).toMatchObject({ used: 8800, reserved: 0, basis: { kind: 'reported' } });
 
-    expect(f.balance(fiveHour)).toMatchObject({ used: 9500, reserved: 0, limit: 5000 });
-    expect(f.balance(sevenDay)).toMatchObject({ used: 8800, reserved: 0 });
-    expect(alerts(f.db).map(a => ({ status: a.status, threshold: a.threshold }))).toEqual([
-      { status: 'open', threshold: 100 },
-      { status: 'open', threshold: 80 },
-    ]);
-
-    // Coexisting money ledger on apiKey remains completely separate and price-table accurate.
+    // Coexisting money ledger on apiKey remains completely separate, hardcoded against comparable's rate table,
+    // and ignores anomalous accountWindows on an apiKey round.
     expect(f.publish(comparable, boss)).toMatchObject({ status: 'applied' });
     const api = f.register('api', 'apiKey', 'codex');
     const r2 = f.admit(f.seat('api-role', api)('money'), { estimatedMicros: 500 });
     if (!r2.admitted) throw new Error('expected r2 to be admitted');
-    const priced = priceUsage('new', tokens, 'USD', basis, 500, comparable);
-    f.finish(r2.permit.binding.round, { consumptionId: r2.permit.consumptionId, sourceId: 'money-end', model: 'new', tokens, basis });
-    expect(f.balance(global).used).toBe(priced.amount + 20);
+    // comparable model B: (2*200_000 + 3*1_600_000 + 2*200_000 + 1*100_000) / 1_000_000 = 5.7 -> rounded 6, plus cold-round 20 = 26.
+    f.finish(r2.permit.binding.round, {
+      consumptionId: r2.permit.consumptionId, sourceId: 'money-end', model: 'new', tokens, basis,
+      accountWindows: [{ accountRef: api, windowId: 'five_hour', usedBps: 7777, basis }],
+    });
+    expect(f.balance(global).used).toBe(26);
     expect(f.balance(fiveHour).used).toBe(9500);
+    expect(f.read({ ...scope, accountRef: api }).accountWindows).toEqual([]);
   } finally { f.db.close(); }
 });
 
-it('updates budget.ledger during live rounds via observeWindows, blocks new dispatches while keeping running rounds, and preserves readings on 429', () => {
+it('covers held bps cleanly for Codex accountState-only rounds and Claude accountState-before-usage near 100% without false brake', () => {
+  const f = fixture();
+  try {
+    // 1. Codex / probe sequence: only observeWindows (9500) during live round, then terminal with NO accountWindows.
+    const codex = f.register('codex', 'subscription', 'codex');
+    const codexFive: LedgerScope = { kind: 'accountWindow', scopeId: codex, windowId: 'five_hour' };
+    expect(f.setLimit({ scope: codexFive, limit: 5000 }).status).toBe('applied');
+    const codexRound = f.seat('codex-worker', codex, false, ['five_hour'])('codex-r1');
+    const cAdmit = f.admit(codexRound, { windows: [{ windowId: 'five_hour', reservedBps: 1 }] });
+    if (!cAdmit.admitted) throw new Error('expected codex-r1 to be admitted');
+    f.write(tx => {
+      tx.apply(f.budget.consumePermit(tx, cAdmit.permit));
+      tx.apply(f.budget.observeWindows(tx, codex, [
+        { accountRef: codex, windowId: 'five_hour', usedBps: 9500, basis: { kind: 'reported', sourceRef: 'codex-state', observedAtMs: 2500 } },
+      ], {
+        role: codexRound.role, worldId: scope.worldId, scope: 'world',
+        intentId: cAdmit.permit.intentId, consumptionId: cAdmit.permit.consumptionId, sourceId: 'codex-state',
+      }));
+    });
+    expect(f.balance(codexFive)).toMatchObject({ used: 9500, reserved: 0, basis: { kind: 'reported', sourceRef: 'codex-state' } });
+    f.finish(codexRound);
+    expect(f.balance(codexFive)).toMatchObject({ used: 9500, reserved: 0, basis: { kind: 'reported', sourceRef: 'codex-state' } });
+
+    // 2. Claude sequence near limit (limit=5000, reserved=1, reported=4999):
+    // FIRST driver.accountState, THEN driver.usage (same observedAtMs=2500), THEN terminal with no accountWindows.
+    const claude = f.register('claude-near', 'subscription', 'claude');
+    const claudeFive: LedgerScope = { kind: 'accountWindow', scopeId: claude, windowId: 'five_hour' };
+    expect(f.setLimit({ scope: claudeFive, limit: 5000 }).status).toBe('applied');
+    const r1 = f.seat('claude-near-role', claude, false, ['five_hour'])('near-r1');
+    const admit1 = f.admit(r1, { windows: [{ windowId: 'five_hour', reservedBps: 1 }] });
+    if (!admit1.admitted) throw new Error('expected near-r1 to be admitted');
+    const sample4999: WindowReading = { accountRef: claude, windowId: 'five_hour', usedBps: 4999,
+      basis: { kind: 'reported', sourceRef: 'rl-near', observedAtMs: 2500 } };
+    f.write(tx => {
+      tx.apply(f.budget.consumePermit(tx, admit1.permit));
+      tx.apply(f.budget.observeWindows(tx, claude, [sample4999], {
+        role: r1.role, worldId: scope.worldId, scope: 'world',
+        intentId: admit1.permit.intentId, consumptionId: admit1.permit.consumptionId, sourceId: 'rl-near',
+      }));
+    });
+    expect(f.balance(claudeFive)).toMatchObject({ used: 4999, reserved: 0 });
+    expect(alerts(f.db).filter(a => a.ledgerKey === ledgerId(claudeFive)).map(a => a.threshold)).toEqual([80]);
+
+    f.write(tx => tx.apply(f.budget.correct(tx, {
+      consumptionId: admit1.permit.consumptionId, sourceId: 'usage-near', model: 'm1', tokens: {},
+      accountWindows: [sample4999], basis: { kind: 'reported', sourceRef: 'rl-near', observedAtMs: 2500 },
+    })));
+    f.finish(r1);
+    expect(f.balance(claudeFive)).toMatchObject({ used: 4999, reserved: 0, basis: { kind: 'reported', sourceRef: 'rl-near' } });
+    expect(alerts(f.db).filter(a => a.ledgerKey === ledgerId(claudeFive)).map(a => a.threshold)).toEqual([80]);
+    expect(f.admit(f.seat('claude-r2', claude, false, ['five_hour'])('near-r2'),
+      { windows: [{ windowId: 'five_hour', reservedBps: 1 }] }).admitted).toBe(true);
+  } finally { f.db.close(); }
+});
+
+it('updates budget.ledger during live rounds, blocks concurrent dispatches while keeping running rounds, and ignores stale or empty 429 readings', () => {
   const f = fixture();
   try {
     const a = f.register('sub', 'subscription', 'claude');
@@ -93,18 +138,20 @@ it('updates budget.ledger during live rounds via observeWindows, blocks new disp
       intentId: admit1.permit.intentId, consumptionId: admit1.permit.consumptionId, sourceId: 'live-1',
     };
 
-    // 84% triggers only the 80% warning and leaves subsequent dispatches admitted.
-    f.write(tx => tx.apply(f.budget.observeWindows(tx, a, [
-      { accountRef: a, windowId: 'five_hour', usedBps: 4200, basis: { kind: 'reported', sourceRef: 's-84', observedAtMs: 100 } },
-    ], source)));
+    // Stale lower reading and empty window reading (e.g. 429 cooldown without windows) must not wipe or falsely reset.
+    f.write(tx => {
+      tx.apply(f.budget.consumePermit(tx, admit1.permit));
+      tx.apply(f.budget.observeWindows(tx, a, [
+        { accountRef: a, windowId: 'five_hour', usedBps: 4200, basis: { kind: 'reported', sourceRef: 's-84', observedAtMs: 100 } },
+      ], source));
+    });
     expect(alerts(f.db).map(a => a.threshold)).toEqual([80]);
 
-    // Stale lower reading and empty window reading (e.g. 429 cooldown without windows) must not wipe or falsely reset.
     f.write(tx => tx.apply(f.budget.observeWindows(tx, a, [
       { accountRef: a, windowId: 'five_hour', usedBps: 100, basis: { kind: 'reported', sourceRef: 'stale', observedAtMs: 50 } },
     ], source)));
     f.write(tx => tx.apply(f.budget.observeWindows(tx, a, [], source)));
-    expect(f.balance(fiveHour)).toMatchObject({ used: 4200, reserved: 1 });
+    expect(f.balance(fiveHour)).toMatchObject({ used: 4200, reserved: 0 });
 
     // 95% fires the 100% brake alert immediately while r1 is still open and blocks a new concurrent role.
     f.write(tx => tx.apply(f.budget.observeWindows(tx, a, [
@@ -115,13 +162,8 @@ it('updates budget.ledger during live rounds via observeWindows, blocks new disp
     const r2 = f.admit(f.seat('blocked', a, false, ['five_hour'])('r2'), { windows: [{ windowId: 'five_hour', reservedBps: 1 }] });
     expect(r2).toMatchObject({ admitted: false, exhausted: [fiveHour] });
 
-    // Running r1 can still finish cleanly and settle to used=9500, reserved=0.
-    f.finish(r1, {
-      consumptionId: admit1.permit.consumptionId, sourceId: 'end-r1', model: 'm1', tokens: {},
-      accountWindows: [{ accountRef: a, windowId: 'five_hour', usedBps: 9500, basis: { kind: 'reported', sourceRef: 's-95', observedAtMs: 200 } }],
-      basis: { kind: 'reported', sourceRef: 's-95', observedAtMs: 200 },
-    });
-    expect(f.balance(fiveHour)).toMatchObject({ used: 9500, reserved: 0 });
+    f.finish(r1);
+    expect(f.balance(fiveHour)).toMatchObject({ used: 9500, reserved: 0, basis: { kind: 'reported' } });
   } finally { f.db.close(); }
 });
 
@@ -154,7 +196,9 @@ it('resets alerts on a new window cycle and isolates window ledgers across accou
       intentId: a1r1.permit.intentId, consumptionId: a1r1.permit.consumptionId, sourceId: 'probe-reset',
     })));
     expect(f.balance(w1)).toMatchObject({ used: 200, reserved: 0, windowCycle: 1 });
-    expect(alerts(f.db).filter(a => a.itemId.includes(ledgerId(w1)) && a.threshold === 100).every(a => a.status === 'resolved')).toBe(true);
+    const resolved100 = alerts(f.db).filter(a => a.ledgerKey === ledgerId(w1) && a.threshold === 100);
+    expect(resolved100).toHaveLength(1);
+    expect(resolved100[0]!.status).toBe('resolved');
     expect(f.admit(f.seat('worker3', a1, false, ['five_hour'])('a1-r3'), { windows: [{ windowId: 'five_hour', reservedBps: 1 }] }).admitted).toBe(true);
 
     // Rejecting an unsent round does not disturb an unaffected window ledger.
@@ -172,6 +216,5 @@ it('resets alerts on a new window cycle and isolates window ledgers across accou
     };
     f.write(tx => tx.apply(correctUnsentSettlement(tx, a2r2.permit, rejection)));
     expect(f.balance(w2).used).toBe(0);
-    expect(editor.subjectId).toBe('catalog-editor');
   } finally { f.db.close(); }
 });

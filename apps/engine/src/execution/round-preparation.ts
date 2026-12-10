@@ -82,13 +82,15 @@ function prepareSummaryInput({ options, db, idle, now = Date.now }: Pick<LocalRo
     return;
   }
   const input = appointedInput(settingsFor(tx, role, selected), account);
+  const summaryAuthMode = config.account?.registration.authMode ?? readRegisteredAccount(tx, seat.accountRef)?.account.registration.authMode;
+  const summaryWindows = windowsForAccount(tx, db, seat.accountRef, windowsForIds(seat.accountWindowIds, config.windows), summaryAuthMode);
   const request: WakeRequest = {
     round, ...(resume && { resume }), summary: { handoffId: summary.handoffId, nowMs: now() },
     tree: reuse?.tree ?? { treeId: orderedUuid(), launchId: orderedUuid(), treeGeneration: 1 },
     workspace, ...(config.account && { launchProfile: config }), credentialRefs: Object.keys(credentials), estimate: {
       intentId: orderedUuid(), currency: config.currency,
       estimatedMicros: config.estimatedMicros, ...(config.estimatedCredits && { estimatedCredits: config.estimatedCredits }),
-      windows: windowsForIds(seat.accountWindowIds, config.windows), basis: {
+      windows: summaryWindows, basis: {
         kind: 'estimated', observedAtMs: Date.now(), confidence: 'low',
         reason: '本机 Agent 的轮前用量预估', sourceRef: config.estimateSource,
       },
@@ -267,8 +269,8 @@ export function preparePeerInput(db: DatabaseSync, tx: WriteTransaction, role: R
   const estimate = link.estimate;
   if (!estimate || !Number.isSafeInteger(estimate.estimatedMicros) || estimate.estimatedMicros < 0) return;
   if (estimate.windows !== undefined && (!Array.isArray(estimate.windows) ||
-      estimate.windows.some(w => !w || !Number.isSafeInteger(w.reservedBps) || w.reservedBps < 0))) return;
-  const windows = windowsForIds(unsent || summary ? seat.accountWindowIds : profile.accountWindowIds, estimate.windows ?? []);
+      estimate.windows.some(w => !w || typeof w.windowId !== 'string' || !w.windowId || !Number.isSafeInteger(w.reservedBps) || w.reservedBps < 0))) return;
+  const windows = windowsForIds(unsent ? seat.accountWindowIds : profile.accountWindowIds, estimate.windows ?? []);
   const input = unsent?.roleInput ?? appointedInput(settingsFor(tx, role, selected), appointed);
   // A summary round writes in the original session as it stands. It applies no new settings.
   const holder = unsent?.round ?? (summary ? seat : prepareRoleSession(db, tx, role, input, {

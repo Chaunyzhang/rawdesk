@@ -253,9 +253,12 @@ export function windowsForAccount(
     if (!byId.has(sample.windowId)) byId.set(sample.windowId, { windowId: sample.windowId, reservedBps: DEFAULT_WINDOW_RESERVED_BPS });
   }
   if (db) {
+    const prefix = JSON.stringify(['accountWindow', accountRef]);
+    const lo = prefix.slice(0, -1) + ',';
     const rows = db.prepare(`SELECT DISTINCT value_json->>'$.scope.windowId' AS windowId FROM current_rows
-      WHERE domain IN ('budget.limit','budget.ledger') AND value_json->>'$.scope.kind'='accountWindow'
-      AND value_json->>'$.scope.scopeId'=? AND json_type(value_json, '$.scope.windowId')='text' ORDER BY windowId`).all(accountRef);
+      WHERE domain IN ('budget.limit','budget.ledger') AND id >= ? AND id < ?
+      AND value_json->>'$.scope.kind'='accountWindow' AND value_json->>'$.scope.scopeId'=?
+      AND json_type(value_json, '$.scope.windowId')='text' ORDER BY windowId`).all(lo, prefix, accountRef);
     for (const row of rows) {
       const windowId = String(row.windowId);
       if (windowId && !byId.has(windowId)) byId.set(windowId, { windowId, reservedBps: DEFAULT_WINDOW_RESERVED_BPS });

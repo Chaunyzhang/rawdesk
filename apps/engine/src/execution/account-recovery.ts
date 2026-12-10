@@ -1,4 +1,4 @@
-import { discoveredLogin, type LaunchProfile } from './account-config.js';
+import { discoveredLogin, windowsForAccount, type LaunchProfile } from './account-config.js';
 import { randomUUID } from 'node:crypto';
 import type { CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { BudgetSource } from '@rawdesk/budget/limits';
@@ -80,7 +80,7 @@ function applyObservedWindows(
   tx: WriteTransaction, accountRef: string, windows: readonly WindowReading[] | undefined,
   origin?: Origin, sourceRef?: string, budget?: BudgetPort,
 ) {
-  if (!windows?.length) return;
+  if (!windows?.length || readRegisteredAccount(tx, accountRef)?.account.registration.authMode === 'apiKey') return;
   const port = budget?.observeWindows ? budget : createBudgetPort();
   const source = origin ? budgetWindowSource(tx, origin, accountRef, sourceRef ?? windows[0]?.basis.sourceRef) : undefined;
   tx.apply(port.observeWindows!(tx, accountRef, windows, source));
@@ -591,9 +591,14 @@ export async function recheckAccountWake(db: DatabaseSync, request: WakeRequest 
       origin, true, observed.state.state, observed.authenticated ?? true, retry ? 'retry' : true, ports.budget);
     if ('observeCredits' in ports.budget) applyAccountBalance(tx, account.accountRef, observed, ports.budget as ReturnType<typeof createBudgetPort>);
     if (!('estimate' in request)) return;
+    const windows = account.registration.authMode === 'apiKey' ? request.estimate.windows
+      : windowsForAccount(tx, db, account.accountRef, request.estimate.windows, account.registration.authMode);
     const resume = cold ? { vendorSessionId: session.vendorSessionId, generation: session.vendorConnectionGeneration + 1,
       ...(originalTree && { sourceTree: originalTree }) } : request.resume;
-    const intent = prepareMailWake(db, tx, ports.budget, { ...request, ...(selection.mail && { mailSelection: selection.mail }),
+    const intent = prepareMailWake(db, tx, ports.budget, { ...request,
+      estimate: { ...request.estimate, windows },
+      ...(account.registration.authMode !== 'apiKey' && { syncAccountWindows: true }),
+      ...(selection.mail && { mailSelection: selection.mail }),
       ...(cold && equal(tree, originalTree) && { tree: { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 } }), ...(resume && { resume }) });
     if (intent) {
       const pending = accountRecheckRef(round.role, round.sessionId, wake.scope, account.accountRef);

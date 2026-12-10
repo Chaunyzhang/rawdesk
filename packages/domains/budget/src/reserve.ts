@@ -126,16 +126,44 @@ export function latestWindowReadings(accountRef: string, windows: readonly Windo
 }
 
 // Live rounds and probes can observe subscription windows before a limit or window reservation exists.
+// When attributed to an active consumed reservation on this account, cover its in-flight hold so
+// drivers reporting only via driver.accountState or before driver.usage neither inflate reserved nor settle as estimates.
 export function observeAccountWindows(
   tx: BudgetReader, accountRef: string, windows: readonly WindowReading[], source?: BudgetSource,
 ): BudgetChanges {
   const changes: BudgetChanges = { rows: [], events: [] };
   if (!windows.length) return changes;
+  const reservationIndex = source?.consumptionId ? tx.readRow({ domain: 'budget.consumption', id: source.consumptionId }) : undefined;
+  const intentId = typeof reservationIndex?.value.intentId === 'string' ? reservationIndex.value.intentId : undefined;
+  const reservationRow = intentId ? tx.readRow({ domain: 'budget.reservation', id: intentId }) : undefined;
+  const rawReservation = reservationRow?.value as StoredReservation | undefined;
+  const activeReservation = rawReservation && rawReservation.state === 'reserved' &&
+      rawReservation.permit.binding.accountRef === accountRef &&
+      !rawReservation.accountMoney && !rawReservation.creditsHold &&
+      tx.readRow({ domain: 'budget.permitUse', id: rawReservation.permit.permitId })
+    ? { version: reservationRow!.version, value: { ...rawReservation, windows: rawReservation.windows.map(w => ({ ...w })) } }
+    : undefined;
+  let reservationChanged = false;
   for (const sample of latestWindowReadings(accountRef, windows).values()) {
     const ledger = readLedger(tx, { kind: 'accountWindow', scopeId: accountRef, windowId: sample.windowId });
     if (sample.basis.observedAtMs <= (ledger.value.windowObservedAtMs ?? -1)) continue;
-    if (updateWindowReading(ledger.value, sample)) resetWindow(ledger.value);
+    const previousUsed = ledger.value.used;
+    const reset = updateWindowReading(ledger.value, sample);
+    const held = activeReservation?.value.windows.find(w => w.windowId === sample.windowId);
+    if (held && !isPriorWindow(ledger.value, held.cycle)) {
+      const remaining = held.remainingBps ?? held.reservedBps;
+      const delta = ledger.value.used - previousUsed;
+      const covered = Math.min(remaining, Math.max(0, delta));
+      ledger.value.reserved -= covered;
+      held.remainingBps = remaining - covered;
+      held.observed = true;
+      reservationChanged = true;
+    }
+    if (reset) resetWindow(ledger.value);
     saveLedger(changes, ledger, source);
+  }
+  if (activeReservation && reservationChanged) {
+    changes.rows.push(rowChange('budget.reservation', activeReservation.value.permit.intentId, activeReservation.version, activeReservation.value));
   }
   return changes;
 }
