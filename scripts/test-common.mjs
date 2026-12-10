@@ -27,7 +27,7 @@ export const commonChecks = [
 
 const proxy = 'apps/tree-proxy';
 // Process-spawning test files that do not follow the *.slice.test.ts suffix.
-export const mailboxSliceTest = 'apps/supervisor/test/stage-2/task-wire/mailbox.test.ts';
+export const mailboxSliceTest = 'apps/supervisor/test/mailbox/mailbox.test.ts';
 // These inputs are exercised by the gate and its own proofs. Build and
 // packaging scripts remain shared inputs to the workspace projects.
 const gateScripts = new Set(['scripts/test.mjs', 'scripts/test-common.mjs', 'scripts/test-field-regressions.mjs', performanceScript]);
