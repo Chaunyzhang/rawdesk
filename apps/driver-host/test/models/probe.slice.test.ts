@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +12,7 @@ const host = fileURLToPath(new URL('../../target/src/main.js', import.meta.url))
 // The SDK starts a .mjs script with node on every platform. The Codex fixture is started directly.
 const claude = fileURLToPath(new URL('fake-claude.mjs', import.meta.url));
 const codex = () => { const path = fileURLToPath(new URL('fake-codex.cjs', import.meta.url)); chmodSync(path, 0o700); return path; };
+const agy = () => { const path = fileURLToPath(new URL('fake-agy.cjs', import.meta.url)); chmodSync(path, 0o700); return path; };
 // What the supervisor gives a probe: the system variables Windows needs, PATH and the owner's home.
 const environment = (home: string) => {
   const system = ['SystemRoot', 'ComSpec', 'PATHEXT', 'TEMP', 'TMP', 'APPDATA', 'LOCALAPPDATA'];
@@ -104,8 +105,49 @@ it('fails within its deadline when Claude never answers, leaving no CLI behind',
   expect(alive(start.pid)).toBe(false);
 }, 5000);
 
-it('has no model query for agy, which reports its list when a session opens', async () => {
-  const result = await probe('agy', codex());
-  expect(result).toMatchObject({ error: { code: 1 } });
-  expect(result.log).toEqual([]);
+it.skipIf(process.platform === 'win32')('opens a bare ACP session for agy with initialize and session/new only, sends no prompt, and reaps the process', async () => {
+  const result = await probe('agy', agy());
+  expect('output' in result, JSON.stringify(result)).toBe(true);
+  const { output } = result as { output: { models: unknown[]; permissionModes?: unknown[]; sourceRef: string } };
+  for (const model of output.models) expect(validModel(model)).toBe(true);
+  expect(output.models).toEqual([
+    { model: 'gemini-4-hydrogen-high', efforts: [], displayName: 'Gemini 4 Hydrogen (High)', description: 'reasoning', isDefault: true },
+    { model: 'gemini-4-carbon-medium', efforts: [], displayName: 'Gemini 4 Carbon (Medium)' },
+  ]);
+  expect(output.permissionModes).toEqual([
+    { mode: 'default', asks: true, displayName: 'Default', description: 'Ask before irreversible actions', isDefault: true },
+    { mode: 'plan', asks: true, displayName: 'Plan', description: 'Read-only planning' },
+  ]);
+  expect(output.sourceRef).toMatch(/^agy\/session\/new\//);
+  const canonicalRoot = realpathSync(result.root);
+  const [start, ...received] = result.log;
+  expect(start).toMatchObject({
+    cwd: canonicalRoot,
+    home: join(canonicalRoot, 'agent-homes', 'agy'),
+    argv: ['acp', '--stdio', '--disable-telemetry', '--include-default-customizations=false', '--app-data-dir', expect.any(String)],
+  });
+  expect(received).toEqual([
+    { received: 'initialize', id: 1, params: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'RawDesk', version: '1' } } },
+    { received: 'session/new', id: 2, params: { cwd: canonicalRoot, mcpServers: [] } },
+  ]);
+  expect(result.log.filter(entry => entry.violation)).toEqual([]);
+  expect(alive(start.pid)).toBe(false);
 });
+
+it.skipIf(process.platform === 'win32')('fails within its deadline when agy never answers session/new, leaving no agy process behind', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'rawdesk-agy-hang-'));
+  roots.push(root);
+  writeFileSync(join(root, 'agy-hang'), '');
+  const config = { driverId: 'agy', executable: agy(), configDir: join(root, 'config'), timeoutMs: 500 };
+  mkdirSync(config.configDir);
+  const outcome = await run(process.execPath, [host, '--models', JSON.stringify(config)],
+    { cwd: root, env: environment(root), timeout: 5000 }).then(
+    () => ({ ok: true as const }),
+    (error: NodeJS.ErrnoException & { killed?: boolean; stderr?: string }) => ({ ok: false as const, killed: Boolean(error.killed), stderr: error.stderr ?? '' }),
+  );
+  expect(outcome).toMatchObject({ ok: false, killed: false, stderr: expect.stringContaining('agy closed') });
+  const [start, ...received] = lines(join(root, 'agy-log.ndjson'));
+  pids.push(start.pid);
+  expect(received.map(entry => entry.received)).toEqual(['initialize', 'session/new']);
+  expect(alive(start.pid)).toBe(false);
+}, 10_000);

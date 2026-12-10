@@ -205,7 +205,8 @@ function sameInstallation(prior: ModelEntry | undefined, next: Omit<ModelEntry, 
 }
 
 // Claude and Codex are asked once per installation, login and version, and again on an explicit rescan.
-// agy has no side-effect-free query; its list comes from the sessions it opens.
+// agy has no session-free model query, so it opens a bare ACP session (initialize + session/new, no prompt) once per
+// installation, login and version; explicit rescans keep an existing listed table instead of adding another empty session to history.
 // A shutdown during the questions leaves the file as it was.
 export async function refreshModels(root: string, found: Found, force: boolean, probe: ProbeModels, signal?: AbortSignal) {
   const { entries: before } = await readModels(root);
@@ -213,8 +214,9 @@ export async function refreshModels(root: string, found: Found, force: boolean, 
   for (const { agent, subject } of found) {
     const { driverId, configRef } = agent.registration;
     const prior = before[configRef];
-    if (driverId === 'agy' || agent.state === 'unavailable' || agent.state === 'loginRequired') continue;
-    if (!force && prior?.table.state === 'listed' && !prior.table.stale && sameInstallation(prior, installationOf(agent, subject))) continue;
+    if (agent.state === 'unavailable' || agent.state === 'loginRequired') continue;
+    if ((!force || driverId === 'agy') && prior?.table.state === 'listed' && !prior.table.stale &&
+        sameInstallation(prior, installationOf(agent, subject))) continue;
     asked.set(configRef, probe(agent).catch(error => {
       if (!signal?.aborted) console.error('Agent model list', driverId, String(error));
       return undefined;
@@ -233,9 +235,8 @@ export async function refreshModels(root: string, found: Found, force: boolean, 
     let table: AgentModelTable;
     if (agent.state === 'loginRequired') table = unavailable('loginRequired');
     else if (agent.state === 'unavailable') table = unavailable('probeFailed');
-    else if (driverId === 'agy') table = same && prior.table.state === 'listed' ? prior.table : unavailable('notObserved');
-    // Not asked because the list was current. It may have gone from the file while others were asked.
-    else if (!answers.has(configRef)) table = prior?.table ?? before[configRef]?.table ?? unavailable('probeFailed');
+    // Not asked because the list was current (or agy has not been queried yet). It may have gone from the file while others were asked.
+    else if (!answers.has(configRef)) table = prior?.table ?? before[configRef]?.table ?? unavailable(driverId === 'agy' ? 'notObserved' : 'probeFailed');
     else {
       const answer = answers.get(configRef);
       if (answer) table = { state: 'listed', models: answer.models,
@@ -285,7 +286,7 @@ export function recordObservedModels(root: string, installation: { configRef: st
 export function startAgentInventory(root: string, versionRoot: string, instance: InstanceAddress,
   signal: AbortSignal, discover = () => discoverAgents(root, versionRoot, instance, signal),
   probeModels: ProbeModels = agent => installedModels(root, versionRoot,
-    { driverId: agent.registration.driverId, executable: agent.executable, configDir: agent.configDir }, signal)) {
+    { driverId: agent.registration.driverId, executable: agent.executable, configDir: agent.configDir }, signal, undefined, { execution: instance })) {
   let current: Inventory | undefined;
   let pending: Promise<Inventory> | undefined;
   // The scan in flight. An explicit rescan joins it while its model lists are not yet being refreshed.

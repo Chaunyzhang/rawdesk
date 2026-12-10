@@ -6,13 +6,13 @@ import { homedir } from 'node:os';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { sameWorld, sameInstance } from '@rawdesk/contracts/devices';
-import type { WorldAddress } from '@rawdesk/contracts/base';
+import type { InstanceAddress, WorldAddress } from '@rawdesk/contracts/base';
 import { loginObservationFor, type AccountProbeResult, type AgentModel, type AgentPermissionMode, type RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { TreeRef, VendorRoundRef } from '@rawdesk/contracts/driver';
-import { sameProcess, readProcessSnapshot, verifyTreeIdentity } from '@rawdesk/process-platform/process-identity';
+import { bootId, sameProcess, readProcessSnapshot, verifyTreeIdentity } from '@rawdesk/process-platform/process-identity';
 import { challengeTree } from './control.js';
 import type { Host } from './host-session.js';
-import { directoryIdentity, subscriptionDirectory } from './cold-start.js';
+import { ColdStarts, directoryIdentity, subscriptionDirectory, type LocalInventory } from './cold-start.js';
 import { readRecord, readLaunch, recordedIdentity } from './inventory.js';
 
 export async function installedAccountStatus(instanceRoot: string, versionRoot: string, config: {
@@ -24,15 +24,40 @@ export async function installedAccountStatus(instanceRoot: string, versionRoot: 
   return JSON.parse(stdout) as AccountProbeResult | null;
 }
 
-// Claude answers initialize and Codex answers model/list. The probe owns and reaps its vendor process tree.
+export type ModelProbeOptions = {
+  execution: InstanceAddress;
+  bootId?: string;
+  processes?: LocalInventory['processes'];
+};
+
+// Claude answers initialize, Codex answers model/list, and agy opens a bare session via initialize + session/new.
+// The probe owns and reaps its vendor process tree; agy probes serialize on ColdStarts for the shared state root.
 export async function installedModels(instanceRoot: string, versionRoot: string, config: {
   driverId: string; executable: string; configDir: string;
-}, signal?: AbortSignal, home = homedir()) {
-  // The same home as discovery, so the owner's default Claude directory is recognised the same way.
-  const stdout = await probeOutput(process.execPath,
-    [join(versionRoot, 'bin/driver-host.js'), '--models', JSON.stringify(config)],
-    { cwd: instanceRoot, env: { ...hostSystemEnvironment(), PATH: process.env.PATH, HOME: home, USERPROFILE: home }, signal, timeout: 10000 });
-  return JSON.parse(stdout) as { models: AgentModel[]; permissionModes?: AgentPermissionMode[]; observedAtMs: number; sourceRef: string };
+}, signal?: AbortSignal, home = homedir(), cold?: ColdStarts | ModelProbeOptions) {
+  signal?.throwIfAborted();
+  const run = async () => {
+    // The same home as discovery, so the owner's default Claude directory is recognised the same way.
+    const stdout = await probeOutput(process.execPath,
+      [join(versionRoot, 'bin/driver-host.js'), '--models', JSON.stringify(config)],
+      { cwd: instanceRoot, env: { ...hostSystemEnvironment(), PATH: process.env.PATH, HOME: home, USERPROFILE: home }, signal, timeout: 10000 });
+    return JSON.parse(stdout) as { models: AgentModel[]; permissionModes?: AgentPermissionMode[]; observedAtMs: number; sourceRef: string };
+  };
+  if (config.driverId !== 'agy') return run();
+  let gate: ColdStarts;
+  if (cold instanceof ColdStarts) gate = cold;
+  else {
+    const execution = cold?.execution ?? (await readRecord<{ instance?: InstanceAddress }>(join(instanceRoot, 'local-identity.json')))?.instance;
+    if (!execution) throw new Error('Missing execution identity for agy model probe');
+    gate = new ColdStarts({
+      instanceRoot,
+      versionRoot,
+      execution,
+      bootId: cold?.bootId ?? await bootId(versionRoot),
+      ...(cold?.processes && { processes: cold.processes }),
+    });
+  }
+  return gate.withProbe(config.configDir, config.driverId, run, signal);
 }
 
 type Probe = { account: RegisteredAccount; tree: TreeRef; session: VendorRoundRef; recovery?: boolean; liveProbe?: boolean };
