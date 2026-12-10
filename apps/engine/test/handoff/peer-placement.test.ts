@@ -251,7 +251,7 @@ it('uses observed target model capacity for a qualified carry replacement', asyn
   expect(f.row('occupancy.current', editor.roleId)).toMatchObject({ model: 'remote-model', driverVersion: 'observed-1' });
 });
 
-it('opens the next session with the verified account registration version', async () => {
+it('continues the session with the verified account registration version', async () => {
   const f = setup();
   applied(await f.run('occupancy.start', editor, { ...f.params, occupancyGeneration: 0 }));
   const previous = f.row('occupancy.current', editor.roleId);
@@ -265,7 +265,7 @@ it('opens the next session with the verified account registration version', asyn
   expect(f.post(editor, 'verified-mail').status).toBe('received');
   await f.wake(editor);
   expect(f.frames[0]?.launch.permit.binding.accountConfigVersion).toBe('2');
-  expect(f.row('occupancy.current', editor.roleId).sessionId).not.toBe(previous.sessionId);
+  expect(f.row('occupancy.current', editor.roleId).sessionId).toBe(previous.sessionId);
 });
 
 it('does not undo an already used permit or consume it twice on a late lookup', async () => {

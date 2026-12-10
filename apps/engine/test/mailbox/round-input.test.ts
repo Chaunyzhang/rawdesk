@@ -123,7 +123,7 @@ it('keeps generation at a settings change, revokes only the retired session and 
     f.write(tx => {
       const after = settingsFor(tx, editor, selection);
       expect(after.relations).toEqual(before.relations);
-      expect(after.prompt).toContain('写稿');
+      expect(after.prompt).not.toContain('写稿');
       expect(after.prompt).not.toContain('核单');
       expect(prepareRoleSession(f.db, tx, editor, after, account, { hotReload: false })).toBeUndefined();
       const updated = prepareRoleSession(f.db, tx, ceo, settingsFor(tx, ceo, { scope: global }), account, { hotReload: false });
@@ -147,8 +147,20 @@ it('keeps generation at a settings change, revokes only the retired session and 
     });
     f.finish(hot.frame);
     f.write(tx => f.configure(tx, editor, scope, '第三版', 4, edges));
+    f.post(scope, 'kept', repo, editor);
+    const kept = f.open(editor, scope, repo, false);
+    expect(kept.round.sessionId).toBe(hot.round.sessionId);
+    expect(kept.round.occupancyGeneration).toBe(hot.round.occupancyGeneration);
+    f.write(tx => {
+      expect(tx.readRow({ domain: 'session.token', id: sessionDigest(token) })?.value.revoked).toBe(false);
+      expect(settingsStatus(tx, kept.round)?.status).toBe('已提交，生效待证');
+    });
+    f.finish(kept.frame);
+    const reopened = f.write(tx => prepareRoleSession(f.db, tx, editor, settingsFor(tx, editor, selection), account, { resumeRefused: true }))!;
+    expect(reopened.retiredSessionId).toBe(hot.round.sessionId);
     f.post(scope, 'cold', repo, editor);
-    const cold = f.open(editor, scope, repo, false);
+    const cold = f.open(editor, scope, repo);
+    expect(cold.round.sessionId).toBe(reopened.sessionId);
     expect(cold.round.sessionId).not.toBe(hot.round.sessionId);
     expect(cold.round.occupancyGeneration).toBe(hot.round.occupancyGeneration);
     f.write(tx => {

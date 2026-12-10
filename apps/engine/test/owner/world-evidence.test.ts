@@ -10,8 +10,9 @@ import type { ExecutionScope, Message, Receipt, WireCommandEnvelope } from '@raw
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { queuedDelivery, recordDelivery } from '@rawdesk/conversations/delivery';
 import { takeInterventionMail } from '../../src/execution/intervene.js';
+import { prepareRoleSession, settingsFor } from '../../src/execution/role-input.js';
 import { dispatchWorkspace } from '../../src/execution/wake.js';
-import { business, ceo, world, editor, fixture, global, host, office, owner, repo } from '../support/world.js';
+import { account, business, ceo, world, editor, fixture, global, host, office, owner, repo } from '../support/world.js';
 
 type Fixture = ReturnType<typeof fixture>;
 const now = () => 1000;
@@ -98,8 +99,11 @@ it('keeps a signed world approval on its original tool request when a new sessio
     });
     f.finish(hot.frame);
     f.write(tx => f.configure(tx, ceo, global, '另一人设', 2));
+    const reopened = f.write(tx => prepareRoleSession(f.db, tx, ceo, settingsFor(tx, ceo, { scope: global }), account, { resumeRefused: true }))!;
+    expect(reopened.retiredSessionId).toBe(hot.round.sessionId);
     f.post(global, 'cold', office);
-    const cold = f.open(ceo, global, office, false);
+    const cold = f.open(ceo, global, office);
+    expect(cold.round.sessionId).toBe(reopened.sessionId);
     expect(cold.round.sessionId).not.toBe(hot.round.sessionId);
     expect(cold.round.occupancyGeneration).toBe(hot.round.occupancyGeneration);
     const caller = f.write(tx => {

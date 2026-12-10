@@ -189,9 +189,9 @@ it.each(['replace', 'selectAgent'] as const)('accepts carry, summary and clear o
 
 it('requires an explicit mode on an occupied seat and allows omitting it for a first binding or Agent', async () => {
   const p = proof();
-  // The shared request schema requires a mode once the seat has a generation.
-  for (const entry of ['replace', 'selectAgent'] as const)
-    expect(await p.entries[entry](undefined)).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params' } });
+  // occupancy.replace requires mode on the device schema; occupancy.selectAgent rejects missing mode when changing account.
+  expect(await p.entries.replace(undefined)).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params' } });
+  expect(await p.entries.selectAgent(undefined)).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.mode' } });
   expect(p.row('occupancy.current', editor.roleId)).toMatchObject({ occupancyGeneration: 1, sessionId: 'old' });
   const idle = { ...editor, roleId: 'idle' };
   p.f.write(tx => p.f.configure(tx, idle, scope, '空岗', 1));

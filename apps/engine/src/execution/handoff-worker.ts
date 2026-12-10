@@ -37,7 +37,7 @@ type Profile = {
   driverId: string; accountRef: string; execution: InstanceAddress; accountConfigVersion: string;
   driverVersion: string; accountWindowIds: string[]; model: string; workspace?: WorkspaceRef; carry?: CarryTarget; encoder?: HandoffEncoder;
 };
-interface PlacementServices extends Pick<OccupancyCommandPorts, 'closeWorker' | 'identityEvidence'> {
+interface PlacementServices extends Pick<OccupancyCommandPorts, 'closeWorker' | 'identityEvidence' | 'hasResumeRefusal' | 'resolvedModel'> {
   // Only return a profile accepted by this target combination. This resolves a null
   // model to that combination's default without copying flags from the source harness.
   resolveTarget(tx: TransactionReader, target: PlacementTarget): Profile | FailedReceipt | undefined;

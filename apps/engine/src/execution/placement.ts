@@ -74,9 +74,15 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
       AND value_json->>'$.registration.execution.instanceId'=? LIMIT 2`).all(agent.driverId, agent.execution.deviceId, agent.execution.instanceId);
     if (matches.length === 1) return { registration: (JSON.parse(String(matches[0]!.value_json)) as RegisteredAccount).registration };
   };
-  const services: Parameters<typeof placementExecution>[3] & Pick<AccountCommandPorts, 'agentLogin' | 'modelFacts'> = {
+  const services: Parameters<typeof placementExecution>[3] & Pick<AccountCommandPorts, 'agentLogin' | 'modelFacts' | 'resolvedModel'> = {
     agentLogin, closeWorker, ...(now && { now }),
     modelFacts: (_tx, account) => loginModelFacts(root, options.instance, account),
+    resolvedModel: (_tx, account, selection) => explicitProfile(root, account, selection)?.model,
+    hasResumeRefusal: (_tx, occupied) => {
+      const prefix = JSON.stringify([occupied.role.roleId, occupied.sessionId, occupied.occupancyGeneration]).slice(0, -1) + ',';
+      return !!db.prepare("SELECT 1 FROM current_rows WHERE domain='execution.resumeRefused' AND substr(id, 1, length(?)) = ? LIMIT 1")
+        .get(prefix, prefix);
+    },
     identityEvidence: (tx, id) => tx.readRow({ domain: 'execution.accountIdentityEvidence', id })?.value as AccountIdentityEvidence | undefined,
     resolveTarget(tx, target) {
       const { account, selection, deviceId, instanceId, workspace } = target;

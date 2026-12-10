@@ -2,7 +2,7 @@ import type { ExecutionScope, InstanceAddress, RoleAddress, WorkspaceRef } from 
 import type { AccountBinding, HarnessSelection, PlacementReceipt, RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { SummaryHandoffFailure, SummaryHandoffStatus, TreeRef } from '@rawdesk/contracts/round';
 import { accountBindingChange, readRegisteredAccount } from './accounts.js';
-import { assignOccupant, currentRef, handoffInputRef, placementRef, type OccupantSettings } from './attempt.js';
+import { assignOccupant, currentRef, handoffInputRef, placementRef, type OccupantSettings, type SessionReason } from './attempt.js';
 import { closeOccupant, dispatchRef, dispatchStatus } from './close-worker.js';
 import type { CarryTarget, HandoffBaseInput, carryHandoffInput, clearHandoffInput, summaryHandoffInput } from './handoff-input.js';
 
@@ -18,6 +18,7 @@ export type PlacementHandoff = {
   generation: number;
   operator: { principal: 'owner' | 'role'; subjectId: string; sourceGeneration: number; source: { deviceId: string; instanceId: string } };
   operation: 'start' | 'replace' | 'reset' | 'selectAgent' | 'close' | 'retireWorker';
+  sessionReason?: SessionReason;
   state: 'pendingHandoff' | 'active' | 'closed';
   outgoing?: OutgoingSeat;
   successor?: Successor;
@@ -104,7 +105,8 @@ export function placementReceipt(handoff: PlacementHandoff): PlacementReceipt {
 function appoint(tx: Reader, record: PlacementHandoff) {
   const { role, generation, successor, handoffId, operation } = record;
   const { settings, binding } = successor!;
-  const seat = assignOccupant(tx, role, settings, generation, operation === 'start' ? 'start' : { handoffId });
+  const reason: SessionReason = record.sessionReason ?? (operation === 'start' ? 'initial' : 'handoff');
+  const seat = assignOccupant(tx, role, settings, generation, operation === 'start' ? 'start' : { handoffId }, reason);
   return [...seat.rows, ...(binding ? accountBindingChange({ ...binding, occupancyGeneration: generation + 1 }).rows : [])];
 }
 

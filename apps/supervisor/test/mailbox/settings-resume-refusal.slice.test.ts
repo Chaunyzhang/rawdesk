@@ -7,7 +7,7 @@ import { expect, it } from 'vitest';
 
 const macTest = it.runIf(process.platform === 'darwin');
 
-macTest('opens new sessions on workspace switch and clear/carry handoffs', async () => {
+macTest('keeps session across workspace switch with resume and opens new sessions on clear/carry handoffs', async () => {
   await withRealStack(['claude', 'claude-alt'], async f => {
     expect(await f.cmd('organization.apply', f.world, {
       requestId: 'exclusion-org', steps: companyLikeApplySteps({ rules: '初始规则' }),
@@ -34,21 +34,22 @@ macTest('opens new sessions on workspace switch and clear/carry handoffs', async
     const bindingVer = () =>
       Number((f.db.prepare("SELECT version FROM current_rows WHERE domain='occupancy.agentBinding' AND id=?").get(JSON.stringify([coord.roleId, 'node', ids.nodeId])) as { version: number }).version);
 
-    // 1. Workspace change opens new sessionId and new vendor session (--session-id, not --resume).
+    // 1. Workspace change preserves sessionId and resumes vendor session (--resume) with the new cwd.
     await send('w1-office', f.office);
     const r1 = await f.waitUntil('claude office round', async () => {
       const r = await roundsOf(); expect(r[0]?.terminalSourceId).toBeTruthy(); return r[0];
     });
+    const vr1 = JSON.parse(String((f.db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.vendorRound' AND id=?").get(r1.round.attemptId) as { value_json: string }).value_json));
     await send('w2-repo', f.repo);
     const r2 = await f.waitUntil('claude repo round', async () => {
       const r = await roundsOf(); expect(r).toHaveLength(2);
       const x = r.find(k => k.round.attemptId !== r1.round.attemptId); expect(x?.terminalSourceId).toBeTruthy(); return x!;
     });
-    expect(r2.round.sessionId).not.toBe(r1.round.sessionId);
+    expect(r2.round.sessionId).toBe(r1.round.sessionId);
     const lRepo = f.launches('claude').at(-1)!;
     expect(lRepo.cwd).toBe(f.repoDir);
-    expect(argValue(lRepo.argv, '--resume')).toBeUndefined();
-    expect(argValue(lRepo.argv, '--session-id')).toBeTruthy();
+    expect(argValue(lRepo.argv, '--resume')).toBe(vr1.vendorSessionId);
+    expect(argValue(lRepo.argv, '--session-id')).toBeUndefined();
 
     // 2. Account switches via clear & carry handoffs open new occupancyGeneration & sessionId.
     expect(await f.cmd('occupancy.selectAgent', coord, {

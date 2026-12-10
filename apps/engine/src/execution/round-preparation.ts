@@ -3,13 +3,13 @@ import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { canonicalOwnerJSON } from '@rawdesk/command-runtime/owner-authorize';
 import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
-import type { RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
+import type { ExecutionScope, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { OpenRoundV2 } from '@rawdesk/contracts/driver';
 import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import { currentRef, type Occupant } from '@rawdesk/occupancy/attempt';
 import { dispatchStatus } from '@rawdesk/occupancy/close-worker';
 import { claimHandoffInput, type SummaryHandoff } from '@rawdesk/occupancy/handoff';
-import { scopeCarriesCredentials } from '@rawdesk/organization/world';
+import { BUILTIN_RAW_ROLE_ID, scopeCarriesCredentials } from '@rawdesk/organization/world';
 import { clearAgentMissing } from '@rawdesk/owner-inbox/system-messages';
 import { grantRef } from '@rawdesk/privacy/grant';
 import { explicitProfile, missingAccountNotice, windowsForAccount, windowsForIds, type LaunchProfile } from './account-config.js';
@@ -43,26 +43,26 @@ function seated<T extends { reasoningEffort?: string; permissionMode?: string }>
 function prepareSummaryInput({ options, db, idle, now = Date.now }: Pick<LocalRoundDeps, 'options' | 'db' | 'idle' | 'now'>,
   tx: WriteTransaction, role: RoleAddress, { selected, summary }: LocalMail & { summary: SummaryHandoff }) {
   const { scope, workspace } = selected;
+  const seatScope: ExecutionScope = role.roleId === BUILTIN_RAW_ROLE_ID ? { scope: 'world', worldId: role.worldId } : scope;
   const seat = tx.readRow(currentRef(role))?.value as Occupant | undefined;
   if (!seat || seat.sessionId !== summary.session.sessionId || seat.occupancyGeneration !== summary.record.generation) return;
-  const account = roleAgent(tx, role, scope, true);
+  const account = roleAgent(tx, role, seatScope, true);
   const config = account.source === 'explicit' && isDeepStrictEqual(account.execution, options.instance)
     ? explicitProfile(options.endpoint.instanceRoot, account.account, account.binding.selection) : undefined;
   if (tx.readRow({ domain: 'occupancy.accountStatus', id: seat.accountRef })?.value.state === 'loginRequired') {
     settleSummary(tx, summary, { reason: 'accountOffline' });
     return;
   }
-  if (!config || config.accountRef !== seat.accountRef || config.accountConfigVersion !== seat.accountConfigVersion ||
-      config.driverVersion !== seat.driverVersion) {
+  if (!config || config.accountRef !== seat.accountRef || config.driverVersion !== seat.driverVersion) {
     settleSummary(tx, summary, { reason: 'sessionUnavailable' });
     return;
   }
   const round = { role, attemptId: orderedUuid(), roundId: orderedUuid(), sessionId: seat.sessionId, occupancyGeneration: seat.occupancyGeneration };
-  const canCarryCredentials = scopeCarriesCredentials(tx, scope);
-  const credentials = canCarryCredentials ? config.credentials?.[scope.scope === 'world' ? 'world' : scope.scopeId] ?? {} : {};
+  const canCarryCredentials = scopeCarriesCredentials(tx, seatScope);
+  const credentials = canCarryCredentials ? config.credentials?.[seatScope.scope === 'world' ? 'world' : seatScope.scopeId] ?? {} : {};
   const grants = canCarryCredentials ? Object.keys(credentials).map(credentialRef =>
-    tx.readRow(grantRef({ ...scope, execution: options.instance, credentialRef }))?.version ?? 0) : [];
-  const configuration = JSON.stringify([round.sessionId, round.occupancyGeneration, scope, seat.settingsVersion,
+    tx.readRow(grantRef({ ...seatScope, execution: options.instance, credentialRef }))?.version ?? 0) : [];
+  const configuration = JSON.stringify([round.sessionId, round.occupancyGeneration, seatScope, seat.settingsVersion,
     workspace, seat.model, seat.reasoningEffort, seat.permissionMode, config.executable, config.configDir, config.accountConfigVersion,
     config.accountRef, config.driverVersion, config.sharedRoot, config.officialDefaultModel, config.authMode, credentials, grants]);
   const previous = idle.get(role.roleId);
@@ -104,7 +104,7 @@ function prepareSummaryInput({ options, db, idle, now = Date.now }: Pick<LocalRo
     // A different idle or cold-resumed tree of this session must exit before a new tree resumes the vendor session.
     const retiringTree = previous ?? (resume?.sourceTree && !isDeepStrictEqual(resume.sourceTree, intent.tree)
       ? { tree: resume.sourceTree, occupancyGeneration: round.occupancyGeneration } : undefined);
-    return { intent, scope, request, credentials, configuration, reuse, previous: retiringTree, systemPrompt: reuse?.systemPrompt ?? input.prompt,
+    return { intent, scope: seatScope, request, credentials, configuration, reuse, previous: retiringTree, systemPrompt: reuse?.systemPrompt ?? input.prompt,
       config: seated(config, seat.model, seat), budget };
   };
   return { request, budget, accountRef: config.accountRef, finish };
@@ -116,12 +116,13 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
   if (source.summary) return prepareSummaryInput({ options, db, idle, ...(now && { now }) }, tx, role, { ...source, summary: source.summary });
   const { selected, mailWake, prior, currentId, wait, trigger } = source;
   const { scope, workspace } = selected;
+  const seatScope: ExecutionScope = role.roleId === 'raw' ? { scope: 'world', worldId: role.worldId } : scope;
   const original = unsent && readOriginalAccountSnapshot(tx, unsent.round);
   if (unsent && (!original || original.intent.intentId !== unsent.intentId || !isDeepStrictEqual(unsent.tree, original.intent.tree) ||
       !isDeepStrictEqual(selected.scope, original.scope) || !isDeepStrictEqual(selected.workspace, original.intent.workspace))) return;
   if (original) unsent = original.intent;
   const frozen = original?.profile;
-  const readiness = !unsent ? checkRoleReadiness(tx, role, scope, {
+  const readiness = !unsent ? checkRoleReadiness(tx, role, seatScope, {
     instance: options.instance,
     instanceRoot: options.endpoint.instanceRoot,
   }) : undefined;
@@ -131,22 +132,22 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
   const profile: LaunchProfile | undefined = unsent ? frozen : configured;
   if (!profile) {
     if (account?.source === 'missing' || account?.source === 'unavailable' || localBinding) {
-      const notice = missingAccountNotice(tx, role, scope, !!localBinding || account?.source === 'unavailable');
+      const notice = missingAccountNotice(tx, role, seatScope, !!localBinding || account?.source === 'unavailable');
       if (notice.rows.length) tx.apply(notice);
     }
     return;
   }
   if (configured) {
-    const scopeId = scope.scope === 'node' ? scope.scopeId : null;
+    const scopeId = seatScope.scope === 'node' ? seatScope.scopeId : null;
     const id = JSON.stringify(['execution.accountMissing', scopeId, role.roleId]);
     const version = tx.readRow({ domain: 'owner-inbox.item', id })?.version;
-    const rows = clearAgentMissing(tx, role, scope, version);
+    const rows = clearAgentMissing(tx, role, seatScope, version);
     if (rows.length) tx.apply({ rows });
   }
   if (!unsent && profile.account) {
-    const state = observeDiscoveredLogin(tx, options.endpoint.instanceRoot, profile.account, role, scope);
+    const state = observeDiscoveredLogin(tx, options.endpoint.instanceRoot, profile.account, role, seatScope);
     if (state === 'identityChanged') return;
-    const currentReadiness = checkRoleReadiness(tx, role, scope, {
+    const currentReadiness = checkRoleReadiness(tx, role, seatScope, {
       instance: options.instance,
       instanceRoot: options.endpoint.instanceRoot,
     });
@@ -173,7 +174,7 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
     ...(config.reasoningEffort && { reasoningEffort: config.reasoningEffort }),
     ...(config.permissionMode && { permissionMode: config.permissionMode }),
     driverVersion: config.driverVersion, grantVersion: 0, ruleVersion: 0,
-  }, { hotReload: true, ...(appointed && !config.officialDefaultModel && { selectedModel: model }) });
+  }, { hotReload: true, explicitSelection: true, ...(appointed && !config.officialDefaultModel && { selectedModel: model }) });
   if (!holder) return;
   const round = unsent?.round ?? { role, attemptId: orderedUuid(), roundId: orderedUuid(),
     sessionId: holder.sessionId, occupancyGeneration: holder.occupancyGeneration };
@@ -181,12 +182,12 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
   if (!bound || typeof bound.model !== 'string' || bound.accountRef !== config.accountRef || bound.accountConfigVersion !== config.accountConfigVersion ||
     bound.driverVersion !== config.driverVersion) return;
   const boundModel = bound.model;
-  const canCarryCredentials = scopeCarriesCredentials(tx, scope);
-  const scopeKey = scope.scope === 'world' ? 'world' : scope.scopeId;
+  const canCarryCredentials = scopeCarriesCredentials(tx, seatScope);
+  const scopeKey = seatScope.scope === 'world' ? 'world' : seatScope.scopeId;
   const credentials = canCarryCredentials ? config.credentials?.[scopeKey] ?? {} : {};
   const grants = canCarryCredentials ? Object.keys(credentials).map(credentialRef =>
-    tx.readRow(grantRef({ ...scope, execution: options.instance, credentialRef }))?.version ?? 0) : [];
-  const configuration = JSON.stringify([round.sessionId, round.occupancyGeneration, scope, bound.settingsVersion,
+    tx.readRow(grantRef({ ...seatScope, execution: options.instance, credentialRef }))?.version ?? 0) : [];
+  const configuration = JSON.stringify([round.sessionId, round.occupancyGeneration, seatScope, bound.settingsVersion,
     workspace, bound.model, bound.reasoningEffort, bound.permissionMode, config.executable, config.configDir, config.accountConfigVersion,
     config.accountRef, config.driverVersion, config.sharedRoot, config.officialDefaultModel, config.authMode, credentials, grants]);
   const previous = idle.get(role.roleId);
@@ -245,7 +246,7 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
     const fallbackTree = recoveryTree ?? resume?.sourceTree;
     const retiringTree = previous ?? (fallbackTree && !isDeepStrictEqual(fallbackTree, intent.tree)
       ? { tree: fallbackTree, occupancyGeneration: round.occupancyGeneration } : undefined);
-    return { intent, scope, request, credentials, configuration, reuse, previous: retiringTree, systemPrompt,
+    return { intent, scope: seatScope, request, credentials, configuration, reuse, previous: retiringTree, systemPrompt,
       config: seated(config, boundModel, bound), budget };
   };
   return { request, budget, accountRef: config.accountRef, finish };
@@ -257,7 +258,8 @@ export function preparePeerInput(db: DatabaseSync, tx: WriteTransaction, role: R
   if (unsent && (!original?.account || original.intent.intentId !== unsent.intentId || !isDeepStrictEqual(unsent.tree, original.intent.tree) ||
       !isDeepStrictEqual(selected.scope, original.scope) || !isDeepStrictEqual(selected.workspace, original.intent.workspace))) return;
   if (original) unsent = original.intent;
-  const appointed = !unsent ? roleAgent(tx, role, selected.scope, true) : undefined;
+  const seatScope: ExecutionScope = role.roleId === 'raw' ? { scope: 'world', worldId: role.worldId } : selected.scope;
+  const appointed = !unsent ? roleAgent(tx, role, seatScope, true) : undefined;
   if (appointed && appointed.source !== 'missing' && appointed.source !== 'explicit') return;
   const account = original?.account ?? readRegisteredAccount(tx, seat.accountRef)?.account;
   const selection = appointed?.selection ?? { accountRef: seat.accountRef, model: seat.model };
@@ -272,13 +274,16 @@ export function preparePeerInput(db: DatabaseSync, tx: WriteTransaction, role: R
       estimate.windows.some(w => !w || typeof w.windowId !== 'string' || !w.windowId || !Number.isSafeInteger(w.reservedBps) || w.reservedBps < 0))) return;
   const windows = windowsForIds(unsent ? seat.accountWindowIds : profile.accountWindowIds, estimate.windows ?? []);
   const input = unsent?.roleInput ?? appointedInput(settingsFor(tx, role, selected), appointed);
+  const nextModel = typeof selection.model === 'string' ? selection.model : (selection.model === null ? 'official-default' : seat.model);
+  const nextEffort = 'reasoningEffort' in selection ? (selection.reasoningEffort ?? undefined) : seat.reasoningEffort;
+  const nextMode = 'permissionMode' in selection ? (selection.permissionMode ?? undefined) : seat.permissionMode;
   // A summary round writes in the original session as it stands. It applies no new settings.
   const holder = unsent?.round ?? (summary ? seat : prepareRoleSession(db, tx, role, input, {
     execution: profile.execution, accountRef: profile.accountRef, accountConfigVersion: profile.accountConfigVersion,
-    driverVersion: link.driverVersion ?? profile.driverVersion, model: seat.model, accountWindowIds: profile.accountWindowIds,
-    ...(seat.reasoningEffort && { reasoningEffort: seat.reasoningEffort }),
-    ...(seat.permissionMode && { permissionMode: seat.permissionMode }),
-    grantVersion: 0, ruleVersion: 0 }, { hotReload: true, selectedModel: seat.model }));
+    driverVersion: link.driverVersion ?? profile.driverVersion, model: nextModel, accountWindowIds: profile.accountWindowIds,
+    ...(nextEffort !== undefined && { reasoningEffort: nextEffort }),
+    ...(nextMode !== undefined && { permissionMode: nextMode }),
+    grantVersion: 0, ruleVersion: 0 }, { hotReload: true, explicitSelection: true, selectedModel: nextModel }));
   const bound = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value;
   if (!holder || holder.occupancyGeneration !== seat.occupancyGeneration ||
       bound?.accountConfigVersion !== (unsent ? seat.accountConfigVersion : profile.accountConfigVersion)) return;

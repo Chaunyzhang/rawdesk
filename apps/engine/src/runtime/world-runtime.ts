@@ -117,6 +117,29 @@ function roster(world: WorldAddress, snapshot: WorldSnapshot): CreatedOrganizati
     const object = organizationObject(reader, subject);
     return object ? [object] : [];
   });
+  // Ensure standalone relation rows also surface on their owning org object's relations list.
+  const orgById = new Map(objects.filter(obj => obj.subject.kind === 'org').map(obj => [obj.subject.id, obj]));
+  for (const { ref, row } of snapshot.rows) {
+    if (ref.domain !== 'organization.relation') continue;
+    const rel = row.value as Record<string, unknown>;
+    const relationId = typeof rel.relationId === 'string' ? rel.relationId : ref.id;
+    const orgId = typeof rel.orgId === 'string' ? rel.orgId : undefined;
+    const owner = orgId ? orgById.get(orgId) : undefined;
+    if (!owner || typeof rel.kind !== 'string' || !rel.from || !rel.to) continue;
+    const existing = owner.values.relations ?? [];
+    if (existing.some(edge => edge.relationId === relationId)) continue;
+    owner.values.relations = [
+      ...existing,
+      {
+        relationId,
+        ...(orgId !== undefined && { orgId }),
+        kind: rel.kind,
+        from: rel.from as OrganizationSubject,
+        to: rel.to as OrganizationSubject,
+        ...(typeof rel.responsibility === 'string' && { responsibility: rel.responsibility }),
+      },
+    ];
+  }
   const roles = objects
     .filter(object => object.subject.kind === 'role' && !object.archived)
     .sort((a, b) => (

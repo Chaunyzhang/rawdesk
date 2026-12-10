@@ -6,7 +6,7 @@ import type { WorkspaceRef } from '@rawdesk/contracts/base';
 import { getValidator } from '@rawdesk/contracts/harness/validate';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { checkSelection, readAccountBinding, readRegisteredAccount, selectAccount } from '@rawdesk/occupancy/accounts';
-import { currentRef, placementRef, type Occupant, type OccupantSettings } from '@rawdesk/occupancy/attempt';
+import { currentRef, decideSessionLifetime, placementRef, type Occupant, type OccupantSettings } from '@rawdesk/occupancy/attempt';
 import { beginHandoff, holdForSummary, placementReceipt, summaryRef, type FirstInput, type OutgoingSeat, type PlacementHandoff, type SummaryHandoff } from '@rawdesk/occupancy/handoff';
 import { canAppointRole } from '@rawdesk/organization/workers';
 import { accountHandlers, type AccountCommandPorts } from './account-commands.js';
@@ -36,6 +36,7 @@ export interface OccupancyCommandPorts extends Omit<AccountCommandPorts, 'handof
     { settings: Omit<OccupantSettings, 'sessionId'>; input: FirstInput | SummaryRequest; changes?: DomainChanges } | FailedReceipt;
   outgoing(tx: TransactionReader, current: Occupant, commandId: string, retiringWorker: boolean):
     { trees: OutgoingSeat['trees']; changes: DomainChanges };
+  hasResumeRefusal?(tx: TransactionReader, occupied: Occupant): boolean;
   // The existing H-4 handler owns the Worker archive, worktree history and token revocation.
   closeWorker: CommandHandler;
 }
@@ -158,6 +159,15 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
         return fail('INVALID_ARGUMENT', 'params.selection');
       const binding = registered && (accountIntent ?? { role, scope, selection,
         version: (existingBinding?.version ?? 0) + 1, occupancyGeneration: record.generation });
+      record.sessionReason = occupied
+        ? (() => {
+            const decision = decideSessionLifetime(occupied, settings, {
+              explicitHandoff: true,
+              resumeRefused: services.hasResumeRefusal?.(tx, occupied) === true,
+            });
+            return decision.action === 'reopen' ? decision.reason : 'handoff';
+          })()
+        : 'initial';
       record.successor = { settings: { ...settings, sessionId: randomUUID() }, selection, ...(binding && { binding: { ...binding, selection } }) };
       input = prepared.input;
       settingsChanges = prepared.changes ?? {};

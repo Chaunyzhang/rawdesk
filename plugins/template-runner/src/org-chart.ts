@@ -61,6 +61,7 @@ export function orgChart(snapshot: OrgSnapshot, loaded: LoadedTemplate): OrgChar
     hierarchyLinkKinds: [...loaded.template.hierarchyLinkKinds],
     trees: roots.map(role => buildNode(role.id, new Set())),
     nodes: [...snapshot.nodes],
+    relations: [...snapshot.relations],
     otherLinks,
   };
 }

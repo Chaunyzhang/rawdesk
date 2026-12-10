@@ -31,7 +31,7 @@ it.each(['released', 'archived role', 'closed worker'] as const)('preserves the 
   } finally { f.db.close(); }
 });
 
-it('requires a fresh observation after a directory change opens a new session with identical settings', () => {
+it('preserves session across directory changes and requires a fresh observation after a permitted reopen with identical settings', () => {
   const f = fixture();
   const scope = business('a');
   try {
@@ -43,9 +43,23 @@ it('requires a fresh observation after a directory change opens a new session wi
     });
     f.finish(first.frame);
     f.post(scope, 'after', studio, editor);
+    const resumed = f.open(editor, scope, studio);
+    expect(resumed.round.occupancyGeneration).toBe(first.round.occupancyGeneration);
+    expect(resumed.session.retiredSessionId).toBeUndefined();
+    expect(resumed.round.sessionId).toBe(first.round.sessionId);
+    expect(resumed.input.settingsVersion).toBe(first.input.settingsVersion);
+    expect(resumed.input.promptDigest).toBe(first.input.promptDigest);
+    f.write(tx => {
+      expect(settingsStatus(tx, resumed.round)).toMatchObject({ status: '已生效', firstRound: first.round, sourceRef: 'first-observation' });
+    });
+    f.finish(resumed.frame);
+    const reopened = f.write(tx => prepareRoleSession(f.db, tx, editor, settingsFor(tx, editor, { scope, workspace: studio }), account, { resumeRefused: true }))!;
+    expect(reopened.retiredSessionId).toBe(first.round.sessionId);
+    expect(reopened.sessionId).not.toBe(first.round.sessionId);
+    f.post(scope, 'reopened', studio, editor);
     const cold = f.open(editor, scope, studio);
     expect(cold.round.occupancyGeneration).toBe(first.round.occupancyGeneration);
-    expect(cold.session.retiredSessionId).toBe(first.round.sessionId);
+    expect(cold.round.sessionId).toBe(reopened.sessionId);
     expect(cold.round.sessionId).not.toBe(first.round.sessionId);
     expect(cold.input.settingsVersion).toBe(first.input.settingsVersion);
     expect(cold.input.promptDigest).toBe(first.input.promptDigest);
