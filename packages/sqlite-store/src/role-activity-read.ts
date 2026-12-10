@@ -1,4 +1,5 @@
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
+import { originalId } from '@rawdesk/command-runtime/work-ports';
 import type { ManagedAction } from '@rawdesk/contracts/approval';
 import type {
   ActivityEvent, ExclusivePosition, WorldAddress, ExecutionScope, Message, RecipientReceipt, RecordSourceRef, RoleAddress,
@@ -7,6 +8,7 @@ import type { WaitRegistration, WakeOccurrence } from '@rawdesk/contracts/collab
 import type { FormPending, HostSession, LiveResource, SubagentRef, SubagentReport, VendorReply, VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { AccountBinding, Reconciliation, SendEvidence } from '@rawdesk/contracts/harness';
 import type { InterruptReceipt, InterruptStatusLookup } from '@rawdesk/contracts/intervention';
+import type { OriginalRecord } from '@rawdesk/contracts/original';
 import type { ActivityDetail, RoundAttempt, RoundBinding, RoundRef } from '@rawdesk/contracts/round';
 import type { Assignment, AssignmentAction, AssignmentClaim, AssignmentState, Delivery, Todo, TodoGraph, Worker } from '@rawdesk/contracts/work';
 import { sameWorld } from '@rawdesk/conversations/members';
@@ -106,92 +108,158 @@ const lazy = (db: DatabaseSync, sql: string): (() => StatementSync) => {
   return () => (compiled ??= db.prepare(sql));
 };
 
+function parseJsonArray<T>(raw: unknown): T[] {
+  if (typeof raw === 'string') return JSON.parse(raw) as T[];
+  if (Array.isArray(raw)) return raw as T[];
+  return [];
+}
+
 function buildRoleActivityStatements(db: DatabaseSync) {
   return {
-    headWorks: lazy(db, `SELECT domain,id,version,value_json,commit_sequence FROM current_rows
-      WHERE domain IN ('assignments.assignment','assignments.claim','assignments.state','assignments.graph')
-      AND id IN (SELECT value FROM json_each(?))`),
-    linkedWorks: lazy(db, `SELECT cr.domain,cr.version,cr.value_json,cr.commit_sequence,j.value AS aid
+    allRoleIds: lazy(db, "SELECT COALESCE(json_group_array(id), '[]') AS ids_json FROM current_rows WHERE domain='organization.role'"),
+    worksBatch: lazy(db, `SELECT
+      (SELECT json_group_array(json_object('d', cr.domain, 'id', cr.id, 'v', cr.version, 'c', cr.commit_sequence, 'val', cr.value_json))
+       FROM json_each(?) j
+       CROSS JOIN current_rows cr ON cr.domain IN ('assignments.assignment','assignments.claim','assignments.state','assignments.graph') AND cr.id = j.value) AS head_json,
+      (SELECT json_group_array(json_object('d', cr.domain, 'id', cr.id, 'v', cr.version, 'c', cr.commit_sequence, 'seq', cr.commit_sequence, 'aid', j.value, 'val', cr.value_json))
+       FROM json_each(?) j
+       CROSS JOIN current_rows cr ON cr.domain IN ('assignments.delivery','assignments.action','assignments.todo','assignments.graph')
+         AND json_extract(cr.value_json,'$.assignmentId') = j.value) AS linked_json`),
+    rolesHeadBatch: lazy(db, `SELECT
+      (SELECT json_group_array(json_object('d', cr.domain, 'id', cr.id, 'v', cr.version, 'c', cr.commit_sequence, 'val', cr.value_json))
+       FROM json_each($ids) j
+       CROSS JOIN current_rows cr ON cr.domain IN ('organization.role','organization.worker','occupancy.current','occupancy.dispatch') AND cr.id = j.value) AS heads_json,
+      (SELECT json_group_array(json_object('rid', j.value, 'seq', cr.commit_sequence, 'id', cr.id, 'val', cr.value_json))
+       FROM json_each($ids) j
+       CROSS JOIN current_rows cr ON cr.domain='wakeups.wait' AND cr.value_json ->> '$.status'='pending' AND cr.value_json ->> '$.role.roleId' = j.value) AS waits_json,
+      (SELECT json_group_array(json_object('rid', j.value, 'seq', cr.commit_sequence, 'id', cr.id, 'val', cr.value_json))
+       FROM json_each($ids) j
+       CROSS JOIN current_rows cr ON cr.domain='wakeups.occurrence' AND cr.value_json ->> '$.status'='pending' AND cr.value_json ->> '$.role.roleId' = j.value) AS occs_json,
+      (SELECT json_group_array(json_object('rid', ara.role_id, 'aid', ara.assignment_id, 'seq', a.commit_sequence, 'id', a.id))
+       FROM json_each($ids) j
+       CROSS JOIN activity_role_assignments ara ON ara.role_id = j.value
+       CROSS JOIN current_rows a ON a.domain='assignments.assignment' AND a.id = ara.assignment_id
+       WHERE ($assnId IS NULL OR ara.assignment_id = $assnId)) AS work_links_json`),
+    rolesOccBatch: lazy(db, `SELECT
+      (SELECT json_group_array(json_object('d', cr.domain, 'id', cr.id, 'val', cr.value_json))
+       FROM json_each($attIds) j
+       CROSS JOIN current_rows cr ON cr.domain IN ('occupancy.attempt','execution.vendorRound','occupancy.interrupt') AND cr.id = j.value) AS att_heads_json,
+      (SELECT json_group_array(json_object('id', cr.id, 'val', cr.value_json))
+       FROM json_each($bindKeys) j
+       CROSS JOIN current_rows cr ON cr.domain='occupancy.accountBinding' AND cr.id = j.value) AS bindings_json,
+      (SELECT json_group_array(json_object('rid', (j.value ->> '$[0]'), 'seq', cr.commit_sequence, 'id', cr.id, 'val', cr.value_json))
+       FROM json_each($livePairs) j
+       CROSS JOIN current_rows cr ON cr.domain='occupancy.liveResource'
+         AND cr.value_json ->> '$.resource.target.round.role.roleId' = (j.value ->> '$[0]')
+         AND cr.value_json ->> '$.resource.target.round.occupancyGeneration' = (j.value ->> '$[1]')) AS resources_json,
+      (SELECT json_group_array(json_object('d', cr.domain, 'id', cr.id, 'v', cr.version, 'c', cr.commit_sequence, 'val', cr.value_json))
+       FROM json_each($workIds) j
+       CROSS JOIN current_rows cr ON cr.domain IN ('assignments.assignment','assignments.claim','assignments.state','assignments.graph') AND cr.id = j.value) AS work_heads_json,
+      (SELECT json_group_array(json_object('d', cr.domain, 'id', cr.id, 'v', cr.version, 'c', cr.commit_sequence, 'seq', cr.commit_sequence, 'aid', j.value, 'val', cr.value_json))
+       FROM json_each($workIds) j
+       CROSS JOIN current_rows cr ON cr.domain IN ('assignments.delivery','assignments.action','assignments.todo','assignments.graph')
+         AND json_extract(cr.value_json,'$.assignmentId') = j.value) AS work_links_json`),
+    rolesDetailBatch: lazy(db, `SELECT
+      (SELECT json_group_array(json_object('id', cr.id, 'val', cr.value_json))
+       FROM json_each($accRefs) j
+       CROSS JOIN current_rows cr ON cr.domain='occupancy.accountStatus' AND cr.id = j.value) AS acc_json,
+      (SELECT json_group_array(json_object('d', cr.domain, 'id', cr.id, 'val', cr.value_json))
+       FROM json_each($subIds) j
+       CROSS JOIN current_rows cr ON cr.domain IN ('occupancy.subagent','occupancy.subagentStop') AND cr.id = j.value) AS sub_json,
+      (SELECT json_group_array(json_object('id', cr.id, 'val', cr.value_json))
+       FROM json_each($exitKeys) j
+       CROSS JOIN current_rows cr ON cr.domain='occupancy.resourceTreeExit' AND cr.id = j.value) AS exit_json,
+      (SELECT json_group_array(json_object(
+         'id', cr.id,
+         'sa', CASE WHEN (cr.value_json ->> '$.round.attemptId') = cr.id THEN 1 ELSE 0 END,
+         'ri', cr.value_json ->> '$.round.roundId',
+         'si', cr.value_json ->> '$.round.sessionId',
+         'og', cr.value_json ->> '$.round.occupancyGeneration',
+         'sw', CASE WHEN (cr.value_json ->> '$.round.role.worldId') = $wid
+                     AND (cr.value_json ->> '$.round.role.deviceId') = $dev
+                     AND (cr.value_json ->> '$.round.role.instanceId') = $inst THEN 1 ELSE 0 END,
+         'rr', cr.value_json ->> '$.round.role.roleId',
+         'ii', cr.value_json ->> '$.intentId',
+         'ci', cr.value_json ->> '$.commandId',
+         'cv', cr.value_json ->> '$.conversationId',
+         'ca', cr.value_json ->> '$.causeId',
+         'mids', cr.value_json -> '$.messageIds'
+       ))
+       FROM json_each($activeAttIds) j
+       CROSS JOIN current_rows cr ON cr.domain='execution.mailIntent' AND cr.id = j.value) AS intent_json,
+      (SELECT json_group_array(json_object('id', cr.id, 'vrid', cr.value_json ->> '$.vendorRequestId'))
+       FROM json_each($activeAttIds) j
+       CROSS JOIN current_rows cr ON cr.domain='execution.openInput' AND cr.id = j.value) AS open_json,
+      (SELECT json_group_array(json_object('id', cr.id, 'seq', cr.commit_sequence, 'val', cr.value_json))
+       FROM json_each($activeAttIds) j
+       CROSS JOIN current_rows cr ON cr.domain='execution.providerRequest' AND cr.value_json ->> '$.attemptId' = j.value) AS req_json,
+      (SELECT json_group_array(json_object('id', cr.id, 'seq', cr.commit_sequence, 'val', cr.value_json))
+       FROM json_each($activeAttIds) j
+       CROSS JOIN current_rows cr ON cr.domain='execution.reconciliation' AND cr.value_json ->> '$.decision.round.attemptId' = j.value) AS rec_json,
+      (SELECT json_group_array(json_object('id', cr.id, 'v', cr.version, 'c', cr.commit_sequence, 'val', cr.value_json))
+       FROM json_each($msgIds) j
+       CROSS JOIN current_rows cr ON cr.domain='conversations.message' AND cr.id = j.value) AS msgs_json,
+      (SELECT json_group_array(json_object('id', cr.id, 'val', cr.value_json))
+       FROM json_each($delivKeys) j
+       CROSS JOIN current_rows cr ON cr.domain='conversations.delivery' AND cr.id = j.value) AS delivs_json,
+      (SELECT json_group_array(json_object('id', cr.id, 'val', cr.value_json))
+       FROM json_each($origIds) j
+       CROSS JOIN current_rows cr ON cr.domain='memory.original' AND cr.id = j.value) AS orig_json`),
+    eventsPreloadBatch: lazy(db, `SELECT
+      (SELECT json_group_array(json_object('d', cr.domain, 'id', cr.id, 'v', cr.version, 'c', cr.commit_sequence, 'val', cr.value_json))
+       FROM json_each($workIds) j
+       CROSS JOIN current_rows cr ON cr.domain IN ('assignments.assignment','assignments.claim','assignments.state','assignments.graph') AND cr.id = j.value) AS work_heads_json,
+      (SELECT json_group_array(json_object('d', cr.domain, 'id', cr.id, 'v', cr.version, 'c', cr.commit_sequence, 'seq', cr.commit_sequence, 'aid', j.value, 'val', cr.value_json))
+       FROM json_each($workIds) j
+       CROSS JOIN current_rows cr ON cr.domain IN ('assignments.delivery','assignments.action','assignments.todo','assignments.graph')
+         AND json_extract(cr.value_json,'$.assignmentId') = j.value) AS work_links_json,
+      (SELECT json_group_array(json_object('d', 'assignments.delivery', 'id', cr.id, 'v', cr.version, 'c', cr.commit_sequence, 'val', cr.value_json))
+       FROM json_each($delivIds) j
+       CROSS JOIN current_rows cr ON cr.domain='assignments.delivery' AND cr.id = j.value) AS delivs_json,
+      (SELECT json_group_array(json_object('d', 'approvals.action', 'id', cr.id, 'v', cr.version, 'c', cr.commit_sequence, 'val', cr.value_json))
+       FROM json_each($actionIds) j
+       CROSS JOIN current_rows cr ON cr.domain='approvals.action' AND cr.id = j.value) AS actions_json,
+      (SELECT json_group_array(json_object('d', 'owner-inbox.item', 'id', cr.id, 'v', cr.version, 'c', cr.commit_sequence, 'val', cr.value_json))
+       FROM json_each($itemIds) j
+       CROSS JOIN current_rows cr ON cr.domain='owner-inbox.item' AND cr.id = j.value) AS items_json`),
+    roleActiveBatch: lazy(db, `SELECT COALESCE(json_group_array(DISTINCT cr.id), '[]') AS ids_json
       FROM json_each(?) j
-      CROSS JOIN current_rows cr
-      WHERE cr.domain IN ('assignments.delivery','assignments.action','assignments.todo','assignments.graph')
-        AND json_extract(cr.value_json,'$.assignmentId') = j.value
-      ORDER BY cr.commit_sequence,cr.id`),
-    allRoleIds: lazy(db, "SELECT id FROM current_rows WHERE domain='organization.role' ORDER BY id"),
-    hasProviderReq: lazy(db, "SELECT 1 FROM current_rows WHERE domain='execution.providerRequest' LIMIT 1"),
-    hasReconciliation: lazy(db, "SELECT 1 FROM current_rows WHERE domain='execution.reconciliation' LIMIT 1"),
-    mailIntentRows: lazy(db, `SELECT id,
-      CASE WHEN (value_json ->> '$.round.attemptId') = id THEN 1 ELSE 0 END AS r_same_attempt,
-      value_json ->> '$.round.roundId' AS r_round_id,
-      value_json ->> '$.round.sessionId' AS r_session_id,
-      value_json ->> '$.round.occupancyGeneration' AS r_occ_gen,
-      CASE WHEN (value_json ->> '$.round.role.worldId') = ?
-            AND (value_json ->> '$.round.role.deviceId') = ?
-            AND (value_json ->> '$.round.role.instanceId') = ?
-        THEN 1 ELSE 0 END AS r_same_world,
-      value_json ->> '$.round.role.roleId' AS r_role_id,
-      value_json ->> '$.intentId' AS intent_id,
-      value_json ->> '$.commandId' AS command_id,
-      value_json ->> '$.conversationId' AS conversation_id,
-      value_json ->> '$.causeId' AS cause_id,
-      value_json -> '$.messageIds' AS message_ids_json
-      FROM current_rows
-      WHERE domain='execution.mailIntent' AND id IN (SELECT value FROM json_each(?))`),
-    openInputRows: lazy(db, `SELECT id, value_json ->> '$.vendorRequestId' AS vrid
-      FROM current_rows
-      WHERE domain='execution.openInput' AND id IN (SELECT value FROM json_each(?))`),
-    reqRows: lazy(db, `SELECT cr.id,cr.value_json FROM json_each(?) j
-      CROSS JOIN current_rows cr
-      WHERE cr.domain='execution.providerRequest' AND cr.value_json ->> '$.attemptId' = j.value
-      ORDER BY cr.commit_sequence,cr.id`),
-    recRows: lazy(db, `SELECT cr.value_json FROM json_each(?) j
-      CROSS JOIN current_rows cr
-      WHERE cr.domain='execution.reconciliation' AND cr.value_json ->> '$.decision.round.attemptId' = j.value
-      ORDER BY cr.commit_sequence,cr.id`),
-    roleHeads: lazy(db, `SELECT domain,id,version,value_json,commit_sequence FROM current_rows
-      WHERE domain IN ('organization.role','organization.worker','occupancy.current','occupancy.dispatch')
-        AND id IN (SELECT value FROM json_each(?))`),
-    attemptHeads: lazy(db, `SELECT domain,id,value_json FROM current_rows
-      WHERE domain IN ('occupancy.attempt','execution.vendorRound','occupancy.interrupt')
-        AND id IN (SELECT value FROM json_each(?))`),
-    accountBindings: lazy(db, `SELECT id,value_json FROM current_rows
-      WHERE domain='occupancy.accountBinding' AND id IN (SELECT value FROM json_each(?))`),
-    accountStatuses: lazy(db, `SELECT id,value_json FROM current_rows
-      WHERE domain='occupancy.accountStatus' AND id IN (SELECT value FROM json_each(?))`),
-    waitsByRole: lazy(db, `SELECT j.value AS rid, cr.value_json FROM json_each(?) j
-      CROSS JOIN current_rows cr
-      WHERE cr.domain='wakeups.wait' AND cr.value_json ->> '$.status'='pending'
-        AND cr.value_json ->> '$.role.roleId' = j.value
-      ORDER BY cr.commit_sequence,cr.id`),
-    occsByRole: lazy(db, `SELECT j.value AS rid, cr.value_json FROM json_each(?) j
-      CROSS JOIN current_rows cr
-      WHERE cr.domain='wakeups.occurrence' AND cr.value_json ->> '$.status'='pending'
-        AND cr.value_json ->> '$.role.roleId' = j.value
-      ORDER BY cr.commit_sequence,cr.id`),
-    resourcesByRole: lazy(db, `SELECT j.value ->> '$[0]' AS rid, cr.value_json FROM json_each(?) j
-      CROSS JOIN current_rows cr
-      WHERE cr.domain='occupancy.liveResource'
-        AND cr.value_json ->> '$.resource.target.round.role.roleId' = j.value ->> '$[0]'
-        AND cr.value_json ->> '$.resource.target.round.occupancyGeneration' = j.value ->> '$[1]'
-      ORDER BY cr.commit_sequence,cr.id`),
-    subagents: lazy(db, `SELECT domain,id,value_json FROM current_rows
-      WHERE domain IN ('occupancy.subagent','occupancy.subagentStop')
-        AND id IN (SELECT value FROM json_each(?))`),
-    exits: lazy(db, `SELECT id,value_json FROM current_rows
-      WHERE domain='occupancy.resourceTreeExit' AND id IN (SELECT value FROM json_each(?))`),
-    workLinksScoped: lazy(db, `SELECT ara.role_id,ara.assignment_id FROM json_each(?) j
-      CROSS JOIN activity_role_assignments ara ON ara.role_id = j.value
-      CROSS JOIN current_rows a ON a.domain='assignments.assignment' AND a.id=ara.assignment_id
-      WHERE ara.assignment_id=?
-      ORDER BY a.commit_sequence,a.id`),
-    workLinksAll: lazy(db, `SELECT ara.role_id,ara.assignment_id FROM json_each(?) j
-      CROSS JOIN activity_role_assignments ara ON ara.role_id = j.value
-      CROSS JOIN current_rows a ON a.domain='assignments.assignment' AND a.id=ara.assignment_id
-      ORDER BY a.commit_sequence,a.id`),
-    messagesById: lazy(db, `SELECT id,version,value_json,commit_sequence FROM current_rows
-      WHERE domain='conversations.message' AND id IN (SELECT value FROM json_each(?))`),
-    deliveriesByKey: lazy(db, `SELECT id,value_json FROM current_rows
-      WHERE domain='conversations.delivery' AND id IN (SELECT value FROM json_each(?))`),
+      CROSS JOIN current_rows cr ON cr.domain IN ('organization.role','organization.worker') AND cr.id = j.value`),
+    roleChangesScoped: lazy(db, `SELECT COALESCE(json_group_array(json_object(
+         'seq', c.commit_sequence,
+         'rnk', (SELECT COUNT(*) FROM activity_role_changes c2 WHERE c2.commit_sequence = c.commit_sequence AND c2.role_id < c.role_id),
+         'base', (SELECT COALESCE(MAX(ae.ordinal) + 1, 0) FROM activity_events ae WHERE ae.commit_sequence = c.commit_sequence)
+       )), '[]') AS rows_json
+       FROM (
+         SELECT commit_sequence, role_id
+         FROM activity_role_changes
+         WHERE role_id = ? AND commit_sequence >= ? AND commit_sequence <= ?
+         ORDER BY commit_sequence ASC
+       ) c`),
+    roleChangesAtCommit: lazy(db, `SELECT COALESCE(json_group_array(c.role_id), '[]') AS rids_json
+      FROM (
+        SELECT role_id FROM activity_role_changes WHERE commit_sequence = ? ORDER BY role_id ASC LIMIT -1 OFFSET ?
+      ) c`),
+    roleChangesFirst: lazy(db, `WITH chunk AS (
+        SELECT c.commit_sequence AS seq, c.role_id AS rid,
+               (SELECT COALESCE(MAX(ae.ordinal) + 1, 0) FROM activity_events ae WHERE ae.commit_sequence = c.commit_sequence) AS base
+        FROM activity_role_changes c
+        WHERE c.commit_sequence > ? AND c.commit_sequence <= ?
+        ORDER BY c.commit_sequence ASC, c.role_id ASC
+        LIMIT 105
+      )
+      SELECT COALESCE(json_group_array(json_object('seq', seq, 'rid', rid, 'base', base)), '[]') AS rows_json
+      FROM chunk`),
+    roleChangesNext: lazy(db, `WITH chunk AS (
+        SELECT c.commit_sequence AS seq, c.role_id AS rid,
+               (SELECT COALESCE(MAX(ae.ordinal) + 1, 0) FROM activity_events ae WHERE ae.commit_sequence = c.commit_sequence) AS base
+        FROM activity_role_changes c
+        WHERE (c.commit_sequence, c.role_id) > (?, ?) AND c.commit_sequence <= ?
+        ORDER BY c.commit_sequence ASC, c.role_id ASC
+        LIMIT 105
+      )
+      SELECT COALESCE(json_group_array(json_object('seq', seq, 'rid', rid, 'base', base)), '[]') AS rows_json
+      FROM chunk`),
   };
 }
 
@@ -240,49 +308,91 @@ export function openRoleActivityRead(
     graph: TodoGraph | undefined;
   };
   const workById = new Map<string, LoadedWork | undefined>();
+  const origRecordCache = new Map<string, OriginalRecord | null>();
 
-  function loadWorks(ids: readonly string[]) {
-    const missing = [...new Set(ids)].filter(id => !workById.has(id));
-    if (!missing.length) return;
-    const missingJson = JSON.stringify(missing);
+  function readOriginal(recordId: string): OriginalRecord | undefined {
+    if (origRecordCache.has(recordId)) return origRecordCache.get(recordId) ?? undefined;
+    const rec = row<OriginalRecord>('memory.original', recordId)?.value;
+    origRecordCache.set(recordId, rec ?? null);
+    return rec;
+  }
+
+  type BatchRowItem = { d: string; id: string; v: number; c: number; val: string; seq?: number; aid?: string };
+
+  function collectWorkPrefetch(
+    headRows: readonly BatchRowItem[],
+    linkRows: readonly BatchRowItem[],
+    messageIds: Set<string>,
+    sourceRefs: RecordSourceRef[],
+    blindRecordIds: Set<string>,
+  ) {
+    for (const r of headRows) {
+      if (r.d !== 'assignments.assignment') continue;
+      const a = JSON.parse(r.val) as Assignment;
+      messageIds.add(a.origin.messageId);
+      sourceRefs.push({ holder: a.origin.role, sourceId: a.assignmentId });
+      blindRecordIds.add(a.assignmentId);
+    }
+    for (const r of linkRows) {
+      if (r.d === 'assignments.delivery') {
+        const d = JSON.parse(r.val) as Delivery;
+        messageIds.add(d.mail.messageId);
+        sourceRefs.push({ holder: d.mail.role, sourceId: d.deliveryId });
+        blindRecordIds.add(d.deliveryId);
+      } else if (r.d === 'assignments.todo') {
+        const t = JSON.parse(r.val) as Todo;
+        if (t.source) messageIds.add(t.source.messageId);
+      }
+    }
+  }
+
+  function applyLoadedWorks(
+    missing: readonly string[],
+    headRows: readonly BatchRowItem[],
+    linkRows: readonly BatchRowItem[],
+  ) {
     const assignments = new Map<string, Stored<Assignment>>();
     const claims = new Map<string, Stored<AssignmentClaim>>();
     const states = new Map<string, Stored<AssignmentState>>();
     const graphs = new Map<string, TodoGraph>();
-    for (const item of rs.headWorks().all(missingJson)) {
-      const id = String(item.id);
-      if (item.domain === 'assignments.assignment') {
-        const assignment = stored<Assignment>(item)!;
+    for (const item of headRows) {
+      const id = item.id;
+      const entry = { value: JSON.parse(item.val), version: Number(item.v), commitSequence: Number(item.c) };
+      if (item.d === 'assignments.assignment') {
+        const assignment = entry as Stored<Assignment>;
         if (workIsVisible(assignment.value)) assignments.set(id, assignment);
-      } else if (item.domain === 'assignments.claim') claims.set(id, stored<AssignmentClaim>(item)!);
-      else if (item.domain === 'assignments.state') states.set(id, stored<AssignmentState>(item)!);
-      else if (item.domain === 'assignments.graph') graphs.set(id, stored<TodoGraph>(item)!.value);
+      } else if (item.d === 'assignments.claim') claims.set(id, entry as Stored<AssignmentClaim>);
+      else if (item.d === 'assignments.state') states.set(id, entry as Stored<AssignmentState>);
+      else if (item.d === 'assignments.graph') graphs.set(id, (entry as Stored<TodoGraph>).value);
     }
-    const visibleIds = [...assignments.keys()];
     const deliveriesByWork = new Map<string, Stored<Delivery>[]>();
     const actionsByWork = new Map<string, Stored<AssignmentAction>[]>();
     const todosByWork = new Map<string, Todo[]>();
     const hiddenByWork = new Map<string, Set<string>>();
-    if (visibleIds.length) {
-      for (const item of rs.linkedWorks().all(JSON.stringify(visibleIds))) {
-        const aid = String(item.aid);
-        switch (item.domain) {
-          case 'assignments.delivery': {
-            const result = stored<Delivery>(item)!;
-            if (workIsVisible(result.value)) pushTo(deliveriesByWork, aid, result);
-            break;
-          }
-          case 'assignments.action':
-            pushTo(actionsByWork, aid, stored<AssignmentAction>(item)!);
-            break;
-          case 'assignments.todo': {
-            const todo = stored<Todo>(item)!.value;
-            if (!todo.source || mailIsVisible(todo.source.messageId)) pushTo(todosByWork, aid, todo);
-            else addToSet(hiddenByWork, aid, todo.todoId);
-            break;
-          }
-          case 'assignments.graph': graphs.set(aid, stored<TodoGraph>(item)!.value); break;
+    const sortedLinks = [...linkRows].sort((a, b) =>
+      Number(a.seq ?? a.c) - Number(b.seq ?? b.c) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    for (const item of sortedLinks) {
+      const aid = item.aid!;
+      if (!assignments.has(aid)) continue;
+      const entry = { value: JSON.parse(item.val), version: Number(item.v), commitSequence: Number(item.c) };
+      switch (item.d) {
+        case 'assignments.delivery': {
+          const result = entry as Stored<Delivery>;
+          if (workIsVisible(result.value)) pushTo(deliveriesByWork, aid, result);
+          break;
         }
+        case 'assignments.action':
+          pushTo(actionsByWork, aid, entry as Stored<AssignmentAction>);
+          break;
+        case 'assignments.todo': {
+          const todo = (entry as Stored<Todo>).value;
+          if (!todo.source || mailIsVisible(todo.source.messageId)) pushTo(todosByWork, aid, todo);
+          else addToSet(hiddenByWork, aid, todo.todoId);
+          break;
+        }
+        case 'assignments.graph':
+          graphs.set(aid, (entry as Stored<TodoGraph>).value);
+          break;
       }
     }
     for (const id of missing) {
@@ -304,6 +414,26 @@ export function openRoleActivityRead(
     }
   }
 
+  function loadWorks(ids: readonly string[]) {
+    const missing = [...new Set(ids)].filter(id => !workById.has(id));
+    if (!missing.length) return;
+    const missingJson = JSON.stringify(missing);
+    const wRow = rs.worksBatch().get(missingJson, missingJson) as { head_json?: unknown; linked_json?: unknown } | undefined;
+    const headRows = parseJsonArray<BatchRowItem>(wRow?.head_json);
+    const linkRows = parseJsonArray<BatchRowItem>(wRow?.linked_json);
+    const messageIds = new Set<string>();
+    const sourceRefs: RecordSourceRef[] = [];
+    const blindRecordIds = new Set<string>();
+    collectWorkPrefetch(headRows, linkRows, messageIds, sourceRefs, blindRecordIds);
+    access.prefetchSourceBatch({
+      messageIds: [...messageIds],
+      sourceRefs,
+      blindRecordIds: [...blindRecordIds],
+      includeMappedRows: false,
+    });
+    applyLoadedWorks(missing, headRows, linkRows);
+  }
+
   function readWork(id: string) {
     loadWorks([id]);
     return workById.get(id);
@@ -311,8 +441,10 @@ export function openRoleActivityRead(
 
   function roleIds() {
     if (scope.roleId !== undefined) return [scope.roleId];
-    if (scope.assignmentId === undefined)
-      return rs.allRoleIds().all().map(r => String(r.id));
+    if (scope.assignmentId === undefined) {
+      const rowIds = rs.allRoleIds().get() as { ids_json?: unknown } | undefined;
+      return parseJsonArray<string>(rowIds?.ids_json).sort();
+    }
     const work = readWork(scope.assignmentId);
     if (!work) return [];
     const { origin, offeredTo } = work.assignment.value;
@@ -322,103 +454,54 @@ export function openRoleActivityRead(
     return [...new Set(roles.flatMap(role => role && sameWorld(role, world) ? [role.roleId] : []))].sort();
   }
 
-  function readOriginalRequestsBatch(
-    attempts: readonly { attemptId: string; round: RoundRef; vendor: VendorRoundRef | undefined }[],
+  function addCanReadIdKeys(id: string, rowKeys: { domain: string; id: string }[], blindRecordIds: Set<string>) {
+    blindRecordIds.add(id);
+    for (const domain of [
+      'conversations.correction', 'memory.original', 'memory.roundSource', 'execution.finalEvidence', 'execution.mailSource',
+    ]) {
+      rowKeys.push({ domain, id });
+    }
+  }
+
+  function assembleOriginalRequests(
+    round: RoundRef,
+    vendor: VendorRoundRef | undefined,
+    intent: MailIntent | undefined,
+    openInput: { vendorRequestId: string } | undefined,
+    requests: readonly { id: string; value: ProviderRequest }[],
+    reconciliationsRaw: readonly Check[],
   ) {
-    const out = new Map<string, ReturnType<typeof assembleOriginalRequests>>();
-    if (!attempts.length) return out;
-    const attemptIdsJson = JSON.stringify(attempts.map(a => a.attemptId));
-    const intents = new Map<string, MailIntent>();
-    const openInputs = new Map<string, { vendorRequestId: string }>();
-    const prefetchIds: string[] = [];
-    for (const r of rs.mailIntentRows().all(world.worldId, world.deviceId, world.instanceId, attemptIdsJson)) {
-      const id = String(r.id);
-      const messageIds = typeof r.message_ids_json === 'string' ? JSON.parse(String(r.message_ids_json)) as string[] : [];
-      const causeId = r.cause_id === null ? '' : String(r.cause_id);
-      const intent: MailIntent = {
-        rSameAttempt: r.r_same_attempt === 1,
-        rRoundId: r.r_round_id,
-        rSessionId: r.r_session_id,
-        rOccGen: r.r_occ_gen,
-        rSameWorld: r.r_same_world === 1,
-        rRoleId: r.r_role_id,
-        intentId: r.intent_id === null ? '' : String(r.intent_id),
-        commandId: r.command_id === null ? '' : String(r.command_id),
-        conversationId: r.conversation_id === null ? '' : String(r.conversation_id),
-        causeId,
-        messageIds,
-      };
-      intents.set(id, intent);
-      if (causeId) prefetchIds.push(causeId);
-      for (const mid of messageIds) prefetchIds.push(mid);
-    }
-    for (const r of rs.openInputRows().all(attemptIdsJson)) {
-      openInputs.set(String(r.id), { vendorRequestId: String(r.vrid) });
-    }
-    if (prefetchIds.length) access.prefetchMailVisibility(prefetchIds);
-    const reqsByAttempt = new Map<string, { id: string; value: ProviderRequest }[]>();
-    if (rs.hasProviderReq().get() !== undefined) {
-      for (const r of rs.reqRows().all(attemptIdsJson)) {
-        const value = JSON.parse(String(r.value_json)) as ProviderRequest;
-        pushTo(reqsByAttempt, value.attemptId, { id: String(r.id), value });
-      }
-    }
-    const recsByAttempt = new Map<string, Check[]>();
-    if (rs.hasReconciliation().get() !== undefined) {
-      for (const r of rs.recRows().all(attemptIdsJson)) {
-        const value = JSON.parse(String(r.value_json)) as Check;
-        pushTo(recsByAttempt, value.decision.round.attemptId, value);
-      }
-    }
-
-    function assembleOriginalRequests(
-      round: RoundRef,
-      vendor: VendorRoundRef | undefined,
-      intent: MailIntent | undefined,
-      openInput: { vendorRequestId: string } | undefined,
-      requests: readonly { id: string; value: ProviderRequest }[],
-      reconciliationsRaw: readonly Check[],
-    ) {
-      const open = intent && sameIntentRound(intent, round) && canReadCause(intent.causeId) ? {
-        intentId: intent.intentId, commandId: intent.commandId, conversationId: intent.conversationId,
-        ...(openInput && { vendorRequestId: openInput.vendorRequestId }),
-        messageIds: intent.messageIds.filter(mailIsVisible),
-      } : undefined;
-      const visibleRequests = requests.length ? new Map<string, boolean>() : undefined;
-      const provider = requests.flatMap(({ id, value }) => {
-        const [, vendorRequestId] = JSON.parse(id) as [string, string];
-        if (value.attemptId !== round.attemptId) return [];
-        const { actionId, toolCallId, form, closed, child } = value;
-        const visible = canReadProviderRequest(value);
-        visibleRequests!.set(vendorRequestId, visible);
-        if (!visible) return [];
-        const binding = actionId ? actionBinding(actionId) : undefined;
-        const target = form?.target ?? (binding?.request.kind === 'vendor' ? binding.request.target : vendor);
-        const sourceRef = binding?.originalAction.sourceId ?? form?.sourceRef ?? actionId ?? vendorRequestId;
-        return [{ vendorRequestId, actionId, toolCallId, child, closed, sourceRef, answerReceipt: value.answer?.receipt,
-          target: target && sameRoundRef(target.round, round) ? target : undefined,
-          form: form && { sourceRef: form.sourceRef, fields: form.fields.map(field => field.kind === 'secret'
-            ? { kind: field.kind, fieldId: field.fieldId, label: field.fieldId } : field) } }];
-      });
-      const reconciliations = reconciliationsRaw.flatMap(value => {
-        const { decision } = value;
-        return sameRoundRef(decision.round, round) && visibleRequests?.get(decision.originalRequestId) !== false &&
-          (decision.originalRequestId !== intent?.intentId || !!open) &&
-          (!decision.actionId || canReadAction(decision.actionId)) && canReadId(decision.originalRequestId) ? [value] : [];
-      });
-      return { open, provider, reconciliations,
-        pending: requests.some(({ value }) => !providerRequestResolved(value.closed, value.answer?.receipt)),
-        blocking: provider.filter(({ closed, answerReceipt }) => !providerRequestResolved(closed, answerReceipt)),
-        canReadRequest: visibleRequests ? makeCanReadRequest(visibleRequests) : alwaysCanReadRequest };
-    }
-
-    for (const { attemptId, round, vendor } of attempts) {
-      out.set(attemptId, assembleOriginalRequests(
-        round, vendor, intents.get(attemptId), openInputs.get(attemptId),
-        reqsByAttempt.get(attemptId) ?? [], recsByAttempt.get(attemptId) ?? [],
-      ));
-    }
-    return out;
+    const open = intent && sameIntentRound(intent, round) && canReadCause(intent.causeId) ? {
+      intentId: intent.intentId, commandId: intent.commandId, conversationId: intent.conversationId,
+      ...(openInput && { vendorRequestId: openInput.vendorRequestId }),
+      messageIds: intent.messageIds.filter(mailIsVisible),
+    } : undefined;
+    const visibleRequests = requests.length ? new Map<string, boolean>() : undefined;
+    const provider = requests.flatMap(({ id, value }) => {
+      const [, vendorRequestId] = JSON.parse(id) as [string, string];
+      if (value.attemptId !== round.attemptId) return [];
+      const { actionId, toolCallId, form, closed, child } = value;
+      const visible = canReadProviderRequest(value);
+      visibleRequests!.set(vendorRequestId, visible);
+      if (!visible) return [];
+      const binding = actionId ? actionBinding(actionId) : undefined;
+      const target = form?.target ?? (binding?.request.kind === 'vendor' ? binding.request.target : vendor);
+      const sourceRef = binding?.originalAction.sourceId ?? form?.sourceRef ?? actionId ?? vendorRequestId;
+      return [{ vendorRequestId, actionId, toolCallId, child, closed, sourceRef, answerReceipt: value.answer?.receipt,
+        target: target && sameRoundRef(target.round, round) ? target : undefined,
+        form: form && { sourceRef: form.sourceRef, fields: form.fields.map(field => field.kind === 'secret'
+          ? { kind: field.kind, fieldId: field.fieldId, label: field.fieldId } : field) } }];
+    });
+    const reconciliations = reconciliationsRaw.flatMap(value => {
+      const { decision } = value;
+      return sameRoundRef(decision.round, round) && visibleRequests?.get(decision.originalRequestId) !== false &&
+        (decision.originalRequestId !== intent?.intentId || !!open) &&
+        (!decision.actionId || canReadAction(decision.actionId)) && canReadId(decision.originalRequestId) ? [value] : [];
+    });
+    return { open, provider, reconciliations,
+      pending: requests.some(({ value }) => !providerRequestResolved(value.closed, value.answer?.receipt)),
+      blocking: provider.filter(({ closed, answerReceipt }) => !providerRequestResolved(closed, answerReceipt)),
+      canReadRequest: visibleRequests ? makeCanReadRequest(visibleRequests) : alwaysCanReadRequest };
   }
 
   function readRoles(ids: readonly string[]) {
@@ -426,22 +509,54 @@ export function openRoleActivityRead(
     if (!uniqueIds.length) return [];
     return access.withReadBatch(() => {
     const idsJson = JSON.stringify(uniqueIds);
+    const r1 = rs.rolesHeadBatch().get({
+      $ids: idsJson,
+      $assnId: scope.assignmentId ?? null,
+    }) as { heads_json?: unknown; waits_json?: unknown; occs_json?: unknown; work_links_json?: unknown } | undefined;
+
     const definitions = new Map<string, Stored<RoleDefinition>>();
     const workers = new Map<string, Stored<Worker>>();
     const occupants = new Map<string, Occupant>();
     const dispatches = new Map<string, { paused: boolean }>();
     const attemptIds = new Set<string>();
-    for (const item of rs.roleHeads().all(idsJson)) {
-      const id = String(item.id);
-      if (item.domain === 'organization.role') definitions.set(id, stored<RoleDefinition>(item)!);
-      else if (item.domain === 'organization.worker') workers.set(id, stored<Worker>(item)!);
-      else if (item.domain === 'occupancy.dispatch') dispatches.set(id, stored<{ paused: boolean }>(item)!.value);
-      else if (item.domain === 'occupancy.current') {
-        const occ = stored<Occupant>(item)!.value;
+    for (const item of parseJsonArray<BatchRowItem>(r1?.heads_json)) {
+      const id = item.id;
+      const entry = { value: JSON.parse(item.val), version: Number(item.v), commitSequence: Number(item.c) };
+      if (item.d === 'organization.role') definitions.set(id, entry as Stored<RoleDefinition>);
+      else if (item.d === 'organization.worker') workers.set(id, entry as Stored<Worker>);
+      else if (item.d === 'occupancy.dispatch') dispatches.set(id, (entry as Stored<{ paused: boolean }>).value);
+      else if (item.d === 'occupancy.current') {
+        const occ = (entry as Stored<Occupant>).value;
         occupants.set(id, occ);
         if (occ.attemptId) attemptIds.add(occ.attemptId);
       }
     }
+
+    const waitsByRole = new Map<string, WaitRegistration[]>();
+    const waitRows = parseJsonArray<{ rid: string; seq: number; id: string; val: string }>(r1?.waits_json)
+      .sort((a, b) => a.seq - b.seq || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    for (const r of waitRows) {
+      const w = JSON.parse(r.val) as WaitRegistration;
+      if (sameRoleAddress(w.role, world, r.rid)) pushTo(waitsByRole, r.rid, w);
+    }
+
+    const occsByRole = new Map<string, WakeOccurrence[]>();
+    const occRows = parseJsonArray<{ rid: string; seq: number; id: string; val: string }>(r1?.occs_json)
+      .sort((a, b) => a.seq - b.seq || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    for (const r of occRows) {
+      const occ = JSON.parse(r.val) as WakeOccurrence;
+      if (sameRoleAddress(occ.role, world, r.rid)) pushTo(occsByRole, r.rid, occ);
+    }
+
+    const workLinksRows = parseJsonArray<{ rid: string; aid: string; seq: number; id: string }>(r1?.work_links_json)
+      .sort((a, b) => a.seq - b.seq || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const workIdsByRole = new Map<string, string[]>();
+    const allWorkIds: string[] = [];
+    for (const r of workLinksRows) {
+      pushTo(workIdsByRole, r.rid, r.aid);
+      allWorkIds.push(r.aid);
+    }
+    const missingWorkIds = [...new Set(allWorkIds)].filter(id => !workById.has(id));
 
     const bindingKeyByRole = new Map<string, string>();
     for (const id of uniqueIds) {
@@ -453,26 +568,35 @@ export function openRoleActivityRead(
       bindingKeyByRole.set(id, JSON.stringify([id, scopeKind, execScope?.scope === 'node' ? execScope.scopeId : null]));
     }
 
+    const livePairs = uniqueIds.flatMap(id => {
+      const occGen = occupants.get(id)?.occupancyGeneration;
+      return occGen === undefined ? [] : [[id, occGen] as const];
+    });
+
+    const r2 = rs.rolesOccBatch().get({
+      $attIds: JSON.stringify([...attemptIds]),
+      $bindKeys: JSON.stringify([...new Set(bindingKeyByRole.values())]),
+      $livePairs: JSON.stringify(livePairs),
+      $workIds: JSON.stringify(missingWorkIds),
+    }) as {
+      att_heads_json?: unknown; bindings_json?: unknown; resources_json?: unknown;
+      work_heads_json?: unknown; work_links_json?: unknown;
+    } | undefined;
+
     const attempts = new Map<string, RoundAttempt>();
     const vendors = new Map<string, VendorRoundRef>();
     const interrupts = new Map<string, InterruptReceipt>();
-    if (attemptIds.size) {
-      for (const r of rs.attemptHeads().all(JSON.stringify([...attemptIds]))) {
-        const id = String(r.id);
-        const val = JSON.parse(String(r.value_json));
-        if (r.domain === 'occupancy.attempt') attempts.set(id, val as RoundAttempt);
-        else if (r.domain === 'execution.vendorRound') vendors.set(id, val as VendorRoundRef);
-        else interrupts.set(id, val as InterruptReceipt);
-      }
+    for (const r of parseJsonArray<{ d: string; id: string; val: string }>(r2?.att_heads_json)) {
+      const val = JSON.parse(r.val);
+      if (r.d === 'occupancy.attempt') attempts.set(r.id, val as RoundAttempt);
+      else if (r.d === 'execution.vendorRound') vendors.set(r.id, val as VendorRoundRef);
+      else interrupts.set(r.id, val as InterruptReceipt);
     }
 
     const accountBindings = new Map<string, AccountBinding>();
-    if (bindingKeyByRole.size) {
-      for (const r of rs.accountBindings().all(JSON.stringify([...new Set(bindingKeyByRole.values())]))) {
-        accountBindings.set(String(r.id), JSON.parse(String(r.value_json)) as AccountBinding);
-      }
+    for (const r of parseJsonArray<{ id: string; val: string }>(r2?.bindings_json)) {
+      accountBindings.set(r.id, JSON.parse(r.val) as AccountBinding);
     }
-
     const accountRefByRole = new Map<string, string>();
     for (const id of uniqueIds) {
       const occ = occupants.get(id);
@@ -484,51 +608,15 @@ export function openRoleActivityRead(
     accountBindings.clear();
     bindingKeyByRole.clear();
 
-    const accounts = new Map<string, { state: string }>();
-    if (accountRefByRole.size) {
-      for (const r of rs.accountStatuses().all(JSON.stringify([...new Set(accountRefByRole.values())]))) {
-        accounts.set(String(r.id), JSON.parse(String(r.value_json)) as { state: string });
-      }
-    }
-
-    const waitsByRole = new Map<string, WaitRegistration[]>();
-    for (const r of rs.waitsByRole().all(idsJson)) {
-      const w = JSON.parse(String(r.value_json)) as WaitRegistration;
-      const rid = String(r.rid);
-      if (sameRoleAddress(w.role, world, rid)) pushTo(waitsByRole, rid, w);
-    }
-
-    const occsByRole = new Map<string, WakeOccurrence[]>();
-    for (const r of rs.occsByRole().all(idsJson)) {
-      const occ = JSON.parse(String(r.value_json)) as WakeOccurrence;
-      const rid = String(r.rid);
-      if (sameRoleAddress(occ.role, world, rid)) pushTo(occsByRole, rid, occ);
-    }
-
     const resourcesByRole = new Map<string, Resource[]>();
     const subagentIds = new Set<string>();
-    const livePairs = uniqueIds.flatMap(id => {
-      const occGen = occupants.get(id)?.occupancyGeneration;
-      return occGen === undefined ? [] : [[id, occGen] as const];
-    });
-    if (livePairs.length) {
-      for (const r of rs.resourcesByRole().all(JSON.stringify(livePairs))) {
-        const res = JSON.parse(String(r.value_json)) as Resource;
-        const rid = String(r.rid);
-        if (sameRoleAddress(res.resource.target.round.role, world, rid)) {
-          pushTo(resourcesByRole, rid, res);
-          if (res.resource.kind === 'subagent' && res.resource.subagentId) subagentIds.add(res.resource.subagentId);
-        }
-      }
-    }
-
-    const subagents = new Map<string, Child>();
-    const subagentStops = new Map<string, ChildStop>();
-    if (subagentIds.size) {
-      for (const r of rs.subagents().all(JSON.stringify([...subagentIds]))) {
-        const val = JSON.parse(String(r.value_json));
-        if (r.domain === 'occupancy.subagent') subagents.set(String(r.id), val as Child);
-        else subagentStops.set(String(r.id), val as ChildStop);
+    const resRows = parseJsonArray<{ rid: string; seq: number; id: string; val: string }>(r2?.resources_json)
+      .sort((a, b) => a.seq - b.seq || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    for (const r of resRows) {
+      const res = JSON.parse(r.val) as Resource;
+      if (sameRoleAddress(res.resource.target.round.role, world, r.rid)) {
+        pushTo(resourcesByRole, r.rid, res);
+        if (res.resource.kind === 'subagent' && res.resource.subagentId) subagentIds.add(res.resource.subagentId);
       }
     }
 
@@ -548,47 +636,188 @@ export function openRoleActivityRead(
       }
     }
 
-    const exits = new Map<string, { sourceRef: string }>();
-    if (exitKeyByRole.size) {
-      for (const r of rs.exits().all(JSON.stringify([...new Set(exitKeyByRole.values())]))) {
-        exits.set(String(r.id), JSON.parse(String(r.value_json)) as { sourceRef: string });
+    const workHeads = parseJsonArray<BatchRowItem>(r2?.work_heads_json);
+    const workLinks = parseJsonArray<BatchRowItem>(r2?.work_links_json);
+
+    const neededMsgIds = new Set<string>();
+    const neededDeliveryKeys = new Set<string>();
+    const workOrigIds = new Set<string>();
+    const collectDelivAndOrig = (deliveries: readonly Delivery[]) => {
+      for (const delivery of deliveries) {
+        if (sameWorld(delivery.mail.role, world)) {
+          neededMsgIds.add(delivery.mail.messageId);
+          neededDeliveryKeys.add(JSON.stringify([delivery.mail.messageId, delivery.mail.role.roleId]));
+        }
+        const origKey = originalId({ holder: delivery.mail.role, sourceId: delivery.deliveryId });
+        if (!origRecordCache.has(origKey)) workOrigIds.add(origKey);
+      }
+    };
+    for (const item of workHeads) {
+      if (item.d !== 'assignments.assignment') continue;
+      const a = JSON.parse(item.val) as Assignment;
+      const origKey = originalId({ holder: a.origin.role, sourceId: a.assignmentId });
+      if (!origRecordCache.has(origKey)) workOrigIds.add(origKey);
+    }
+    const newDelivs: Delivery[] = [];
+    for (const item of workLinks) {
+      if (item.d === 'assignments.delivery') newDelivs.push(JSON.parse(item.val) as Delivery);
+    }
+    collectDelivAndOrig(newDelivs);
+    for (const aid of new Set(allWorkIds)) {
+      const existing = workById.get(aid);
+      if (existing) {
+        const aOrig = originalId({ holder: existing.assignment.value.origin.role, sourceId: existing.assignment.value.assignmentId });
+        if (!origRecordCache.has(aOrig)) workOrigIds.add(aOrig);
+        collectDelivAndOrig(existing.deliveries.map(d => d.value));
       }
     }
 
-    const originalRequestsByAttempt = readOriginalRequestsBatch([...activeAttempts.values()]);
+    const r3 = rs.rolesDetailBatch().get({
+      $accRefs: JSON.stringify([...new Set(accountRefByRole.values())]),
+      $subIds: JSON.stringify([...subagentIds]),
+      $exitKeys: JSON.stringify([...new Set(exitKeyByRole.values())]),
+      $activeAttIds: JSON.stringify([...activeAttempts.keys()]),
+      $wid: world.worldId,
+      $dev: world.deviceId,
+      $inst: world.instanceId,
+      $msgIds: JSON.stringify([...neededMsgIds]),
+      $delivKeys: JSON.stringify([...neededDeliveryKeys]),
+      $origIds: JSON.stringify([...workOrigIds]),
+    }) as {
+      acc_json?: unknown; sub_json?: unknown; exit_json?: unknown;
+      intent_json?: unknown; open_json?: unknown; req_json?: unknown; rec_json?: unknown;
+      msgs_json?: unknown; delivs_json?: unknown; orig_json?: unknown;
+    } | undefined;
 
-    const workLinksRows = scope.assignmentId !== undefined
-      ? rs.workLinksScoped().all(idsJson, scope.assignmentId)
-      : rs.workLinksAll().all(idsJson);
-    const workIdsByRole = new Map<string, string[]>();
-    const allWorkIds: string[] = [];
-    for (const r of workLinksRows) {
-      const aid = String(r.assignment_id);
-      pushTo(workIdsByRole, String(r.role_id), aid);
-      allWorkIds.push(aid);
+    const accounts = new Map<string, { state: string }>();
+    for (const r of parseJsonArray<{ id: string; val: string }>(r3?.acc_json)) {
+      accounts.set(r.id, JSON.parse(r.val) as { state: string });
     }
-    loadWorks(allWorkIds);
-    const neededMsgIds = new Set<string>();
-    const neededDeliveryKeys = new Set<string>();
-    for (const aid of new Set(allWorkIds)) {
-      for (const delivery of workById.get(aid)?.deliveries ?? []) {
-        if (sameWorld(delivery.value.mail.role, world)) {
-          neededMsgIds.add(delivery.value.mail.messageId);
-          neededDeliveryKeys.add(JSON.stringify([delivery.value.mail.messageId, delivery.value.mail.role.roleId]));
+    const subagents = new Map<string, Child>();
+    const subagentStops = new Map<string, ChildStop>();
+    for (const r of parseJsonArray<{ d: string; id: string; val: string }>(r3?.sub_json)) {
+      const val = JSON.parse(r.val);
+      if (r.d === 'occupancy.subagent') subagents.set(r.id, val as Child);
+      else subagentStops.set(r.id, val as ChildStop);
+    }
+    const exits = new Map<string, { sourceRef: string }>();
+    for (const r of parseJsonArray<{ id: string; val: string }>(r3?.exit_json)) {
+      exits.set(r.id, JSON.parse(r.val) as { sourceRef: string });
+    }
+
+    const prefetchIds = new Set<string>();
+    const sourceRefs: RecordSourceRef[] = [];
+    const blindRecordIds = new Set<string>();
+    const rowKeys: { domain: string; id: string }[] = [];
+
+    collectWorkPrefetch(workHeads, workLinks, prefetchIds, sourceRefs, blindRecordIds);
+
+    for (const oid of workOrigIds) origRecordCache.set(oid, null);
+    for (const r of parseJsonArray<{ id: string; val: string }>(r3?.orig_json)) {
+      const parsed = JSON.parse(r.val) as OriginalRecord;
+      origRecordCache.set(r.id, parsed);
+      sourceRefs.push({ holder: parsed.holder, sourceId: parsed.sourceId, recordId: parsed.recordId });
+      blindRecordIds.add(parsed.recordId);
+    }
+
+    const intents = new Map<string, MailIntent>();
+    for (const r of parseJsonArray<{
+      id: string; sa: number; ri: unknown; si: unknown; og: unknown; sw: number; rr: unknown;
+      ii: string | null; ci: string | null; cv: string | null; ca: string | null; mids: unknown;
+    }>(r3?.intent_json)) {
+      const messageIds = parseJsonArray<string>(r.mids);
+      const causeId = r.ca === null ? '' : String(r.ca);
+      intents.set(r.id, {
+        rSameAttempt: r.sa === 1, rRoundId: r.ri, rSessionId: r.si, rOccGen: r.og,
+        rSameWorld: r.sw === 1, rRoleId: r.rr,
+        intentId: r.ii === null ? '' : String(r.ii),
+        commandId: r.ci === null ? '' : String(r.ci),
+        conversationId: r.cv === null ? '' : String(r.cv),
+        causeId,
+        messageIds,
+      });
+      if (causeId) {
+        prefetchIds.add(causeId);
+        rowKeys.push({ domain: 'approvals.action', id: causeId });
+        addCanReadIdKeys(causeId, rowKeys, blindRecordIds);
+      }
+      for (const mid of messageIds) prefetchIds.add(mid);
+    }
+
+    const openInputs = new Map<string, { vendorRequestId: string }>();
+    for (const r of parseJsonArray<{ id: string; vrid: string }>(r3?.open_json)) {
+      openInputs.set(r.id, { vendorRequestId: String(r.vrid) });
+    }
+
+    const reqsByAttempt = new Map<string, { id: string; value: ProviderRequest }[]>();
+    const reqRows = parseJsonArray<{ id: string; seq: number; val: string }>(r3?.req_json)
+      .sort((a, b) => a.seq - b.seq || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    for (const r of reqRows) {
+      const value = JSON.parse(r.val) as ProviderRequest;
+      pushTo(reqsByAttempt, value.attemptId, { id: r.id, value });
+      if (value.actionId) {
+        rowKeys.push({ domain: 'approvals.action', id: value.actionId });
+        addCanReadIdKeys(value.actionId, rowKeys, blindRecordIds);
+      }
+      if (value.form) addCanReadIdKeys(value.form.sourceRef, rowKeys, blindRecordIds);
+    }
+
+    const recsByAttempt = new Map<string, Check[]>();
+    const recRows = parseJsonArray<{ id: string; seq: number; val: string }>(r3?.rec_json)
+      .sort((a, b) => a.seq - b.seq || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    for (const r of recRows) {
+      const value = JSON.parse(r.val) as Check;
+      pushTo(recsByAttempt, value.decision.round.attemptId, value);
+      if (value.decision.actionId) {
+        rowKeys.push({ domain: 'approvals.action', id: value.decision.actionId });
+        addCanReadIdKeys(value.decision.actionId, rowKeys, blindRecordIds);
+      }
+      addCanReadIdKeys(value.decision.originalRequestId, rowKeys, blindRecordIds);
+    }
+
+    for (const [rid, resList] of resourcesByRole) {
+      const liveAtt = occupants.get(rid)?.attemptId;
+      for (const { resource } of resList) {
+        if (resource.sourceRef) addCanReadIdKeys(resource.sourceRef, rowKeys, blindRecordIds);
+        if (resource.kind === 'queuedInput' && resource.requestId) prefetchIds.add(resource.requestId);
+        if (resource.kind === 'approval' && resource.requestId) {
+          rowKeys.push({ domain: 'approvals.action', id: resource.requestId });
+          addCanReadIdKeys(resource.requestId, rowKeys, blindRecordIds);
+          if (liveAtt) {
+            rowKeys.push({ domain: 'execution.providerRequest', id: JSON.stringify([liveAtt, resource.requestId]) });
+          }
         }
       }
     }
+    for (const c of subagents.values()) {
+      if (c.startSourceRef) addCanReadIdKeys(c.startSourceRef, rowKeys, blindRecordIds);
+    }
+
+    access.prefetchSourceBatch({
+      messageIds: [...prefetchIds],
+      sourceRefs,
+      blindRecordIds: [...blindRecordIds],
+      rows: rowKeys,
+      includeMappedRows: false,
+    });
+
+    if (missingWorkIds.length) applyLoadedWorks(missingWorkIds, workHeads, workLinks);
+
+    const originalRequestsByAttempt = new Map<string, ReturnType<typeof assembleOriginalRequests>>();
+    for (const { attemptId, round, vendor } of activeAttempts.values()) {
+      originalRequestsByAttempt.set(attemptId, assembleOriginalRequests(
+        round, vendor, intents.get(attemptId), openInputs.get(attemptId),
+        reqsByAttempt.get(attemptId) ?? [], recsByAttempt.get(attemptId) ?? [],
+      ));
+    }
+
     const messagesById = new Map<string, Stored<Message>>();
-    if (neededMsgIds.size) {
-      for (const r of rs.messagesById().all(JSON.stringify([...neededMsgIds]))) {
-        messagesById.set(String(r.id), stored<Message>(r)!);
-      }
+    for (const r of parseJsonArray<{ id: string; v: number; c: number; val: string }>(r3?.msgs_json)) {
+      messagesById.set(r.id, { value: JSON.parse(r.val) as Message, version: Number(r.v), commitSequence: Number(r.c) });
     }
     const deliveriesByKey = new Map<string, RecipientReceipt>();
-    if (neededDeliveryKeys.size) {
-      for (const r of rs.deliveriesByKey().all(JSON.stringify([...neededDeliveryKeys]))) {
-        deliveriesByKey.set(String(r.id), JSON.parse(String(r.value_json)) as RecipientReceipt);
-      }
+    for (const r of parseJsonArray<{ id: string; val: string }>(r3?.delivs_json)) {
+      deliveriesByKey.set(r.id, JSON.parse(r.val) as RecipientReceipt);
     }
 
     const byRoleId = new Map<string, ReturnType<typeof assembleRole>>();
@@ -743,24 +972,120 @@ export function openRoleActivityRead(
     // Compile per cursor query so interleaved iterations on the same connection never reset an active cursor.
     const stmt = db.prepare(sql);
     const iter = stmt.iterate(...params);
-    const BATCH = 64;
+    const BATCH = 115;
     try {
       for (;;) {
         const batch: { event: ActivityEvent; ordinal: number; msgId: string | undefined }[] = [];
-        const ids: string[] = [];
+        const messageIds = new Set<string>();
+        const sourceRefs: RecordSourceRef[] = [];
+        const blindRecordIds = new Set<string>();
+        const rowKeys: { domain: string; id: string }[] = [];
+        const missingWorkIds = new Set<string>();
+        const delivIds = new Set<string>();
+        const actionIds = new Set<string>();
+        const itemIds = new Set<string>();
         for (let i = 0; i < BATCH; i++) {
           const step = iter.next();
           if (step.done) break;
           const result = step.value as { event_json: unknown; ordinal: unknown };
           const event = JSON.parse(String(result.event_json)) as ActivityEvent;
           const msgId = eventMessageId(event);
-          if (msgId !== undefined) ids.push(msgId);
-          if (event.causeId) ids.push(event.causeId);
+          if (msgId !== undefined) messageIds.add(msgId);
+          if (event.causeId) {
+            messageIds.add(event.causeId);
+            actionIds.add(event.causeId);
+            addCanReadIdKeys(event.causeId, rowKeys, blindRecordIds);
+          }
+          if (event.recordId) {
+            blindRecordIds.add(event.recordId);
+            rowKeys.push({ domain: 'memory.original', id: event.recordId });
+          }
+          const data = event.data;
+          if (data.originalAction && typeof data.originalAction === 'object' &&
+              'holder' in data.originalAction && data.originalAction.holder &&
+              typeof data.originalAction.holder === 'object' &&
+              'deviceId' in data.originalAction.holder && typeof data.originalAction.holder.deviceId === 'string' &&
+              'instanceId' in data.originalAction.holder && typeof data.originalAction.holder.instanceId === 'string' &&
+              'sourceId' in data.originalAction && typeof data.originalAction.sourceId === 'string') {
+            sourceRefs.push({
+              holder: { deviceId: data.originalAction.holder.deviceId, instanceId: data.originalAction.holder.instanceId },
+              sourceId: data.originalAction.sourceId,
+            });
+          }
+          if (typeof data.assignmentId === 'string' && !workById.has(data.assignmentId)) {
+            missingWorkIds.add(data.assignmentId);
+          }
+          if (typeof data.deliveryId === 'string') delivIds.add(data.deliveryId);
+          if (typeof data.actionId === 'string') {
+            actionIds.add(data.actionId);
+            addCanReadIdKeys(data.actionId, rowKeys, blindRecordIds);
+          }
+          if (typeof data.itemId === 'string') itemIds.add(data.itemId);
           batch.push({ event, ordinal: Number(result.ordinal), msgId });
         }
         if (!batch.length) break;
         const ready = access.withReadBatch(() => {
-          if (ids.length) access.prefetchMailVisibility(ids);
+          const missingArr = [...missingWorkIds];
+          const pRow = rs.eventsPreloadBatch().get({
+            $workIds: JSON.stringify(missingArr),
+            $delivIds: JSON.stringify([...delivIds]),
+            $actionIds: JSON.stringify([...actionIds]),
+            $itemIds: JSON.stringify([...itemIds]),
+          }) as {
+            work_heads_json?: unknown; work_links_json?: unknown;
+            delivs_json?: unknown; actions_json?: unknown; items_json?: unknown;
+          } | undefined;
+          const workHeads = parseJsonArray<BatchRowItem>(pRow?.work_heads_json);
+          const workLinks = parseJsonArray<BatchRowItem>(pRow?.work_links_json);
+          collectWorkPrefetch(workHeads, workLinks, messageIds, sourceRefs, blindRecordIds);
+
+          const preloadedRows: { domain: string; id: string; row: { value: unknown; version: number; commitSequence: number } | null }[] = [];
+          const preloadMap = new Set<string>();
+          const pushFetchedRows = (items: BatchRowItem[], onVal?: (parsed: Record<string, unknown>) => void) => {
+            for (const item of items) {
+              const parsed = JSON.parse(item.val) as Record<string, unknown>;
+              preloadMap.add(`${item.d}\0${item.id}`);
+              preloadedRows.push({
+                domain: item.d,
+                id: item.id,
+                row: { value: parsed, version: Number(item.v), commitSequence: Number(item.c) },
+              });
+              onVal?.(parsed);
+            }
+          };
+          pushFetchedRows(parseJsonArray<BatchRowItem>(pRow?.delivs_json), parsed => {
+            const d = parsed as Delivery;
+            messageIds.add(d.mail.messageId);
+            sourceRefs.push({ holder: d.mail.role, sourceId: d.deliveryId });
+            blindRecordIds.add(d.deliveryId);
+          });
+          pushFetchedRows(parseJsonArray<BatchRowItem>(pRow?.actions_json), parsed => {
+            const act = parsed as ManagedAction;
+            if (act.binding?.originalAction) sourceRefs.push(act.binding.originalAction);
+            if (act.binding?.mailbox?.messageId) messageIds.add(act.binding.mailbox.messageId);
+          });
+          pushFetchedRows(parseJsonArray<BatchRowItem>(pRow?.items_json), parsed => {
+            const item = parsed as { sourceId?: unknown };
+            if (typeof item.sourceId === 'string') {
+              messageIds.add(item.sourceId);
+              rowKeys.push({ domain: 'approvals.action', id: item.sourceId });
+              addCanReadIdKeys(item.sourceId, rowKeys, blindRecordIds);
+            }
+          });
+          for (const did of delivIds) if (!preloadMap.has(`assignments.delivery\0${did}`)) preloadedRows.push({ domain: 'assignments.delivery', id: did, row: null });
+          for (const aid of actionIds) if (!preloadMap.has(`approvals.action\0${aid}`)) preloadedRows.push({ domain: 'approvals.action', id: aid, row: null });
+          for (const iid of itemIds) if (!preloadMap.has(`owner-inbox.item\0${iid}`)) preloadedRows.push({ domain: 'owner-inbox.item', id: iid, row: null });
+
+          access.prefetchSourceBatch({
+            messageIds: [...messageIds],
+            sourceRefs,
+            blindRecordIds: [...blindRecordIds],
+            rows: rowKeys,
+            preloadedRows,
+            includeMappedRows: false,
+          });
+          if (missingArr.length) applyLoadedWorks(missingArr, workHeads, workLinks);
+
           const out: (ActivityEvent & { ordinal: number })[] = [];
           for (const item of batch) {
             const { event, ordinal, msgId } = item;
@@ -852,75 +1177,93 @@ export function openRoleActivityRead(
   function* roleChangesAfter(afterPos: ExclusivePosition, before: number): Iterable<RoleChangeRecord> {
     if (afterPos.commitSequence > before || (afterPos.atCommitEnd === true && afterPos.commitSequence === before)) return;
     const allowedRoles = scope.assignmentId !== undefined ? new Set(roleIds()) : undefined;
-    let cachedSeq = -1;
-    let cachedBase = 0;
-    const baseFor = (seq: number) => seq === cachedSeq ? cachedBase : (cachedBase = roleBaseOrdinal((cachedSeq = seq)));
     const atEnd = afterPos.atCommitEnd === true;
     const afterSeq = afterPos.commitSequence;
     const afterOrd = afterPos.ordinal ?? 0;
 
-    const activeRoleStmt = db.prepare(`SELECT 1 FROM current_rows
-      WHERE domain IN ('organization.role','organization.worker') AND id = ? LIMIT 1`);
     const activeCache = new Map<string, boolean>();
-    const isActiveRole = (rid: string) => {
-      let active = activeCache.get(rid);
-      if (active === undefined) activeCache.set(rid, (active = activeRoleStmt.get(rid) !== undefined));
-      return active;
+    const ensureActive = (rids: readonly string[]) => {
+      const missing = [...new Set(rids)].filter(id => !activeCache.has(id));
+      if (!missing.length) return;
+      for (const id of missing) activeCache.set(id, false);
+      const r = rs.roleActiveBatch().get(JSON.stringify(missing)) as { ids_json?: unknown } | undefined;
+      for (const id of parseJsonArray<string>(r?.ids_json)) activeCache.set(id, true);
     };
 
     if (scope.roleId !== undefined) {
-      if (!isActiveRole(scope.roleId) || (allowedRoles && !allowedRoles.has(scope.roleId))) return;
+      if (allowedRoles && !allowedRoles.has(scope.roleId)) return;
       const minSeq = atEnd ? afterSeq + 1 : afterSeq;
-      for (const r of db.prepare(`SELECT c.commit_sequence,
-          (SELECT COUNT(*) FROM activity_role_changes c2 WHERE c2.commit_sequence = c.commit_sequence AND c2.role_id < c.role_id) AS rank
-        FROM activity_role_changes c
-        WHERE c.role_id = ? AND c.commit_sequence >= ? AND c.commit_sequence <= ?
-        ORDER BY c.commit_sequence ASC`).iterate(scope.roleId, minSeq, before)) {
-        const seq = Number(r.commit_sequence);
-        const ordinal = baseFor(seq) + Number(r.rank);
-        if (!atEnd && seq === afterSeq && ordinal <= afterOrd) continue;
-        yield { commitSequence: seq, ordinal, roleId: scope.roleId };
+      const row = rs.roleChangesScoped().get(scope.roleId, minSeq, before) as { rows_json?: unknown } | undefined;
+      const rows = parseJsonArray<{ seq: number; rnk: number; base: number }>(row?.rows_json);
+      if (!rows.length) return;
+      ensureActive([scope.roleId]);
+      if (!activeCache.get(scope.roleId)) return;
+      for (const r of rows) {
+        const ordinal = r.base + r.rnk;
+        if (!atEnd && r.seq === afterSeq && ordinal <= afterOrd) continue;
+        yield { commitSequence: r.seq, ordinal, roleId: scope.roleId };
       }
       return;
     }
 
     if (!atEnd) {
-      const baseSame = baseFor(afterSeq);
+      const baseSame = roleBaseOrdinal(afterSeq);
       const skip = Math.max(0, afterOrd - baseSame + 1);
       let rank = skip;
-      for (const r of db.prepare(`SELECT role_id FROM activity_role_changes
-        WHERE commit_sequence = ? ORDER BY role_id ASC LIMIT -1 OFFSET ?`).iterate(afterSeq, skip)) {
-        const rid = String(r.role_id);
-        const ordinal = baseSame + rank++;
-        if (isActiveRole(rid) && (!allowedRoles || allowedRoles.has(rid))) yield { commitSequence: afterSeq, ordinal, roleId: rid };
+      const r = rs.roleChangesAtCommit().get(afterSeq, skip) as { rids_json?: unknown } | undefined;
+      const rids = parseJsonArray<string>(r?.rids_json);
+      if (rids.length) {
+        ensureActive(rids);
+        for (const rid of rids) {
+          const ordinal = baseSame + rank++;
+          if (activeCache.get(rid) && (!allowedRoles || allowedRoles.has(rid))) {
+            yield { commitSequence: afterSeq, ordinal, roleId: rid };
+          }
+        }
       }
     }
 
+    const ROLE_CHANGE_BATCH = 105;
     let currentCommit = -1;
     let rankInCommit = 0;
-    for (const r of db.prepare(`SELECT commit_sequence, role_id FROM activity_role_changes
-      WHERE commit_sequence > ? AND commit_sequence <= ?
-      ORDER BY commit_sequence ASC, role_id ASC`).iterate(afterSeq, before)) {
-      const seq = Number(r.commit_sequence);
-      if (seq !== currentCommit) {
-        currentCommit = seq;
-        rankInCommit = 0;
+    let lastSeq = afterSeq;
+    let lastRid = '';
+    let first = true;
+    for (;;) {
+      const r = (first
+        ? rs.roleChangesFirst().get(afterSeq, before)
+        : rs.roleChangesNext().get(lastSeq, lastRid, before)) as { rows_json?: unknown } | undefined;
+      first = false;
+      const batch = parseJsonArray<{ seq: number; rid: string; base: number }>(r?.rows_json);
+      if (!batch.length) break;
+      ensureActive(batch.map(item => item.rid));
+      for (const item of batch) {
+        if (item.seq !== currentCommit) {
+          currentCommit = item.seq;
+          rankInCommit = 0;
+        }
+        const ordinal = item.base + rankInCommit++;
+        lastSeq = item.seq;
+        lastRid = item.rid;
+        if (activeCache.get(item.rid) && (!allowedRoles || allowedRoles.has(item.rid))) {
+          yield { commitSequence: item.seq, ordinal, roleId: item.rid };
+        }
       }
-      const rid = String(r.role_id);
-      const ordinal = baseFor(seq) + rankInCommit++;
-      if (isActiveRole(rid) && (!allowedRoles || allowedRoles.has(rid))) yield { commitSequence: seq, ordinal, roleId: rid };
+      if (batch.length < ROLE_CHANGE_BATCH) break;
     }
   }
 
   const committedThrough = watermark(db);
-  const originalsThrough = derivedOriginalsWatermark(db, committedThrough, {
-    viewer,
-    ...(scope.roleId && { roleId: scope.roleId }),
-  });
+  const originalsThrough = access.hasPendingSources()
+    ? derivedOriginalsWatermark(db, committedThrough, {
+        viewer,
+        ...(scope.roleId && { roleId: scope.roleId }),
+      })
+    : committedThrough;
 
   return {
     committedThrough, collection: { throughSequence: originalsThrough },
     organizationVersion: row('organization.world', world.worldId)?.version,
-    roleIds, readRole, readRoles, roleBaseOrdinal, toolSources, controls, mailbox, messageLink, mailIsVisible, canRead, canReadId, canReadAction, canReadSourceRef, canReadRequest, events, eventChangesAfter, roleChangesAfter, workIsVisible,
+    roleIds, readRole, readRoles, readOriginal, roleBaseOrdinal, toolSources, controls, mailbox, messageLink, mailIsVisible, canRead, canReadId, canReadAction, canReadSourceRef, canReadRequest, events, eventChangesAfter, roleChangesAfter, workIsVisible,
   };
 }

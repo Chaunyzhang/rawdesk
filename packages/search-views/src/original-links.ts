@@ -14,6 +14,7 @@ export interface GraphAccess {
   canRead(record: OriginalRecord): boolean;
   canFollow(edge: OriginalRelation): boolean;
   canReadPending?(pending: PendingSourceRow): boolean;
+  readOriginal?(recordId: string): OriginalRecord | undefined;
 }
 
 function original(db: DatabaseSync, recordId: string): OriginalRecord | undefined {
@@ -26,7 +27,8 @@ function original(db: DatabaseSync, recordId: string): OriginalRecord | undefine
 export function workRecordId(db: DatabaseSync, source: Assignment | Delivery, access: GraphAccess): string | undefined {
   const mail = 'deliveryId' in source ? source.mail : source.origin;
   const sourceId = 'deliveryId' in source ? source.deliveryId : source.assignmentId;
-  const record = original(db, originalId({ holder: mail.role, sourceId }));
+  const recordId = originalId({ holder: mail.role, sourceId });
+  const record = access.readOriginal ? access.readOriginal(recordId) : original(db, recordId);
   return record && access.canRead(record) ? record.recordId : undefined;
 }
 

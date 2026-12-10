@@ -17,17 +17,18 @@ import type { OriginalRecord } from '@rawdesk/contracts/original';
 import type { RoundRef } from '@rawdesk/contracts/round';
 import { membershipVersionRef } from '@rawdesk/command-runtime/collaboration-ports';
 import { requestsWake, sameWorld } from '@rawdesk/conversations/members';
-import { isTrustedOwner, type ConversationViewer } from '@rawdesk/conversations/visibility';
+import { canReadBlindReply, isTrustedOwner, type ConversationViewer } from '@rawdesk/conversations/visibility';
 import { correctionSource, queuedDelivery } from '@rawdesk/conversations/delivery';
 import { watermark } from './world-db.js';
 import {
-  canReadMailSource, createSourceAccess, derivedOriginalsWatermark, readBlindReply, roleDelivery, stored,
+  canReadMailSource, createSourceAccess, derivedOriginalsWatermark, readBlindReply, roleDelivery, rowToBlindReply, stored,
 } from './source-visibility.js';
 
 export { canReadMailSource, readBlindReply, readMailOriginal, roleDelivery } from './source-visibility.js';
 
 const PAGE_SIZE = 100;
-const SCAN_BATCH = 128;
+const SCAN_BATCH = 105;
+const SUB_CHUNK_INIT = PAGE_SIZE + 4;
 const CHAT_PENDING_CATEGORIES = new Set(['message', 'roundReply', 'blindReply', 'assignment', 'delivery', 'correction']);
 
 export interface ChatReadQuery {
@@ -147,19 +148,34 @@ function decodeCursor(
   }
 }
 
+function readWorldHeader(db: DatabaseSync, fallback: WorldAddress): {
+  watermark: number;
+  world: WorldAddress;
+  connectionGeneration: number;
+} {
+  const row = db.prepare(`SELECT ws.commit_sequence, ws.device_id, ws.instance_id, ws.world_id,
+      rw.value_json ->> '$.writerEpoch' AS epoch
+    FROM world_state ws
+    LEFT JOIN current_rows rw ON rw.domain='runtime.writer' AND rw.id='current'
+    LIMIT 1`).get() as {
+    commit_sequence?: unknown; device_id?: unknown; instance_id?: unknown; world_id?: unknown; epoch?: unknown;
+  } | undefined;
+  const epoch = Number(row?.epoch);
+  return {
+    watermark: Number(row?.commit_sequence ?? 0),
+    world: row
+      ? { deviceId: String(row.device_id), instanceId: String(row.instance_id), worldId: String(row.world_id) }
+      : fallback,
+    connectionGeneration: Number.isSafeInteger(epoch) && epoch >= 1 ? epoch : 1,
+  };
+}
+
 function readWorldState(db: DatabaseSync, fallback: WorldAddress): WorldAddress {
   const row = db.prepare('SELECT device_id, instance_id, world_id FROM world_state LIMIT 1').get() as
     { device_id?: unknown; instance_id?: unknown; world_id?: unknown } | undefined;
   return row
     ? { deviceId: String(row.device_id), instanceId: String(row.instance_id), worldId: String(row.world_id) }
     : fallback;
-}
-
-function readConnectionGeneration(db: DatabaseSync): number {
-  const row = db.prepare("SELECT value_json ->> '$.writerEpoch' AS epoch FROM current_rows WHERE domain='runtime.writer' AND id='current'").get() as
-    { epoch?: unknown } | undefined;
-  const n = Number(row?.epoch);
-  return Number.isSafeInteger(n) && n >= 1 ? n : 1;
 }
 
 function deliveryPosition(a: ConversationDelivery, b: ConversationDelivery): number {
@@ -177,282 +193,511 @@ function createEntryProjector(
   targetRoleId: string,
   scopedConversationId?: string,
 ) {
-  const access = createSourceAccess(db, dbWorld, viewer);
+  const access = createSourceAccess(db, dbWorld, viewer, { staticSnapshot: true });
+  const preloadedTx = new Map<string, { version: number; value: Record<string, unknown> } | null>();
   const rowStmt = db.prepare('SELECT version, value_json, commit_sequence FROM current_rows WHERE domain = ? AND id = ?');
-  const hasBlindInRoleStmt = db.prepare(`SELECT 1 FROM memory_entry_roles
-    WHERE world_id = ? AND role_id = ? AND category = 'blindReply' AND entry_key = ?
-      AND published_commit_sequence <= ?${scopedConversationId === undefined ? '' : ' AND conversation_id = ?'}`);
-  const mapStmt = db.prepare(`SELECT message_id, record_id, conversation_id, sender_json, recipients_json,
-      mentions_json, group_id, relation_id, workspace_json, attachments_json,
-      scope, scope_id, world_id, command_id, member_version, cause_kind, cause_id,
-      reply_conversation_id, reply_id, commit_sequence, ordinal
-    FROM memory_message_map WHERE message_id = ?`);
-  const revealsByReplyStmt = db.prepare(`SELECT mm.message_id, mm.recipients_json
-    FROM memory_message_map mm
-    CROSS JOIN memory_entries me ON me.category = 'message' AND me.world_id = ? AND me.entry_key = mm.message_id
-    WHERE mm.reply_conversation_id = ? AND mm.reply_id = ? AND me.published_commit_sequence <= ?
-    ORDER BY mm.commit_sequence ASC, mm.ordinal ASC, mm.message_id ASC`);
-  const revealByMsgStmt = db.prepare(`SELECT value_json ->> '$.conversationId' AS conv_id, value_json ->> '$.replyId' AS reply_id
-    FROM current_rows WHERE domain = 'conversations.revealDelivery' AND value_json ->> '$.mail.messageId' = ? LIMIT 1`);
-  const completionStmt = db.prepare(`SELECT commit_sequence, ordinal FROM memory_message_completions
-    WHERE world_id = ? AND message_id = ?`);
-  const deliveriesForMsgStmt = db.prepare(`SELECT d.id, d.commit_sequence, d.value_json,
-      fo.commit_sequence AS fact_seq, fo.ordinal AS fact_ord
-    FROM current_rows d
-    LEFT JOIN memory_fact_ordinals fo ON fo.fact_domain = 'conversations.delivery' AND fo.fact_key = d.id
-    WHERE d.domain = 'conversations.delivery' AND (d.value_json ->> '$.messageId') = ?`);
-  const entryRecordStmt = db.prepare('SELECT record_id FROM memory_entries WHERE category = ? AND world_id = ? AND entry_key = ?');
-  const pendingMsgStmt = db.prepare(`SELECT 1 FROM memory_pending_sources
-    WHERE message_id = ? AND category IN ('message','assignment','delivery','correction') LIMIT 1`);
+  const batchStmt = db.prepare(`WITH
+    in_flight_msgs AS (
+      SELECT j.value AS mid
+      FROM json_each($msgIds) j
+      CROSS JOIN current_rows live ON live.domain = 'conversations.message' AND live.id = j.value
+      WHERE NOT EXISTS (SELECT 1 FROM memory_message_completions mc WHERE mc.world_id = $world AND mc.message_id = j.value)
+    ),
+    rev_delivs AS (
+      SELECT value_json ->> '$.mail.messageId' AS mid,
+             value_json ->> '$.conversationId' AS cid,
+             value_json ->> '$.replyId' AS rid
+      FROM current_rows
+      WHERE domain = 'conversations.revealDelivery'
+    ),
+    blind_rev_msgs AS (
+      SELECT (j.value ->> '$[0]') AS bcid, (j.value ->> '$[1]') AS brid,
+             mm.message_id AS mid, mm.recipients_json, mm.commit_sequence, mm.ordinal
+      FROM json_each($blindPairs) j
+      CROSS JOIN memory_message_map mm ON mm.reply_conversation_id = (j.value ->> '$[0]') AND mm.reply_id = (j.value ->> '$[1]')
+      CROSS JOIN memory_entries me ON me.category = 'message' AND me.world_id = $world AND me.entry_key = mm.message_id
+      WHERE me.published_commit_sequence <= $liveWatermark
+    ),
+    all_in_flight AS (
+      SELECT mid, NULL AS bcid, NULL AS brid FROM in_flight_msgs
+      UNION ALL
+      SELECT br.mid, br.bcid, br.brid
+      FROM blind_rev_msgs br
+      CROSS JOIN current_rows live ON live.domain = 'conversations.message' AND live.id = br.mid
+      WHERE NOT EXISTS (SELECT 1 FROM memory_message_completions mc WHERE mc.world_id = $world AND mc.message_id = br.mid)
+    ),
+    in_flight_delivs AS (
+      SELECT af.mid, af.bcid, af.brid, d.commit_sequence, d.value_json,
+             fo.commit_sequence AS fseq, fo.ordinal AS ford
+      FROM all_in_flight af
+      CROSS JOIN current_rows d ON d.domain = 'conversations.delivery' AND (d.value_json ->> '$.messageId') = af.mid
+      LEFT JOIN memory_fact_ordinals fo ON fo.fact_domain = 'conversations.delivery' AND fo.fact_key = d.id
+    ),
+    all_pend_msgs AS (
+      SELECT value AS id FROM json_each($msgIds)
+      UNION
+      SELECT mid FROM blind_rev_msgs
+    ),
+    in_flight_rids AS (
+      SELECT DISTINCT value_json ->> '$.recipient.roleId' AS rid FROM in_flight_delivs
+    )
+    SELECT
+      (SELECT json_group_array(p.message_id)
+       FROM all_pend_msgs ids
+       CROSS JOIN memory_pending_sources p
+       ON p.message_id = ids.id AND p.category IN ('message','assignment','delivery','correction')) AS pend_json,
+      (SELECT json_group_array(json_object('mid', mm.message_id, 'rid', mm.record_id, 'val', omem.value_json))
+       FROM json_each($msgIds) j
+       CROSS JOIN memory_message_map mm ON mm.message_id = j.value
+       CROSS JOIN current_rows omem ON omem.domain = 'memory.original' AND omem.id = mm.record_id) AS msg_orig_json,
+      (SELECT json_group_array(mc.message_id)
+       FROM json_each($msgIds) j
+       CROSS JOIN memory_message_completions mc ON mc.world_id = $world AND mc.message_id = j.value) AS comp_json,
+      (SELECT json_group_array(json_object('mid', mid, 'seq', commit_sequence, 'val', value_json, 'fseq', fseq, 'ford', ford))
+       FROM in_flight_delivs WHERE bcid IS NULL) AS msg_deliv_json,
+      (SELECT json_group_array(json_object('mid', j.value, 'a', COALESCE(bo.author_json, bp.author_json), 'c', COALESCE(bo.collector_json, bp.collector_json)))
+       FROM json_each($msgIds) j
+       CROSS JOIN memory_message_map mm ON mm.message_id = j.value
+       LEFT JOIN rev_delivs rd ON rd.mid = j.value
+       LEFT JOIN memory_blind_originals bo ON bo.conversation_id = COALESCE(mm.reply_conversation_id, rd.cid) AND bo.reply_id = COALESCE(mm.reply_id, rd.rid)
+       LEFT JOIN memory_pending_blind_replies bp ON bp.conversation_id = COALESCE(mm.reply_conversation_id, rd.cid) AND bp.reply_id = COALESCE(mm.reply_id, rd.rid)
+       WHERE COALESCE(mm.reply_conversation_id, rd.cid) IS NOT NULL
+         AND COALESCE(mm.reply_id, rd.rid) IS NOT NULL
+         AND (bo.author_json IS NOT NULL OR bp.author_json IS NOT NULL)
+         AND EXISTS (
+           SELECT 1 FROM memory_entry_roles mer
+           WHERE mer.world_id = $world AND mer.role_id = $targetRole
+             AND mer.category = 'blindReply'
+             AND mer.entry_key = json_array(COALESCE(mm.reply_conversation_id, rd.cid), COALESCE(mm.reply_id, rd.rid))
+             AND mer.published_commit_sequence <= $frozenWatermark
+             AND ($scopedConv IS NULL OR mer.conversation_id = $scopedConv)
+         )) AS msg_suppressed_json,
+      (SELECT json_group_array(json_object('key', j.value, 'rid', me.record_id, 'val', cr.value_json))
+       FROM json_each($roundKeys) j
+       CROSS JOIN memory_entries me ON me.category = 'roundReply' AND me.world_id = $world AND me.entry_key = j.value
+       LEFT JOIN current_rows cr ON cr.domain = 'memory.original' AND cr.id = me.record_id) AS round_json,
+      (SELECT json_group_array(json_object(
+         'conversation_id', bo.conversation_id, 'reply_id', bo.reply_id, 'record_id', bo.record_id,
+         'holder_device_id', bo.holder_device_id, 'holder_instance_id', bo.holder_instance_id,
+         'world_id', bo.world_id, 'scope', bo.scope, 'scope_id', bo.scope_id, 'member_version', bo.member_version,
+         'author_json', bo.author_json, 'collector_json', bo.collector_json, 'body', bo.body,
+         'source_refs_json', bo.source_refs_json, 'command_id', bo.command_id, 'occurred_at_ms', bo.occurred_at_ms,
+         'created_commit_sequence', bo.created_commit_sequence, 'published_commit_sequence', bo.published_commit_sequence
+       ))
+       FROM json_each($blindPairs) j
+       CROSS JOIN memory_blind_originals bo ON bo.conversation_id = (j.value ->> '$[0]') AND bo.reply_id = (j.value ->> '$[1]')) AS blind_committed_json,
+      (SELECT json_group_array(json_object(
+         'conversation_id', bp.conversation_id, 'reply_id', bp.reply_id, 'record_id', bp.record_id,
+         'holder_device_id', bp.holder_device_id, 'holder_instance_id', bp.holder_instance_id,
+         'world_id', bp.world_id, 'scope', bp.scope, 'scope_id', bp.scope_id, 'member_version', bp.member_version,
+         'author_json', bp.author_json, 'collector_json', bp.collector_json, 'body', bp.body,
+         'source_refs_json', bp.source_refs_json, 'command_id', bp.command_id, 'occurred_at_ms', bp.occurred_at_ms,
+         'created_commit_sequence', bp.created_commit_sequence, 'published_commit_sequence', 0
+       ))
+       FROM json_each($blindPairs) j
+       CROSS JOIN memory_pending_blind_replies bp ON bp.conversation_id = (j.value ->> '$[0]') AND bp.reply_id = (j.value ->> '$[1]')) AS blind_pending_json,
+      (SELECT json_group_array(json_object(
+         'bcid', br.bcid, 'brid', br.brid, 'mid', br.mid,
+         'comp', EXISTS(SELECT 1 FROM memory_message_completions mc WHERE mc.world_id=$world AND mc.message_id=br.mid),
+         'cseq', br.commit_sequence, 'ord', br.ordinal, 'lval', lc2.value_json
+       ))
+       FROM blind_rev_msgs br
+       LEFT JOIN current_rows lc2 ON lc2.domain='conversations.message' AND lc2.id=br.mid) AS blind_rev_json,
+      (SELECT json_group_array(json_object('bcid', bcid, 'brid', brid, 'mid', mid, 'seq', commit_sequence, 'val', value_json, 'fseq', fseq, 'ford', ford))
+       FROM in_flight_delivs WHERE bcid IS NOT NULL) AS blind_deliv_json,
+      (SELECT json_group_array(json_object(
+         'id', j.value, 'iv', oi.version, 'ival', oi.value_json, 'tval', ot.value_json, 'oval', oo.value_json,
+         'mval', omem.value_json, 'mver', omem.version,
+         'rmems', (SELECT json_group_array(json_object('id', rm.id, 'v', rm.version, 'val', rm.value_json))
+                   FROM json_each(CASE WHEN json_type(oi.value_json, '$.responses') = 'array'
+                                       THEN json_extract(oi.value_json, '$.responses') ELSE '[]' END) jr
+                   CROSS JOIN current_rows rm ON rm.domain = 'memory.original' AND rm.id = (jr.value ->> '$.recordId')
+                   WHERE (jr.value ->> '$.recordId') IS NOT NULL)
+       ))
+       FROM json_each($ownerIds) j
+       CROSS JOIN current_rows oi ON oi.domain = 'owner-inbox.item' AND oi.id = j.value
+       LEFT JOIN current_rows ot ON ot.domain = 'owner-inbox.time' AND ot.id = oi.id
+       LEFT JOIN current_rows oo ON oo.domain = 'owner-inbox.origin' AND oo.id = oi.id
+       LEFT JOIN current_rows omem ON omem.domain = 'memory.original' AND (oi.value_json ->> '$.recordId') IS NOT NULL AND omem.id = (oi.value_json ->> '$.recordId')) AS owner_json,
+      (SELECT json_group_array(ow.id)
+       FROM in_flight_rids rids
+       CROSS JOIN current_rows ow ON ow.domain = 'organization.worker' AND ow.id = rids.rid
+       WHERE (ow.value_json ->> '$.archived') = 1) AS closed_workers_json`);
 
   const tx: Pick<TransactionReader, 'world' | 'readRow'> = {
     world: dbWorld,
     readRow(ref) {
+      const key = `${ref.domain}\0${ref.id}`;
+      if (preloadedTx.has(key)) return preloadedTx.get(key) ?? undefined;
       const r = rowStmt.get(ref.domain, ref.id) as { version?: unknown; value_json?: unknown } | undefined;
       return r && { version: Number(r.version), value: JSON.parse(String(r.value_json)) as Record<string, unknown> };
     },
   };
-  const inbox = inboxViews(tx, [], viewer, (reader, source) => canReadMailSource(db, reader, source));
+  const inbox = inboxViews(tx, [], viewer, (reader, source) =>
+    reader === viewer ? access.canRead(source) : canReadMailSource(db, reader, source));
+  const holder = { deviceId: dbWorld.deviceId, instanceId: dbWorld.instanceId };
 
-  const closedWorkerCache = new Map<string, boolean>();
-  function isClosedWorker(role: RoleAddress): boolean {
-    if (!sameWorld(role, dbWorld)) return false;
-    const cached = closedWorkerCache.get(role.roleId);
-    if (cached !== undefined) return cached;
-    const row = rowStmt.get('organization.worker', role.roleId) as { value_json?: unknown } | undefined;
-    const closed = typeof row?.value_json === 'string' &&
-      (JSON.parse(row.value_json) as { archived?: unknown }).archived === true;
-    closedWorkerCache.set(role.roleId, closed);
-    return closed;
-  }
-
-  function readDeliveries(messageId: string, recipients: readonly RoleAddress[], expectedVersion?: number): ConversationDelivery[] {
-    if (!recipients.length) return [];
+  type DelivItem = { mid: string; seq: number; val: string; fseq: number | null; ford: number | null };
+  function filterAndSortDeliveries(
+    delivs: readonly DelivItem[] | undefined,
+    recipients: readonly RoleAddress[],
+    closedWorkers: Set<string>,
+    expectedVersion?: number,
+  ): ConversationDelivery[] {
+    if (!recipients.length || !delivs?.length) return [];
     const allowed = new Set<string>();
     for (const r of recipients) {
       allowed.add(JSON.stringify([r.deviceId, r.instanceId, r.worldId, r.roleId]));
     }
     const items: ConversationDelivery[] = [];
-    for (const r of deliveriesForMsgStmt.iterate(messageId) as Iterable<{
-      id: string; commit_sequence: number; value_json: string; fact_seq: number | null; fact_ord: number | null;
-    }>) {
-      const val = JSON.parse(String(r.value_json)) as RecipientReceipt;
+    for (const d of delivs) {
+      const val = JSON.parse(d.val) as RecipientReceipt;
       if (expectedVersion !== undefined && val.memberVersion !== expectedVersion) continue;
-      if (!allowed.has(JSON.stringify([
-        val.recipient.deviceId, val.recipient.instanceId, val.recipient.worldId, val.recipient.roleId,
-      ]))) {
+      if (!allowed.has(JSON.stringify([val.recipient.deviceId, val.recipient.instanceId, val.recipient.worldId, val.recipient.roleId]))) {
         continue;
       }
-      if (val.status !== 'consumed' && isClosedWorker(val.recipient)) continue;
+      if (val.status !== 'consumed' && sameWorld(val.recipient, dbWorld) && closedWorkers.has(val.recipient.roleId)) {
+        continue;
+      }
       items.push({
         messageId: val.messageId,
         recipient: val.recipient,
         memberVersion: val.memberVersion,
         status: val.status,
         commitSequence: val.commitSequence,
-        position: {
-          commitSequence: Number(r.fact_seq ?? r.commit_sequence),
-          ordinal: Number(r.fact_ord ?? 0),
-        },
+        position: { commitSequence: Number(d.fseq ?? d.seq), ordinal: Number(d.ford ?? 0) },
       });
     }
     return items.sort(deliveryPosition);
   }
 
-  function readMessageCompletion(messageId: string): FactPosition | undefined {
-    const row = completionStmt.get(dbWorld.worldId, messageId) as { commit_sequence: number; ordinal: number } | undefined;
-    if (!row) return undefined;
-    return { commitSequence: Number(row.commit_sequence), ordinal: Number(row.ordinal) };
+  function projectBatch(rows: readonly RoleEntryRow[]): (ConversationEntry | undefined)[] {
+    if (!rows.length) return [];
+    const msgIds: string[] = [];
+    const roundKeys: string[] = [];
+    const blindPairs: [string, string][] = [];
+    const ownerIds: string[] = [];
+    for (const row of rows) {
+      const k = String(row.entry_key);
+      if (row.category === 'message') msgIds.push(k);
+      else if (row.category === 'roundReply') roundKeys.push(k);
+      else if (row.category === 'blindReply') blindPairs.push(JSON.parse(k) as [string, string]);
+      else if (row.category === 'ownerItem') ownerIds.push(k);
+    }
+
+    const batchRow = batchStmt.get({
+      $msgIds: JSON.stringify(msgIds),
+      $roundKeys: JSON.stringify(roundKeys),
+      $blindPairs: JSON.stringify(blindPairs),
+      $ownerIds: JSON.stringify(ownerIds),
+      $world: dbWorld.worldId,
+      $targetRole: targetRoleId,
+      $frozenWatermark: frozenWatermark,
+      $liveWatermark: liveWatermark,
+      $scopedConv: scopedConversationId ?? null,
+    }) as Record<string, unknown>;
+
+    const pendingMsgs = new Set<string>(typeof batchRow.pend_json === 'string' ? (JSON.parse(batchRow.pend_json) as string[]) : []);
+    const msgOrigMap = new Map<string, string>();
+    for (const o of (typeof batchRow.msg_orig_json === 'string'
+      ? (JSON.parse(batchRow.msg_orig_json) as { mid: string; val: string }[]) : [])) {
+      msgOrigMap.set(o.mid, o.val);
+    }
+    const completedMsgs = new Set<string>(typeof batchRow.comp_json === 'string' ? (JSON.parse(batchRow.comp_json) as string[]) : []);
+
+    const msgDelivMap = new Map<string, DelivItem[]>();
+    for (const d of (typeof batchRow.msg_deliv_json === 'string'
+      ? (JSON.parse(batchRow.msg_deliv_json) as DelivItem[]) : [])) {
+      let arr = msgDelivMap.get(d.mid);
+      if (!arr) { arr = []; msgDelivMap.set(d.mid, arr); }
+      arr.push(d);
+    }
+
+    const suppressedMsgs = new Set<string>();
+    for (const s of (typeof batchRow.msg_suppressed_json === 'string'
+      ? (JSON.parse(batchRow.msg_suppressed_json) as { mid: string; a: string; c: string }[]) : [])) {
+      if (canReadBlindReply(viewer, { author: JSON.parse(s.a), collector: JSON.parse(s.c) })) {
+        suppressedMsgs.add(s.mid);
+      }
+    }
+
+    const roundMap = new Map<string, { rid: string | null; val: string | null }>();
+    for (const rr of (typeof batchRow.round_json === 'string'
+      ? (JSON.parse(batchRow.round_json) as { key: string; rid: string | null; val: string | null }[]) : [])) {
+      roundMap.set(rr.key, { rid: rr.rid, val: rr.val });
+    }
+
+    const blindViewMap = new Map<string, BlindReplyView>();
+    const parseBlinds = (raw: unknown, isPending: boolean) => {
+      if (typeof raw !== 'string') return;
+      for (const b of JSON.parse(raw) as Record<string, unknown>[]) {
+        const bk = JSON.stringify([b.conversation_id, b.reply_id]);
+        if (blindViewMap.has(bk)) continue;
+        const view = rowToBlindReply(b, -1, isPending);
+        if (view && canReadBlindReply(viewer, { author: view.author, collector: view.collector })) {
+          blindViewMap.set(bk, view);
+        }
+      }
+    };
+    parseBlinds(batchRow.blind_committed_json, false);
+    parseBlinds(batchRow.blind_pending_json, true);
+
+    const blindRevMap = new Map<string, {
+      mid: string; comp: number; cseq: number; ord: number; lval: string | null;
+    }[]>();
+    const prefetchMsgs = [...msgIds];
+    for (const r of (typeof batchRow.blind_rev_json === 'string'
+      ? (JSON.parse(batchRow.blind_rev_json) as { bcid: string; brid: string; mid: string; comp: number; cseq: number; ord: number; lval: string | null }[]) : [])) {
+      const bk = JSON.stringify([r.bcid, r.brid]);
+      let arr = blindRevMap.get(bk);
+      if (!arr) { arr = []; blindRevMap.set(bk, arr); }
+      arr.push(r);
+      prefetchMsgs.push(r.mid);
+    }
+    for (const arr of blindRevMap.values()) {
+      arr.sort((a, b) => a.cseq - b.cseq || a.ord - b.ord || (a.mid < b.mid ? -1 : a.mid > b.mid ? 1 : 0));
+    }
+
+    const blindDelivMap = new Map<string, DelivItem[]>();
+    for (const d of (typeof batchRow.blind_deliv_json === 'string'
+      ? (JSON.parse(batchRow.blind_deliv_json) as (DelivItem & { bcid: string; brid: string })[]) : [])) {
+      let arr = blindDelivMap.get(d.mid);
+      if (!arr) { arr = []; blindDelivMap.set(d.mid, arr); }
+      arr.push(d);
+    }
+
+    const closedWorkers = new Set<string>(typeof batchRow.closed_workers_json === 'string'
+      ? (JSON.parse(batchRow.closed_workers_json) as string[]) : []);
+
+    const ownerItemMap = new Map<string, InboxItem>();
+    const sourceRefs: NonNullable<Parameters<typeof access.prefetchSourceBatch>[0]['sourceRefs']> & unknown[] = [];
+
+    for (const rr of roundMap.values()) {
+      if (rr.val && rr.rid) {
+        try {
+          const ev = JSON.parse(rr.val) as OriginalRecord & { round?: RoundRef };
+          if (ev.round) {
+            sourceRefs.push({
+              holder: ev.holder ?? ev.round.role,
+              sourceId: ev.sourceId,
+              recordId: rr.rid,
+            });
+          }
+        } catch { /* Handled during entry assembly. */ }
+      }
+    }
+
+    for (const oi of (typeof batchRow.owner_json === 'string'
+      ? (JSON.parse(batchRow.owner_json) as {
+          id: string; iv: number; ival: string; tval: string | null; oval: string | null;
+          mval: string | null; mver: number | null; rmems: string | null;
+        }[]) : [])) {
+      const item = JSON.parse(oi.ival) as InboxItem;
+      ownerItemMap.set(oi.id, item);
+      preloadedTx.set(`owner-inbox.item\0${oi.id}`, { version: oi.iv, value: item as unknown as Record<string, unknown> });
+      preloadedTx.set(`owner-inbox.time\0${oi.id}`, oi.tval ? { version: 1, value: JSON.parse(oi.tval) } : null);
+      const originVal = oi.oval ? (JSON.parse(oi.oval) as Record<string, unknown>) : null;
+      preloadedTx.set(`owner-inbox.origin\0${oi.id}`, originVal ? { version: 1, value: originVal } : null);
+      const origVal = oi.mval ? (JSON.parse(oi.mval) as Record<string, unknown>) : null;
+      if (item.recordId !== undefined) {
+        preloadedTx.set(`memory.original\0${item.recordId}`, origVal ? { version: oi.mver ?? 1, value: origVal } : null);
+      }
+      const rmList = (typeof oi.rmems === 'string'
+        ? JSON.parse(oi.rmems)
+        : Array.isArray(oi.rmems) ? oi.rmems : []) as { id: string; v: number; val: string }[];
+      for (const rm of rmList) {
+        preloadedTx.set(`memory.original\0${rm.id}`, { version: rm.v, value: JSON.parse(rm.val) });
+      }
+      for (const resp of item.responses ?? []) {
+        if (resp.recordId !== undefined && !preloadedTx.has(`memory.original\0${resp.recordId}`)) {
+          preloadedTx.set(`memory.original\0${resp.recordId}`, null);
+        }
+      }
+      const originHolder = (originVal as { holder?: { deviceId: string; instanceId: string } } | null)?.holder ?? holder;
+      sourceRefs.push({ holder: originHolder, sourceId: item.sourceId });
+      if (origVal && typeof origVal.sourceId === 'string' && origVal.holder && item.recordId !== undefined) {
+        sourceRefs.push({
+          holder: origVal.holder as { deviceId: string; instanceId: string },
+          sourceId: origVal.sourceId,
+          recordId: item.recordId,
+        });
+      }
+      for (const resp of item.responses ?? []) {
+        sourceRefs.push({ holder, sourceId: resp.mail.messageId });
+        sourceRefs.push({ holder, sourceId: resp.causeId });
+        if (resp.recordId !== undefined) {
+          const rOrig = preloadedTx.get(`memory.original\0${resp.recordId}`)?.value as
+            { holder?: { deviceId: string; instanceId: string }; sourceId?: string } | undefined;
+          if (rOrig?.holder && typeof rOrig.sourceId === 'string') {
+            sourceRefs.push({ holder: rOrig.holder, sourceId: rOrig.sourceId, recordId: resp.recordId });
+          }
+        }
+      }
+    }
+
+    const { mappedRows } = access.prefetchSourceBatch({ messageIds: prefetchMsgs, sourceRefs });
+
+    return rows.map((row): ConversationEntry | undefined => {
+      const createdPosition: FactPosition = {
+        commitSequence: Number(row.created_commit_sequence),
+        ordinal: Number(row.created_ordinal),
+      };
+      const publishedPosition: FactPosition = {
+        commitSequence: Number(row.published_commit_sequence),
+        ordinal: Number(row.published_ordinal),
+      };
+      const position: FactPosition = {
+        commitSequence: Number(row.updated_commit_sequence),
+        ordinal: Number(row.updated_ordinal),
+      };
+
+      if (row.category === 'message') {
+        const messageId = String(row.entry_key);
+        if (pendingMsgs.has(messageId)) return undefined;
+        const source = access.messageLink(messageId);
+        if (!source) return undefined;
+        const mapped = mappedRows.get(messageId) as {
+          message_id: string; record_id: string; conversation_id: string; sender_json: string; recipients_json: string;
+          mentions_json: string | null; group_id: string | null; relation_id: string | null; workspace_json: string | null;
+          attachments_json: string | null; scope: 'world' | 'node'; scope_id: string | null; world_id: string; command_id: string;
+          member_version: number; cause_kind: Message['causeKind'] | null; cause_id: string | null;
+          reply_conversation_id: string | null; reply_id: string | null; commit_sequence: number;
+        } | undefined;
+        if (!mapped) return undefined;
+        if (suppressedMsgs.has(messageId)) return undefined;
+        const origRaw = msgOrigMap.get(messageId);
+        if (!origRaw) return undefined;
+        const orig = JSON.parse(origRaw) as OriginalRecord;
+
+        const value: Message = {
+          messageId: String(mapped.message_id),
+          conversationId: String(mapped.conversation_id),
+          body: orig.body,
+          recipients: JSON.parse(String(mapped.recipients_json)) as RoleAddress[],
+          sender: JSON.parse(String(mapped.sender_json)) as MessageAuthor,
+          memberVersion: Number(mapped.member_version),
+          commandId: String(mapped.command_id),
+          commitSequence: Number(mapped.commit_sequence),
+          scope: mapped.scope,
+          worldId: String(mapped.world_id),
+          ...(mapped.scope_id !== null && { scopeId: String(mapped.scope_id) }),
+          ...(mapped.cause_kind ? { causeKind: mapped.cause_kind } : {}),
+          ...(mapped.cause_id !== null && { causeId: String(mapped.cause_id) }),
+          ...(mapped.group_id !== null && { groupId: mapped.group_id }),
+          ...(mapped.mentions_json !== null && { mentions: JSON.parse(mapped.mentions_json) as RoleAddress[] }),
+          ...(mapped.relation_id !== null && { relationId: mapped.relation_id }),
+          ...(mapped.workspace_json !== null && { workspace: JSON.parse(mapped.workspace_json) as WorkspaceRef }),
+          ...(mapped.attachments_json !== null && { attachments: JSON.parse(mapped.attachments_json) as MessageAttachment[] }),
+          ...(source.recordId && { recordId: source.recordId }),
+        };
+        const liveRow = access.row<Message>('conversations.message', messageId);
+        const isProcessed = completedMsgs.has(messageId) || liveRow === undefined;
+        const mailState: ConversationMailState = isProcessed ? 'processed' : 'inFlight';
+        const deliveries = isProcessed ? [] : filterAndSortDeliveries(msgDelivMap.get(messageId), value.recipients, closedWorkers, value.memberVersion);
+
+        const entry: ConversationMessageEntry = {
+          kind: 'message',
+          key: { world: dbWorld, messageId },
+          createdPosition,
+          publishedPosition,
+          position,
+          mailState,
+          deliveries,
+          value,
+        };
+        return entry as unknown as ConversationEntry;
+      }
+
+      if (row.category === 'roundReply') {
+        const [attemptId, sourceId] = JSON.parse(String(row.entry_key)) as [string, string];
+        const meta = roundMap.get(String(row.entry_key));
+        if (!meta?.rid || !meta.val) return undefined;
+        const ev = JSON.parse(meta.val) as (OriginalRecord & { round?: RoundRef });
+        if (!ev || !ev.round) return undefined;
+        if (!access.canRead({
+          holder: ev.holder ?? ev.round.role,
+          sourceId: ev.sourceId ?? sourceId,
+          recordId: meta.rid,
+        })) {
+          return undefined;
+        }
+        const value: RoundReply = {
+          round: ev.round,
+          sourceId: ev.sourceId ?? sourceId,
+          conversationId: String(ev.conversationId ?? row.conversation_id ?? ('owner/' + ev.round.role.roleId)),
+          body: ev.body,
+          commitSequence: Number(row.created_commit_sequence),
+        };
+        const entry: ConversationRoundReplyEntry = {
+          kind: 'roundReply',
+          key: { world: dbWorld, attemptId, sourceId },
+          createdPosition,
+          publishedPosition,
+          position,
+          value,
+        };
+        return entry as unknown as ConversationEntry;
+      }
+
+      if (row.category === 'blindReply') {
+        const [convId, replyId] = JSON.parse(String(row.entry_key)) as [string, string];
+        const bk = JSON.stringify([convId, replyId]);
+        const reply = blindViewMap.get(bk);
+        if (!reply) return undefined;
+
+        let inFlightCount = 0;
+        let processedCount = 0;
+        const allDeliveries: ConversationDelivery[] = [];
+        for (const rev of blindRevMap.get(bk) ?? []) {
+          if (pendingMsgs.has(rev.mid) || !access.messageLink(rev.mid)) continue;
+          if (rev.comp || !rev.lval) {
+            processedCount++;
+            continue;
+          }
+          inFlightCount++;
+          const liveMsg = JSON.parse(rev.lval) as Message;
+          allDeliveries.push(...filterAndSortDeliveries(blindDelivMap.get(rev.mid), liveMsg.recipients, closedWorkers, liveMsg.memberVersion));
+        }
+
+        const mailState: ConversationMailState | undefined =
+          inFlightCount > 0 ? 'inFlight' : processedCount > 0 ? 'processed' : undefined;
+        if (mailState === 'inFlight') allDeliveries.sort(deliveryPosition);
+
+        const entry: ConversationBlindReplyEntry = {
+          kind: 'blindReply',
+          key: { world: dbWorld, conversationId: convId, replyId },
+          createdPosition,
+          publishedPosition,
+          position,
+          ...(mailState !== undefined && {
+            mailState,
+            deliveries: mailState === 'processed' ? [] : allDeliveries,
+          }),
+          value: reply as BlindReplyView,
+        };
+        return entry as unknown as ConversationEntry;
+      }
+
+      if (row.category === 'ownerItem') {
+        const item = ownerItemMap.get(String(row.entry_key));
+        const projected = item && inbox.card(item);
+        if (!projected) return undefined;
+        const entry: ConversationOwnerItemEntry = {
+          kind: 'ownerItem',
+          key: { world: dbWorld, itemId: String(row.entry_key) },
+          createdPosition,
+          publishedPosition,
+          position,
+          value: projected as unknown as ConversationOwnerItem,
+        };
+        return entry as unknown as ConversationEntry;
+      }
+
+      return undefined;
+    });
   }
 
-  return function projectEntry(row: RoleEntryRow): ConversationEntry | undefined {
-    const createdPosition: FactPosition = {
-      commitSequence: Number(row.created_commit_sequence),
-      ordinal: Number(row.created_ordinal),
-    };
-    const publishedPosition: FactPosition = {
-      commitSequence: Number(row.published_commit_sequence),
-      ordinal: Number(row.published_ordinal),
-    };
-    const position: FactPosition = {
-      commitSequence: Number(row.updated_commit_sequence),
-      ordinal: Number(row.updated_ordinal),
-    };
-
-    if (row.category === 'message') {
-      const messageId = String(row.entry_key);
-      if (pendingMsgStmt.get(messageId)) return undefined;
-      const source = access.messageLink(messageId);
-      if (!source) return undefined;
-
-      const mapped = mapStmt.get(messageId) as {
-        message_id: string; record_id: string; conversation_id: string; sender_json: string; recipients_json: string;
-        mentions_json: string | null; group_id: string | null; relation_id: string | null; workspace_json: string | null;
-        attachments_json: string | null; scope: 'world' | 'node'; scope_id: string | null; world_id: string; command_id: string;
-        member_version: number; cause_kind: Message['causeKind'] | null; cause_id: string | null;
-        reply_conversation_id: string | null; reply_id: string | null; commit_sequence: number;
-      } | undefined;
-      if (!mapped) return undefined;
-      const liveReveal = mapped.reply_conversation_id && mapped.reply_id
-        ? { convId: String(mapped.reply_conversation_id), replyId: String(mapped.reply_id) }
-        : (() => {
-            const rev = revealByMsgStmt.get(messageId) as { conv_id?: unknown; reply_id?: unknown } | undefined;
-            return rev?.conv_id && rev?.reply_id ? { convId: String(rev.conv_id), replyId: String(rev.reply_id) } : undefined;
-          })();
-      const blindKey = liveReveal ? JSON.stringify([liveReveal.convId, liveReveal.replyId]) : undefined;
-      if (liveReveal && blindKey &&
-          hasBlindInRoleStmt.get(
-            dbWorld.worldId, targetRoleId, blindKey, frozenWatermark,
-            ...(scopedConversationId !== undefined ? [scopedConversationId] : []),
-          ) &&
-          readBlindReply(db, viewer, liveReveal.convId, liveReveal.replyId)) {
-        // Author/collector/trusted owner see the consolidated blindReply row when it exists in this role's scope.
-        return undefined;
-      }
-
-      const origRow = rowStmt.get('memory.original', String(mapped.record_id)) as { value_json?: unknown } | undefined;
-      if (!origRow?.value_json) return undefined;
-      const orig = JSON.parse(String(origRow.value_json)) as OriginalRecord;
-
-      const liveRow = rowStmt.get('conversations.message', messageId) as { value_json?: unknown } | undefined;
-      const value: Message = {
-        messageId: String(mapped.message_id),
-        conversationId: String(mapped.conversation_id),
-        body: orig.body,
-        recipients: JSON.parse(String(mapped.recipients_json)) as RoleAddress[],
-        sender: JSON.parse(String(mapped.sender_json)) as MessageAuthor,
-        memberVersion: Number(mapped.member_version),
-        commandId: String(mapped.command_id),
-        commitSequence: Number(mapped.commit_sequence),
-        scope: mapped.scope,
-        worldId: String(mapped.world_id),
-        ...(mapped.scope_id !== null && { scopeId: String(mapped.scope_id) }),
-        ...(mapped.cause_kind ? { causeKind: mapped.cause_kind } : {}),
-        ...(mapped.cause_id !== null && { causeId: String(mapped.cause_id) }),
-        ...(mapped.group_id !== null && { groupId: mapped.group_id }),
-        ...(mapped.mentions_json !== null && { mentions: JSON.parse(mapped.mentions_json) as RoleAddress[] }),
-        ...(mapped.relation_id !== null && { relationId: mapped.relation_id }),
-        ...(mapped.workspace_json !== null && { workspace: JSON.parse(mapped.workspace_json) as WorkspaceRef }),
-        ...(mapped.attachments_json !== null && { attachments: JSON.parse(mapped.attachments_json) as MessageAttachment[] }),
-        ...(source.recordId && { recordId: source.recordId }),
-      };
-
-      const completion = readMessageCompletion(messageId);
-      const isProcessed = completion !== undefined || liveRow === undefined;
-      const mailState: ConversationMailState = isProcessed ? 'processed' : 'inFlight';
-      const deliveries = isProcessed ? [] : readDeliveries(messageId, value.recipients, value.memberVersion);
-
-      const entry: ConversationMessageEntry = {
-        kind: 'message',
-        key: { world: dbWorld, messageId },
-        createdPosition,
-        publishedPosition,
-        position,
-        mailState,
-        deliveries,
-        value,
-      };
-      return entry as unknown as ConversationEntry;
-    }
-
-    if (row.category === 'roundReply') {
-      const [attemptId, sourceId] = JSON.parse(String(row.entry_key)) as [string, string];
-      const entryMeta = entryRecordStmt.get('roundReply', dbWorld.worldId, row.entry_key) as { record_id?: unknown } | undefined;
-      const entryRecordId = entryMeta?.record_id ? String(entryMeta.record_id) : undefined;
-      const origRow = entryRecordId
-        ? rowStmt.get('memory.original', entryRecordId) as { value_json?: unknown } | undefined
-        : undefined;
-      if (!origRow?.value_json) return undefined;
-      const ev = JSON.parse(String(origRow.value_json)) as (OriginalRecord & { round?: RoundRef });
-      if (!ev || !ev.round) return undefined;
-      if (!canReadMailSource(db, viewer, {
-        holder: ev.holder ?? ev.round.role,
-        sourceId: ev.sourceId ?? sourceId,
-        recordId: entryRecordId!,
-      })) {
-        return undefined;
-      }
-      const value: RoundReply = {
-        round: ev.round,
-        sourceId: ev.sourceId ?? sourceId,
-        conversationId: String(ev.conversationId ?? row.conversation_id ?? ('owner/' + ev.round.role.roleId)),
-        body: ev.body,
-        commitSequence: Number(row.created_commit_sequence),
-      };
-      const entry: ConversationRoundReplyEntry = {
-        kind: 'roundReply',
-        key: { world: dbWorld, attemptId, sourceId },
-        createdPosition,
-        publishedPosition,
-        position,
-        value,
-      };
-      return entry as unknown as ConversationEntry;
-    }
-
-    if (row.category === 'blindReply') {
-      const [convId, replyId] = JSON.parse(String(row.entry_key)) as [string, string];
-      const reply = readBlindReply(db, viewer, convId, replyId);
-      if (!reply) return undefined;
-
-      let inFlightCount = 0;
-      let processedCount = 0;
-      const allDeliveries: ConversationDelivery[] = [];
-      for (const rev of revealsByReplyStmt.iterate(dbWorld.worldId, convId, replyId, liveWatermark) as Iterable<{
-        message_id: string; recipients_json: string;
-      }>) {
-        const revMsgId = String(rev.message_id);
-        if (pendingMsgStmt.get(revMsgId) || !access.messageLink(revMsgId)) continue;
-        const comp = readMessageCompletion(revMsgId);
-        const liveRev = rowStmt.get('conversations.message', revMsgId) as { value_json?: unknown } | undefined;
-        if (comp !== undefined || liveRev === undefined) {
-          processedCount++;
-          continue;
-        }
-        inFlightCount++;
-        const liveMsg = JSON.parse(String(liveRev.value_json)) as Message;
-        allDeliveries.push(...readDeliveries(revMsgId, liveMsg.recipients, liveMsg.memberVersion));
-      }
-
-      const mailState: ConversationMailState | undefined =
-        inFlightCount > 0 ? 'inFlight' : processedCount > 0 ? 'processed' : undefined;
-      if (mailState === 'inFlight') allDeliveries.sort(deliveryPosition);
-
-      const entry: ConversationBlindReplyEntry = {
-        kind: 'blindReply',
-        key: { world: dbWorld, conversationId: convId, replyId },
-        createdPosition,
-        publishedPosition,
-        position,
-        ...(mailState !== undefined && {
-          mailState,
-          deliveries: mailState === 'processed' ? [] : allDeliveries,
-        }),
-        value: reply as BlindReplyView,
-      };
-      return entry as unknown as ConversationEntry;
-    }
-
-    if (row.category === 'ownerItem') {
-      const itemId = String(row.entry_key);
-      const raw = rowStmt.get('owner-inbox.item', itemId) as { value_json?: unknown } | undefined;
-      if (!raw?.value_json) return undefined;
-      const item = JSON.parse(String(raw.value_json)) as InboxItem;
-      const projected = inbox.card(item);
-      if (!projected) return undefined;
-      const entry: ConversationOwnerItemEntry = {
-        kind: 'ownerItem',
-        key: { world: dbWorld, itemId },
-        createdPosition,
-        publishedPosition,
-        position,
-        value: projected as unknown as ConversationOwnerItem,
-      };
-      return entry as unknown as ConversationEntry;
-    }
-
-    return undefined;
-  };
+  return { projectBatch, hasPendingSources: () => access.hasPendingSources() };
 }
 
 function pendingFilterForChat(roleId: string, conversationId?: string) {
@@ -484,9 +729,7 @@ export function readGroupMailbox(
 ): ConversationSnapshot {
   const { role, conversationId, cursor, includeRoundActivity } = lookup;
   return inReadTx(db, () => {
-    const W = watermark(db);
-    const dbWorld = readWorldState(db, role);
-    const connectionGeneration = readConnectionGeneration(db);
+    const { watermark: W, world: dbWorld, connectionGeneration } = readWorldHeader(db, role);
     const snapshotId = lookup.snapshotId ?? randomUUID();
     const filter = lookup.filter ?? {
       ...(conversationId !== undefined && { conversationId }),
@@ -507,7 +750,7 @@ export function readGroupMailbox(
       };
     }
 
-    const projectEntry = createEntryProjector(db, dbWorld, viewer, pageW, W, role.roleId, conversationId);
+    const projector = createEntryProjector(db, dbWorld, viewer, pageW, W, role.roleId, conversationId);
     const convClause = conversationId === undefined ? '' : 'AND conversation_id = $conv ';
     const firstBatchStmt = db.prepare(`SELECT category, entry_key, conversation_id,
         created_commit_sequence, created_ordinal, published_commit_sequence, published_ordinal,
@@ -534,6 +777,7 @@ export function readGroupMailbox(
     let scanMeta: { seq: number; ord: number; cat: string; key: string } | undefined;
     let moreCandidates = true;
     let hasMoreVisible = false;
+    let batchPreloaded = false;
 
     while (moreCandidates) {
       const batch = (scanCursor
@@ -556,14 +800,17 @@ export function readGroupMailbox(
             $limit: SCAN_BATCH,
           })) as unknown as RoleEntryRow[];
       if (batch.length < SCAN_BATCH) moreCandidates = false;
-      for (const row of batch) {
+      if (batch.length > 0) batchPreloaded = true;
+      const projectedList = projector.projectBatch(batch);
+      for (let i = 0; i < batch.length; i++) {
+        const row = batch[i]!;
         scanCursor = {
           seq: Number(row.created_commit_sequence),
           ord: Number(row.created_ordinal),
           cat: String(row.category),
           key: String(row.entry_key),
         };
-        const projected = projectEntry(row);
+        const projected = projectedList[i];
         if (!projected) continue;
         if (entriesDesc.length < PAGE_SIZE) {
           entriesDesc.push(projected);
@@ -596,11 +843,13 @@ export function readGroupMailbox(
 
     entriesDesc.reverse();
 
-    const collection = derivedOriginalsWatermark(db, pageW, {
-      viewer,
-      roleId: role.roleId,
-      filterPending: pendingFilterForChat(role.roleId, conversationId),
-    });
+    const collection = batchPreloaded && !projector.hasPendingSources()
+      ? pageW
+      : derivedOriginalsWatermark(db, pageW, {
+          viewer,
+          roleId: role.roleId,
+          filterPending: pendingFilterForChat(role.roleId, conversationId),
+        });
 
     return {
       entries: entriesDesc,
@@ -632,16 +881,15 @@ export function subscribeGroupMailbox(
   const after = validateChatExclusivePosition(lookup.after);
   const { role, conversationId } = lookup;
   return inReadTx(db, () => {
-    const W = watermark(db);
+    const { watermark: W, world: dbWorld } = readWorldHeader(db, role);
     if (after.commitSequence > W) {
       return { entries: [], from: after, through: after, caughtUp: true };
     }
-    const dbWorld = readWorldState(db, role);
     if (!sameWorld(dbWorld, role) || !sameWorld(viewer.author, role)) {
       return { entries: [], from: after, through: { commitSequence: W, atCommitEnd: true }, caughtUp: true };
     }
 
-    const projectEntry = createEntryProjector(db, dbWorld, viewer, W, W, role.roleId, conversationId);
+    const projector = createEntryProjector(db, dbWorld, viewer, W, W, role.roleId, conversationId);
     const convClause = conversationId === undefined ? '' : 'AND conversation_id = ? ';
     const afterClause = after.atCommitEnd === true
       ? 'updated_commit_sequence > ?'
@@ -665,17 +913,44 @@ export function subscribeGroupMailbox(
 
     let entryIter: Iterator<RoleEntryRow> | undefined;
     let roundIter: Iterator<RoundChange> | undefined;
+    let entryIterDone = false;
+    let batchPreloaded = false;
     try {
       entryIter = (entryStmt.iterate(...params) as Iterable<RoleEntryRow>)[Symbol.iterator]();
       roundIter = options.roundChanges?.[Symbol.iterator]();
 
-      const pullEntry = (): ConversationEntry | undefined => {
-        while (true) {
-          const next = entryIter!.next();
-          if (next.done) return undefined;
-          const projected = projectEntry(next.value);
-          if (projected) return projected;
+      const pullBatchFromIter = (maxRows: number): RoleEntryRow[] => {
+        const out: RoleEntryRow[] = [];
+        while (out.length < maxRows && !entryIterDone) {
+          const step = entryIter!.next();
+          if (step.done) {
+            entryIterDone = true;
+            break;
+          }
+          out.push(step.value);
         }
+        return out;
+      };
+      const buffer: ConversationEntry[] = [];
+      let bufIdx = 0;
+      let chunkIndex = 0;
+      let takenCount = 0;
+      const pullEntry = (): ConversationEntry | undefined => {
+        while (bufIdx >= buffer.length) {
+          if (entryIterDone) return undefined;
+          buffer.length = 0;
+          bufIdx = 0;
+          const remaining = PAGE_SIZE + 4 - takenCount;
+          const maxRows = chunkIndex === 0 ? SUB_CHUNK_INIT : Math.min(32, Math.max(4, remaining));
+          chunkIndex++;
+          const raw = pullBatchFromIter(maxRows);
+          if (raw.length === 0) break;
+          batchPreloaded = true;
+          for (const projected of projector.projectBatch(raw)) {
+            if (projected) buffer.push(projected);
+          }
+        }
+        return bufIdx < buffer.length ? buffer[bufIdx++] : undefined;
       };
       const pullRound = (): RoundChange | undefined => {
         if (!roundIter) return undefined;
@@ -705,6 +980,7 @@ export function subscribeGroupMailbox(
         const group: StreamItem[] = [];
         while (nextEv !== undefined && compareFactPos(nextEv.position, minPos) === 0) {
           group.push({ kind: 'entry', entry: nextEv, position: nextEv.position });
+          takenCount = taken.length + group.length;
           nextEv = pullEntry();
         }
         while (nextRc !== undefined && compareFactPos(nextRc.position, minPos) === 0) {
@@ -717,6 +993,7 @@ export function subscribeGroupMailbox(
           break;
         }
         taken.push(...group);
+        takenCount = taken.length;
       }
 
       const caughtUp = !deferred && nextEv === undefined && nextRc === undefined;
@@ -734,11 +1011,13 @@ export function subscribeGroupMailbox(
         ? { commitSequence: W, atCommitEnd: true }
         : taken.at(-1)!.position;
 
-      const collection = derivedOriginalsWatermark(db, W, {
-        viewer,
-        roleId: role.roleId,
-        filterPending: pendingFilterForChat(role.roleId, conversationId),
-      });
+      const collection = batchPreloaded && !projector.hasPendingSources()
+        ? W
+        : derivedOriginalsWatermark(db, W, {
+            viewer,
+            roleId: role.roleId,
+            filterPending: pendingFilterForChat(role.roleId, conversationId),
+          });
 
       return {
         entries,
