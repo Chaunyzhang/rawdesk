@@ -1,10 +1,10 @@
+import { existsSync } from 'node:fs';
 import { mkdir, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it } from 'vitest';
-import { ColdStarts, withAccountConfiguration } from '../../../src/cold-start.js';
+import { ColdStarts, subscriptionDirectory, withAccountConfiguration } from '../../../src/cold-start.js';
 import { HostPool } from '../../../src/host-pool.js';
-import { deviceInventoryRoot, readInventory, reserveLaunch, saveEntry } from '../../../src/inventory.js';
+import { deviceInventoryRoot, inventoryKey, readInventory, readRecord, reserveLaunch, saveEntry } from '../../../src/inventory.js';
 import { tree, usage, ownProcess, fixture, account, coldHolder, room, generousCapacity, hostRequest } from './allocation-fixture.js';
 
 it('reserves one slot per launch, shares only compatible hosts and queues only new trees', () =>
@@ -144,11 +144,18 @@ it('serializes official configuration aliases across instances and binds a singl
       order.push('a-finish');
     });
     await entered.promise;
-    const second = withAccountConfiguration(b, account(b, 'agy', 'b-ref', 'apiKey'), alias, async () => { order.push('b-start'); });
+    const lockRoot = deviceInventoryRoot(a.instanceRoot, a.execution.instanceId);
+    const recorded = await readRecord<[string, string]>(join(subscriptionDirectory(a.instanceRoot, a.execution, 'agy'), 'source.json'));
+    expect(recorded).toHaveLength(2);
+    expect(existsSync(join(lockRoot, 'account-configuration', inventoryKey([a.execution.deviceId, 'agy', ...recorded!]), 'write.lock'))).toBe(true);
+    let secondEntered = false;
+    const second = withAccountConfiguration(b, account(b, 'agy', 'b-ref', 'apiKey'), alias, async () => { order.push('b-start'); })
+      .then(() => { secondEntered = true; });
     try {
       await expect(withAccountConfiguration(b, account(b, 'agy', 'other'), separate, async () => {}))
         .rejects.toThrow('already has an agy subscription source');
-      expect(await Promise.race([second.then(() => 'entered'), delay(150, 'waiting')])).toBe('waiting');
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(secondEntered).toBe(false);
       expect(order).toEqual(['a-start']);
     } finally {
       finish.resolve();

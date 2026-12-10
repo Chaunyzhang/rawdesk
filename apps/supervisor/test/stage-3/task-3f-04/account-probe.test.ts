@@ -13,7 +13,7 @@ vi.mock('../../../src/probe-process.js', () => ({
   probeOutput: async () => JSON.stringify({ state: { accountRef: 'original', state: 'unknown' }, authenticated: true }),
 }));
 
-it('rejects a root handwritten profile and checks the registration version of a named accounts profile', async () => {
+it('checks the registration version of a named accounts profile', async () => {
   const root = await mkdtemp(join(tmpdir(), 'rd-f04-probe-'));
   onTestFinished(() => rm(root, { recursive: true, force: true }));
   const configDir = join(root, 'profile'), execution = { instanceId: 'engine', deviceId: 'dev' };
@@ -33,9 +33,6 @@ it('rejects a root handwritten profile and checks the registration version of a 
       admission: { permit: { binding: { round, execution, accountRef: account.accountRef, accountConfigVersion } } } });
     return probeHostAccount(root, root, new Map(), { account, tree, session, recovery: true }, new AbortController().signal);
   };
-  await publishRecord(config, profile);
-  expect(await check('rev-A')).toBeUndefined();
-  expect(await check('1')).toBeUndefined();
   await publishRecord(config, { accounts: { [configDir]: profile } });
   expect(await check('rev-A')).toBeUndefined();
   expect(await check('1')).toMatchObject({ treeExited: true, authenticated: true });

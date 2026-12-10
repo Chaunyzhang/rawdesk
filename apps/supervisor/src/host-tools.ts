@@ -118,6 +118,7 @@ export function toolSessions({ sockets, hosts, gitTools, ledger, signalFor }: {
     return ledgerCall(call, 'record', call.source, { result });
   }
   function closeToolReports(host: Host, report: Record<string, any>) {
+    const closing: Promise<unknown>[] = [];
     for (const call of toolCalls.values()) {
       if (call.host !== host || !isDeepStrictEqual(report.target?.round, call.source.round)) continue;
       const request = call.source.binding.request;
@@ -132,8 +133,12 @@ export function toolSessions({ sockets, hosts, gitTools, ledger, signalFor }: {
       if (report.kind === 'driver.terminal' && call.hook?.child) continue;
       if (report.kind === 'driver.terminal' || (request.kind === 'vendor' &&
           ((report.kind === 'driver.toolResult' && report.toolCallId === request.toolCallId) ||
-           (report.kind === 'driver.vendorReply' && report.vendorRequestId === request.vendorRequestId)))) forgetTool(call);
+           (report.kind === 'driver.vendorReply' && report.vendorRequestId === request.vendorRequestId)))) {
+        const pending = forgetTool(call);
+        if (pending) closing.push(pending);
+      }
     }
+    return Promise.all(closing);
   }
   function credentialFor(host: Host, tool?: ToolInvocation, environment = host.environment) {
     if (tool?.tool !== 'gh') return;
@@ -453,7 +458,8 @@ export function toolSessions({ sockets, hosts, gitTools, ledger, signalFor }: {
         : await bindDispatch(current, message.params);
       if (host.connected) host.send({ id: message.id, result });
     } catch (error) {
-      if (host.connected) host.send({ id: message.id, error: String(error) });
+      const code = (error as { error?: { code?: unknown } })?.error?.code;
+      if (host.connected) host.send({ id: message.id, error: typeof code === 'string' ? code : String(error) });
     }
   };
   const handle: HostMessageHandler = ({ current }, message) => permission(current, message);

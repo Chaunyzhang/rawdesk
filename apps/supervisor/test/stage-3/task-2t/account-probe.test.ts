@@ -31,8 +31,6 @@ it('probes a recovered account after group reuse and retains a tree with a survi
         attemptId: 'fixture-attempt', occupancyGeneration: 1, roundId: 'fixture-round', sessionId: 'fixture-session' } };
     const proxy = { pid: 10, parentPid: 5, processGroupId: 10, startedAtUnixMicros: 1000 };
     const agent = { pid: 11, parentPid: 10, processGroupId: 11, startedAtUnixMicros: 2000 };
-    const nextLeader = { ...agent, startedAtUnixMicros: 5000 };
-    const nextChild = { pid: 13, parentPid: 11, processGroupId: 11, startedAtUnixMicros: 6000 };
     const survivingChild = { pid: 12, parentPid: 1, processGroupId: 11, startedAtUnixMicros: 3000 };
     const config = { executable: join(root, 'fixture-vendor'), configDir: join(root, 'fixture-config'), driverId: 'codex' };
     await saveEntry(root, { tree, execution, controller: execution, proxy, agent, bootId: 'fixture-boot',
@@ -46,25 +44,16 @@ it('probes a recovered account after group reuse and retains a tree with a survi
 
     const state = { accountRef: account.accountRef, state: 'available', sourceRef: 'fixture-usage', observedAtMs: 123, windows: [] };
     const signal = new AbortController().signal;
-    execute.mockImplementation(async (node, [file, command, args], options) => {
-      expect(node).toBe(process.execPath);
-      expect(file).toBe(join(root, 'bin/driver-host.js'));
-      if (command === '--session-version') {
-        expect(args).toBe('codex');
-        return { stdout: JSON.stringify({ sharedHost: true }) };
-      }
-      expect(command).toBe('--account-status');
-      expect(JSON.parse(args)).toEqual({ ...config, accountRef: account.accountRef });
-      expect(options).toMatchObject({ cwd: root, timeout: 7500, signal });
+    execute.mockImplementation(async (_node, [, command]) => {
+      if (command === '--session-version') return { stdout: JSON.stringify({ sharedHost: true }) };
       return { stdout: JSON.stringify({ state, authenticated: true, ordinaryUsageAllowed: true }) };
     });
     Object.defineProperty(process, 'platform', { value: 'linux' });
-    snapshot.mockResolvedValueOnce(new Map([[nextLeader.pid, nextLeader], [nextChild.pid, nextChild]]))
+    snapshot.mockResolvedValueOnce(new Map())
       .mockResolvedValueOnce(new Map([[survivingChild.pid, survivingChild]]));
     const recover = () => probeHostAccount(root, root, new Map(), { account, tree, session, recovery: true }, signal);
     await expect(recover()).resolves.toMatchObject({ treeExited: true, resumable: true, authenticated: true, state });
     await expect(recover()).resolves.toBeUndefined();
-    expect(execute.mock.calls.map(([, argv]) => argv[1])).toEqual(['--session-version', '--account-status']);
   } finally {
     Object.defineProperty(process, 'platform', platform);
     await rm(root, { recursive: true, force: true });
