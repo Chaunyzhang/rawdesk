@@ -19,6 +19,9 @@ const proxy = 'apps/tree-proxy';
 const stageTests = '**/*.stage.test.ts';
 const sliceTests = '**/*.slice.test.ts';
 const pattern = dir => dir + '/test/**/*.{test,spec}.{ts,tsx}';
+const isCargoInput = path => /\.rs$/.test(path) || /(?:^|\/)Cargo\.(?:toml|lock)$/.test(path);
+const skipOwnerFallback = path => isCargoInput(path) ||
+  /(?:^|\/)src\/.*\.tsx?$/.test(path) || /^packages\/contracts\/generated\/.*\.tsx?$/.test(path);
 
 function changedFiles(tree) {
   return [
@@ -92,7 +95,7 @@ function selectGateTests({ files, proofs, workspace, projectDirs, commonSet, fie
   for (const path of commonSet) entry(path).common = true;
   for (const { id, b } of fields) entry(b.path).fieldIds.push(id);
 
-  let runCargo = false;
+  let cargoFiles = [];
   let needsFixtures = fields.some(row => row.b.fixture === 'macos-updater-xctest');
   const selectedSet = new Set();
 
@@ -107,8 +110,8 @@ function selectGateTests({ files, proofs, workspace, projectDirs, commonSet, fie
       selectedSet.add(testFile);
       for (const why of selected.get(ownerDir) ?? []) entry(testFile).projectWhy.add(ownerDir + ': ' + why);
     }
-    runCargo = selected.has(proxy);
-    if (runCargo || ['apps/supervisor', 'packages/system-integrations', 'packages/contracts'].some(dir => selected.has(dir))) {
+    if (selected.has(proxy)) cargoFiles = [proxy];
+    if (cargoFiles.length || ['apps/supervisor', 'packages/system-integrations', 'packages/contracts'].some(dir => selected.has(dir))) {
       needsFixtures = true;
     }
   } else {
@@ -118,8 +121,7 @@ function selectGateTests({ files, proofs, workspace, projectDirs, commonSet, fie
     }
     const rootConfigs = files.filter(isRootBuildConfig);
     const docsOnly = !rootConfigs.length && !proofs.length && files.length > 0 && files.every(isDocFile);
-    runCargo = files.some(file => file.startsWith(proxy + '/') ||
-      file.startsWith('packages/contracts/generated/rust/') || file === 'apps/supervisor/native/launcher.rs');
+    cargoFiles = files.filter(isCargoInput);
 
     if (!docsOnly) {
       for (const file of files) {
@@ -146,7 +148,7 @@ function selectGateTests({ files, proofs, workspace, projectDirs, commonSet, fie
             selectedSet.add(dep);
             hits++;
           }
-          if (!hits) {
+          if (!hits && !skipOwnerFallback(file)) {
             const ownerDir = ownerProjectDir(file, projectDirs);
             if (ownerDir) {
               pureLogic ??= allPureLogicTests(root, projectDirs);
@@ -174,7 +176,7 @@ function selectGateTests({ files, proofs, workspace, projectDirs, commonSet, fie
     }
   }
 
-  return { entries, selectedSet, runCargo, needsFixtures };
+  return { entries, selectedSet, runCargo: cargoFiles.length > 0, cargoFiles, needsFixtures };
 }
 
 function formatSelectionReasons(info) {
@@ -190,7 +192,7 @@ function formatSelectionReasons(info) {
   return tags;
 }
 
-function logSelectedFiles(entries, runCargo) {
+function logSelectedFiles(entries, cargoFiles) {
   const counts = {
     proof: 0, changed: 0, imported: 0, ownerFallback: 0,
     rootConfig: 0, project: 0, common: 0, fieldOnly: 0, fieldAll: 0,
@@ -213,7 +215,9 @@ function logSelectedFiles(entries, runCargo) {
       }
     }
   }
-  if (runCargo) console.log('  ' + proxy + ' · 本次改到 (cargo test)');
+  if (cargoFiles.length) {
+    console.log('  ' + proxy + ' · ' + (cargoFiles[0] === proxy ? '包依赖' : '改动了 ' + cargoFiles.join(', ')) + ' (cargo test)');
+  }
   console.log(
     'Selected summary: total=' + entries.size +
     ' 证明表点名=' + counts.proof +
@@ -278,7 +282,7 @@ async function runB(values) {
       const revision = git(['rev-parse', 'HEAD']).trim();
       console.log((noSlice ? 'C' : 'B') + ' revision=' + revision + ' platform=' + process.platform + ' owner=' + (owner ?? '—'));
       const selection = selectGateTests({ files, proofs, workspace, projectDirs, commonSet, fields: catalog.fields, noSlice });
-      logSelectedFiles(selection.entries, selection.runCargo);
+      logSelectedFiles(selection.entries, selection.cargoFiles);
       return { projects: projectList, ...catalog, ...selection };
     });
     if (!values.built) buildTypeScript(projects);
@@ -371,8 +375,7 @@ async function runB(values) {
 async function main() {
   const { values } = parseArgs({ options: {
     changed: { type: 'string' }, built: { type: 'boolean' }, stage: { type: 'boolean' }, common: { type: 'boolean' },
-    'no-slice': { type: 'boolean' }, proof: { type: 'string', multiple: true },
-    owner: { type: 'string' }, artifact: { type: 'string' }, output: { type: 'string' },
+    'no-slice': { type: 'boolean' }, proof: { type: 'string', multiple: true }, owner: { type: 'string' },
   } });
   const { changed, built, stage, common } = values;
   if (Number(changed !== undefined) + Number(!!stage) + Number(!!common) > 1) {
