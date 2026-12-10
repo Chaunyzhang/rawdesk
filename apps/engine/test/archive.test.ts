@@ -30,7 +30,7 @@ it.each([{ scope: 'node', worldId: 'c', scopeId: 'b' }, { scope: 'world', worldI
   const instance = { deviceId: 'd', instanceId: 'i' };
   const world = { worldId: 'c', ...instance };
   const caller = { source: world, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
-  const db = openWorldDatabase({ path: join(temp, 'world.sqlite'), world });
+  const db = openWorldDatabase({ path: join(temp, 'world.sqlite'), world, testSkipFullfsync: true });
   const identity = { world, build: { buildId: 'next', artifactDigest: 'c'.repeat(64) }, engineLaunchId: 'engine', writerEpoch: 2 };
   let writer = worldTransactions(db, world);
   function write<T>(method: string, run: (tx: WriteTransaction) => T): T {

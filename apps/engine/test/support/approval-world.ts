@@ -22,7 +22,7 @@ import { worldFile, type Start } from '../../src/runtime/writer-config.js';
 import { world, host, owner } from './world.js';
 
 export function approvalWorld(root: string, inProcess = false, controls = new Map()) {
-  const db = openWorldDatabase({ world, path: join(root, 'world.sqlite') });
+  const db = openWorldDatabase({ world, path: join(root, 'world.sqlite'), testSkipFullfsync: true });
   const writer = worldTransactions(db, world);
   const commit = worldCommit(writer, world, owner);
   const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });

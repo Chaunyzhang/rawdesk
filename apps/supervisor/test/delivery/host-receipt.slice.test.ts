@@ -9,7 +9,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { openRoundDigest } from '@rawdesk/contracts/harness';
 import { localIpcPath } from '@rawdesk/device-transport/local';
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished } from 'vitest';
 import { hostReconnect } from '../../src/host-reconnect.js';
 
 const hostEntry = fileURLToPath(new URL('../../../../apps/driver-host/target/src/main.js', import.meta.url));
@@ -277,6 +277,24 @@ it('records notSent on ambiguousTail and replays driver.openRejected across reat
     challenge: { kind: 'tree.challenge', header: header(chId, gen), tree, challenge: `challenge-${gen}` },
   });
 
+  let disposing: Promise<void> | undefined;
+  async function dispose() {
+    if (disposing) return disposing;
+    disposing = (async () => {
+      if (child && child.exitCode === null && child.signalCode === null) {
+        const dead = once(child, 'exit').catch(() => {});
+        child.kill('SIGKILL');
+        await dead;
+      }
+      outSocket?.destroy();
+      outServer.close();
+      inServer.close();
+      rmSync(dir, { recursive: true, force: true });
+    })();
+    return disposing;
+  }
+  onTestFinished(dispose);
+
   try {
     host.proc.send({ treeId, message: openMessage(open1, 'ch-1', 1) });
     expect(await host.nextPacket()).toEqual({ method: 'opened' });
@@ -374,14 +392,6 @@ it('records notSent on ambiguousTail and replays driver.openRejected across reat
       header: { connectionGeneration: r.header.connectionGeneration, requestId: 'open-req-2' },
     })));
   } finally {
-    if (child && child.exitCode === null && child.signalCode === null) {
-      const dead = once(child, 'exit').catch(() => {});
-      child.kill('SIGKILL');
-      await dead;
-    }
-    outSocket?.destroy();
-    outServer.close();
-    inServer.close();
-    rmSync(dir, { recursive: true, force: true });
+    await dispose();
   }
 });

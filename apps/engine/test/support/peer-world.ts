@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { BroadcastChannel } from 'node:worker_threads';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
@@ -28,11 +30,24 @@ import { createSessionTools } from '../../src/mcp/server.js';
 import type { PeerExecutionPort, Launch, PeerLink } from '../../src/execution/peer-placement.js';
 import { business, world, editor, fixture, host, owner, studio } from './world.js';
 
+let cachedPeerWorldSeed: Buffer | undefined;
+function getPeerWorldSeed() {
+  if (cachedPeerWorldSeed) return cachedPeerWorldSeed;
+  const seedDir = mkdtempSync(join(tmpdir(), 'rawdesk-peer-world-seed-'));
+  try {
+    const flatPath = join(seedDir, 'world.sqlite');
+    const seed = fixture();
+    try { seed.db.prepare('VACUUM INTO ?').run(flatPath); } finally { seed.db.close(); }
+    cachedPeerWorldSeed = readFileSync(flatPath);
+    return cachedPeerWorldSeed;
+  } finally { rmSync(seedDir, { recursive: true, force: true }); }
+}
+
 export function worldForPeer(root: string, executor: PeerIdentity, generation: number, peer: PeerExecutionPort, driverId = 'codex') {
   const execution = executor.address;
-  const path = join(root, 'world.sqlite'), seed = fixture();
-  try { seed.db.prepare('VACUUM INTO ?').run(path); } finally { seed.db.close(); }
-  const db = openWorldDatabase({ path, world }), writer = worldTransactions(db, world);
+  const path = join(root, 'world.sqlite');
+  writeFileSync(path, getPeerWorldSeed());
+  const db = openWorldDatabase({ path, world, testSkipFullfsync: true }), writer = worldTransactions(db, world);
   const commit = worldCommit(writer, world, owner);
   const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId }, launch: 'host-process', buildId: 'engine-build' } as Start;
   const registration = { execution, driverId, authMode: 'subscription' as const, configRef: 'official' };

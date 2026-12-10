@@ -4,6 +4,19 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, onTestFinished } from 'vitest';
+
+let cachedSeedDbBytes: Buffer | undefined;
+function seedDbBytes() {
+  if (cachedSeedDbBytes) return cachedSeedDbBytes;
+  const seedDir = mkdtempSync(join(tmpdir(), 'rawdesk-s3-placement-seed-'));
+  try {
+    const flatPath = join(seedDir, 'flat.db');
+    const seed = fixture();
+    try { seed.db.prepare('VACUUM INTO ?').run(flatPath); } finally { seed.db.close(); }
+    cachedSeedDbBytes = readFileSync(flatPath);
+    return cachedSeedDbBytes;
+  } finally { rmSync(seedDir, { recursive: true, force: true }); }
+}
 import { wake } from '../../src/execution/open-round.js';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
@@ -34,9 +47,8 @@ export function setup() {
   const hostRoot = join(root, 'host'), peerRoot = join(root, 'executor');
   mkdirSync(hostRoot); mkdirSync(peerRoot);
   const path = join(hostRoot, 'world.db');
-  const seed = fixture();
-  try { seed.db.prepare('VACUUM INTO ?').run(path); } finally { seed.db.close(); }
-  const db = openWorldDatabase({ path, world });
+  writeFileSync(path, seedDbBytes());
+  const db = openWorldDatabase({ path, world, testSkipFullfsync: true });
   const reader = new DatabaseSync(path, { readOnly: true });
   onTestFinished(() => { reader.close(); db.close(); rmSync(root, { recursive: true, force: true }); });
   const options = { instance: host, endpoint: { instanceRoot: hostRoot }, launch: 'host-process', buildId: 'engine-build' } as Start;

@@ -1,8 +1,25 @@
 import { EventEmitter } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
+
+vi.mock('node:fs/promises', async original => {
+  const actual = await original<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const fd = await actual.open(...args);
+      fd.sync = async () => {};
+      return fd;
+    },
+  };
+});
+vi.mock('@rawdesk/process-platform/files', async original => ({
+  ...(await original<typeof import('@rawdesk/process-platform/files')>()),
+  replaceFile: (from: string, to: string) => rename(from, to),
+  syncDirectory: async () => {},
+}));
 import type { ApprovalPending, HostSession, VendorRoundRef } from '@rawdesk/contracts/driver';
 import { adoptDigest, openRoundDigest, type AdoptVendorTurn, type ExecutionFrame, type LiveExecution } from '@rawdesk/contracts/harness';
 import type { TreeIdentityReport, TreeOutput } from '@rawdesk/contracts/tree';

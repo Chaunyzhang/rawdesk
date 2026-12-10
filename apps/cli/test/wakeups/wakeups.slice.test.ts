@@ -8,10 +8,12 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { macOSLayout, type ActivityEvent, type ConversationSnapshot, type WorldAddress, type RoleAddress, type TargetAddress } from '@rawdesk/contracts/base';
+import type { ProcessIdentity } from '@rawdesk/contracts/tree';
 import type { ScheduleRule, SourceDefinition, WaitParams, WakeOccurrence, WakeStatus, WakeStatusParams } from '@rawdesk/contracts/collaboration';
 import type { OccupancyStatus } from '@rawdesk/contracts/round';
 import { engineAt, listenLocal, socketDirectory } from '@rawdesk/device-transport/local';
-import { expect, it, vi } from 'vitest';
+import { readProcessSnapshot, sameProcess } from '@rawdesk/process-platform/process-identity';
+import { expect, it, onTestFinished, vi } from 'vitest';
 
 // @ts-expect-error The build script is plain ESM.
 import { testFixture } from '../../../../scripts/build.mjs';
@@ -41,9 +43,35 @@ vi.mock('node:child_process', async importOriginal => {
 it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through the real CLI and counts the rounds received by the vendor', async () => {
   // Load built holder modules at runtime so the CLI package needs no supervisor reference.
   const holderModule = (name: string) => import(join(repo, 'apps/supervisor/target/src', name + '.js'));
-  const [{ hostDispatch, dispatchControls }, { hostTrees }, { hostSessions }, { launchMessages, reportMessages }] =
-    await Promise.all(['host-dispatch', 'host-trees', 'host-session', 'host-messages'].map(holderModule));
+  const [{ hostDispatch, dispatchControls }, { hostTrees }, { hostSessions }, { launchMessages, reportMessages }, { readInventory }] =
+    await Promise.all(['host-dispatch', 'host-trees', 'host-session', 'host-messages', 'inventory'].map(holderModule));
   const home = mkdtempSync(join(tmpdir(), 'rd-cli-wake-'));
+  const hostIdentities = new Map<number, ProcessIdentity>();
+  const recordHost = async (pid: number) => {
+    const canSnapshot = existsSync(join(root, 'bin', process.platform === 'darwin' ? 'process-identity' : 'rawdesk-tree-proxy'));
+    const snapshot = canSnapshot ? await readProcessSnapshot(root).catch(() => undefined) : undefined;
+    const identity = snapshot?.get(pid);
+    if (identity) hostIdentities.set(pid, identity);
+    return async () => { hostIdentities.delete(pid); };
+  };
+  const killVerified = (snapshot: ReadonlyMap<number, ProcessIdentity> | undefined, proc: ProcessIdentity | undefined) => {
+    if (!snapshot || !proc) return;
+    const live = snapshot.get(proc.pid);
+    if (!live || !sameProcess(live, proc)) return;
+    try { process.kill(proc.pid, 'SIGKILL'); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+    }
+  };
+  let finishCleanup: ((recordErrors: boolean) => Promise<void>) | undefined = async () => {
+    const canSnapshot = existsSync(join(root, 'bin', process.platform === 'darwin' ? 'process-identity' : 'rawdesk-tree-proxy'));
+    const snapshot = canSnapshot ? await readProcessSnapshot(root).catch(() => undefined) : undefined;
+    for (const identity of hostIdentities.values()) {
+      try { killVerified(snapshot, identity); } catch {}
+    }
+    hostIdentities.clear();
+    rmSync(home, { recursive: true, force: true });
+  };
+  onTestFinished(async () => { await finishCleanup?.(false); });
   const instance = { deviceId: 'local', instanceId: 'task20-' + randomUUID().slice(0, 8) };
   const root = macOSLayout.instanceRoot(home, instance.instanceId);
   const endpoint = { instanceId: instance.instanceId, instanceRoot: root };
@@ -107,9 +135,65 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
     const messages = new Map(Object.entries({ ...launchMessages(services),
       ...reportMessages({ ...services, closeToolReports: services.tools.closeToolReports }) }));
     const serveHost = hostSessions({ ...services, releaseSeatTree, messages });
-    const serve = hostDispatch({ ...services, key, releaseSeatTree, serveHost, handlers: new Map(Object.entries({
-      ...dispatchControls(services), treeControl, holder,
+    const serve = hostDispatch({ ...services, key, releaseSeatTree, recordHost, serveHost, handlers: new Map(Object.entries({
+      ...dispatchControls(services), holder, treeControl,
     })) });
+    let disposing: Promise<void> | undefined;
+    const dispose = (recordErrors: boolean) => {
+      if (disposing) return disposing;
+      disposing = (async () => {
+        async function cleanup(action: () => unknown) {
+          try { await action(); } catch (error) { if (recordErrors) failures.push(error); }
+        }
+        await cleanup(async () => { dbWatcher?.close(); });
+        await cleanup(async () => { await stopActivityStream?.(); });
+        await cleanup(async () => {
+          if (engine?.exitCode === null && engine.signalCode === null) {
+            engine.kill('SIGTERM');
+            const force = setTimeout(() => { try { engine?.kill('SIGKILL'); } catch {} }, 1500); // test-rules: allow 收尾兜底：子进程到点不退才强杀，不判测试成败
+            force.unref();
+            try { await engineExited; } finally { clearTimeout(force); }
+          } else {
+            await engineExited;
+          }
+        });
+        for (const socket of sockets) await cleanup(() => socket.destroy());
+        const dispatchServer = dispatch;
+        await cleanup(() => dispatchServer?.listening && new Promise<void>((resolve, reject) => {
+          dispatchServer.close(error => error ? reject(error) : resolve());
+        }));
+        await cleanup(() => discovery?.close());
+        const snapshotRoot = services.instanceRoot;
+        const canSnapshot = existsSync(join(snapshotRoot, 'bin', process.platform === 'darwin' ? 'process-identity' : 'rawdesk-tree-proxy'));
+        let snapshot: ReadonlyMap<number, ProcessIdentity> | undefined;
+        await cleanup(async () => {
+          snapshot = canSnapshot ? await readProcessSnapshot(snapshotRoot).catch(() => undefined) : undefined;
+          for (const entry of await readInventory(services.instanceRoot).catch(() => [])) {
+            killVerified(snapshot, entry.proxy);
+            killVerified(snapshot, entry.agent);
+          }
+        });
+        for (const host of hosts.values()) {
+          await cleanup(() => {
+            const readyPath = socketRoot && join(socketRoot, host.tree.launchId, 'ready');
+            if (readyPath && existsSync(readyPath)) {
+              const { proxy, agent } = JSON.parse(readFileSync(readyPath, 'utf8')) as { proxy?: ProcessIdentity; agent?: ProcessIdentity };
+              killVerified(snapshot, proxy);
+              killVerified(snapshot, agent);
+            }
+          });
+          await cleanup(() => host.child.kill?.('SIGKILL'));
+        }
+        for (const identity of hostIdentities.values()) {
+          await cleanup(() => killVerified(snapshot, identity));
+        }
+        hostIdentities.clear();
+        await cleanup(() => { if (socketRoot) rmSync(socketRoot, { recursive: true, force: true }); });
+        await cleanup(() => rmSync(home, { recursive: true, force: true }));
+      })();
+      return disposing;
+    };
+    finishCleanup = dispose;
     dispatch = createServer(socket => {
       sockets.add(socket);
       socket.once('close', () => sockets.delete(socket));
@@ -378,35 +462,7 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
   } catch (error) {
     failures.push(error);
   } finally {
-    async function cleanup(action: () => unknown) {
-      try { await action(); } catch (error) { failures.push(error); }
-    }
-    await cleanup(async () => { dbWatcher?.close(); });
-    await cleanup(async () => { await stopActivityStream?.(); });
-    await cleanup(async () => {
-      if (engine?.exitCode === null && engine.signalCode === null) engine.kill();
-      await engineExited;
-    });
-    for (const socket of sockets) await cleanup(() => socket.destroy());
-    const dispatchServer = dispatch;
-    await cleanup(() => dispatchServer?.listening && new Promise<void>((resolve, reject) => {
-      dispatchServer.close(error => error ? reject(error) : resolve());
-    }));
-    await cleanup(() => discovery?.close());
-    for (const host of hosts.values()) {
-      await cleanup(() => {
-        const readyPath = socketRoot && join(socketRoot, host.tree.launchId, 'ready');
-        if (readyPath && existsSync(readyPath)) {
-          const { proxy } = JSON.parse(readFileSync(readyPath, 'utf8'));
-          try { process.kill(proxy.pid); } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
-          }
-        }
-      });
-      await cleanup(() => host.child.kill?.('SIGTERM'));
-    }
-    await cleanup(() => { if (socketRoot) rmSync(socketRoot, { recursive: true, force: true }); });
-    await cleanup(() => rmSync(home, { recursive: true, force: true }));
+    await finishCleanup?.(true);
   }
   if (failures.length === 1) throw failures[0];
   if (failures.length > 1) throw new AggregateError(failures, 'Wakeups fixture failed');

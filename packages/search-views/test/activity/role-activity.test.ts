@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished } from 'vitest';
 import type { ExclusivePosition, InstanceAddress, Message, MessageAuthor, RecipientReceipt, RoleAddress } from '@rawdesk/contracts/base';
 import { getValidator } from '@rawdesk/contracts/base/validate';
 import type { HandoffStatus, RoundRef } from '@rawdesk/contracts/round';
@@ -34,19 +34,49 @@ const change = (domain: string, id: string, value: Record<string, unknown>, vers
 const event = (kind: string, target: RoleAddress, id: string, data: Record<string, unknown> = {}) =>
   ({ kind, target, eventId: id, commandId: 'command-' + id, data });
 
+let baseWorldBytes: Buffer | undefined;
+function getBaseWorldBytes() {
+  if (baseWorldBytes) return baseWorldBytes;
+  const directory = mkdtempSync(join(tmpdir(), 'rawdesk-role-activity-seed-'));
+  try {
+    const seedPath = join(directory, 'seed.sqlite');
+    const flatPath = join(directory, 'flat.sqlite');
+    const db = openWorldDatabase({ path: seedPath, world, testSkipFullfsync: true });
+    try {
+      const writer = worldTransactions(db, world);
+      const caller = { source: world, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
+      writer.commit({ target: world, commandId: 'organization', method: 'fixture', protocolMajor: 1, params: {} }, caller, tx => {
+        tx.apply({ rows: [
+          change('organization.world', world.worldId, { roleIds: ['lead', 'worker', 'reviewer'] }),
+          ...[lead, worker, reviewer].map(role => change('organization.role', role.roleId, { displayName: role.roleId })),
+          change('organization.worker', worker.roleId, { role: worker, scope: 'node', worldId: world.worldId, scopeId: 'film', version: 1, archived: false }),
+          change('workspaces.worktree', 'checkout', { worktreeId: 'checkout', worker, state: 'active', version: 1,
+            holder: world, repository: { workspace }, checkout: { workspace, volumeId: 'volume', fileId: 'directory' } }),
+        ] });
+        return { status: 'applied', commandId: 'organization', result: {}, commitSequence: tx.commitSequence };
+      });
+      db.prepare('VACUUM INTO ?').run(flatPath);
+    } finally { db.close(); }
+    baseWorldBytes = readFileSync(flatPath);
+    return baseWorldBytes;
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+}
+
 function fixture(run: (f: ReturnType<typeof setup>) => void) {
   const directory = mkdtempSync(join(tmpdir(), 'rawdesk-role-activity-'));
+  onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
   try {
     const path = join(directory, 'world.sqlite');
-    const db = openWorldDatabase({ path, world });
+    writeFileSync(path, getBaseWorldBytes());
+    const db = openWorldDatabase({ path, world, testSkipFullfsync: true });
     try {
       const reader = new DatabaseSync(path, { readOnly: true });
-      try { run(setup(db, reader)); } finally { reader.close(); }
+      try { run(setup(db, reader, false)); } finally { reader.close(); }
     } finally { db.close(); }
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }
 
-function setup(db: DatabaseSync, reader: DatabaseSync) {
+function setup(db: DatabaseSync, reader: DatabaseSync, seedOrg = true) {
   const writer = worldTransactions(db, world);
   const caller = { source: world, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
   type Tx = Parameters<Parameters<typeof writer.commit>[2]>[0];
@@ -58,13 +88,15 @@ function setup(db: DatabaseSync, reader: DatabaseSync) {
     expect(receipt.status).toBe('applied');
     return watermark(db);
   }
-  commit('organization', tx => tx.apply({ rows: [
-    change('organization.world', world.worldId, { roleIds: ['lead', 'worker', 'reviewer'] }),
-    ...[lead, worker, reviewer].map(role => change('organization.role', role.roleId, { displayName: role.roleId })),
-    change('organization.worker', worker.roleId, { role: worker, scope: 'node', worldId: world.worldId, scopeId: 'film', version: 1, archived: false }),
-    change('workspaces.worktree', 'checkout', { worktreeId: 'checkout', worker, state: 'active', version: 1,
-      holder: world, repository: { workspace }, checkout: { workspace, volumeId: 'volume', fileId: 'directory' } }),
-  ] }));
+  if (seedOrg) {
+    commit('organization', tx => tx.apply({ rows: [
+      change('organization.world', world.worldId, { roleIds: ['lead', 'worker', 'reviewer'] }),
+      ...[lead, worker, reviewer].map(role => change('organization.role', role.roleId, { displayName: role.roleId })),
+      change('organization.worker', worker.roleId, { role: worker, scope: 'node', worldId: world.worldId, scopeId: 'film', version: 1, archived: false }),
+      change('workspaces.worktree', 'checkout', { worktreeId: 'checkout', worker, state: 'active', version: 1,
+        holder: world, repository: { workspace }, checkout: { workspace, volumeId: 'volume', fileId: 'directory' } }),
+    ] }));
+  }
 
   const read = (roleId?: string, requestId = 'cli', who: Parameters<typeof readRoleActivity>[1] = viewer,
     cursor?: string) => readRoleActivity(reader, who, { scope: { world,
@@ -826,7 +858,7 @@ it('keeps readRoleActivity SQL statement count constant across role counts with 
   const dir = mkdtempSync(join(tmpdir(), 'rd-t29-counts-'));
   try {
     const dbPath = join(dir, 'world.sqlite');
-    const db = openWorldDatabase({ path: dbPath, world });
+    const db = openWorldDatabase({ path: dbPath, world, testSkipFullfsync: true });
     try {
       const writer = worldTransactions(db, world);
       const caller = { source: world, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };

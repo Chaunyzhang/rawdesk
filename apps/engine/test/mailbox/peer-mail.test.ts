@@ -50,7 +50,7 @@ function open(root: string, local: ReturnType<typeof identity>, remote: ReturnTy
   world: WorldAddress, sourceGeneration: number, dial?: Parameters<typeof createLanNode>[3]) {
   const store = proofWorld(root, world);
   const { db, workspace, owner } = store;
-  const readWorkers = createFinalReaders(new URL('../../target/src/main.js', import.meta.url));
+  let readWorkers: ReturnType<typeof createFinalReaders> | undefined;
   let autoNotify = true;
   const writer = peerMailCommits(store.writer, () => { if (autoNotify) mailbox.notify(); });
   const commit = worldCommit(writer, world, owner);
@@ -150,19 +150,26 @@ function open(root: string, local: ReturnType<typeof identity>, remote: ReturnTy
   };
   const node = createLanNode(local.peer, local.identity, ports, dial, sourceGeneration);
   function read(wire: WireCommandEnvelope, caller: AuthenticatedCaller) {
-    if (wire.method === 'assignments.read') return readWorkers.finalReader(store.options, world.worldId).request({
-      kind: 'assignment', request: wire as AssignmentRead, caller, trustedOwner: caller.principal === 'owner',
-    });
+    if (wire.method === 'assignments.read') {
+      readWorkers ??= createFinalReaders(new URL('../../target/src/main.js', import.meta.url));
+      return readWorkers.finalReader(store.options, world.worldId).request({
+        kind: 'assignment', request: wire as AssignmentRead, caller, trustedOwner: caller.principal === 'owner',
+      });
+    }
     return readWorldView(db, tx, { request: wire, caller, trustedOwner: caller.principal === 'owner' });
   }
-  function call(method: string, commandId: string, params: Record<string, unknown>, override?: string, expectedVersion?: number) {
+  let cli!: ReturnType<typeof createSessionTools>;
+  function bindTools() {
     const assignments = assignmentHandlers({ peerMail: mailbox.services, sessions, artifacts: { registered: () => undefined },
       settingsFor() { throw new Error('Unexpected placement'); } });
     const commands = { ...assignments, ...worldMutations(db, mailHandlers(world), () => true, mailbox.services) };
     const handlers = new Map<string, (request: WireCommandEnvelope, caller: AuthenticatedCaller) => Promise<unknown>>(Object.entries(commands).map(([name, handler]) => [name, async (request: WireCommandEnvelope, caller: AuthenticatedCaller) =>
       execute(writer, request, caller, handler)]));
     for (const name of ['assignments.read', 'conversation.read', 'conversation.deliveryStatus']) handlers.set(name, async (wire, caller) => read(wire, caller));
-    const cli = createSessionTools(groups, handlers);
+    cli = createSessionTools(groups, handlers);
+  }
+  bindTools();
+  function call(method: string, commandId: string, params: Record<string, unknown>, override?: string, expectedVersion?: number) {
     return callCli(cli, sessions, override ?? secret, local.peer.address, local.peer.address, { method, commandId,
       params, target: method === 'conversation.send' ? world : role, protocolMajor: 1, ...(expectedVersion !== undefined && { expectedVersion }) });
   }
@@ -173,7 +180,7 @@ function open(root: string, local: ReturnType<typeof identity>, remote: ReturnTy
     mail: () => readWorldView(db, tx, { request: { method: 'conversation.read', commandId: 'mail', params: {}, target: role,
       protocolMajor: 1 }, caller: owner, trustedOwner: true }) as ConversationSnapshot,
     async settle() { await lastOnline; await mailbox.kick(); },
-    restartWriter() { mailbox.close(); mailbox = createWriter(); },
+    restartWriter() { mailbox.close(); mailbox = createWriter(); bindTools(); },
     failOnce(id: string, code: ErrorCode = 'HOST_OFFLINE') { failedCommand = { id, code }; }, retries,
     recoverWriter() { mailbox.recover(() => {})(); },
     waitForIncoming(id: string) {
@@ -191,7 +198,7 @@ function open(root: string, local: ReturnType<typeof identity>, remote: ReturnTy
     },
     replace() { secret = token(2, secret); }, drop(commandId: string, connected: Promise<void>) { droppedReply = { commandId, connected }; },
     async close() { mailbox.close(); try { await node.close(); } finally {
-      try { await readWorkers.closeFinalReaders(); } finally { await store.close(); }
+      try { await readWorkers?.closeFinalReaders(); } finally { await store.close(); }
     } },
     workspace,
   };

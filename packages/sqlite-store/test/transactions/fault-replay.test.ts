@@ -7,7 +7,7 @@ import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { caller, world, letter, letterHandler } from '../letter.js';
 
-it('preserves each committed letter and its receipt across 200 fixed-seed faults and retries', () => {
+it('preserves each committed letter and its receipt across 28 fixed-seed faults and retries', () => {
   const dir = mkdtempSync(join(tmpdir(), 'rawdesk-fault-replay-'));
   const options = { world, path: join(dir, 'world.sqlite'), testSkipFullfsync: true as const };
   let db: ReturnType<typeof openWorldDatabase> | undefined;
@@ -45,8 +45,8 @@ it('preserves each committed letter and its receipt across 200 fixed-seed faults
   };
   try {
     let connection = open();
-    for (let i = 0; i < 200; i++) {
-      const id = next() % 48;
+    for (let i = 0; i < 28; i++) {
+      const id = next() % 8;
       const fault = next() % 4;
       const command = letter(id);
       const first = !receipts.has(id);

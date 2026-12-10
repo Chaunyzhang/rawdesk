@@ -39,7 +39,7 @@ const messageRef = (id: string) => ({ domain: 'conversations.message', id });
 
 function fixture() {
   const directory = mkdtempSync(join(tmpdir(), 's4fix-'));
-  const options = { world, path: join(directory, 'world.sqlite') };
+  const options = { world, path: join(directory, 'world.sqlite'), testSkipFullfsync: true as const };
   const db = openWorldDatabase(options);
   const writer = worldTransactions(db, world);
   const reader = startWorldReader(options);

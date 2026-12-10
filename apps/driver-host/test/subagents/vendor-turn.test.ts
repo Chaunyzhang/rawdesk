@@ -4,8 +4,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
 
+vi.mock('node:fs/promises', async original => {
+  const actual = await original<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const fd = await actual.open(...args);
+      fd.sync = async () => {};
+      return fd;
+    },
+  };
+});
 vi.mock('@rawdesk/process-platform/files', () => ({
   replaceFile: (from: string, to: string) => rename(from, to),
+  syncDirectory: async () => {},
 }));
 import { adoptDigest, openRoundDigest, type AdoptVendorTurn, type DeclineVendorTurn } from '@rawdesk/contracts/harness';
 import type { TreeOutput } from '@rawdesk/contracts/tree';

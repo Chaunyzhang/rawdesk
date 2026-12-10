@@ -1,5 +1,5 @@
 import { cachedProgram, proxyName } from './approval-programs.js';
-import { reapFixtureProcesses, recordFixtureProcess } from '../hosts/fixture-processes.js';
+import { reapFixtureProcesses, recordFixtureProcess, witnessFixtureFamily } from '../hosts/fixture-processes.js';
 import { dispatchControls, hostDispatch } from '../../src/host-dispatch.js';
 import { launchMessages, reportMessages } from '../../src/host-messages.js';
 import { hostSessions, type Host } from '../../src/host-session.js';
@@ -22,7 +22,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { canonicalJson, macOSLayout, type RoleAddress, type WorldAddress, type WorkspaceRef } from '@rawdesk/contracts/base';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
 import { engineAt, localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
-import { expect } from 'vitest';
+import { expect, onTestFinished } from 'vitest';
 
 const checkout = fileURLToPath(new URL('../../../..', import.meta.url));
 const vendorProgram = fileURLToPath(new URL('./settings-resume-vendor.cjs', import.meta.url));
@@ -377,6 +377,29 @@ export async function withRealStack(
     if (worldAddr) subscribeWorld(client, worldAddr);
   }
 
+  let disposing: Promise<void> | undefined;
+  async function dispose() {
+    if (disposing) return disposing;
+    disposing = (async () => {
+      closing = true;
+      await stopEngine();
+      await Promise.allSettled([...hosts.values()].map(h => h.start));
+      for (const h of hosts.values()) {
+        h.closing = true;
+        if (h.child.pid) await witnessFixtureFamily(root, h.child.pid).catch(() => {});
+        h.child.kill?.('SIGTERM');
+      }
+      for (const s of connections) s.destroy();
+      await reapFixtureProcesses(root).catch(() => {});
+      for (const server of servers) server.close();
+      db?.close();
+      rmSync(sockets, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true });
+    })();
+    return disposing;
+  }
+  onTestFinished(dispose);
+
   try {
     await bootEngine([]);
     const cmd = async (method: string, target: any, params: object, version?: number) => {
@@ -427,15 +450,6 @@ export async function withRealStack(
     });
     expect(errors).toEqual([]);
   } finally {
-    closing = true;
-    await stopEngine();
-    await Promise.allSettled([...hosts.values()].map(h => h.start));
-    for (const h of hosts.values()) { h.closing = true; h.child.kill?.('SIGTERM'); }
-    for (const s of connections) s.destroy();
-    await reapFixtureProcesses(root);
-    for (const server of servers) server.close();
-    db?.close();
-    rmSync(sockets, { recursive: true, force: true });
-    rmSync(home, { recursive: true, force: true });
+    await dispose();
   }
 }

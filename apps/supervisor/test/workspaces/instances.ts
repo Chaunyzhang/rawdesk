@@ -45,7 +45,7 @@ export function installation(root: string, id: string, mode: 'world' | 'executor
   const database = layout.worldDatabase(instanceRoot, id);
   if (mode === 'world') {
     mkdirSync(dirname(database), { recursive: true });
-    openWorldDatabase({ world, path: database }).close();
+    openWorldDatabase({ world, path: database, testSkipFullfsync: true }).close();
   }
   const env: NodeJS.ProcessEnv = { HOME: home, USERPROFILE: home, LOCALAPPDATA: join(home, 'AppData', 'Local'),
     APPDATA: join(home, 'AppData', 'Roaming'), ComSpec: process.env.ComSpec,

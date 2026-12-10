@@ -1,5 +1,5 @@
 import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -72,26 +72,46 @@ function put(tx: WriteTransaction, domain: string, id: string, value: Record<str
   tx.apply({ rows: [{ ref: { domain, id }, next: { value, version } }] });
 }
 
+let seedWorldBytes: Buffer | undefined;
+function getSeedWorldBytes() {
+  if (seedWorldBytes) return seedWorldBytes;
+  const seedDir = mkdtempSync(join(tmpdir(), 'rawdesk-approval-seed-'));
+  try {
+    const seedPath = join(seedDir, 'world.sqlite');
+    const flatPath = join(seedDir, 'flat.sqlite');
+    const seedDb = openWorldDatabase({ world, path: seedPath, testSkipFullfsync: true });
+    try {
+      const seedWriter = worldTransactions(seedDb, world);
+      const command = { ...header, method: 'fixture', commandId: randomUUID(), params: {} };
+      seedWriter.commit(command, owner, tx => {
+        put(tx, 'organization.world', world.worldId, { office: workspace });
+        put(tx, 'organization.role', role.roleId, { scope: 'node', worldId: world.worldId, scopeId: scope.scopeId });
+        const nodeRoots = { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] };
+        put(tx, 'organization.node', scope.scopeId, {
+          roots: nodeRoots,
+          organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
+            values: { executionScope: scope, roots: nodeRoots } },
+        });
+        put(tx, 'occupancy.current', role.roleId, { role, sessionId: round.sessionId, occupancyGeneration: 3, attemptId: round.attemptId });
+        put(tx, 'occupancy.attempt', round.attemptId, { binding: roundBinding, state: 'waitingOwner' });
+        put(tx, 'privacy.grant', grantRef(scope).id, { ...scope, granted: true }, 4);
+        return { status: 'applied', commandId: command.commandId, commitSequence: tx.commitSequence, result: {} };
+      });
+      seedDb.prepare('VACUUM INTO ?').run(flatPath);
+    } finally { seedDb.close(); }
+    seedWorldBytes = readFileSync(flatPath);
+    return seedWorldBytes;
+  } finally { rmSync(seedDir, { recursive: true, force: true }); }
+}
+
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'rawdesk-approval-'));
   path = join(dir, 'world.sqlite');
-  db = openWorldDatabase({ world, path });
+  writeFileSync(path, getSeedWorldBytes());
+  db = openWorldDatabase({ world, path, testSkipFullfsync: true });
   writer = worldTransactions(db, world);
   nowMs = 10_000;
   live = structuredClone(original);
-  transaction(tx => {
-    put(tx, 'organization.world', world.worldId, { office: workspace });
-    put(tx, 'organization.role', role.roleId, { scope: 'node', worldId: world.worldId, scopeId: scope.scopeId });
-    const nodeRoots = { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] };
-    put(tx, 'organization.node', scope.scopeId, {
-      roots: nodeRoots,
-      organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
-        values: { executionScope: scope, roots: nodeRoots } },
-    });
-    put(tx, 'occupancy.current', role.roleId, { role, sessionId: round.sessionId, occupancyGeneration: 3, attemptId: round.attemptId });
-    put(tx, 'occupancy.attempt', round.attemptId, { binding: roundBinding, state: 'waitingOwner' });
-    put(tx, 'privacy.grant', grantRef(scope).id, { ...scope, granted: true }, 4);
-  });
 });
 afterEach(() => {
   try {
@@ -256,7 +276,7 @@ it.each(['vendor', 'session'] as const)('shares the %s action and gives exactly 
   const approvalReceipt = executeApprovalOwnerChange(writer, command, owner, control, lookup, now);
   const decision = applied(approvalReceipt);
   const entry = new URL('../../target/test/world-writer.js', import.meta.url);
-  const thread = startWorldThread(entry, { path, world, caller: worker, live: live!, nowMs });
+  const thread = startWorldThread(entry, { path, world, caller: worker, live: live!, nowMs, testSkipFullfsync: true });
   let winning!: NonNullable<ReturnType<typeof consumeManagedAction>['dispatch']>;
   try {
     const commands = ['try-a', 'try-b'].map(id => consumeCommand(decision, id));

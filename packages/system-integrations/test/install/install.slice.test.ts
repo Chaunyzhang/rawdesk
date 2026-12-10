@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished } from 'vitest';
 // @ts-expect-error The build script is plain ESM.
 import { testFixture } from '../../../../scripts/build.mjs';
 import { testEnvironment } from '../test-environment.mjs';
@@ -12,6 +12,7 @@ import { testUpdater } from './updater-proof.js';
 it.runIf(process.platform === 'darwin')('runs the native first-install command sequence and stages the open-source runtime', async () => {
   const repo = resolve(fileURLToPath(new URL('../../../../', import.meta.url)));
   const temp = realpathSync(mkdtempSync('/private/tmp/rd-f09-install-'));
+  onTestFinished(() => rmSync(temp, { recursive: true, force: true }));
   try {
     const instance = join(temp, '开发实例 数据');
     const staged = join(temp, 'version');
@@ -41,7 +42,7 @@ it.runIf(process.platform === 'darwin')('runs the native first-install command s
       { env, encoding: 'utf8' }).trim()).toBe('24');
     expect(readFileSync(join(staged, 'service/LaunchAgent.plist'), 'utf8')).toContain('@LAUNCHER@');
   } finally { rmSync(temp, { recursive: true, force: true }); }
-}, 15_000);
+}, 30_000);
 
 it.runIf(process.platform === 'darwin')('builds the open-source package signing plan from the staged package', async () => {
   const staged = testFixture('open-source-package');

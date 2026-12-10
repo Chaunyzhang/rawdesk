@@ -10,7 +10,7 @@ import { delimiter, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { duplexPair } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { expect, vi } from 'vitest';
+import { expect, onTestFinished, vi } from 'vitest';
 import { type PeerIdentity } from '@rawdesk/contracts/devices';
 import { createLanNode } from '@rawdesk/device-transport/lan';
 import { identity, trust } from '../support/lan-fixture.js';
@@ -18,6 +18,7 @@ import { localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
 import type { RemoteOpenRound } from '@rawdesk/contracts/devices/execution';
 import { readInventory } from '../../src/inventory.js';
 import { readProcessSnapshot, sameProcess } from '@rawdesk/process-platform/process-identity';
+import { reapFixtureProcesses, witnessFixtureFamily } from '../hosts/fixture-processes.js';
 
 import { peerRoundRoute } from '../../src/peer-round-route.js';
 import type { PeerLaunch, PeerOpenContext } from '../../src/peer-executor.js';
@@ -184,6 +185,44 @@ export async function runRemoteApproval(scenario: string) {
       }
     }
   }
+  let disposing: Promise<void> | undefined;
+  async function dispose(strict: boolean) {
+    if (disposing) return disposing;
+    disposing = (async () => {
+      memory.available = 1024 ** 3;
+      watcher.close();
+      if (left && !left.live(execution)) await left.connect('wss://127.0.0.1', executor).catch(() => {});
+      const remainingTrees = await readInventory(execRoot).catch(() => []);
+      for (const launch of launches) {
+        await call('release', { world, execution, seat: { ...launch.permit.binding.round, execution, trees: [launch.tree] } }).catch(() => {});
+      }
+
+      if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath;
+      if (originalSecret === undefined) delete process.env[secretKey]; else process.env[secretKey] = originalSecret;
+      await left?.close().catch(() => {}); await right?.close().catch(() => {});
+      await execRoute.close().catch(() => {}); await hostRoute.close().catch(() => {});
+      await Promise.all([guardian, server].map(listener => new Promise<void>(resolve => listener.close(() => resolve()))));
+      home?.close(); fixture?.close();
+      for (const child of hostProcesses.keys()) {
+        if (child.pid) await witnessFixtureFamily(execRoot, child.pid).catch(() => {});
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+      }
+      const force = setTimeout(() => { // test-rules: allow 收尾兜底：子进程到点不退才强杀，不判测试成败
+        for (const child of hostProcesses.keys()) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      }, 1500);
+      force.unref();
+      try { await Promise.allSettled(hostProcesses.values()); } finally { clearTimeout(force); }
+      hostProcesses.clear();
+      try {
+        if (strict) await expectExited(remainingTrees);
+      } finally {
+        await reapFixtureProcesses(execRoot).catch(() => {});
+        for (const dir of [sockets, hostSockets, root]) rmSync(dir, { recursive: true, force: true });
+      }
+    })();
+    return disposing;
+  }
+  onTestFinished(async () => { await dispose(false); });
   try {
     installApprovalPrograms(checkout, bin);
     writeFileSync(join(bin,'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(join(checkout,'apps/driver-host/target/src/main.js')).href) + ');');
@@ -337,25 +376,6 @@ export async function runRemoteApproval(scenario: string) {
     await call('release', { world, execution, seat: { ...launch.permit.binding.round, execution, trees: [launch.tree] } });
     await expectExited(inventory);
   } finally {
-    memory.available = 1024 ** 3;
-    watcher.close();
-    if (left && !left.live(execution)) await left.connect('wss://127.0.0.1', executor).catch(() => {});
-    const remainingTrees = await readInventory(execRoot);
-    for (const launch of launches) {
-      await call('release', { world, execution, seat: { ...launch.permit.binding.round, execution, trees: [launch.tree] } }).catch(() => {});
-    }
-
-    if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath;
-    if (originalSecret === undefined) delete process.env[secretKey]; else process.env[secretKey] = originalSecret;
-    await left?.close(); await right?.close();
-    await execRoute.close(); await hostRoute.close();
-    await Promise.all([guardian,server].map(listener => new Promise<void>(resolve => listener.close(() => resolve()))));
-    home?.close(); fixture?.close();
-    // Only children forked by this fixture. Proxies and official CLIs are retired by verified tree identity above.
-    for (const child of hostProcesses.keys()) if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
-    await Promise.all(hostProcesses.values());
-    hostProcesses.clear();
-    try { await expectExited(remainingTrees); }
-    finally { for (const dir of [sockets,hostSockets,root]) rmSync(dir, { recursive: true, force: true }); }
+    await dispose(true);
   }
 }

@@ -74,7 +74,7 @@ it.each(['revoked', 'pendingHandoff', 'disconnect', 'restart'])('closes the orig
     onTestFinished(() => rmSync(root, { recursive: true, force: true }));
     db.prepare('VACUUM INTO ?').run(path);
     db.close();
-    db = openWorldDatabase({ path, world });
+    db = openWorldDatabase({ path, world, testSkipFullfsync: true });
   }
   const liveControls = new Map(), writer = worldTransactions(db, world);
   const commit = worldCommit(writer, world, owner);
