@@ -58,7 +58,7 @@ function mapTargetToSource(root, rel) {
     const candidate = pkgDir + '/' + stem + ext;
     if (existsSync(join(root, candidate))) return candidate;
   }
-  return rel;
+  return /\.(?:json|sql)$/.test(inner) ? pkgDir + '/' + inner : pkgDir + '/' + stem + '.ts';
 }
 
 function resolveWildcardMap(map, key) {
@@ -154,7 +154,9 @@ function createSpecifierResolver(root, workspace) {
       const indexed = posix.join(stem, indexFile);
       if (existsSync(join(root, indexed))) return [indexed];
     }
-    return [];
+    if (candidate.endsWith('/')) return [];
+    if (/\.(?:tsx?|json|sql)$/.test(candidate)) return [candidate];
+    return [stem.replace(/\.(?:mts|mjs|cjs)$/, '') + '.ts'];
   }
 
   return function resolveSpec(fromFile, spec) {
@@ -166,11 +168,10 @@ function createSpecifierResolver(root, workspace) {
       const subpath = parts.slice(2).join('/');
       if (pkg.manifest.exports && typeof pkg.manifest.exports === 'object') {
         const matched = resolveWildcardMap(pkg.manifest.exports, subpath ? './' + subpath : '.');
-        if (matched) return collectExportTargets(matched.entry, matched.rest, pkg.dir, root).filter(f => existsSync(join(root, f)));
+        if (matched) return collectExportTargets(matched.entry, matched.rest, pkg.dir, root);
       }
       if (!subpath && typeof pkg.manifest.main === 'string') {
-        const mainTarget = mapTargetToSource(root, posix.normalize(posix.join(pkg.dir, pkg.manifest.main)));
-        return existsSync(join(root, mainTarget)) ? [mainTarget] : [];
+        return [mapTargetToSource(root, posix.normalize(posix.join(pkg.dir, pkg.manifest.main)))];
       }
       return [];
     }
@@ -178,11 +179,10 @@ function createSpecifierResolver(root, workspace) {
       const owner = byDir.find(p => fromFile.startsWith(p.dir + '/'));
       if (!owner?.manifest.imports) return [];
       const matched = resolveWildcardMap(owner.manifest.imports, spec);
-      return matched ? collectExportTargets(matched.entry, matched.rest, owner.dir, root).filter(f => existsSync(join(root, f))) : [];
+      return matched ? collectExportTargets(matched.entry, matched.rest, owner.dir, root) : [];
     }
     if (/^(?:apps|packages|plugins|scripts)\//.test(spec)) {
-      const mapped = mapTargetToSource(root, posix.normalize(spec));
-      return existsSync(join(root, mapped)) ? [mapped] : [];
+      return [mapTargetToSource(root, posix.normalize(spec))];
     }
     return [];
   };
@@ -193,7 +193,7 @@ export function buildReverseImportGraph(root, workspace) {
   const resolveSpec = createSpecifierResolver(root, workspace);
   const codeFiles = globSync(['{apps,packages,plugins,scripts}/**/*.{ts,tsx,mts,mjs,cjs,js}'], {
     cwd: root,
-    exclude: ['**/node_modules/**', '**/target/**', '**/.git/**', '**/fixtures/**', '**/generated/rust/**'],
+    exclude: ['**/node_modules/**', '**/target/**', '**/.git/**', 'fixtures/field-regressions/**', '**/generated/rust/**'],
   }).map(p => p.split('\\').join('/'));
 
   const reverse = new Map();

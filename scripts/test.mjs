@@ -6,12 +6,12 @@ import { configDefaults } from 'vitest/config';
 import { createVitest, startVitest } from 'vitest/node';
 import { activeProjects, buildTestFixtures, buildTypeScript, cargo, root, run } from './build.mjs';
 import {
-  allPureLogicTests, buildReverseImportGraph, commonChecks, commonTests, isDocFile, isPureLogicTest,
-  isRootBuildConfig, isStageTest, isWorkspaceTestFile, mailboxSliceTest, selectProjects,
+  allPureLogicTests, buildReverseImportGraph, commonChecks, commonTests, isDocFile, isProcessSliceTest,
+  isPureLogicTest, isRootBuildConfig, isStageTest, isWorkspaceTestFile, mailboxSliceTest, selectProjects,
 } from './test-common.mjs';
 import {
   budgetFailures, budgets, catalogAt, catalogDir, checkFieldResults, dispatchSlice, inspectCatalog,
-  branchOwner, fieldSpecification, readCatalog, recordCases, runQuickPerformance,
+  branchOwner, fieldSpecification, readCatalog, recordCases,
 } from './test-field-regressions.mjs';
 
 const git = args => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
@@ -19,8 +19,6 @@ const proxy = 'apps/tree-proxy';
 const stageTests = '**/*.stage.test.ts';
 const sliceTests = '**/*.slice.test.ts';
 const pattern = dir => dir + '/test/**/*.{test,spec}.{ts,tsx}';
-const localProof = 'scripts/test/stage-3/task-3f-03/field.test.ts';
-const portable = path => relative(root, path).split(sep).join('/');
 
 function changedFiles(tree) {
   return [
@@ -35,34 +33,32 @@ function workspaceProjects() {
     .filter(p => p.path !== root && existsSync(join(p.path, 'package.json')))
     .map(p => {
       const manifest = JSON.parse(readFileSync(join(p.path, 'package.json'), 'utf8'));
-      return {
-        ...p,
-        dir: relative(root, p.path).split(sep).join('/'),
-        dependencies: Object.assign(
-          {},
-          manifest.dependencies,
-          manifest.devDependencies,
-          manifest.optionalDependencies,
-          manifest.peerDependencies,
-        ),
-      };
+      return { ...p, dir: relative(root, p.path).split(sep).join('/'),
+        dependencies: Object.assign({}, manifest.dependencies, manifest.devDependencies,
+          manifest.optionalDependencies, manifest.peerDependencies) };
     }).filter(p => p.dir);
 }
 
-function parseProofArgs(proofValues, projectDirs) {
+const localProof = 'scripts/test/stage-3/task-3f-03/field.test.ts';
+const portable = path => relative(root, path).split(sep).join('/');
+
+function parseProofArgs(proofValues) {
   const proofs = [];
   for (const raw of proofValues ?? []) {
     for (const part of raw.split(',')) {
       const trimmed = part.trim();
-      if (!trimmed) continue;
-      const normalized = (isAbsolute(trimmed) ? relative(root, trimmed) : trimmed).split(sep).join('/').replace(/^\.\//, '');
-      if (!existsSync(join(root, normalized))) throw Error('证明表点名的测试不存在 ' + trimmed);
-      if (!isWorkspaceTestFile(normalized, projectDirs)) throw Error('证明表点名的路径不是测试文件 ' + trimmed);
-      if (isStageTest(normalized)) throw Error('阶段验收测试请用 --stage 运行 ' + trimmed);
-      proofs.push(normalized);
+      if (trimmed) proofs.push((isAbsolute(trimmed) ? relative(root, trimmed) : trimmed).split(sep).join('/').replace(/^\.\//, ''));
     }
   }
   return [...new Set(proofs)];
+}
+
+function ownerProjectDir(file, projectDirs) {
+  const matched = projectDirs.filter(dir => file.startsWith(dir + '/')).sort((a, b) => b.length - a.length)[0];
+  if (matched) return matched;
+  if (file.startsWith('plugins/template-company/') && projectDirs.includes('plugins/template-runner')) {
+    return 'plugins/template-runner';
+  }
 }
 
 function reachableFiles(reverse, seed) {
@@ -84,7 +80,10 @@ function selectGateTests({ files, proofs, workspace, projectDirs, commonSet, fie
   const entry = path => {
     let record = entries.get(path);
     if (!record) {
-      record = { common: false, proof: false, changed: false, imported: new Set(), rootConfig: new Set(), projectWhy: new Set(), fieldIds: [] };
+      record = {
+        common: false, proof: false, changed: false, imported: new Set(),
+        ownerFallback: false, rootConfig: new Set(), projectWhy: new Set(), fieldIds: [],
+      };
       entries.set(path, record);
     }
     return record;
@@ -119,7 +118,8 @@ function selectGateTests({ files, proofs, workspace, projectDirs, commonSet, fie
     }
     const rootConfigs = files.filter(isRootBuildConfig);
     const docsOnly = !rootConfigs.length && !proofs.length && files.length > 0 && files.every(isDocFile);
-    runCargo = files.some(file => file.startsWith(proxy + '/'));
+    runCargo = files.some(file => file.startsWith(proxy + '/') ||
+      file.startsWith('packages/contracts/generated/rust/') || file === 'apps/supervisor/native/launcher.rs');
 
     if (!docsOnly) {
       for (const file of files) {
@@ -135,23 +135,38 @@ function selectGateTests({ files, proofs, workspace, projectDirs, commonSet, fie
         }
         needsFixtures = true;
       } else {
-        const { reverse, codeFiles } = buildReverseImportGraph(root, workspace);
-        const codeSet = new Set(codeFiles);
+        const { reverse } = buildReverseImportGraph(root, workspace);
+        let pureLogic;
         for (const file of files) {
-          if (isWorkspaceTestFile(file, projectDirs) || file.startsWith(catalogDir + '/') || !existsSync(join(root, file))) continue;
-          if (!codeSet.has(file) && !file.endsWith('.json') && !file.endsWith('.sql')) continue;
+          if (isWorkspaceTestFile(file, projectDirs) || file.startsWith(catalogDir + '/') || isDocFile(file)) continue;
+          let hits = 0;
           for (const dep of reachableFiles(reverse, file)) {
             if (!isPureLogicTest(dep, projectDirs)) continue;
             entry(dep).imported.add(file);
             selectedSet.add(dep);
+            hits++;
+          }
+          if (!hits) {
+            const ownerDir = ownerProjectDir(file, projectDirs);
+            if (ownerDir) {
+              pureLogic ??= allPureLogicTests(root, projectDirs);
+              for (const testFile of pureLogic) {
+                if (!testFile.startsWith(ownerDir + '/')) continue;
+                entry(testFile).ownerFallback = true;
+                selectedSet.add(testFile);
+              }
+            }
           }
         }
         if (!needsFixtures) {
-          const fixtureConsumers = reachableFiles(reverse, 'scripts/build.mjs');
-          for (const testFile of entries.keys()) {
-            if (fixtureConsumers.has(testFile)) {
-              needsFixtures = true;
-              break;
+          if ([...selectedSet].some(isProcessSliceTest)) needsFixtures = true;
+          else {
+            const fixtureConsumers = reachableFiles(reverse, 'scripts/build.mjs');
+            for (const testFile of entries.keys()) {
+              if (fixtureConsumers.has(testFile)) {
+                needsFixtures = true;
+                break;
+              }
             }
           }
         }
@@ -167,6 +182,7 @@ function formatSelectionReasons(info) {
   if (info.proof) tags.push('证明表点名');
   if (info.changed) tags.push('本次改到');
   if (info.imported.size) tags.push('导入了 ' + [...info.imported].sort().join(', '));
+  if (info.ownerFallback) tags.push('所在包（无导入者）');
   if (info.rootConfig.size) tags.push('根配置改动 (' + [...info.rootConfig].sort().join(', ') + ')');
   if (info.projectWhy.size) tags.push('包依赖 (' + [...info.projectWhy].sort().join(', ') + ')');
   if (info.common) tags.push('常跑集');
@@ -175,19 +191,24 @@ function formatSelectionReasons(info) {
 }
 
 function logSelectedFiles(entries, runCargo) {
-  const counts = { proof: 0, changed: 0, imported: 0, rootConfig: 0, project: 0, common: 0, fieldOnly: 0, fieldAll: 0 };
+  const counts = {
+    proof: 0, changed: 0, imported: 0, ownerFallback: 0,
+    rootConfig: 0, project: 0, common: 0, fieldOnly: 0, fieldAll: 0,
+  };
   console.log('Selected test files:');
   for (const [path, info] of [...entries.entries()].sort(([a], [b]) => a.localeCompare(b))) {
     console.log('  ' + path + ' · ' + formatSelectionReasons(info).join(' / '));
     if (info.proof) counts.proof++;
     if (info.changed) counts.changed++;
     if (info.imported.size) counts.imported++;
+    if (info.ownerFallback) counts.ownerFallback++;
     if (info.rootConfig.size) counts.rootConfig++;
     if (info.projectWhy.size) counts.project++;
     if (info.common) counts.common++;
     if (info.fieldIds.length) {
       counts.fieldAll++;
-      if (!info.common && !info.proof && !info.changed && !info.imported.size && !info.rootConfig.size && !info.projectWhy.size) {
+      if (!info.common && !info.proof && !info.changed && !info.imported.size &&
+          !info.ownerFallback && !info.rootConfig.size && !info.projectWhy.size) {
         counts.fieldOnly++;
       }
     }
@@ -198,6 +219,7 @@ function logSelectedFiles(entries, runCargo) {
     ' 证明表点名=' + counts.proof +
     ' 本次改到=' + counts.changed +
     ' 导入关联=' + counts.imported +
+    (counts.ownerFallback ? ' 所在包（无导入者）=' + counts.ownerFallback : '') +
     (counts.rootConfig ? ' 根配置全选=' + counts.rootConfig : '') +
     (counts.project ? ' 包依赖=' + counts.project : '') +
     ' 常跑集=' + counts.common +
@@ -216,6 +238,18 @@ async function staticChecks() {
   }
 }
 
+function collectModules(run, specs, part, results, errors) {
+  let completed = 0;
+  const paths = new Set(specs.map(spec => spec.moduleId));
+  const modules = run.testModules.filter(mod => paths.has(mod.moduleId));
+  for (const mod of modules) {
+    completed += recordCases(results, portable(mod.moduleId), mod);
+    if (!mod.ok()) errors.push(portable(mod.moduleId) + ' failed');
+  }
+  if (run.unhandledErrors.length || modules.length !== specs.length) errors.push(part + ' 测试进程未正常完成');
+  return completed;
+}
+
 async function runB(values) {
   const times = Object.fromEntries(Object.keys(budgets).map(key => [key, 0]));
   const errors = [];
@@ -225,17 +259,16 @@ async function runB(values) {
     finally { times[part] += (performance.now() - started) / 1000; }
   }
   let ctx;
-  let exitCode = 0;
   const noSlice = Boolean(values['no-slice']);
   try {
     const commonSet = new Set([...commonTests, localProof]);
-    const { projects, fields, quick, revision, selectedSet, runCargo, needsFixtures } = await timed('summary', () => {
+    const { projects, fields, quick, selectedSet, runCargo, needsFixtures } = await timed('summary', () => {
       const tree = git(['rev-parse', '--verify', '--end-of-options', values.changed + '^{tree}']).trim();
       const files = changedFiles(tree);
       const workspace = workspaceProjects();
       const projectList = activeProjects();
       const projectDirs = projectList.map(portable);
-      const proofs = parseProofArgs(values.proof, projectDirs);
+      const proofs = parseProofArgs(values.proof);
       console.log('Field registry changes: ' + (files.filter(path => path.startsWith(catalogDir + '/')).join(', ') || 'none'));
       const branch = git(['branch', '--show-current']).trim();
       const onBranch = branchOwner(branch);
@@ -246,11 +279,16 @@ async function runB(values) {
       console.log((noSlice ? 'C' : 'B') + ' revision=' + revision + ' platform=' + process.platform + ' owner=' + (owner ?? '—'));
       const selection = selectGateTests({ files, proofs, workspace, projectDirs, commonSet, fields: catalog.fields, noSlice });
       logSelectedFiles(selection.entries, selection.runCargo);
-      return { projects: projectList, ...catalog, revision, ...selection };
+      return { projects: projectList, ...catalog, ...selection };
     });
     if (!values.built) buildTypeScript(projects);
     // pnpm build does not make test fixtures, so --built still needs them here when selected tests or field entries use them.
     if (needsFixtures) buildTestFixtures();
+
+    const selectedPaths = [...selectedSet].filter(path => !commonSet.has(path));
+    const selectedSlices = noSlice ? [] : selectedPaths.filter(isProcessSliceTest);
+    const selectedLogic = selectedPaths.filter(path => noSlice || !isProcessSliceTest(path));
+    const selectedLogicSet = new Set(selectedLogic);
 
     const results = new Map();
     const cases = {};
@@ -259,7 +297,7 @@ async function runB(values) {
     await timed('summary', async () => {
       ctx = await createVitest('test', {
         root, run: true, watch: false,
-        include: [...new Set([...commonSet, ...selectedSet, ...fields.map(row => row.b.path)])],
+        include: [...new Set([...commonSet, ...selectedLogic, ...fields.map(row => row.b.path)])],
         exclude: [...configDefaults.exclude, stageTests, ...(noSlice ? [sliceTests, dispatchSlice, mailboxSliceTest] : [])],
         setupFiles: [join(root, catalogDir, 'assertion-count.mjs')], provide: { fieldRoot: root, fieldCases: cases },
       });
@@ -267,14 +305,14 @@ async function runB(values) {
       for (const spec of await ctx.globTestSpecifications()) {
         const path = portable(spec.moduleId);
         if (commonSet.has(path)) groups.common.push(spec);
-        else if (selectedSet.has(path)) groups.selected.push(spec);
+        else if (selectedLogicSet.has(path)) groups.selected.push(spec);
         else if (cases[path]) groups.field.push(fieldSpecification(spec, path, cases[path]));
       }
       for (const path of commonSet) if (!groups.common.some(spec => portable(spec.moduleId) === path)) {
         errors.push('常跑文件未选中 ' + path);
       }
-      for (const path of selectedSet) {
-        if (!commonSet.has(path) && !groups.selected.some(spec => portable(spec.moduleId) === path)) {
+      for (const path of selectedLogic) {
+        if (!groups.selected.some(spec => portable(spec.moduleId) === path)) {
           errors.push('选中文件未匹配 ' + path);
         }
       }
@@ -286,27 +324,39 @@ async function runB(values) {
         const checks = part === 'common' ? staticChecks().catch(error => errors.push(error.message)) : undefined;
         try {
           const specs = groups[part];
+          let filesCount = specs.length;
+          let completed = 0;
           if (specs.length) {
             const run = await ctx.runTestSpecifications(specs);
-            let completed = 0;
-            const paths = new Set(specs.map(spec => spec.moduleId));
-            const modules = run.testModules.filter(mod => paths.has(mod.moduleId));
-            for (const mod of modules) {
-              completed += recordCases(results, portable(mod.moduleId), mod);
-              if (!mod.ok()) errors.push(portable(mod.moduleId) + ' failed');
-            }
-            if (run.unhandledErrors.length || modules.length !== specs.length) errors.push(part + ' 测试进程未正常完成');
-            console.log(part + ' files=' + specs.length + ' completedCases=' + completed);
+            completed += collectModules(run, specs, part, results, errors);
           }
+          if (part === 'selected' && selectedSlices.length) {
+            const sliceCtx = await createVitest('test', {
+              root, run: true, watch: false, maxWorkers: 2,
+              include: selectedSlices,
+              exclude: [...configDefaults.exclude, stageTests],
+              setupFiles: [join(root, catalogDir, 'assertion-count.mjs')], provide: { fieldRoot: root, fieldCases: cases },
+            });
+            try {
+              await sliceCtx.init();
+              const sliceSpecs = await sliceCtx.globTestSpecifications();
+              for (const path of selectedSlices) {
+                if (!sliceSpecs.some(spec => portable(spec.moduleId) === path)) errors.push('选中文件未匹配 ' + path);
+              }
+              if (sliceSpecs.length) {
+                const run = await sliceCtx.runTestSpecifications(sliceSpecs);
+                completed += collectModules(run, sliceSpecs, 'selected', results, errors);
+                filesCount += sliceSpecs.length;
+              }
+            } finally { await sliceCtx.close(); }
+          }
+          if (filesCount) console.log(part + ' files=' + filesCount + ' completedCases=' + completed);
         } finally { await checks; }
         if (part === 'selected' && runCargo) cargo('test');
       }).catch(error => errors.push(part + ' ' + error.message));
     }
     await timed('summary', () => checkFieldResults(fields, results)).catch(error => errors.push(error.message));
-    if (quick && !noSlice) {
-      exitCode = await timed('quick', () => runQuickPerformance(root, { revision,
-        artifact: values.artifact ?? root, output: values.output }));
-    }
+    if (quick) console.log('U03/U14：毫秒快测不在 B 跑，干活量判定另有测速改写单');
   } catch (error) { errors.push(error.message); }
   finally {
     if (ctx) await timed('summary', () => ctx.close());
@@ -316,7 +366,6 @@ async function runB(values) {
   }
   for (const warning of budgetFailures(times)) console.warn((noSlice ? 'C' : 'B') + ' 耗时告警 · ' + warning);
   if (errors.length) throw Error(errors.join('\n'));
-  return exitCode;
 }
 
 async function main() {
@@ -329,12 +378,8 @@ async function main() {
   if (Number(changed !== undefined) + Number(!!stage) + Number(!!common) > 1) {
     throw Error('Choose one of --changed <base>, --common or --stage.');
   }
-  if (values['no-slice'] && changed === undefined) throw Error('--no-slice requires --changed <base>.');
-  if (values['no-slice'] && values.proof?.length) throw Error('--no-slice cannot be combined with --proof.');
-  if (changed === undefined && values.proof?.length) throw Error('--proof requires --changed <base>.');
   if (changed !== undefined) {
-    const code = await runB(values);
-    if (code) process.exitCode = code;
+    await runB(values);
     return;
   }
   const projects = activeProjects();
