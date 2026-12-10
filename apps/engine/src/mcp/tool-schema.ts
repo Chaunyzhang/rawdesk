@@ -140,6 +140,11 @@ const descriptions: Record<string, string> = {
     '结束常驻岗位当前的工位才用 params {"kind":"placement","occupancyGeneration":当前代数}，并填 expectedVersion。',
   'organization.archive': '归档节点或岗位，历史保留。target 用当前世界的地址，params 示例 {"subject":{"kind":"role","id":"岗位ID"}}，' +
     'expectedVersion 填 subject 当前版本。归档还没收回的临时岗就是收回它，和 occupancy_close 一样。',
+  'inbox.ask': '需要老板拿主意、做选择或拍板的唯一提问方式（用提问卡，不用厂商自带提问框）。target 可不填（默认填当前岗位自己的地址 {deviceId,instanceId,worldId,roleId}）。' +
+    'params 必填：itemId（卡片唯一ID）、messageId（附带消息唯一ID）、conversationId（问老板填 "owner/<你的roleId>"，如 "owner/raw"，或填你已加入的群聊会话ID）、' +
+    'body（写清背景和问题）、recipient（问老板填同世界的 {"deviceId","instanceId","worldId","kind":"owner","subjectId":"owner"}）。' +
+    '可选填 options（非空字符串数组，把清晰选项列出来；老板也可自定义回复）和 requestKind（默认 "question" 普通提问；"decision" 为老板拍板，此时 recipient.kind 必须为 "owner"）。' +
+    '老板通过 inbox.reply 答复后，回信会回到原 conversationId（causeKind="message"、causeId 为原 messageId）并自动叫醒提问岗位。',
   'inbox.reply': 'Answer a question addressed to you (kind="answer"), or give an invited opinion (kind="opinion").',
   'conversation.deliveryStatus': 'target 填收件岗位的完整地址。params 按发信命令号 {"commandId":"命令号"} 或会话 {"conversationId":"会话号"} 查；' +
     '跨世界按原号查用 {"source":{"deviceId":"发端设备ID","instanceId":"发端实例ID","worldId":"发端世界ID"},"sourceGeneration":1,"commandId":"原命令号"}。' +

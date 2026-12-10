@@ -9,7 +9,7 @@ import { query, type EffortLevel, type PermissionMode, type SDKUserMessage, type
 import type * as Tree from '@rawdesk/contracts/tree';
 import type { ResolvedWorkspace } from '@rawdesk/contracts/driver';
 import { claudeMaxBudgetUsd, claudePromptDigest, type ClaudeApiBudget, type ClaudeLaunchEvidence } from './capabilities.js';
-import type { PreToolUseHooks } from './pre-tool.js';
+import { claudeVendorQuestionDenial, claudeVendorQuestionTool, type PreToolUseHooks } from './pre-tool.js';
 
 export const claudeSdkVersion: string = JSON.parse(readFileSync(
   new URL('./package.json', import.meta.resolve('@anthropic-ai/claude-agent-sdk')), 'utf8')).version;
@@ -164,9 +164,11 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
     settings: { autoMemoryEnabled: false }, includePartialMessages: true,
     ...(maxBudgetUsd !== undefined && { maxBudgetUsd }),
     extraArgs: { 'system-prompt-snapshot': 'off', 'replay-user-messages': null },
-    canUseTool: (tool, args, ctx) => callbacks.permission({
-      tool, input: args, requestId: ctx.requestId, toolUseId: ctx.toolUseID, signal: ctx.signal,
-    }),
+    canUseTool: (tool, args, ctx) => tool === claudeVendorQuestionTool
+      ? Promise.resolve({ behavior: 'deny', message: claudeVendorQuestionDenial })
+      : callbacks.permission({
+          tool, input: args, requestId: ctx.requestId, toolUseId: ctx.toolUseID, signal: ctx.signal,
+        }),
     spawnClaudeCodeProcess: options => {
       const cwd = options.cwd;
       if (!cwd) throw new Error('Missing resolved Claude working directory');
