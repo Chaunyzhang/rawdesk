@@ -11,6 +11,12 @@ import type { TransactionReader } from '@rawdesk/command-runtime/ports';
 import { readAppointmentBinding, readRegisteredAccount, registerAccount, sameAgent } from '@rawdesk/occupancy/accounts';
 import { openReminder, organizationName } from '@rawdesk/owner-inbox/system-messages';
 
+export interface ModelCapacitySpec {
+  contextTokens: number;
+  outputReserveTokens: number;
+  estimateMarginTokens: number;
+}
+
 export interface ExecutionConfig {
   executable: string;
   configDir: string;
@@ -22,8 +28,9 @@ export interface ExecutionConfig {
   estimatedMicros: number;
   estimateSource: string;
   windows: WindowReservation[];
-  // Installed profile for this model. No capacity is inferred from a vendor name.
-  contextCapacity?: { model: string; contextTokens: number; outputReserveTokens: number; estimateMarginTokens: number };
+  // Installed profile for this model, and optional per-model capacities for this Agent installation.
+  contextCapacity?: ModelCapacitySpec & { model: string };
+  contextCapacities?: Record<string, ModelCapacitySpec>;
   estimatedCredits?: { currency: string; amount: number };
   // References to the injection port and their destination environment names.
   credentials?: Record<string, Record<string, string>>;
@@ -160,14 +167,17 @@ export function selectLocalLogin(root: string, tx: TransactionReader, ref: Agent
 
 function parseProfile(document: object): ExecutionConfig | undefined {
   const { executable, configDir, model, accountRef, accountConfigVersion, driverVersion, currency, estimatedMicros,
-    estimateSource, windows, credentials, contextCapacity, estimatedCredits } = document as ExecutionConfig;
+    estimateSource, windows, credentials, contextCapacity, contextCapacities, estimatedCredits } = document as ExecutionConfig;
   if (![executable, configDir, model, accountRef, accountConfigVersion, driverVersion, currency, estimateSource]
     .every(value => typeof value === 'string' && value.length > 0) ||
     !Number.isSafeInteger(estimatedMicros) || estimatedMicros < 0 || !Array.isArray(windows)) return;
   if (estimatedCredits !== undefined && (!estimatedCredits || typeof estimatedCredits.currency !== 'string' || !estimatedCredits.currency ||
       !Number.isSafeInteger(estimatedCredits.amount) || estimatedCredits.amount < 0)) return;
+  const capacities = contextCapacities && typeof contextCapacities === 'object' && !Array.isArray(contextCapacities)
+    ? contextCapacities : undefined;
   return { executable, configDir, model, accountRef, accountConfigVersion, driverVersion, currency, estimatedMicros,
-    estimateSource, windows, ...(contextCapacity && { contextCapacity }), ...(estimatedCredits && { estimatedCredits }), ...(credentials !== undefined && { credentials }) };
+    estimateSource, windows, ...(contextCapacity && { contextCapacity }), ...(capacities && { contextCapacities: capacities }),
+    ...(estimatedCredits && { estimatedCredits }), ...(credentials !== undefined && { credentials }) };
 }
 
 export type LaunchProfile = ExecutionConfig & { authMode?: RegisteredAccount['registration']['authMode'];

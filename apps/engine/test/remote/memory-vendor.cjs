@@ -17,12 +17,20 @@ const option = name => {
   const at = args.indexOf(name);
   return at >= 0 ? args[at + 1] : args.find(arg => arg.startsWith(name + '='))?.slice(name.length + 1);
 };
-const driver = args[0] === 'app-server' ? 'codex' : args.includes('--app-data-dir') ? 'agy' : 'claude';
+const driver = args[0] === 'app-server' || !!process.env.CODEX_HOME ? 'codex' : args.includes('--app-data-dir') ? 'agy' : 'claude';
 // Like agy 1.5.27: its data directory is named relative to $HOME/.gemini, and an absolute one is refused.
 const agyData = option('--app-data-dir');
 if (driver === 'agy' && isAbsolute(agyData)) { console.error('must not be absolute: ' + agyData); process.exit(1); }
-const home = driver === 'codex' ? process.env.CODEX_HOME : driver === 'claude' ? process.env.CLAUDE_CONFIG_DIR : resolve(process.env.HOME, '.gemini', agyData);
-if (args[0] === '--version') { console.log(driver === 'agy' ? '1.5.22' : '2.1.0 (Claude Code)'); process.exit(0); }
+const home = driver === 'codex' ? process.env.CODEX_HOME
+  : driver === 'claude' ? (process.env.CLAUDE_CONFIG_DIR ?? (process.env.HOME && join(process.env.HOME, '.claude')))
+  : resolve(process.env.HOME, '.gemini', agyData);
+const configuredModels = driver === 'claude' && home && existsSync(join(home, 'models.json'))
+  ? JSON.parse(readFileSync(join(home, 'models.json'), 'utf8')) : undefined;
+if (args[0] === '--version') {
+  console.log(driver === 'agy' ? '1.5.22' : configuredModels?.version ? configuredModels.version + ' (Claude Code)'
+    : driver === 'codex' ? '0.171.0' : '2.1.0 (Claude Code)');
+  process.exit(0);
+}
 if (args.join(' ') === 'auth status --json') { console.log(JSON.stringify({ loggedIn: true, email: 'memory@fixture.test' })); process.exit(0); }
 if (driver === 'agy' && args[0] !== 'acp') { console.log('{}'); process.exit(0); }
 
@@ -137,10 +145,12 @@ async function codexTurn(id, params) {
 
 async function claudeTurn(frame) {
   const sdk = (fields, id = session) => send({ session_id: id, uuid: randomUUID(), parent_tool_use_id: null, ...fields });
-  sdk({ type: 'system', subtype: 'init', model: 'remote-model', tools: [], mcp_servers: [] });
+  const requested = option('--model');
+  const activeModel = configuredModels ? (configuredModels.aliases?.[requested] ?? requested ?? configuredModels.defaultModel ?? 'remote-model') : 'remote-model';
+  sdk({ type: 'system', subtype: 'init', model: activeModel, tools: [], mcp_servers: [] });
   send({ ...frame, isReplay: true });
   const reply = answer(session, inputOf(frame.message.content));
-  const message = text => ({ id: randomUUID(), type: 'message', role: 'assistant', model: 'remote-model',
+  const message = text => ({ id: randomUUID(), type: 'message', role: 'assistant', model: activeModel,
     content: [{ type: 'text', text }], usage: { input_tokens: 5, output_tokens: 7 } });
   if (mode() === 'other-session') {
     // The input is taken in this session; the reply that follows names another one.
@@ -186,9 +196,10 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (driver === 'claude') {
     if (frame.type === 'control_request') {
       const subtype = frame.request.subtype;
-      if (subtype === 'initialize') log({ event: 'instructions', thread: session, text: frame.request.appendSystemPrompt ?? option('--append-system-prompt') });
-      const response = subtype === 'initialize' ? { commands: [], agents: [], models: [], account: {}, output_style: 'default',
-        available_output_styles: ['default'], claude_code_version: '2.1.0' } :
+      if (subtype === 'initialize') log({ event: 'instructions', thread: session, model: option('--model') ?? null,
+        text: frame.request.appendSystemPrompt ?? option('--append-system-prompt') });
+      const response = subtype === 'initialize' ? { commands: [], agents: [], models: configuredModels?.models ?? [], account: {}, output_style: 'default',
+        available_output_styles: ['default'], claude_code_version: configuredModels?.version ?? '2.1.0' } :
         subtype === 'mcp_set_servers' ? { added: ['rawdesk'], removed: [], errors: {} } : {};
       send({ type: 'control_response', response: { subtype: 'success', request_id: frame.request_id, response } });
       if (subtype === 'interrupt') interrupt?.();
@@ -198,7 +209,9 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (!method) return;
   if (driver === 'codex') {
     if (method === 'initialize') return reply({ userAgent: 'memory-fixture' });
-    if (method === 'account/read') return reply({ requiresOpenaiAuth: true, account: { type: 'chatgpt', email: 'memory@fixture.test' } });
+    if (method === 'account/read') return reply(mode() === 'loginRequired'
+      ? { requiresOpenaiAuth: true, account: null }
+      : { requiresOpenaiAuth: true, account: { type: 'chatgpt', email: 'memory@fixture.test' } });
     if (method === 'account/rateLimits/read') return reply({ ordinaryUsageAllowed: true, rateLimits: {} });
     if (method === 'thread/start' || method === 'thread/resume') {
       const requested = method === 'thread/resume' ? params.threadId : randomUUID();

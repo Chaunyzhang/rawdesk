@@ -19,10 +19,11 @@ import { freemem } from 'node:os';
 import { isDeepStrictEqual as equal } from 'node:util';
 import type { WorldAddress, InstanceAddress } from '@rawdesk/contracts/base';
 import { sameWorld, sameInstance, type DeviceObservation } from '@rawdesk/contracts/devices';
-import type { RegisteredAccount } from '@rawdesk/contracts/harness';
+import { resolveProfileCapacity, type AgentModelTable, type ProfileCapacity, type ProfileCapacitySpec, type RegisteredAccount } from '@rawdesk/contracts/harness';
 import { getValidator } from '@rawdesk/contracts/harness/validate';
 import { connectWithSignal, localFailure, localIpcPath } from '@rawdesk/device-transport/local';
 import { installManagedTools } from '@rawdesk/system-integrations/git/managed-tools';
+import { agentModelsPath } from './agent-inventory.js';
 import { holderLaunchMessages } from './host-messages.js';
 import { readChildStopMeasurement, readOriginalAdmission, type Host, type HostMessage } from './host-session.js';
 import { readInventory, readLaunch, readRecord } from './inventory.js';
@@ -35,6 +36,7 @@ import type { PeerLaunch, PeerRun } from './peer-executor.js';
 
 const validExecutionFrame = getValidator('#/definitions/ExecutionFrame') as (value: unknown) => value is import('@rawdesk/contracts/harness').ExecutionFrame;
 const validAccount = getValidator('#/definitions/RegisteredAccount');
+const validTable = getValidator('#/definitions/AgentModelTable');
 
 // The driver host names a vendor refusal of the original session at its open boundary.
 function resumeRefusal(reason: string) {
@@ -56,7 +58,8 @@ export function peerScriptInterpreter(executable: string, launch: { command?: un
 
 interface Profile extends VendorConfig {
   driverId: string; authMode?: string; accountRef?: string; accountConfigVersion?: string; estimatedMicros: number;
-  windows: unknown[]; estimatedCredits?: { currency: string; amount: number }; contextCapacity?: object;
+  windows: unknown[]; estimatedCredits?: { currency: string; amount: number };
+  contextCapacity?: ProfileCapacity; contextCapacities?: Record<string, ProfileCapacitySpec>;
   credentials?: Record<string, Record<string,string>>;
   resources?: Record<string, { credentialRef: string; resourceKind?: 'credential' | 'browserIdentity' }[]>;
 }
@@ -96,7 +99,7 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
         (entry.authMode && entry.authMode !== authMode) || !Number.isSafeInteger(entry.estimatedMicros) || entry.estimatedMicros < 0 ||
         !Array.isArray(entry.windows)) throw localFailure('NOT_FOUND');
     return { ...entry, model: model ?? entry.model, account, accountRef: account.accountRef, accountConfigVersion: String(account.version),
-      authMode, officialDefaultModel: model === 'official-default' };
+      authMode, officialDefaultModel: (model ?? entry.model) === 'official-default' };
   }
   async function retire(launch: PeerLaunch) {
     const { tree, permit } = launch;
@@ -511,7 +514,19 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
     },
     async describe(account: RegisteredAccount, model?: string) {
       const data = await profile(account, model);
-      return { accountRef: account.accountRef, driverVersion: data.driverVersion, contextCapacity: data.contextCapacity,
+      const models = await readRecord<{ entries?: Record<string, { driverId?: string; table?: unknown }> }>(agentModelsPath(root)).catch(() => undefined);
+      const entry = models?.entries && Object.hasOwn(models.entries, account.registration.configRef)
+        ? models.entries[account.registration.configRef] : undefined;
+      const listed = entry?.driverId === account.registration.driverId && validTable(entry.table)
+        ? entry.table as AgentModelTable : undefined;
+      const table = listed?.state === 'listed' ? listed : undefined;
+      const { capacity: contextCapacity } = resolveProfileCapacity({
+        model: data.model,
+        officialDefaultModel: data.officialDefaultModel,
+        contextCapacity: data.contextCapacity,
+        contextCapacities: data.contextCapacities,
+      }, table);
+      return { accountRef: account.accountRef, driverVersion: data.driverVersion, contextCapacity,
         estimate: { estimatedMicros: data.estimatedMicros, windows: data.windows, estimatedCredits: data.estimatedCredits },
         credentialNames: data.credentials, credentialRefs: Object.fromEntries([...new Set([...Object.keys(data.credentials ?? {}), ...Object.keys(data.resources ?? {})])]
           .map(business => [business, [...Object.keys(data.credentials?.[business] ?? {}), ...(data.resources?.[business] ?? [])]])) };

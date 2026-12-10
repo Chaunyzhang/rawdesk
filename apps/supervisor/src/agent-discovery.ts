@@ -120,8 +120,10 @@ export async function discoverAgents(root: string, versionRoot: string, executio
     let loginObservation: LoginObservationCapabilities | undefined;
     let windowIds: string[] | undefined;
     let subject: { subjectId: string; sourceRef: string } | undefined;
+    let modelCapacities = declaration?.modelCapacities;
     if (!selected || !version || !agent.driverVersion) {
       agent.state = 'unavailable';
+      modelCapacities = undefined;
       agent.reason = !selected ? '这台设备已有 Antigravity 登录，但找不到原来的配置目录。' : !version ? '找到程序了，但读不到它的版本。' : '当前版本的工作台无法启动这个 Agent。';
     } else {
       const reading = environmentError ? undefined : await installedAccountStatus(root, versionRoot, { driverId, configDir, executable, accountRef: configRef }, signal, location.home)
@@ -151,7 +153,7 @@ export async function discoverAgents(root: string, versionRoot: string, executio
         agent.reason = reading?.authenticated ? '这个 Agent 已登录，暂时查不到可用额度。' : '找到程序了，但还无法确认这个 Agent 的登录状态。';
       }
     }
-    return { agent, windowIds, subject, balance, loginObservation };
+    return { agent, windowIds, subject, balance, loginObservation, ...(modelCapacities && { modelCapacities }) };
   }));
   signal.throwIfAborted();
   return found.filter(entry => entry !== undefined);
