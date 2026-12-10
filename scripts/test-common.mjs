@@ -4,12 +4,12 @@ import ts from 'typescript';
 import { dispatchSlice, performanceScript } from './test-field-regressions.mjs';
 
 export const commonTests = [
-  'apps/engine/test/stage-3/task-i18/relay.test.ts',
-  'apps/engine/test/s1view/round-history.test.ts',
-  'apps/engine/test/stage-2/task-4/world-evidence.test.ts',
-  'apps/engine/test/stage-2/task-11/provider-requests.test.ts',
-  'apps/engine/test/stage-3/task-h03/contracts-cli-and-packaging.test.ts',
-  'apps/engine/test/task-18/intervene.test.ts',
+  'apps/engine/test/mailbox/relay.test.ts',
+  'apps/engine/test/reads/round-history.test.ts',
+  'apps/engine/test/owner/world-evidence.test.ts',
+  'apps/engine/test/rounds/provider-requests.test.ts',
+  'apps/engine/test/organization/plugin-contracts-and-boundaries.test.ts',
+  'apps/engine/test/mailbox/intervene.test.ts',
   'packages/command-runtime/test/budget/accounts.test.ts',
   'packages/domains/privacy/test/task-10/injection.test.ts',
   'packages/driver-agy/test/stage-2/task-10/acp.test.ts',

@@ -6,8 +6,8 @@
   "status": "enforced",
   "owner": "i19",
   "b": {
-    "path": "apps/engine/test/stage-3/task-i19/organization-notice.test.ts",
-    "name": "#19 keeps RAW and owner edits to the PM prompt and model in notifications and restorable revisions"
+    "path": "apps/engine/test/organization/organization-notice.test.ts",
+    "name": "keeps RAW and owner edits to the PM prompt and model in notifications and restorable revisions"
   },
   "assertion": "老板待办和对话只返回真实问题卡。两种修改各发一条具名系统通知，无待处理状态或待办推送，修订保留作者、字段和上一版本并可恢复。",
   "proof": {

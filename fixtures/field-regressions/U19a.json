@@ -6,7 +6,7 @@
   "status": "enforced",
   "owner": "F07",
   "b": {
-    "path": "apps/engine/test/stage-3/task-3f-07/field.test.ts",
+    "path": "apps/engine/test/assignments/dispatch-body.test.ts",
     "name": "U19a PM reads the default dispatch body by its original assignment ID",
     "coverage": "RAW 省略会话和范围给另一业务的 PM 派单。PM 用自己的身份打开无参信箱，按原单号取得正文、点名和投递回执，并核对重复提交只产生一次唤醒。"
   },
