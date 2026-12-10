@@ -54,10 +54,10 @@ flowchart TB
 |---|---|
 | 组织 Org | 新对象：`id`、`displayName`、`plugin`（建它的插件号和版本，可空）、修订号、归档标记。引擎只拿它分组、路由约束询问和显示来源，不解释含义。插件卸掉后组织照常存在，`plugin` 原样保留。 |
 | 节点 Node | 原 `organization.business` 存储改为 `organization.node`，`businessRules` 改为 `rules`（仍注入岗位提示词）。新增 `orgId`（可空）、`parentId`（可空，挂在同一组织的哪个节点下面；引擎只存、只校验同组织，不解释层级含义）、`kind`（模板给的标签，引擎不校验取值）、`carriesBudget`、`carriesCredentials`（建时定，引擎按它判断能否设节点账、能否授权凭据，取代按模板 `budgetNodeKinds`/`credentialNodeKinds` 判断）。世界根始终有总账，不承载凭据。 |
-| 岗位 Role | 新增 `orgId`（可空）；岗位设置新增 `defaultHelperRoleId`（派临时 Worker 不指定底板时用它）。删 `presetId`、`presetVersion`、`presetRoleKey`。 |
+| 岗位 Role | 新增 `orgId`（可空）、`kind`（可空，模板给的种类标签，引擎不校验取值，同节点的 `kind`）、`nodeId`（可空，放在同一组织的哪一层；引擎只校验同组织、未归档）；岗位设置新增 `defaultHelperRoleId`（派临时 Worker 不指定底板时用它）和 `terminal`（是否末端，建时可给，老板可改）。删 `presetId`、`presetVersion`、`presetRoleKey`。 |
 | 链接 Relation | 新增 `orgId`（可空）；`kind` 仍是任意字符串，引擎不解释。 |
 
-新公开操作 `organization.apply`：一次提交一组「建组织、建节点、建岗位、连链接、设默认帮手」步骤（建节点可带 `parent`；设默认帮手 `{ op: "helper", role, helper }` 改已有岗位设置里的 `defaultHelperRoleId`，两者须是本世界岗位），步骤之间用局部键互相引用，返回局部键到稳定地址的对照；全部成功或零写入；同一请求号重放得到原结果。调用者是插件时，组织的 `plugin` 记为该插件；老板和 Agent 也能调用（`plugin` 为空）。建在某个组织节点里的新岗位、新节点（`organization.create` 带 `orgId`）归入该组织。
+新公开操作 `organization.apply`：一次提交一组「建组织、建节点、建岗位、连链接、设默认帮手」步骤（建节点可带 `parent`；建岗位可带 `kind`、`node`、`terminal`；节点和岗位的编号由请求号和局部键派生，同一组织里多次用同一局部键不会撞号；设默认帮手 `{ op: "helper", role, helper }` 改已有岗位设置里的 `defaultHelperRoleId`，两者须是本世界岗位），步骤之间用局部键互相引用，返回局部键到稳定地址的对照；全部成功或零写入；同一请求号重放得到原结果。调用者是插件时，组织的 `plugin` 记为该插件；老板和 Agent 也能调用（`plugin` 为空）。建在某个组织节点里的新岗位、新节点（`organization.create` 带 `orgId`）归入该组织。
 
 派临时 Worker 不指定底板时，用发起岗位的 `defaultHelperRoleId`；没有就返回原有的参数错误。删除 `assignment-commands.ts` 写死的 `'worker'`。
 
