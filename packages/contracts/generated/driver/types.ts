@@ -773,7 +773,7 @@ export type AdoptVendorTurnKind = "driver.adoptVendorTurn";
 export type DeclineVendorTurn = {
     header:       FrameHeader;
     kind:         DeclineVendorTurnKind;
-    reason:       Reason;
+    reason:       DeclineVendorTurnReason;
     target:       VendorRoundRef;
     tree:         TreeRef;
     vendorTurnId: string;
@@ -781,7 +781,7 @@ export type DeclineVendorTurn = {
 
 export type DeclineVendorTurnKind = "driver.declineVendorTurn";
 
-export type Reason = "treeChanged" | "roleChanged" | "handoff" | "openFailed";
+export type DeclineVendorTurnReason = "treeChanged" | "roleChanged" | "handoff" | "openFailed";
 
 /**
  * The original request, observed runtime and directory are independently addressable.
@@ -824,10 +824,68 @@ export type AuthMode = "subscription" | "apiKey";
 
 export type SettingsEvidence = {
     firstEffectiveRound?: RoundRef;
-    settingsVersion:      string;
-    sourceRef:            string;
-    state:                SettingsEvidenceState;
+    /**
+     * The MCP servers of this session besides RawDesk's own rawdesk, as the driver knew them
+     * when the round opened, sorted by name. Left out when the driver does not know them, for
+     * example after another host took the session over.
+     */
+    mcpServers?:     MCPConnection[];
+    settingsVersion: string;
+    sourceRef:       string;
+    state:           SettingsEvidenceState;
 }
+
+/**
+ * One MCP server of a session. source role: chosen in the role's settings (mcpServers);
+ * vendorGlobal: the vendor program starts it from its own configuration and RawDesk cannot
+ * turn it off. state connected, pending or failed: what the vendor reported, its own words
+ * in detail; submitted: handed to the vendor, which reports no connection state; unknown:
+ * the vendor's report does not name it, or RawDesk cannot see a vendorGlobal server;
+ * notConnected: RawDesk did not hand it to the vendor, for the reason given.
+ */
+export type MCPConnection = {
+    /**
+     * The credential, command or setting that is missing or refused, or the vendor's words for
+     * the state. Never a credential value.
+     */
+    detail?: string;
+    /**
+     * The server name, or * for every server a vendor starts from its own global configuration
+     * when RawDesk cannot see their names.
+     */
+    name: string;
+    /**
+     * noCredentials: the server names a credential, and the role's execution scope carries
+     * none; notApproved: the server names a credential, and its command, arguments, URL or
+     * settings changed since the owner last saved it with mcp.setServer, which approves it
+     * again; notGranted: the role's execution scope has no grant for a credential of the server
+     * on this computer; credentialUnavailable: granted, but its value could not be read;
+     * grantChanged: the grant changed after the round was prepared; unsafeValue: a setting
+     * holds ${, which an Agent program would replace with one of its own environment variables;
+     * commandNotFound: the command is not found on the computer that runs the role;
+     * cannotDisable: a vendor global server RawDesk cannot turn off.
+     */
+    reason?: MCPConnectionReason;
+    source:  Source;
+    state:   MCPConnectionState;
+}
+
+/**
+ * noCredentials: the server names a credential, and the role's execution scope carries
+ * none; notApproved: the server names a credential, and its command, arguments, URL or
+ * settings changed since the owner last saved it with mcp.setServer, which approves it
+ * again; notGranted: the role's execution scope has no grant for a credential of the server
+ * on this computer; credentialUnavailable: granted, but its value could not be read;
+ * grantChanged: the grant changed after the round was prepared; unsafeValue: a setting
+ * holds ${, which an Agent program would replace with one of its own environment variables;
+ * commandNotFound: the command is not found on the computer that runs the role;
+ * cannotDisable: a vendor global server RawDesk cannot turn off.
+ */
+export type MCPConnectionReason = "noCredentials" | "notApproved" | "notGranted" | "credentialUnavailable" | "grantChanged" | "unsafeValue" | "commandNotFound" | "cannotDisable";
+
+export type Source = "role" | "vendorGlobal";
+
+export type MCPConnectionState = "connected" | "pending" | "failed" | "submitted" | "unknown" | "notConnected";
 
 export type SettingsEvidenceState = "submitted" | "effective";
 

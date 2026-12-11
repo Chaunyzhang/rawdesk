@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { canonicalJson } from '@rawdesk/contracts/base';
 import type { AccountReport, ApprovalOption, ApprovalPending, FormPending, HostSession, PreparedInputs, RequestedField, VendorRoundRef } from '@rawdesk/contracts/driver';
-import { checkExecutionFrame, type AuthenticatedRoundLink, type ExecutionFrame, type LiveExecution,
+import { checkExecutionFrame, type AuthenticatedRoundLink, type ExecutionFrame, type LiveExecution, type MCPConnection, type RoleMcpServer,
   type SendEvidence, type SessionObservation, type TrustedExecutionPort } from '@rawdesk/contracts/harness';
 import { accountSnapshot, CodexMeter, fields, string, turnObservations, vendorEvent, windowReadings,
   type AccountSnapshot, type Evidence, type Fields, type MeterCheckpoint, type TurnBinding } from './events.js';
@@ -31,6 +31,8 @@ export async function initializeCodex(io: CodexStdio) {
 }
 export type ThreadSettings = { cwd: string; model?: string; developerInstructions: string;
   skillPaths: readonly string[]; skillRoots?: readonly string[]; roleMcp: { name: string; url: string };
+  // The role's chosen servers, credentials already in place, next to RawDesk's own.
+  mcpServers?: readonly RoleMcpServer[];
   // The role's chosen preset (codexPermissionModes). Absent runs Full Access, as before.
   permissionMode?: string; shellEnv?: Record<string, string> };
 export class CodexResumeRefused extends Error {
@@ -55,6 +57,9 @@ export async function openCodexThread(io: CodexStdio, settings: ThreadSettings, 
     ...(resumeId && { threadId: resumeId }), cwd: settings.cwd, ...(settings.model && { model: settings.model }),
     approvalPolicy, sandbox, developerInstructions,
     config: {
+      ...Object.fromEntries((settings.mcpServers ?? []).map(server => ['mcp_servers.' + server.name, server.transport === 'stdio'
+        ? { command: server.command, args: server.args, env: server.env, enabled: true }
+        : { url: server.url, http_headers: server.headers, enabled: true }])),
       ['mcp_servers.' + roleMcp.name]: { url: roleMcp.url, enabled: true },
       'features.default_mode_request_user_input': false,
       'tools.experimental_request_user_input': { enabled: false },
@@ -67,6 +72,18 @@ export async function openCodexThread(io: CodexStdio, settings: ThreadSettings, 
   return { threadId, persisted: typeof thread.path === 'string' && thread.path.length > 0, history: Array.isArray(thread.turns) ? thread.turns : [], evidence,
     cliVersion: thread.cliVersion, model: result.model, cwd: result.cwd, sandbox: result.sandbox,
     approvalPolicy: result.approvalPolicy, approvalsReviewer: result.approvalsReviewer };
+}
+
+// Codex's runtime state of each chosen server from mcpServerStatus/list. A server it does not list reads unknown.
+export function codexMcpStates(names: readonly string[], listed: readonly Fields[]): MCPConnection[] {
+  return names.map(name => {
+    const status = listed.find(item => item.name === name)?.runtimeStatus;
+    if (status === 'connected') return { name, source: 'role', state: 'connected' };
+    if (status === 'starting' || status === 'notStarted') return { name, source: 'role', state: 'pending' };
+    if (typeof status !== 'string') return { name, source: 'role', state: 'unknown' };
+    // Only the status word: Codex's error text may quote the server's settings, credentials included.
+    return { name, source: 'role', state: 'failed', detail: status };
+  });
 }
 
 export interface CodexHost {

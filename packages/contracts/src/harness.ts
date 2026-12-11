@@ -22,6 +22,12 @@ export { agentEnvironment, agyDataArguments, prepareAgentEnvironment, localAgent
 export { loginObservationFor, resolveProfileCapacity, validCapacitySpec, type AccountProbeResult, type LoginObservationCapabilities, type ProfileCapacity, type ProfileCapacitySpec } from './agent-profile.js';
 export { schemaFile } from '../generated/harness/operations.js';
 export type { HarnessCapabilities, RuntimeIdentity, RoundOpenedV2, HostSession, HandoffStatus } from '../generated/driver/types.js';
+export type { MCPConnection } from '../generated/driver/types.js';
+// A server from a role's MCP selection as the driver hands it to the vendor: credentials replaced by their values.
+// Each driver writes it in its vendor's own form next to RawDesk's own rawdesk.
+export type RoleMcpServer =
+  | { name: string; transport: 'stdio'; command: string; args: string[]; env: Record<string, string> }
+  | { name: string; transport: 'http'; url: string; headers: Record<string, string> };
 type WithoutOtherFields<T, Other> = T & Partial<Record<Exclude<keyof Other, keyof T>, never>>;
 export type CloseOccupancyResult =
   | WithoutOtherFields<Worker, H.PlacementReceipt>

@@ -8,7 +8,7 @@ import type { LoopRegistration, MembershipSnapshot, ScheduleRegistration, Source
 import type { Assignment, AssignmentClaim, Worktree } from '@rawdesk/contracts/work';
 import type * as D from '@rawdesk/contracts/driver';
 import type { ExecutionFrame, SendEvidence } from '@rawdesk/contracts/harness';
-import type { HostSession, OpenRoundV2, TreeRef, VendorRoundRef } from '@rawdesk/contracts/driver';
+import type { HostSession, MCPConnection, OpenRoundV2, TreeRef, VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { OccupancyStatus, RoundAttempt, RoundRef, SummaryHandoffStatus } from '@rawdesk/contracts/round';
 import { placementStatus } from '@rawdesk/command-runtime/harness-ports';
 import { admitWorkRound, workDirectory, workScope } from '@rawdesk/command-runtime/assignment-commands';
@@ -30,6 +30,7 @@ import { withinWorkspace } from '@rawdesk/conversations/mailbox';
 import { requestsWake } from '@rawdesk/conversations/members';
 import { membershipVersionRef } from '@rawdesk/command-runtime/collaboration-ports';
 import { clearUnsent } from './unsent-streak.js';
+import { mcpServersRef } from './role-mcp.js';
 import { mailWakeupRef } from '@rawdesk/wakeups/mail';
 import { occurrenceRef } from '@rawdesk/wakeups/occurrences';
 import type { EngineAssembly } from '../server.js';
@@ -710,16 +711,19 @@ export function occupancyStatus(snapshot: WorldSnapshot, role: RoleAddress, quer
   const { paused } = dispatchStatus(reader, role);
   const status = placementStatus(reader, { commitSequence: snapshot.watermark, role, paused, ...(attempt && { attempt }) });
   const summary = readSummary(reader, role)?.summary;
+  const mcpServers = reader.readRow(mcpServersRef(role.roleId))?.value.servers as MCPConnection[] | undefined;
+  const seen = mcpServers ? { ...status, mcpServers } : status;
   if (summary && isDeepStrictEqual(summary.record.role, role) && (!query || query.handoffId === summary.handoffId))
-    return { ...status, summaryHandoff: { handoffId: summary.handoffId, phase: summary.phase } };
-  return query?.closed ? { ...status, summaryHandoff: query.closed } : status;
+    return { ...seen, summaryHandoff: { handoffId: summary.handoffId, phase: summary.phase } };
+  return query?.closed ? { ...seen, summaryHandoff: query.closed } : seen;
 }
 
 export const occupancyAssembly: EngineAssembly = {
   groups: [{ operations: { 'occupancy.status': operations['occupancy.status'] }, validate: getValidator() }],
   readers: { async *'occupancy.status'(request, context) {
     const role = request.target as RoleAddress;
-    const snapshot = await context.world(role.worldId).read({ domains: ['occupancy.current', 'occupancy.attempt', 'occupancy.dispatch', 'occupancy.summary'] });
+    const snapshot = await context.world(role.worldId).read({ domains: ['occupancy.current', 'occupancy.attempt', 'occupancy.dispatch', 'occupancy.summary',
+      mcpServersRef(role.roleId).domain] });
     yield occupancyStatus(snapshot, role);
   } },
 };

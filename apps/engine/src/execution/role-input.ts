@@ -10,6 +10,7 @@ import { seatExecutionScope } from '@rawdesk/occupancy/accounts';
 import { prepareOccupant, type OccupantSettings } from '@rawdesk/occupancy/attempt';
 import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { skillVersions } from '@rawdesk/command-runtime/skill-commands';
+import { mcpServer } from '@rawdesk/extensions/mcp-servers';
 import { groupFields, organizationObject, roleAssignmentRelations } from '@rawdesk/organization/relations';
 import { BUILTIN_RAW_EMPTY_WORLD_PROMPT, BUILTIN_RAW_ROLE_ID } from '@rawdesk/organization/world';
 
@@ -46,6 +47,8 @@ export function settingsFor(tx: TransactionReader, role: RoleAddress, selection:
     const { packageId, version, name, purpose, digest, installedPath } = installed;
     return { packageId, version, name, purpose, digest, installedPath };
   });
+  // The chosen servers as they stand in the world's list. A change to either moves settingsVersion, like a Skill change.
+  const mcpServers = (settings?.mcpServers ?? []).flatMap(name => mcpServer(tx, name) ?? []);
   const emptyWorldHint = isRaw ? BUILTIN_RAW_EMPTY_WORLD_PROMPT : undefined;
   const prompt = [seat.values.responsibility, settings?.soul, settings?.prompt,
     emptyWorldHint, rules, configuration?.roleDescription,
@@ -54,10 +57,11 @@ export function settingsFor(tx: TransactionReader, role: RoleAddress, selection:
   const roleSettingsVersion = roleSettings?.version ?? 0;
   const rulesVersion = rules === undefined ? undefined : nodeState?.settingsVersion;
   const promptDigest = createHash('sha256').update(prompt).digest('hex');
-  const settingsVersion = canonicalJson([roleSettingsVersion, rulesVersion ?? null, scopeKey, promptDigest]);
+  const mcpDigest = createHash('sha256').update(canonicalJson(mcpServers)).digest('hex');
+  const settingsVersion = canonicalJson([roleSettingsVersion, rulesVersion ?? null, scopeKey, promptDigest, mcpDigest]);
   // A selected, registered worktree can live outside its repository's directory.
   return { ...groupFields(chosen), scope, selectionId, relations, relationVersion, roleSettingsVersion, rulesVersion, settingsVersion,
-    configuration, prompt, promptDigest, skills,
+    configuration, prompt, promptDigest, skills, mcpServers: mcpServers.map(entry => entry.server),
     workspace: selection.workspace ?? workDirectory(tx, scope, role).workspace };
 }
 

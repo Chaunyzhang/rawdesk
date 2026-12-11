@@ -17,6 +17,8 @@ import { accountProfileSnapshotRef, latestVendorRound, observeDiscoveredLogin, r
 import { resumeRefusedRef } from './dispatch.js';
 import { handoffPrompt } from './handoff-material.js';
 import { remoteProfile, type PeerLink } from './peer-placement.js';
+import { credentialStamp } from './peer-grants.js';
+import { roleMcp, withMcpCredentials, type RoleMcp } from './role-mcp.js';
 import { appointedInput, roleAgent } from './role-agent.js';
 import { checkRoleReadiness } from './role-readiness.js';
 import { prepareRoleSession, settingsFor, type RoleSelection } from './role-input.js';
@@ -32,7 +34,8 @@ export interface RoleSkillEntry {
 
 export interface IdleRound {
   tree: OpenRoundV2['tree']; generation: number; proxyHeader: OpenRoundV2['header'];
-  configuration: string; systemPrompt?: string; skills?: readonly RoleSkillEntry[]; through: number; cliSecret: string; occupancyGeneration: number;
+  configuration: string; systemPrompt?: string; skills?: readonly RoleSkillEntry[]; mcp?: RoleMcp;
+  through: number; cliSecret: string; occupancyGeneration: number;
 }
 
 // An open applies the occupant's model, effort and permission mode. The profile can already carry a newer selection.
@@ -64,13 +67,18 @@ function prepareSummaryInput({ options, db, idle, now = Date.now }: Pick<LocalRo
     return;
   }
   const round = { role, attemptId: orderedUuid(), roundId: orderedUuid(), sessionId: seat.sessionId, occupancyGeneration: seat.occupancyGeneration };
+  const input = appointedInput(settingsFor(tx, role, selected), account);
   const canCarryCredentials = scopeCarriesCredentials(tx, seatScope);
-  const credentials = canCarryCredentials ? config.credentials?.[seatScope.scope === 'world' ? 'world' : seatScope.scopeId] ?? {} : {};
+  const mcp = roleMcp(tx, input.mcpServers, seatScope, options.instance);
+  const credentials = canCarryCredentials ? withMcpCredentials(
+    config.credentials?.[seatScope.scope === 'world' ? 'world' : seatScope.scopeId] ?? {}, mcp.servers) : {};
   const grants = canCarryCredentials ? Object.keys(credentials).map(credentialRef =>
     tx.readRow(grantRef({ ...seatScope, execution: options.instance, credentialRef }))?.version ?? 0) : [];
+  // A replaced value retires the idle process that holds the old one.
+  const stamps = Object.keys(credentials).map(credentialRef => credentialStamp(tx, credentialRef));
   const configuration = JSON.stringify([round.sessionId, round.occupancyGeneration, seatScope, seat.settingsVersion,
     workspace, seat.model, seat.reasoningEffort, seat.permissionMode, config.executable, config.configDir, config.accountConfigVersion,
-    config.accountRef, config.driverVersion, config.sharedRoot, config.officialDefaultModel, config.authMode, credentials, grants]);
+    config.accountRef, config.driverVersion, config.sharedRoot, config.officialDefaultModel, config.authMode, credentials, grants, stamps, mcp.withheld]);
   const previous = idle.get(role.roleId);
   const reuse = previous?.configuration === configuration && previous.occupancyGeneration === seat.occupancyGeneration ? previous : undefined;
   const last = reuse ? undefined : latestVendorRound(db, role, seat.sessionId, seat.occupancyGeneration);
@@ -87,7 +95,6 @@ function prepareSummaryInput({ options, db, idle, now = Date.now }: Pick<LocalRo
     settleSummary(tx, summary, { reason: 'sessionUnavailable' });
     return;
   }
-  const input = appointedInput(settingsFor(tx, role, selected), account);
   const summaryAuthMode = config.account?.registration.authMode ?? readRegisteredAccount(tx, seat.accountRef)?.account.registration.authMode;
   const summaryWindows = windowsForAccount(tx, db, seat.accountRef, windowsForIds(seat.accountWindowIds, config.windows), summaryAuthMode);
   const request: WakeRequest = {
@@ -112,7 +119,7 @@ function prepareSummaryInput({ options, db, idle, now = Date.now }: Pick<LocalRo
       ? { tree: resume.sourceTree, occupancyGeneration: round.occupancyGeneration } : undefined);
     const skills = input.skills.map(({ name, packageId, installedPath }) => ({ name, packageId, installedPath }));
     return { intent, scope: seatScope, request, credentials, configuration, reuse, previous: retiringTree, systemPrompt: reuse?.systemPrompt ?? input.prompt,
-      ...(skills.length && { skills }), config: seated(config, seat.model, seat), budget };
+      ...(skills.length && { skills }), mcp, config: seated(config, seat.model, seat), budget };
   };
   return { request, budget, accountRef: config.accountRef, finish };
 }
@@ -191,12 +198,15 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
   const boundModel = bound.model;
   const canCarryCredentials = scopeCarriesCredentials(tx, seatScope);
   const scopeKey = seatScope.scope === 'world' ? 'world' : seatScope.scopeId;
-  const credentials = canCarryCredentials ? config.credentials?.[scopeKey] ?? {} : {};
+  const mcp = roleMcp(tx, input.mcpServers, seatScope, options.instance);
+  const credentials = canCarryCredentials ? withMcpCredentials(config.credentials?.[scopeKey] ?? {}, mcp.servers) : {};
   const grants = canCarryCredentials ? Object.keys(credentials).map(credentialRef =>
     tx.readRow(grantRef({ ...seatScope, execution: options.instance, credentialRef }))?.version ?? 0) : [];
+  // A replaced value retires the idle process that holds the old one.
+  const stamps = Object.keys(credentials).map(credentialRef => credentialStamp(tx, credentialRef));
   const configuration = JSON.stringify([round.sessionId, round.occupancyGeneration, seatScope, bound.settingsVersion,
     workspace, bound.model, bound.reasoningEffort, bound.permissionMode, config.executable, config.configDir, config.accountConfigVersion,
-    config.accountRef, config.driverVersion, config.sharedRoot, config.officialDefaultModel, config.authMode, credentials, grants]);
+    config.accountRef, config.driverVersion, config.sharedRoot, config.officialDefaultModel, config.authMode, credentials, grants, stamps, mcp.withheld]);
   const previous = idle.get(role.roleId);
   const priorIntent = typeof currentId === 'string' ? tx.readRow(intentRef(currentId))?.value as MailIntent | undefined : undefined;
   const sameSession = priorIntent?.round.sessionId === round.sessionId &&
@@ -256,7 +266,7 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
       ? { tree: fallbackTree, occupancyGeneration: round.occupancyGeneration } : undefined);
     const skills = input.skills.map(({ name, packageId, installedPath }) => ({ name, packageId, installedPath }));
     return { intent, scope: seatScope, request, credentials, configuration, reuse, previous: retiringTree, systemPrompt,
-      ...(skills.length && { skills }), config: seated(config, boundModel, bound), budget };
+      ...(skills.length && { skills }), mcp, config: seated(config, boundModel, bound), budget };
   };
   return { request, budget, accountRef: config.accountRef, finish };
 }

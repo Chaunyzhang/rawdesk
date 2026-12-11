@@ -53,7 +53,7 @@ export function rootCredentialReader(driverLaunchId: string, call: <T>(method: s
   return async (open: RootBinding, running: boolean, systemPrompt: string) => {
     const { header, permit: { binding }, tree } = open;
     if (isDeepStrictEqual(header.sender, header.receiver))
-      return { environment: await call<Record<string,string>>('credentials'), systemPrompt };
+      return { environment: await call<Record<string,string>>('credentials'), systemPrompt, missing: [] };
     const { round, execution, scope, worldId, scopeId } = binding;
     const placement = { world: { ...header.sender, worldId: round.role.worldId }, tree, round, execution,
       scope, worldId, ...(scope === 'node' && scopeId !== undefined && { scopeId }) };
@@ -63,7 +63,8 @@ export function rootCredentialReader(driverLaunchId: string, call: <T>(method: s
       });
     held = { placement, credentials: result.held };
     const missing = result.missing.map(({ credentialRef, resourceKind, reason }) => ({ credentialRef, resourceKind, reason }));
-    return { environment: result.environment, systemPrompt: missing.length ? systemPrompt + '\n本轮缺少的授权资源：' + JSON.stringify(missing) : systemPrompt };
+    return { environment: result.environment, missing,
+      systemPrompt: missing.length ? systemPrompt + '\n本轮缺少的授权资源：' + JSON.stringify(missing) : systemPrompt };
   };
 }
 
@@ -361,7 +362,7 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
     if (this.ports.rawdeskMcpUrl) {
       const url = await this.ports.rawdeskMcpUrl(frame);
       current();
-      await sdk.publishRawdeskMcp(url);
+      await sdk.publishRawdeskMcp(url, config.roleMcp?.servers);
     }
     this.sdk = sdk;
     return sdk;

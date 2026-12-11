@@ -30,10 +30,22 @@ export interface ClaudeOpeningContext {
   appliedSettings?: AppliedSettings;
 }
 
+// Claude's own state of each chosen server from the init message of the turn. A server it does not list reads unknown.
+function claudeMcpServers(roleMcp: { servers: readonly { name: string }[]; withheld: readonly D.MCPConnection[] },
+  listed: readonly { name: string; status: string }[] = []): D.MCPConnection[] {
+  const handed = roleMcp.servers.map(({ name }): D.MCPConnection => {
+    const status = listed.find(item => item.name === name)?.status;
+    const state = status === 'connected' || status === 'pending' ? status : status === undefined ? 'unknown' : 'failed';
+    return { name, source: 'role', state, ...(state === 'failed' && status !== undefined && { detail: status }) };
+  });
+  return [...roleMcp.withheld, ...handed].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+}
+
 export function claudeOpened(context: ClaudeOpeningContext, config: {
   workspaceIdentity: D.ResolvedWorkspace; accountRef: string; accountConfigVersion: string; settingsVersion: string;
+  roleMcp?: { servers: readonly { name: string }[]; withheld: readonly D.MCPConnection[] };
 }, target: D.VendorRoundRef, openRequestId: string, init: {
-  cwd?: string; claude_code_version?: string; model?: string; uuid: string;
+  cwd?: string; claude_code_version?: string; model?: string; uuid: string; mcp_servers?: readonly { name: string; status: string }[];
 }): [WithoutHeader<D.RoundOpenedV2>, WithoutHeader<D.RoundActivity>] {
   const { launch, runtime, session, appliedSettings } = context;
   const { accountRef, accountConfigVersion, settingsVersion, workspaceIdentity } = config;
@@ -43,9 +55,10 @@ export function claudeOpened(context: ClaudeOpeningContext, config: {
     first.occupancyGeneration === target.round.occupancyGeneration && isDeepStrictEqual(first.role, target.round.role) &&
     appliedSettings.settingsVersion === settingsVersion && appliedSettings.promptDigest === launch.promptDigest &&
     appliedSettings.sourceRef;
+  const mcpServers = config.roleMcp && { mcpServers: claudeMcpServers(config.roleMcp, init.mcp_servers) };
   const settings: D.SettingsEvidence = effective
-    ? { state: 'effective', settingsVersion, firstEffectiveRound: first, sourceRef: appliedSettings.sourceRef }
-    : { state: 'submitted', settingsVersion, sourceRef };
+    ? { state: 'effective', settingsVersion, firstEffectiveRound: first, sourceRef: appliedSettings.sourceRef, ...mcpServers }
+    : { state: 'submitted', settingsVersion, sourceRef, ...mcpServers };
   return [{
     kind: 'driver.roundOpenedV2', target, session, openRequestId, sourceRef, settings, workspaceIdentity,
     ...(init.model && { actualModel: init.model }),

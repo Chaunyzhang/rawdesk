@@ -216,7 +216,7 @@
           "x-result": {"$ref": "#/definitions/ToolServerRegistry"}
         },
         {
-          "description": "Register an MCP server in this world, or change one. expectedVersion is the server's current version, 0 for a new name. Secrets go in by credential name only, never in the URL; the owner grants the credential.",
+          "description": "Register an MCP server in this world, or change one. expectedVersion is the server's current version, 0 for a new name. Secrets go in by credential name only, never in the URL; the owner grants the credential. A credential's value reaches the server only while it stands as the owner last saved it: a role's change to a server that names a credential waits for the owner to save it again. No setting may hold ${.",
           "properties": {
             "method": {"const": "mcp.setServer"},
             "target": {"$ref": "base.json#/definitions/WorldAddress"},
@@ -651,7 +651,7 @@
         "selectedConfiguration": {"type": "string", "minLength": 1},
         "skills": {"type": "array", "items": {"$ref": "#/definitions/SkillRef"}, "uniqueItems": true},
         "upfrontTools": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
-        "mcpServers": {"description": "Names from the world's MCP list (mcp.list) selected for this role. Selection is stored only; drivers do not connect these servers yet. Left out or empty selects none.", "type": "array", "uniqueItems": true, "items": {"$ref": "#/definitions/ToolServerName"}}
+        "mcpServers": {"description": "Names from the world's MCP list (mcp.list) selected for this role. Takes effect from the role's next round: the driver hands each one to the Agent next to RawDesk's own rawdesk, with the values of credentials granted to the role's execution scope on the computer that runs it. A server with a credential not granted, not readable or not approved by the owner for the server as it stands, or a command not found on that computer, is left out. occupancy.status shows what the session actually has. Left out or empty selects none.", "type": "array", "uniqueItems": true, "items": {"$ref": "#/definitions/ToolServerName"}}
       },
       "minProperties": 1
     },
@@ -678,7 +678,7 @@
         "selectedConfiguration": {"type": "string", "minLength": 1},
         "skills": {"type": "array", "items": {"$ref": "#/definitions/SkillRef"}, "uniqueItems": true},
         "upfrontTools": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
-        "mcpServers": {"description": "Names from the world's MCP list (mcp.list) selected for this role. Selection is stored only; drivers do not connect these servers yet. Left out or empty selects none.", "type": "array", "uniqueItems": true, "items": {"$ref": "#/definitions/ToolServerName"}}
+        "mcpServers": {"description": "Names from the world's MCP list (mcp.list) selected for this role. Takes effect from the role's next round: the driver hands each one to the Agent next to RawDesk's own rawdesk, with the values of credentials granted to the role's execution scope on the computer that runs it. A server with a credential not granted, not readable or not approved by the owner for the server as it stands, or a command not found on that computer, is left out. occupancy.status shows what the session actually has. Left out or empty selects none.", "type": "array", "uniqueItems": true, "items": {"$ref": "#/definitions/ToolServerName"}}
       },
       "minProperties": 1
     },

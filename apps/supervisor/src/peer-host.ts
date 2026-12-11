@@ -65,6 +65,14 @@ interface Profile extends VendorConfig {
   credentials?: Record<string, Record<string,string>>;
   resources?: Record<string, { credentialRef: string; resourceKind?: 'credential' | 'browserIdentity' }[]>;
 }
+
+// The world host names each credential this account declares exactly as the account does, and adds a variable of its own,
+// under the MCP_SECRET_ prefix, for each credential a chosen MCP server names that the account does not.
+export function credentialNamesMatch(declared: Readonly<Record<string, string>>, names: Readonly<Record<string, string>>) {
+  return Object.entries(declared).every(([ref, name]) => names[ref] === name) &&
+    Object.entries(names).every(([ref, name]) => Object.hasOwn(declared, ref) || name.startsWith('MCP_SECRET_'));
+}
+
 export function officialPeerHost(root: string, local: InstanceAddress, versionRoot: string, sockets: string,
   rpc?: Pick<ReturnType<typeof executorSessionRpc>, 'bind' | 'unbind'>, verifyBuild?: Parameters<typeof readChildStopMeasurement>[2]) {
   const hosts = new Map<string, Host>();
@@ -164,13 +172,15 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
     const { round } = permit.binding, { challenge, account } = context;
     const selected = await profile(account, permit.binding.model);
     const scopeKey = permit.binding.scope === 'world' ? 'world' : permit.binding.scopeId;
-    const names = scopeKey ? selected.credentials?.[scopeKey] ?? {} : {};
-    if (!equal(names, context.credentialNames) || selected.driverVersion !== permit.binding.driverVersion) throw localFailure('WRITE_CONFLICT');
+    const names = context.credentialNames;
+    if (!credentialNamesMatch(scopeKey ? selected.credentials?.[scopeKey] ?? {} : {}, names) ||
+        selected.driverVersion !== permit.binding.driverVersion) throw localFailure('WRITE_CONFLICT');
     const config = { executable: selected.executable, configDir: selected.configDir, account, driverVersion: selected.driverVersion,
       model: permit.binding.model, ...(permit.binding.reasoningEffort && { reasoningEffort: permit.binding.reasoningEffort }),
       ...(permit.binding.permissionMode && { permissionMode: permit.binding.permissionMode }),
       accountRef: account.accountRef, accountConfigVersion: String(account.version), authMode: selected.authMode,
       officialDefaultModel: selected.officialDefaultModel, systemPrompt: context.systemPrompt, settingsVersion: context.settingsVersion,
+      ...(context.mcpServers && { mcpServers: context.mcpServers }), ...(context.mcpWithheld && { mcpWithheld: context.mcpWithheld }),
       ...(selected.sharedRoot && { sharedRoot: selected.sharedRoot }) };
     const resolved = await resolveWorkspace(root, local, workspace);
     const dir = join(sockets, tree.launchId);

@@ -29,6 +29,7 @@ import { claudeAccountStatus } from './account-probe.js';
 import type { RegisteredAccount } from '@rawdesk/contracts/harness';
 import { claudeProtocol, HostedSessions, type SessionAuthority } from './sessions.js';
 import { HostedSession } from './session.js';
+import { roleMcpPlan, type RoleMcpConfig, type RoleMcpPlan } from './role-mcp.js';
 import { claudeActionBinding, type ClaudeAdmission } from './permission.js';
 
 export interface ClaudeBootstrap {
@@ -45,14 +46,14 @@ export interface ClaudeBootstrap {
     officialDefaultModel?: boolean; reasoningEffort?: string; permissionMode?: string;
     systemPrompt: string; settingsVersion: string; account?: RegisteredAccount; authMode?: 'subscription' | 'apiKey';
     skills?: readonly RoleSkillRef[];
-  }; cwd: string; sockets: string; checkpoint: string; wrapperPath: string;
+  } & RoleMcpConfig; cwd: string; sockets: string; checkpoint: string; wrapperPath: string;
   workspaceIdentity: ResolvedWorkspace; credentialNames?: Record<string, string>;
 }
 
 // For the official default the permit still names the profile model, and the launch leaves it out so Claude
 // uses its own default. A flag next to a model other than the permit's keeps that model; the session refuses it.
 export function claudeLaunchConfig<Config extends ClaudeBootstrap['config']>(config: Config, permitModel: string) {
-  const { model, officialDefaultModel, skills: _skills, ...rest } = config;
+  const { model, officialDefaultModel, skills: _skills, mcpServers: _servers, mcpWithheld: _withheld, ...rest } = config;
   return officialDefaultModel === true && model === permitModel ? { ...rest, officialDefaultModel: true } : { ...rest, model };
 }
 
@@ -227,6 +228,9 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
   const vendorInstanceId = checkpoint.snapshot().seat?.vendorInstanceId ?? randomUUID();
   const openings = new WeakMap<ClaudeBootstrap, ClaudeOpeningContext>();
   const readCredentials = rootCredentialReader(driverLaunchId, call);
+  // A host that took over a live CLI keeps the servers that CLI was given.
+  let roleMcp: RoleMcpPlan | undefined = initial.recovery?.config?.roleMcp &&
+    { servers: [...initial.recovery.config.roleMcp.servers], withheld: [...initial.recovery.config.roleMcp.withheld] };
   const session = new HostedSession<OpenRound>(checkpoint, {
     async rawdeskMcpUrl() {
       const url = await mcpReady.promise;
@@ -247,8 +251,11 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
       return opening;
     },
     async resolve() {
-      const { environment, systemPrompt } = await readCredentials(boot.open, !!pipe || !!boot.recovery, boot.config.systemPrompt);
+      const { environment, systemPrompt, missing } = await readCredentials(boot.open, !!pipe || !!boot.recovery, boot.config.systemPrompt);
       const managedCli = managedCliPathFromSearchPath(boot.wrapperPath);
+      // Settled once for this CLI: a later open of the same tree has the same servers and credentials.
+      roleMcp ??= roleMcpPlan(boot.config, { environment, names: boot.credentialNames ?? {}, missing },
+        { path: boot.wrapperPath ?? process.env.PATH, cwd: boot.cwd });
       const staged = stageTreeSkills({ treeDir: dirname(boot.checkpoint), skills: boot.config.skills, forClaude: true });
       return {
         ...claudeLaunchConfig(boot.config, boot.open.permit.binding.model), systemPrompt, ...((initial.resume || initial.recovery?.config?.resumeSession) && { resumeSession: true }),
@@ -259,7 +266,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
           ...environment,
         },
         ...(staged.claudePluginDir && { plugins: [{ type: 'local' as const, path: staged.claudePluginDir }] }),
-        workspaceIdentity: boot.workspaceIdentity,
+        workspaceIdentity: boot.workspaceIdentity, roleMcp,
         tree: open.tree, driverVersion: claudeDriverVersion, grantVersion: boot.open.permit.binding.grantVersion
       };
     },

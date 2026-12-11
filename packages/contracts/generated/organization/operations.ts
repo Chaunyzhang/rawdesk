@@ -293,7 +293,7 @@ export const operations = {
     "mcp": "mcp_list"
   },
   "mcp.setServer": {
-    "description": "Register an MCP server in this world, or change one. expectedVersion is the server's current version, 0 for a new name. Secrets go in by credential name only, never in the URL; the owner grants the credential.",
+    "description": "Register an MCP server in this world, or change one. expectedVersion is the server's current version, 0 for a new name. Secrets go in by credential name only, never in the URL; the owner grants the credential. A credential's value reaches the server only while it stands as the owner last saved it: a role's change to a server that names a credential waits for the owner to save it again. No setting may hold ${.",
     "kind": "command",
     "owner": "extensions",
     "callers": [

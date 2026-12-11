@@ -1,4 +1,4 @@
-import type { HarnessCapabilities, RuntimeIdentity } from '@rawdesk/contracts/harness';
+import type { HarnessCapabilities, RoleMcpServer, RuntimeIdentity } from '@rawdesk/contracts/harness';
 import { nonEmptyString, object } from './events.js';
 
 export const agyArguments = ['acp', '--stdio', '--disable-telemetry', '--include-default-customizations=false'] as const;
@@ -49,6 +49,13 @@ export interface AgySessionConfig {
     | { name: string; type: 'http' | 'sse'; url: string; headers: { name: string; value: string }[] })[];
   rolePrompt: string;
   skillPaths: readonly string[];
+}
+
+// The role's chosen servers in ACP's form, credentials already in place.
+export function agyMcpServers(servers: readonly RoleMcpServer[] = []): AgySessionConfig['mcpServers'] {
+  return servers.map(server => server.transport === 'stdio'
+    ? { name: server.name, command: server.command, args: server.args, env: Object.entries(server.env).map(([name, value]) => ({ name, value })) }
+    : { name: server.name, type: 'http', url: server.url, headers: Object.entries(server.headers).map(([name, value]) => ({ name, value })) });
 }
 
 export function sessionParameters(config: AgySessionConfig, handshake: ReturnType<typeof negotiate>) {

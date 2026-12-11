@@ -1,7 +1,7 @@
 import type { ErrorCode, FailedReceipt } from '@rawdesk/contracts/base';
 import type { RemoveToolServerParams, RemovedToolServer, SetToolServerParams, ToolServerEntry } from '@rawdesk/contracts/organization';
 import type { SessionToken } from '@rawdesk/contracts/work';
-import { invalidServer, mcpServerRef, setServerRows } from '@rawdesk/extensions/mcp-servers';
+import { approvalRows, invalidServer, mcpApprovalRef, mcpServerRef, setServerRows } from '@rawdesk/extensions/mcp-servers';
 import { canAppointRole } from '@rawdesk/organization/workers';
 import type { CommandHandler } from './execute.js';
 import { reviseRoleSettings } from './organization-commands.js';
@@ -30,7 +30,9 @@ export function mcpHandlers(rolesUsing: (tx: TransactionReader, name: string) =>
       const invalid = invalidServer(server);
       if (invalid) return failed(command.commandId, 'INVALID_ARGUMENT', 'params.server.' + invalid);
       const rows = setServerRows(tx, server);
-      return { status: 'applied', result: { server, version: rows[0]!.next.version }, changes: { rows } };
+      // The owner's save also approves the server for the credentials it names; a role's save leaves the approval as it was.
+      return { status: 'applied', result: { server, version: rows[0]!.next.version },
+        changes: { rows: caller.principal === 'owner' ? [...rows, ...approvalRows(tx, server)] : rows } };
     },
   };
   const removeServer: CommandHandler<RemovedToolServer> = {
@@ -45,8 +47,9 @@ export function mcpHandlers(rolesUsing: (tx: TransactionReader, name: string) =>
       const revised = reviseRoleSettings(tx, command, caller, roles,
         settings => ({ ...settings, mcpServers: settings.mcpServers!.filter(server => server !== name) }));
       if (!revised) return failed(command.commandId, 'INVALID_ARGUMENT', 'organization.sourceRole');
+      const approval = tx.readRow(mcpApprovalRef(name));
       return { status: 'applied', result: { name, roles }, changes: { ...revised,
-        deletes: [{ ref, expectedVersion: row.version }] } };
+        deletes: [{ ref, expectedVersion: row.version }, ...approval ? [{ ref: mcpApprovalRef(name), expectedVersion: approval.version }] : []] } };
     },
   };
   return { 'mcp.setServer': setServer, 'mcp.removeServer': removeServer };

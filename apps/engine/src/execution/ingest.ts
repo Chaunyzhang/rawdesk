@@ -19,6 +19,7 @@ import { record } from '@rawdesk/owner-inbox/item';
 import { endedRoundMeterSession, observeProviderRequest, observeProviderSession, publicForm, closeProviderRequests } from './provider-requests.js';
 import { recordVendorTurn } from './vendor-turn.js';
 import { clearUnsent } from './unsent-streak.js';
+import { recordMcpServers } from './role-mcp.js';
 import { attemptRef, batchRef, deliveryRef, inputRef, intentRef, openInputRef, put, refreshWake, requeueUnsentMail,
   type FrozenLetterState, type MailIntent, type RoundBatch } from './wake.js';
 
@@ -295,6 +296,7 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
           report.runtime.accountConfigVersion !== permit.binding.accountConfigVersion)
         throw new InvalidDriverReport('Wrong original open or account');
       confirmWorkspaceIdentity(tx, intent.workspace, report.workspaceIdentity);
+      if (report.settings?.mcpServers) recordMcpServers(tx, intent.round, report.settings.mcpServers);
       // An adopted turn has no input to wait for: the vendor already took it, as the turn's ID shows.
       if (intent.vendorTurn) inputState = 'consumed';
       // Opening a mail or occurrence round shows dispatch works again; summary and adopted turns do not count.

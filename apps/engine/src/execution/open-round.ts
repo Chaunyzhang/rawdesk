@@ -107,7 +107,7 @@ export async function wake(deps: {
   }
   if (!prepared) return;
   const committedAt = timing && controlClockMs();
-  const { intent, request, credentials, configuration, reuse, systemPrompt, skills, config, budget, link, dispatch } = prepared;
+  const { intent, request, credentials, configuration, reuse, systemPrompt, skills, mcp, config, budget, link, dispatch } = prepared;
   const { previous } = prepared;
   const id = intent.round.attemptId;
   const mark = (stage: string, at?: number) => timing?.(world.worldId, intent.messageIds, stage, at, id);
@@ -318,7 +318,8 @@ export async function wake(deps: {
       schedule: () => setImmediate(schedule),
       finishRound() {
         idle.set(role.roleId, { tree: intent.tree, generation: link.connectionGeneration, proxyHeader, configuration,
-          ...(systemPrompt !== undefined && { systemPrompt }), ...(skills?.length && { skills }), through, cliSecret, occupancyGeneration: intent.round.occupancyGeneration });
+          ...(systemPrompt !== undefined && { systemPrompt }), ...(skills?.length && { skills }), ...(mcp && { mcp }),
+          through, cliSecret, occupancyGeneration: intent.round.occupancyGeneration });
         setImmediate(schedule);
       },
     };
@@ -339,7 +340,7 @@ export async function wake(deps: {
           ...(config.account && { account: config.account, driverVersion: config.driverVersion, sharedRoot: config.sharedRoot,
             officialDefaultModel: config.officialDefaultModel }),
           systemPrompt, ...(config.authMode && { authMode: config.authMode }),
-          ...(skills?.length && { skills })
+          ...(skills?.length && { skills }), ...(mcp && { mcpServers: mcp.servers, mcpWithheld: mcp.withheld })
         }
       }) + '\n';
       const sentAt = timing && controlClockMs();

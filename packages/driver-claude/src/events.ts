@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { PermissionUpdate, SDKAssistantMessageError, SDKControlRequest, SDKMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
 import type * as D from '@rawdesk/contracts/driver';
+import type { RoleMcpServer } from '@rawdesk/contracts/harness';
 import { observeActivity, type ActivityOwners } from './activity.js';
 import { claudeOpened, type ClaudeOpeningContext, type ClaudeWindow, type ClaudeWindowUnit } from './capabilities.js';
 import { claudePermissionModes } from './permission-modes.js';
@@ -59,6 +60,8 @@ export interface AppliedConfig {
   settingsVersion: string;
   driverVersion: string;
   opening?: ClaudeOpeningContext;
+  // The role's chosen MCP servers handed to this CLI, and those left out with the reason. Absent when the host does not know.
+  roleMcp?: { servers: readonly RoleMcpServer[]; withheld: readonly D.MCPConnection[] };
   // The role's chosen permission mode. In a mode that asks, can_use_tool is put to the owner.
   permissionMode?: string;
   // Returns true when PreToolUse for this exact tool call was already released by a signed owner approval,

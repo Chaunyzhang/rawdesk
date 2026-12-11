@@ -28,6 +28,7 @@ import { handoffPrompt } from './handoff-material.js';
 import { resolveInvalidReport } from './ingest.js';
 import type { PendingOriginal, PendingRecovery, RecoveryObservation } from './pending-recovery.js';
 import { freezePeerGrants } from './peer-grants.js';
+import { roleMcp, withMcpCredentials } from './role-mcp.js';
 import { authenticated, currentPlacement, launchRef, placementTrustError,
   type Launch, type PeerExecutionPort, type PeerLink, type PeerOpenContext, type PeerRoute } from './peer-placement.js';
 import { budgetFor } from './round-config.js';
@@ -311,8 +312,13 @@ function prepareRemote(deps: PeerWake, tx: WriteTransaction, role: RoleAddress, 
   const { account, profile, estimate, windows, input, round, tree } = prepared;
   const { currency } = moneyLedgers(tx, seatScope, seat.accountRef, account.registration.authMode === 'apiKey');
   const scopeKey = seatScope.scope === 'world' ? 'world' : seatScope.scopeId;
-  const requested = (canCarryScopeCredentials(tx, seatScope) ? link.credentialRefs?.[scopeKey] ?? [] : []).map(item =>
+  const mcp = roleMcp(tx, input.mcpServers, seatScope, seat.execution);
+  const credentialNames = canCarryScopeCredentials(tx, seatScope) ? withMcpCredentials(link.credentialNames?.[scopeKey] ?? {}, mcp.servers) : {};
+  const declared = (canCarryScopeCredentials(tx, seatScope) ? link.credentialRefs?.[scopeKey] ?? [] : []).map(item =>
     typeof item === 'string' ? { credentialRef: item, resourceKind: 'credential' as const } : item);
+  const requested = [...declared, ...Object.keys(credentialNames)
+    .filter(credentialRef => !declared.some(item => item.resourceKind !== 'browserIdentity' && item.credentialRef === credentialRef))
+    .map(credentialRef => ({ credentialRef, resourceKind: 'credential' as const }))];
   const intent = deps.prepareWake(db, tx, budgetFor(), { round, tree, workspace: profile.workspace, ...(resume && { resume }),
     credentialRefs: requested.filter(item => item.resourceKind !== 'browserIdentity').map(item => item.credentialRef), credentialScope: seatScope,
     ...(summary ? { summary: { handoffId: summary.handoffId, nowMs: (deps.now ?? Date.now)() } } : { roleInput: input }),
@@ -339,8 +345,7 @@ function prepareRemote(deps: PeerWake, tx: WriteTransaction, role: RoleAddress, 
   const challenge = tx.readRow({ domain: 'execution.send', id: round.attemptId })!.value.challenge;
   put(tx, { domain: 'execution.peerOpenContext', id: round.attemptId }, { account, challenge,
     systemPrompt: first ? handoffPrompt(first) : input.prompt, settingsVersion: input.settingsVersion,
-    credentialNames: canCarryScopeCredentials(tx, seatScope) ? link.credentialNames?.[scopeKey] ?? {} : {},
-    ...(resume && { resume }), open });
+    credentialNames, mcpServers: mcp.servers, mcpWithheld: mcp.withheld, ...(resume && { resume }), open });
   put(tx, launchRef(round.attemptId), launch);
   return frame;
 }
@@ -447,7 +452,8 @@ async function remoteReceipt(deps: PeerWake, link: PeerRoute | PeerLink, launch:
     const context = deps.commit('execution.originalOpenContext', tx => {
       const saved = tx.readRow({ domain: 'execution.peerOpenContext', id: original.originalId })?.value as PeerOpenContext | undefined;
       return saved && { account: saved.account, challenge: saved.challenge, credentialNames: saved.credentialNames,
-        systemPrompt: saved.systemPrompt, settingsVersion: saved.settingsVersion, ...(saved.resume && { resume: saved.resume }) };
+        systemPrompt: saved.systemPrompt, settingsVersion: saved.settingsVersion, mcpServers: saved.mcpServers ?? [],
+        mcpWithheld: saved.mcpWithheld ?? [], ...(saved.resume && { resume: saved.resume }) };
     });
     observation = await peerObservation(launch, () => deps.peer!.open(link, frame, context));
   } else {
