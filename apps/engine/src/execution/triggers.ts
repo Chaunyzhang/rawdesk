@@ -270,7 +270,7 @@ export function recoverWakeWork(db: DatabaseSync, nowMs: number) {
   const future = db.prepare(`SELECT min(value_json->>'$.dueAtMs') AS due FROM current_rows o
     WHERE domain='wakeups.occurrence' AND value_json->>'$.status'='pending' AND value_json->>'$.round' IS NULL
     AND value_json->>'$.dueAtMs'>? AND ${currentOccurrence} AND ${activeWorkerSql("o.value_json ->> '$.role.roleId'")}`).get(nowMs)?.due;
-  const held = new Map<string, { nextRetryAtMs: number; seq: number; earlyByDispatch: boolean }>();
+  const held = new Map<string, { nextRetryAtMs: number; seq: number; earlyByDispatch: boolean; paused: boolean }>();
   const dispatchQuery = db.prepare(`SELECT commit_sequence AS seq, value_json FROM current_rows
     WHERE domain='occupancy.dispatch' AND id=?`);
   for (const row of db.prepare(`SELECT id, commit_sequence AS seq, value_json FROM current_rows
@@ -280,9 +280,9 @@ export function recoverWakeWork(db: DatabaseSync, nowMs: number) {
     const roleId = String(row.id);
     const streakSeq = Number(row.seq);
     const dispatchRow = dispatchQuery.get(roleId);
-    const paused = dispatchRow && (JSON.parse(String(dispatchRow.value_json)) as { paused?: boolean }).paused;
-    const earlyByDispatch = !!dispatchRow && paused === false && Number(dispatchRow.seq) > streakSeq;
-    held.set(roleId, { nextRetryAtMs: value.nextRetryAtMs, seq: streakSeq, earlyByDispatch });
+    const paused = !!(dispatchRow && (JSON.parse(String(dispatchRow.value_json)) as { paused?: boolean }).paused);
+    const earlyByDispatch = !!dispatchRow && !paused && Number(dispatchRow.seq) > streakSeq;
+    held.set(roleId, { nextRetryAtMs: value.nextRetryAtMs, seq: streakSeq, earlyByDispatch, paused });
   }
   const due: (number | unknown)[] = [nextSchedule, future];
   let occurrences = rawOccurrences;
@@ -291,13 +291,13 @@ export function recoverWakeWork(db: DatabaseSync, nowMs: number) {
     occurrences = rawOccurrences.filter(occurrence => {
       const hold = held.get(occurrence.role.roleId);
       if (!hold || hold.earlyByDispatch) return true;
-      due.push(hold.nextRetryAtMs);
+      if (!hold.paused) due.push(hold.nextRetryAtMs);
       return false;
     });
     mail = rawMail.filter(entry => {
       const hold = held.get(entry.role.roleId);
       if (!hold || hold.earlyByDispatch || entry.seq > hold.seq) return true;
-      due.push(hold.nextRetryAtMs);
+      if (!hold.paused) due.push(hold.nextRetryAtMs);
       return false;
     }).map(entry => entry.role);
   }
@@ -306,6 +306,18 @@ export function recoverWakeWork(db: DatabaseSync, nowMs: number) {
   const vendorTurns = vendorTurnWork(db);
   // The field appears only when the CLI holds a turn, so callers that never see one read the same shape as before.
   return { occurrences, mail, unsent, ...(vendorTurns.length && { vendorTurns }), nextSchedule: nextDue.length ? Math.min(...nextDue) : undefined };
+}
+
+/** Combine immediate wakeup work with pending wait deadlines and account cooldown resets for next-wake scheduling. */
+export function scheduledWakeWork(db: DatabaseSync, nowMs: number) {
+  const work = recoverWakeWork(db, nowMs);
+  const due = db.prepare(`SELECT min(value_json->>'$.nextDueAtMs') AS due FROM current_rows
+    WHERE domain='wakeups.wait' AND value_json->>'$.status'='pending'`).get()?.due;
+  if (typeof due === 'number') work.nextSchedule = Math.min(work.nextSchedule ?? due, due);
+  const reset = db.prepare(`SELECT min(value_json->>'$.retryAtMs') AS at FROM current_rows
+    WHERE domain='occupancy.accountStatus' AND value_json->>'$.state'='cooldown' AND value_json->>'$.retryAtMs'>?`).get(nowMs)?.at;
+  if (typeof reset === 'number') work.nextSchedule = Math.min(work.nextSchedule ?? reset, reset);
+  return work;
 }
 
 // A scan that predates held vendor turns has none to report.

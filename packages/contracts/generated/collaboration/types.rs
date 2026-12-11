@@ -1261,9 +1261,10 @@ pub struct NotificationStatusParams {
 pub struct KeepAwakeStatusParams {
 }
 
-/// roles are working now: a round is starting or open, or mail waits to start one.
-/// nextWakeAtMs is the earliest active schedule due within the lead time. holding is true
-/// when keepAwake is on, the platform is supported and roles or nextWakeAtMs are present.
+/// roles are working now: a round is starting or open, or an unpaused wake waits to start
+/// one without backoff. nextWakeAtMs is the earliest pending wake, wait deadline, account
+/// cooldown reset, or backoff retry due within the lead time. holding is true when keepAwake
+/// is on, the platform is supported and roles or nextWakeAtMs are present.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KeepAwakeStatus {
@@ -1281,7 +1282,7 @@ pub struct KeepAwakeStatus {
     pub version: i64,
 }
 
-/// keepAwake is on when the world has never set it.
+/// keepAwake is off when the world has never set it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KeepAwakeSettings {

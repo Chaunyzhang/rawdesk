@@ -25,7 +25,7 @@ import { roleAgent } from './role-agent.js';
 import { broker, BrokerNotConnected } from './broker.js';
 import { waitServices } from './world-commands.js';
 import type { LiveControl } from './round-control.js';
-import { pollSource, recoverWakeWork, registeredSources, scanSchedules, startTriggerPolling } from './triggers.js';
+import { pollSource, recoverWakeWork, registeredSources, scanSchedules, scheduledWakeWork, startTriggerPolling } from './triggers.js';
 import { finishWaitRounds, releaseWaitRounds } from './wait-boundary.js';
 import type { MailIntent, WakeRequest } from './wake.js';
 
@@ -308,13 +308,7 @@ export function mailSchedule(deps: {
         });
         const draining = await releaseWaitRounds(db, change, { active, forget: deps.forget,
           release: (target, session) => read({ wait: { target, session } }) });
-        const work = recoverWakeWork(db, time);
-        const due = db.prepare(`SELECT min(value_json->>'$.nextDueAtMs') AS due FROM current_rows
-          WHERE domain='wakeups.wait' AND value_json->>'$.status'='pending'`).get()?.due;
-        if (typeof due === 'number') work.nextSchedule = Math.min(work.nextSchedule ?? due, due);
-        const reset = db.prepare(`SELECT min(value_json->>'$.retryAtMs') AS at FROM current_rows
-          WHERE domain='occupancy.accountStatus' AND value_json->>'$.state'='cooldown' AND value_json->>'$.retryAtMs'>?`).get(time)?.at;
-        if (typeof reset === 'number') work.nextSchedule = Math.min(work.nextSchedule ?? reset, reset);
+        const work = scheduledWakeWork(db, time);
         if (draining) work.nextSchedule = Math.min(work.nextSchedule ?? Infinity, now() + 250);
         const sources = registeredSources(db).filter(source => {
           const prior = pendingSource.get(source.source.sourceId);

@@ -1112,7 +1112,7 @@
     },
     "NotificationStatusParams": {"type": "object", "additionalProperties": false, "properties": {}},
     "KeepAwakeSettings": {
-      "description": "keepAwake is on when the world has never set it.",
+      "description": "keepAwake is off when the world has never set it.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -1122,7 +1122,7 @@
     },
     "KeepAwakeStatusParams": {"type": "object", "additionalProperties": false, "properties": {}},
     "KeepAwakeStatus": {
-      "description": "roles are working now: a round is starting or open, or mail waits to start one. nextWakeAtMs is the earliest active schedule due within the lead time. holding is true when keepAwake is on, the platform is supported and roles or nextWakeAtMs are present.",
+      "description": "roles are working now: a round is starting or open, or an unpaused wake waits to start one without backoff. nextWakeAtMs is the earliest pending wake, wait deadline, account cooldown reset, or backoff retry due within the lead time. holding is true when keepAwake is on, the platform is supported and roles or nextWakeAtMs are present.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
