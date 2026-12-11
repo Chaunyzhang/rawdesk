@@ -376,11 +376,12 @@ export async function buildWorld({
       const { round, tree, estimate } = request;
       const binding = mods.attemptMod.bind(tx, round);
       const { execution } = binding;
+      const seatScope = rid === rawId ? worldScope : scope;
       const currentRef = { domain: 'occupancy.current', id: rid };
       const current = tx.readRow(currentRef);
       const { scope: _ok, worldId: _w, scopeId: _b, ...holder } = current.value;
       const value = {
-        ...holder, ...scope, grantVersion: 0,
+        ...holder, ...seatScope, grantVersion: 0,
         ...(request.roleInput && { relationVersion: request.roleInput.relationVersion, settingsVersion: request.roleInput.settingsVersion }),
       };
       const admission = {
@@ -389,12 +390,13 @@ export async function buildWorld({
         findReceipt: key => tx.findReceipt(key),
         readRow: ref => (ref.domain === currentRef.domain && ref.id === currentRef.id ? { version: current.version, value } : tx.readRow(ref)),
       };
-      const decision = mods.assignmentCommands.admitWorkRound(admission, budget, round, estimate);
+      const roundScope = rid === rawId ? scope : undefined;
+      const decision = mods.assignmentCommands.admitWorkRound(admission, budget, round, estimate, roundScope);
       if ('paused' in decision || !decision.admitted) throw new Error(`admitWorkRound failed for ${rid}`);
       tx.apply(decision.changes);
       if (request.roleInput) tx.apply(mods.appliedSettingsMod.submitSettings(tx, round, request.roleInput));
       const intent = {
-        round, tree, execution, workspace, scope,
+        round, tree, ...(request.resume && { resume: request.resume }), execution, workspace, scope,
         ...(request.roleInput && { roleInput: request.roleInput }),
         ...(request.launchProfile && { launchProfile: request.launchProfile }),
         causeId: first.messageId, commandId: first.commandId, conversationId: first.conversationId,
