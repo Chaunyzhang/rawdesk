@@ -200,7 +200,8 @@ it('starts idle on empty pending state and triggers collection on subsequent wri
   const evidence = { mail: mailEvidence(f.db, world.worldId), round: unexpected, approval: unexpected, owner: unexpected, event: () => [] };
   let pendingChecks = 0;
   let resolves = 0;
-  const readers: FinalReaders = { worldReader: unexpected, async closeFinalReaders() { return []; }, finalReader: () => ({
+  let readerStarts = 0;
+  const readers: FinalReaders = { worldReader: unexpected, async closeFinalReaders() { return []; }, finalReader: () => (readerStarts++, {
     async close() {}, async request(query) {
       if (query.kind === 'pendingWatermark') return { throughSequence: readPendingWatermark(f.db) };
       if (query.kind === 'pendingChanges') {
@@ -228,6 +229,7 @@ it('starts idle on empty pending state and triggers collection on subsequent wri
     expect(readPendingChanges(f.db)).toEqual([]);
     collection.start();
     await vi.advanceTimersByTimeAsync(0);
+    expect(readerStarts).toBe(0);
     expect(pendingChecks).toBe(0);
     expect(resolves).toBe(0);
 
@@ -249,6 +251,7 @@ it('starts idle on empty pending state and triggers collection on subsequent wri
     expect(readPendingWatermark(f.db)).toBe(before);
 
     await vi.advanceTimersByTimeAsync(0);
+    expect(readerStarts).toBeGreaterThan(0);
     expect(resolves).toBe(1);
     expect(readPendingChanges(f.db)).toEqual([]);
     expect(readPendingWatermark(f.db)).toBe(watermark(f.db));

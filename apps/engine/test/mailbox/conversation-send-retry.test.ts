@@ -9,7 +9,7 @@ import type { AssignmentView, RemoteAssignmentRef } from '@rawdesk/contracts/wor
 import { asMember } from '@rawdesk/conversations/members';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
 import { worldAddressFor } from '@rawdesk/organization/world';
-import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
+import { watermark } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { worldPeerMail } from '../../src/execution/peer-receive.js';
 import { worldMutations } from '../../src/execution/world-commands.js';
