@@ -26,6 +26,7 @@ interface Ports {
   live(frame: ExecutionFrame): { link: AuthenticatedRoundLink; execution: LiveExecution };
   resolveCredential?(ref: string, frame: ExecutionFrame): string | undefined | Promise<string | undefined>;
   childSession?(id: string): VendorRoundRef | undefined;
+  childCallId?(id: string): string | undefined;
   childTarget?(sessionId: string, callId: string): VendorRoundRef | undefined;
   write(message: Fields): Promise<void>; report(report: SessionObservation, modelActivity?: boolean, childTaskId?: string): void;
   permissionsClosed?(): 'cancelled' | 'disconnected' | undefined;
@@ -46,7 +47,9 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
   const speech = new Map<string, string[]>();
   let paragraph: { target: VendorRoundRef; segmentId: string; messageId?: string; chunks: string[] } | undefined;
   // Antigravity streams thinking as agent_thought_chunk; a run of them becomes one thinking record when anything else arrives.
-  let thought: { target: VendorRoundRef; segmentId: string; startedAtMs: number; chunks: string[] } | undefined;
+  // Keyed by ACP sessionId so parent and subagent thoughts stay independent.
+  const thoughts = new Map<string, { target: VendorRoundRef; segmentId: string; startedAtMs: number; chunks: string[];
+    parentToolCallId?: string; taskId?: string }>();
   let turn: TurnBinding | undefined;
   let partial = Buffer.alloc(0);
   const turns = new Map<string, TurnBinding>();
@@ -122,11 +125,16 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
   }
   function acpObservation(event: Observation, e: Evidence) {
     const { header } = e;
-    function finishThought(target: VendorRoundRef) {
-      if (!thought || !equal(thought.target, target)) return;
-      report({ kind: 'driver.activity', target, header, sourceRef: thought.segmentId + '/thinking',
-        activity: { kind: 'thinking', durationMs: Math.max(0, e.observedAtMs - thought.startedAtMs) }, body: thought.chunks.join('') }, true);
-      thought = undefined;
+    function finishThought(target: VendorRoundRef, sessionId?: string) {
+      for (const [key, current] of thoughts) {
+        if ((sessionId !== undefined && key !== sessionId) || !equal(current.target, target)) continue;
+        report({ kind: 'driver.activity', target, header, sourceRef: current.segmentId + '/thinking',
+          activity: { kind: 'thinking', durationMs: Math.max(0, e.observedAtMs - current.startedAtMs),
+            ...(current.parentToolCallId && { parentToolCallId: current.parentToolCallId }),
+            ...(current.taskId && { taskId: current.taskId }) },
+          body: current.chunks.join('') }, true);
+        thoughts.delete(key);
+      }
     }
     function finishParagraph(target: VendorRoundRef) {
       if (!paragraph || !equal(paragraph.target, target)) return;
@@ -138,7 +146,7 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
       case 'response': complete(event.id, event.frame, e); break;
       case 'driver.accepted':
       case 'driver.cancelReady': report({ ...event, header }); break;
-      case 'permission': finishThought(event.request.target); finishParagraph(event.request.target); report({ ...event.request, header }, false, event.childSessionId); break;
+      case 'permission': finishThought(event.request.target, event.childSessionId ?? event.request.target.vendorSessionId); finishParagraph(event.request.target); report({ ...event.request, header }, false, event.childSessionId); break;
       case 'update': {
         const { target, sessionId, update, sourceRef } = event;
         if (!target) break;
@@ -146,12 +154,19 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
         const child = sessionId !== target.vendorSessionId;
         const content = sessionUpdate === 'agent_message_chunk' ? fields(update.content) : undefined;
         if (!child && content?.type !== 'text') finishParagraph(target);
-        const thinking = !child && sessionUpdate === 'agent_thought_chunk' ? fields(update.content) : undefined;
-        if (!child && sessionUpdate !== 'agent_thought_chunk') finishThought(target);
+        const thinking = sessionUpdate === 'agent_thought_chunk' ? fields(update.content) : undefined;
+        if (sessionUpdate !== 'agent_thought_chunk') finishThought(target, sessionId);
         if (thinking?.type === 'text' && typeof thinking.text === 'string' && thinking.text) {
-          if (thought && !equal(thought.target, target)) finishThought(thought.target);
-          thought ??= { target, segmentId: sourceRef, startedAtMs: e.observedAtMs, chunks: [] };
-          thought.chunks.push(thinking.text);
+          const existing = thoughts.get(sessionId);
+          if (existing && !equal(existing.target, target)) finishThought(existing.target, sessionId);
+          let current = thoughts.get(sessionId);
+          if (!current) {
+            const parentToolCallId = child ? p.childCallId?.(sessionId) : undefined;
+            current = { target, segmentId: sourceRef, startedAtMs: e.observedAtMs, chunks: [],
+              ...(parentToolCallId && { parentToolCallId }), ...(child && { taskId: sessionId }) };
+            thoughts.set(sessionId, current);
+          }
+          current.chunks.push(thinking.text);
         }
         const body = JSON.stringify(child ? { sessionId, update } : update);
         const startsTool = sessionUpdate === 'tool_call';
