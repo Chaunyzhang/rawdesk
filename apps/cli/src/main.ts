@@ -78,9 +78,9 @@ async function managedTool(path: string, tool: string, args: string[]) {
     socket.destroy();
   }
 }
-function openInstance(instanceId: string, instanceRoot = localInstanceRoot(homedir(), instanceId)) {
-  if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(instanceId)) throw localFailure('INSTANCE_MISMATCH');
-  return connectLocal({ instanceId, instanceRoot });
+function openInstance(instanceId: string, instanceRoot = localInstanceRoot(homedir(), instanceId), commandId?: string) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(instanceId)) throw localFailure('INSTANCE_MISMATCH', commandId);
+  return connectLocal({ instanceId, instanceRoot }, commandId);
 }
 function scopedEndpoint(instanceId: string) {
   return { instanceId, instanceRoot: process.env.RAWDESK_INSTANCE_ROOT ?? localInstanceRoot(homedir(), instanceId) };
@@ -122,15 +122,21 @@ if (wrapper) {
       const { runOwnerCli } = await import('./owner.js');
       process.exitCode = await presentOwner(() => runOwnerCli(process.argv.slice(2), checkInstance), process.argv.includes('--json'));
     } else {
-      if (typeof requestedId === 'string') checkInstance(requestedId, runtimeCommandId);
-      const executor = typeof requestedId === 'string' && sessionExecutionMode(scopedEndpoint(requestedId)) === 'executor';
+      const envId = process.env.RAWDESK_INSTANCE_ID;
+      const envInstance = process.env.RAWDESK_INSTANCE;
+      if (envId !== undefined && envInstance !== undefined && envId !== envInstance) {
+        throw localFailure('INSTANCE_MISMATCH', runtimeCommandId);
+      }
+      const effectiveInstance = typeof requestedId === 'string' ? requestedId : envId ?? envInstance;
+      if (typeof effectiveInstance === 'string') checkInstance(effectiveInstance, runtimeCommandId);
+      const executor = typeof effectiveInstance === 'string' && sessionExecutionMode(scopedEndpoint(effectiveInstance)) === 'executor';
       const result = await runToolCli(async (instanceId, secret) => {
         const endpoint = scopedEndpoint(instanceId);
         if (executor) {
-          const client = await connectExecutorSession(endpoint);
+          const client = await connectExecutorSession(endpoint, runtimeCommandId);
           return { instance: client.instance, call: command => client.call(secret, command) };
         }
-        const client = await openInstance(instanceId, endpoint.instanceRoot);
+        const client = await openInstance(instanceId, endpoint.instanceRoot, runtimeCommandId);
         return { instance: client.instance, async call(command) {
           const kind = catalog[command.method as keyof typeof catalog]?.kind;
           if (kind !== 'command' && kind !== 'query') throw localFailure('ACCESS_DENIED', command.commandId);

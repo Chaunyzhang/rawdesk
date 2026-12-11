@@ -16,6 +16,9 @@ interface Ports {
   meterCheckpoint?: import('@rawdesk/driver-codex/events').MeterCheckpoint | undefined;
   resume?: { vendorSessionId: string; generation: number };
   session: HostSession; accountRef: string; cwd: string; systemPrompt: string; model?: string; url: string;
+  skillPaths?: readonly string[];
+  skillRoots?: readonly string[];
+  shellEnv?: Record<string, string>;
   // Codex takes it on each turn. agy carries the effort in its model ID; a selection never sets one for agy.
   reasoningEffort?: string;
   // The Agent's own permission mode the role chose. Absent: the Agent's usual setup, and RawDesk answers its questions.
@@ -211,7 +214,7 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
         const init = await request(agy.initialize());
         await p.milestone({ phase: 'initialized', sourceRef: init.evidence.sourceRef });
         const resumeId = p.resume?.vendorSessionId;
-        const openId = agy.open({ cwd: p.cwd, rolePrompt: p.systemPrompt, skillPaths: [],
+        const openId = agy.open({ cwd: p.cwd, rolePrompt: p.systemPrompt, skillPaths: p.skillPaths ?? [],
           mcpServers: [{ name: 'rawdesk', type: 'http', url: p.url, headers: [] }] }, resumeId ? { sessionId: resumeId, confirmedIdle: true, withdrawOldPrompt: false } : undefined);
         const ready = await request(openId);
         const sessionId = resumeId ?? ready.result.sessionId;
@@ -238,7 +241,8 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
       }
       await initializeCodex(io);
       const thread = await openCodexThread(io, { cwd: p.cwd, ...(p.model && { model: p.model }), ...(p.permissionMode && { permissionMode: p.permissionMode }), baseInstructions: p.systemPrompt,
-        skillPaths: [], roleMcp: { name: 'rawdesk', url: p.url } }, p.resume?.vendorSessionId);
+        skillPaths: p.skillPaths ?? [], ...(p.skillRoots?.length && { skillRoots: p.skillRoots }),
+        ...(p.shellEnv && { shellEnv: p.shellEnv }), roleMcp: { name: 'rawdesk', url: p.url } }, p.resume?.vendorSessionId);
       codex = new CodexAppServer(io, { session: p.session, accountRef: p.accountRef, vendorConnectionGeneration: generation,
         live: p.live, claim: () => undefined, // SessionEndpoint persisted the claim before dispatch.
         bindTurn(binding) { turn = binding; if (binding.target.vendorRoundId) turns.set(binding.target.vendorRoundId, binding); },

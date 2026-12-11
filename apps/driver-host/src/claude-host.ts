@@ -1,7 +1,9 @@
 import { sameInstance } from '@rawdesk/contracts/devices';
 import { rootCredentialReader } from './session.js';
 import { localIpcPath } from '@rawdesk/device-transport/local';
+import { managedCliPathFromSearchPath } from '@rawdesk/process-platform/managed-cli';
 import { readProcessSnapshot, socketPeerPid } from '@rawdesk/process-platform/process-identity';
+import { stageTreeSkills, type RoleSkillRef } from './skills.js';
 import { openAttachedPipe } from './reattach.js';
 import { installedDriver } from './installed-runtime.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -41,7 +43,8 @@ export interface ClaudeBootstrap {
   config: {
     accountRef: string; accountConfigVersion: string; executable: string; configDir: string; model: string;
     officialDefaultModel?: boolean; reasoningEffort?: string; permissionMode?: string;
-    systemPrompt: string; settingsVersion: string; account?: RegisteredAccount; authMode?: 'subscription' | 'apiKey'
+    systemPrompt: string; settingsVersion: string; account?: RegisteredAccount; authMode?: 'subscription' | 'apiKey';
+    skills?: readonly RoleSkillRef[];
   }; cwd: string; sockets: string; checkpoint: string; wrapperPath: string;
   workspaceIdentity: ResolvedWorkspace; credentialNames?: Record<string, string>;
 }
@@ -49,7 +52,7 @@ export interface ClaudeBootstrap {
 // For the official default the permit still names the profile model, and the launch leaves it out so Claude
 // uses its own default. A flag next to a model other than the permit's keeps that model; the session refuses it.
 export function claudeLaunchConfig<Config extends ClaudeBootstrap['config']>(config: Config, permitModel: string) {
-  const { model, officialDefaultModel, ...rest } = config;
+  const { model, officialDefaultModel, skills: _skills, ...rest } = config;
   return officialDefaultModel === true && model === permitModel ? { ...rest, officialDefaultModel: true } : { ...rest, model };
 }
 
@@ -183,7 +186,8 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     async acknowledge(frame) { await verified; await pipe!.acknowledge(frame); },
     launch({ command, args, cwd, env }) {
       const events = new EventEmitter();
-      launchEnvironment = { ...env, PATH: boot.wrapperPath };
+      const managedCli = managedCliPathFromSearchPath(boot.wrapperPath);
+      launchEnvironment = { ...env, PATH: boot.wrapperPath, ...(managedCli && { RAWDESK_CLI: managedCli }) };
       verified = call<string>('launch', { command, args, cwd, env }).then(async url => {
         pipe = await openAttachedPipe(boot.sockets, open.tree, header);
         mcpReady.resolve(url);
@@ -244,9 +248,18 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     },
     async resolve() {
       const { environment, systemPrompt } = await readCredentials(boot.open, !!pipe || !!boot.recovery, boot.config.systemPrompt);
+      const managedCli = managedCliPathFromSearchPath(boot.wrapperPath);
+      const staged = stageTreeSkills({ treeDir: dirname(boot.checkpoint), skills: boot.config.skills, forClaude: true });
       return {
         ...claudeLaunchConfig(boot.config, boot.open.permit.binding.model), systemPrompt, ...((initial.resume || initial.recovery?.config?.resumeSession) && { resumeSession: true }),
-        cwd: boot.cwd, environment: { ...(process.env.PATH && { PATH: process.env.PATH }), ...environment }, workspaceIdentity: boot.workspaceIdentity,
+        cwd: boot.cwd,
+        environment: {
+          ...(boot.wrapperPath ? { PATH: boot.wrapperPath } : process.env.PATH ? { PATH: process.env.PATH } : {}),
+          ...(managedCli && { RAWDESK_CLI: managedCli }),
+          ...environment,
+        },
+        ...(staged.claudePluginDir && { plugins: [{ type: 'local' as const, path: staged.claudePluginDir }] }),
+        workspaceIdentity: boot.workspaceIdentity,
         tree: open.tree, driverVersion: claudeDriverVersion, grantVersion: boot.open.permit.binding.grantVersion
       };
     },
@@ -302,7 +315,10 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     async attach(identity) {
       pipe = await openAttachedPipe(initial.sockets, open.tree, header);
       launchEnvironment = initial.recovery!.environment;
+      const managedCli = managedCliPathFromSearchPath(boot.wrapperPath);
+      const staged = stageTreeSkills({ treeDir: dirname(boot.checkpoint), skills: boot.config.skills, forClaude: true });
       const config = initial.recovery!.config ?? { ...claudeLaunchConfig(boot.config, boot.open.permit.binding.model), cwd: boot.cwd, tree: open.tree,
+        ...(staged.claudePluginDir && { plugins: [{ type: 'local' as const, path: staged.claudePluginDir }] }),
         ...(initial.resume && { resumeSession: true }), workspaceIdentity: boot.workspaceIdentity, environment: initial.recovery!.environment,
         driverVersion: claudeDriverVersion, grantVersion: boot.open.permit.binding.grantVersion };
       try { await session.reattach(identity, config, pipe, initial.recovery!.launch); }

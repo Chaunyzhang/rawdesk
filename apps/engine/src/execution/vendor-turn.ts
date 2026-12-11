@@ -271,5 +271,5 @@ export function prepareAdoption({ db, idle, prepareWake, now = Date.now }: Adopt
     ...(typeof seat.reasoningEffort === 'string' && { reasoningEffort: seat.reasoningEffort }),
     ...(typeof seat.permissionMode === 'string' && { permissionMode: seat.permissionMode }) };
   return { intent, scope: seatScope, request, credentials, configuration: reuse.configuration, reuse, previous: undefined,
-    systemPrompt: reuse.systemPrompt, config, budget };
+    systemPrompt: reuse.systemPrompt, ...(reuse.skills?.length && { skills: reuse.skills }), config, budget };
 }

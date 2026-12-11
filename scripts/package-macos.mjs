@@ -132,6 +132,8 @@ export function stageRuntime(target, version = defaultVersion) {
   }
   mkdirSync(join(version, 'apps/supervisor/config'), { recursive: true });
   cpSync(join(root, 'apps/supervisor/config/agent-profiles.json'), join(version, 'apps/supervisor/config/agent-profiles.json'));
+  const skillsRoot = join(root, 'skills');
+  if (existsSync(skillsRoot)) cpSync(skillsRoot, join(version, 'skills'), { recursive: true });
   const pluginsRoot = join(root, 'plugins');
   if (existsSync(pluginsRoot)) {
     for (const entry of readdirSync(pluginsRoot, { withFileTypes: true })) {
