@@ -39,7 +39,7 @@ it('registers servers with expectedVersion on the envelope, and lets the owner a
   expect(run('mcp.setServer', { server: github }, 0)).toMatchObject({ error: { code: 'WRITE_CONFLICT', location: 'expectedVersion' } });
   const changed = { ...github, args: ['-y', '@modelcontextprotocol/server-github@1'] };
   expect(run('mcp.setServer', { server: changed }, 1, f.caller('leader'))).toMatchObject({ result: { server: changed, version: 2 } });
-  expect(await list()).toEqual({ servers: [{ server: figma, version: 1 }, { server: changed, version: 2 }] });
+  expect(await list()).toEqual({ servers: [{ server: figma, version: 1, awaitingOwner: true }, { server: changed, version: 2, awaitingOwner: true }] });
   // The version goes on the envelope, not in params, and a change has to name it.
   expect(valid(f.request('mcp.setServer', { server: github }))).toBe(false);
   expect(valid(f.request('mcp.setServer', { server: github, expectedVersion: 2 }, 2))).toBe(false);

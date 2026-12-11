@@ -253,9 +253,10 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     async resolve() {
       const { environment, systemPrompt, missing } = await readCredentials(boot.open, !!pipe || !!boot.recovery, boot.config.systemPrompt);
       const managedCli = managedCliPathFromSearchPath(boot.wrapperPath);
-      // Settled once for this CLI: a later open of the same tree has the same servers and credentials.
-      roleMcp ??= roleMcpPlan(boot.config, { environment, names: boot.credentialNames ?? {}, missing },
-        { path: boot.wrapperPath ?? process.env.PATH, cwd: boot.cwd });
+      // Settled once for this CLI: a later open of the same tree has the same servers and credentials. An engine from
+      // before MCP selection sends neither field and would refuse a report that names servers.
+      if (boot.config.mcpServers || boot.config.mcpWithheld) roleMcp ??= roleMcpPlan(boot.config,
+        { environment, names: boot.credentialNames ?? {}, missing }, { path: boot.wrapperPath ?? process.env.PATH, cwd: boot.cwd });
       const staged = stageTreeSkills({ treeDir: dirname(boot.checkpoint), skills: boot.config.skills, forClaude: true });
       return {
         ...claudeLaunchConfig(boot.config, boot.open.permit.binding.model), systemPrompt, ...((initial.resume || initial.recovery?.config?.resumeSession) && { resumeSession: true }),
@@ -266,7 +267,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
           ...environment,
         },
         ...(staged.claudePluginDir && { plugins: [{ type: 'local' as const, path: staged.claudePluginDir }] }),
-        workspaceIdentity: boot.workspaceIdentity, roleMcp,
+        workspaceIdentity: boot.workspaceIdentity, ...(roleMcp && { roleMcp }),
         tree: open.tree, driverVersion: claudeDriverVersion, grantVersion: boot.open.permit.binding.grantVersion
       };
     },

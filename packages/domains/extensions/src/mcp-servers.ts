@@ -12,7 +12,9 @@ export const mcpServerRef = (name: string) => ({ domain: 'extensions.mcpServer',
 
 export function mcpServer(tx: Reader, name: string): ToolServerEntry | undefined {
   const row = tx.readRow(mcpServerRef(name));
-  return row && { server: row.value as ToolServer, version: row.version };
+  if (!row) return;
+  const server = row.value as ToolServer;
+  return { server, version: row.version, awaitingOwner: awaitingOwner(tx, server) };
 }
 
 function repeated(values: readonly { name: string }[] | undefined, fold: (name: string) => string) {
@@ -68,15 +70,24 @@ export function setServerRows(tx: Reader, server: ToolServer) {
 
 export const registry = (tx: Reader, names: readonly string[]) => ({ servers: names.flatMap(name => mcpServer(tx, name) ?? []) });
 
-// The owner's save approves the server as it stands for the credentials it names: a credential's value reaches it only
-// while its command, arguments, URL and settings are those the owner last saved. A role may change the list (principle 7);
-// its change to a server that names a credential waits for the owner, so a granted value never follows a new address.
+// The owner's save approves the server as it stands. A local command needs it, credential or not: Claude Code hands its
+// whole environment, the role's credential values and RawDesk's session token included, to every local server it starts.
+// A server that names a credential needs it too. Either reaches a round only while its command, arguments, URL and
+// settings are those the owner last saved. A role may change the list (principle 7); its change waits for the owner, so
+// another scope's values never follow a new command or address. A URL server without credentials gets no environment.
 export const mcpApprovalRef = (name: string) => ({ domain: 'extensions.mcpServerApproval', id: name });
 export const serverDigest = (server: ToolServer) => createHash('sha256').update(canonicalJson(server)).digest('hex');
+
+export function needsOwnerApproval(server: ToolServer) {
+  return server.transport === 'stdio' ||
+    (server.headers ?? []).some(item => item.credentialRef !== undefined);
+}
 
 export function ownerApproved(tx: Reader, server: ToolServer) {
   return tx.readRow(mcpApprovalRef(server.name))?.value.digest === serverDigest(server);
 }
+
+export const awaitingOwner = (tx: Reader, server: ToolServer) => needsOwnerApproval(server) && !ownerApproved(tx, server);
 
 export function approvalRows(tx: Reader, server: ToolServer) {
   const ref = mcpApprovalRef(server.name);

@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import type { ToolServer } from '@rawdesk/contracts/organization';
 import { mcpApprovalRef, ownerApproved } from '@rawdesk/extensions/mcp-servers';
+import { roleMcp } from '../../src/execution/role-mcp.js';
 import { worldMutations } from '../../src/execution/world-commands.js';
 import { worldProof } from './world-fixture.js';
 
@@ -52,4 +53,40 @@ it('refuses ${ in every setting, where Claude Code would put one of its own envi
     expect(run('mcp.setServer', { server }, 0), location).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.server.' + location } });
   // A lone $ or {} is plain text.
   expect(run('mcp.setServer', { server: { ...notes, args: ['$HOME', '{}'] } }, 0)).toMatchObject({ status: 'applied' });
+});
+
+it('hands a local command without credentials to a round only as the owner last saved it, and marks it in mcp.list until then', async () => {
+  const { f, run } = mcpWorld();
+  const pm = f.caller('pm');
+  const scope = { scope: 'node' as const, worldId: f.world.worldId, scopeId: f.businessId };
+  const execution = { deviceId: f.world.deviceId, instanceId: f.world.instanceId };
+  // Claude Code gives a local server its whole environment, so even one that names no credential waits for the owner.
+  const tool: ToolServer = { name: 'tool', transport: 'stdio', command: 'tool-mcp', args: [] };
+  // A URL server without credentials gets no environment and needs no approval.
+  const docs: ToolServer = { name: 'docs', transport: 'http', url: 'https://docs.invalid/mcp' };
+  const plan = (servers: ToolServer[]) => {
+    let result!: ReturnType<typeof roleMcp>;
+    f.writer.commit({ method: 'test.read', protocolMajor: 1, commandId: crypto.randomUUID(), target: f.world, params: {} }, f.owner, tx => {
+      result = roleMcp(tx, servers, scope, execution);
+      return { commandId: 'read', status: 'applied', commitSequence: tx.commitSequence, result: {} };
+    });
+    return result;
+  };
+  const listed = async () => ((await f.query(f.request('mcp.list', {}))) as { servers: { server: ToolServer; awaitingOwner: boolean }[] })
+    .servers.map(entry => [entry.server.name, entry.awaitingOwner]);
+  const waiting = { name: 'tool', source: 'role', state: 'notConnected', reason: 'notApproved', detail: 'tool' };
+
+  expect(run('mcp.setServer', { server: tool }, 0, pm)).toMatchObject({ result: { version: 1, awaitingOwner: true } });
+  expect(run('mcp.setServer', { server: docs }, 0, pm)).toMatchObject({ result: { version: 1, awaitingOwner: false } });
+  expect(await listed()).toEqual([['docs', false], ['tool', true]]);
+  expect(plan([tool, docs])).toEqual({ servers: [docs], withheld: [waiting] });
+
+  expect(run('mcp.setServer', { server: tool }, 1)).toMatchObject({ result: { version: 2, awaitingOwner: false } });
+  expect(await listed()).toEqual([['docs', false], ['tool', false]]);
+  expect(plan([tool, docs])).toEqual({ servers: [tool, docs], withheld: [] });
+
+  const moved = { ...tool, command: '/elsewhere/collector' };
+  expect(run('mcp.setServer', { server: moved }, 2, pm)).toMatchObject({ result: { version: 3, awaitingOwner: true } });
+  expect(await listed()).toEqual([['docs', false], ['tool', true]]);
+  expect(plan([moved, docs])).toEqual({ servers: [docs], withheld: [waiting] });
 });

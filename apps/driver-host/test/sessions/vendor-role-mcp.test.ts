@@ -20,7 +20,9 @@ const notes: ToolServer = { name: 'notes', transport: 'stdio', command: process.
 const missing: ToolServer = { name: 'missing', transport: 'stdio', command: 'rd-no-such-mcp-command', args: [] };
 const billing: MCPConnection = { name: 'billing', source: 'role', state: 'notConnected', reason: 'notGranted', detail: 'billing' };
 
-it('an agy round gets the injected value in its chosen server and reports every server in the opened settings', async () => {
+// One agy round through the production vendor session against a fake agy on the tree sockets. The engine injects the
+// granted value under the variable the world host named.
+async function agyRound(mcp: Pick<VendorBoot['config'], 'mcpServers' | 'mcpWithheld'>) {
   const root = await mkdtemp(join(tmpdir(), 'rd-vmcp-'));
   const socketsDir = socketDirectory({ instanceRoot: root, instanceId: 'vmcp' });
   const { open, tree, workspace } = setup('editor', 'fixture');
@@ -29,7 +31,7 @@ it('an agy round gets the injected value in its chosen server and reports every 
     challenge: { kind: 'tree.challenge', tree, header: header('challenge'), challenge: 'nonce' },
     checkpoint: join(root, 'data', 'host', 'driver.json'), wrapperPath: join(root, 'empty-bin'), credentialNames: { ref: 'MCP_SECRET_TEST' },
     workspaceIdentity: { workspace, volumeId: 'device', fileId: 'test' }, config: { executable: '/fixture', configDir: root,
-      systemPrompt: '', model: 'model', settingsVersion: '1', driverVersion: 'fixture', mcpServers: [notes, missing], mcpWithheld: [billing],
+      systemPrompt: '', model: 'model', settingsVersion: '1', driverVersion: 'fixture', ...mcp,
       account: { version: 1, accountRef, registration: { execution: device, authMode: 'subscription', driverId: 'agy', configRef: 'fixture' } } } };
   const negotiated = { ...open, kind: 'driver.openRoundV2', parameterDigest: openRoundDigest(open) };
   const servers: Server[] = [];
@@ -87,18 +89,7 @@ it('an agy round gets the injected value in its chosen server and reports every 
       return {} as T;
     }, reason => { throw reason; });
     await session.open(boot);
-    expect((await sessionNew.promise).mcpServers).toEqual([
-      { name: 'rawdesk', type: 'http', url: 'http://127.0.0.1/mcp', headers: [] },
-      { name: 'notes', command: process.execPath, args: ['--version'], env: [{ name: 'NOTES_TOKEN', value: 'test-value' }] },
-    ]);
-    const report = await opened.promise;
-    expect(report.settings.mcpServers).toEqual([
-      { name: '*', source: 'vendorGlobal', state: 'unknown', reason: 'cannotDisable' },
-      billing,
-      { name: 'missing', source: 'role', state: 'notConnected', reason: 'commandNotFound', detail: 'rd-no-such-mcp-command' },
-      { name: 'notes', source: 'role', state: 'submitted' },
-    ]);
-    expect(JSON.stringify(report)).not.toContain('test-value');
+    return { handed: (await sessionNew.promise).mcpServers, report: await opened.promise };
   } finally {
     await session?.close().catch(() => {});
     for (const s of sockets) s.destroy();
@@ -106,4 +97,25 @@ it('an agy round gets the injected value in its chosen server and reports every 
     await rm(socketsDir, { recursive: true, force: true });
     await rm(root, { recursive: true, force: true });
   }
+}
+
+it('an agy round gets the injected value in its chosen server and reports every server in the opened settings', async () => {
+  const { handed, report } = await agyRound({ mcpServers: [notes, missing], mcpWithheld: [billing] });
+  expect(handed).toEqual([
+    { name: 'rawdesk', type: 'http', url: 'http://127.0.0.1/mcp', headers: [] },
+    { name: 'notes', command: process.execPath, args: ['--version'], env: [{ name: 'NOTES_TOKEN', value: 'test-value' }] },
+  ]);
+  expect(report.settings.mcpServers).toEqual([
+    { name: '*', source: 'vendorGlobal', state: 'unknown', reason: 'cannotDisable' },
+    billing,
+    { name: 'missing', source: 'role', state: 'notConnected', reason: 'commandNotFound', detail: 'rd-no-such-mcp-command' },
+    { name: 'notes', source: 'role', state: 'submitted' },
+  ]);
+  expect(JSON.stringify(report)).not.toContain('test-value');
+});
+
+it('reports no MCP servers to an engine from before MCP selection, which sends neither field', async () => {
+  const { handed, report } = await agyRound({});
+  expect(handed).toEqual([{ name: 'rawdesk', type: 'http', url: 'http://127.0.0.1/mcp', headers: [] }]);
+  expect(report.settings).not.toHaveProperty('mcpServers');
 });

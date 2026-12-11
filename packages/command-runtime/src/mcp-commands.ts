@@ -1,7 +1,7 @@
 import type { ErrorCode, FailedReceipt } from '@rawdesk/contracts/base';
 import type { RemoveToolServerParams, RemovedToolServer, SetToolServerParams, ToolServerEntry } from '@rawdesk/contracts/organization';
 import type { SessionToken } from '@rawdesk/contracts/work';
-import { approvalRows, invalidServer, mcpApprovalRef, mcpServerRef, setServerRows } from '@rawdesk/extensions/mcp-servers';
+import { approvalRows, awaitingOwner, invalidServer, mcpApprovalRef, mcpServerRef, setServerRows } from '@rawdesk/extensions/mcp-servers';
 import { canAppointRole } from '@rawdesk/organization/workers';
 import type { CommandHandler } from './execute.js';
 import { reviseRoleSettings } from './organization-commands.js';
@@ -31,8 +31,9 @@ export function mcpHandlers(rolesUsing: (tx: TransactionReader, name: string) =>
       if (invalid) return failed(command.commandId, 'INVALID_ARGUMENT', 'params.server.' + invalid);
       const rows = setServerRows(tx, server);
       // The owner's save also approves the server for the credentials it names; a role's save leaves the approval as it was.
-      return { status: 'applied', result: { server, version: rows[0]!.next.version },
-        changes: { rows: caller.principal === 'owner' ? [...rows, ...approvalRows(tx, server)] : rows } };
+      const owner = caller.principal === 'owner';
+      return { status: 'applied', result: { server, version: rows[0]!.next.version, awaitingOwner: !owner && awaitingOwner(tx, server) },
+        changes: { rows: owner ? [...rows, ...approvalRows(tx, server)] : rows } };
     },
   };
   const removeServer: CommandHandler<RemovedToolServer> = {

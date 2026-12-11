@@ -1558,10 +1558,10 @@ pub struct McpConnection {
     pub name: String,
 
     /// noCredentials: the server names a credential, and the role's execution scope carries
-    /// none; notApproved: the server names a credential, and its command, arguments, URL or
-    /// settings changed since the owner last saved it with mcp.setServer, which approves it
-    /// again; notGranted: the role's execution scope has no grant for a credential of the server
-    /// on this computer; credentialUnavailable: granted, but its value could not be read;
+    /// none; notApproved: the server is a local command or names a credential, and the owner has
+    /// not saved it with mcp.setServer as it now stands (a role added or changed it);
+    /// notGranted: the role's execution scope has no grant for a credential of the server on
+    /// this computer; credentialUnavailable: granted, but its value could not be read;
     /// grantChanged: the grant changed after the round was prepared; unsafeValue: a setting
     /// holds ${, which an Agent program would replace with one of its own environment variables;
     /// commandNotFound: the command is not found on the computer that runs the role;
@@ -1575,10 +1575,10 @@ pub struct McpConnection {
 }
 
 /// noCredentials: the server names a credential, and the role's execution scope carries
-/// none; notApproved: the server names a credential, and its command, arguments, URL or
-/// settings changed since the owner last saved it with mcp.setServer, which approves it
-/// again; notGranted: the role's execution scope has no grant for a credential of the server
-/// on this computer; credentialUnavailable: granted, but its value could not be read;
+/// none; notApproved: the server is a local command or names a credential, and the owner has
+/// not saved it with mcp.setServer as it now stands (a role added or changed it);
+/// notGranted: the role's execution scope has no grant for a credential of the server on
+/// this computer; credentialUnavailable: granted, but its value could not be read;
 /// grantChanged: the grant changed after the round was prepared; unsafeValue: a setting
 /// holds ${, which an Agent program would replace with one of its own environment variables;
 /// commandNotFound: the command is not found on the computer that runs the role;
