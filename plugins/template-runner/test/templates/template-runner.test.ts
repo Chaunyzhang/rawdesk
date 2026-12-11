@@ -523,5 +523,18 @@ describe('template-runner, template-company, and constraints', () => {
     await expect(
       instanceRunner.callTool('templates.createOrganization', { templateId: 'template-company', name: ' ' }, host),
     ).rejects.toThrow();
+
+    // Templated roles omit permissionMode / selection so newly created roles default to Full Access across drivers.
+    const tpl = loadTemplate(companyDir);
+    for (const step of toCreateOrgSteps(tpl, 'T')) {
+      expect(step).not.toHaveProperty('permissionMode');
+      if ('selection' in step) expect((step as { selection?: Record<string, unknown> }).selection).not.toHaveProperty('permissionMode');
+    }
+    const org1Snap = await host.readOrg(org1.orgId);
+    expect(org1Snap.roles.length).toBeGreaterThanOrEqual(3);
+    for (const role of org1Snap.roles) {
+      expect(role).not.toHaveProperty('permissionMode');
+      expect(role).not.toHaveProperty('selection');
+    }
   });
 });

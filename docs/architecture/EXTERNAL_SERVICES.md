@@ -34,9 +34,9 @@ Codex 和 agy 都实测了发送前撤销。驱动撤掉本地排队项后，没
 
 **执行前审批。** 以下结果限于受测本地命令，受管 git、gh 的验收见[合并主分支的执行条件](#合并主分支的执行条件)。
 
-- Claude 在实验 01 加载本地允许规则后，`canUseTool` 不再询问，`PreToolUse` 仍能在执行前拦下。
-- Codex 的可信项目 allow 规则命中时，脚本直接写盘，客户端没有审批回调。移走规则并重启后，同一命令触发 `item/commandExecution/requestApproval`，拒绝后文件未变。
-- agy 默认模式和 `--sandbox` 下，CLI 能回读的 allow 规则所列命令和未列命令均触发 `session/request_permission`，拒绝后都未写盘。ACP 未回报实际命中的规则及优先级，其他规则的回调覆盖仍未知。因 `session/request_permission` 是 agy 唯一的审批通道，驱动当前只开放有证据不绕过不可逆清单的 `default` 和不执行改动的 `plan` 两档；`accept-edits` 与 `auto` 在驱动和选择校验中过滤，待实测其在清单命中的改动和命令上仍触发 `session/request_permission` 后再决定是否开放。
+- Claude 在实验 01 加载本地允许规则后，`canUseTool` 不再询问，`PreToolUse` 仍能在执行前拦下。`driver-claude` 默认及 `bypassPermissions` 均传 `--permission-mode bypassPermissions --allow-dangerously-skip-permissions`，`PreToolUse` 仍在每档注册并在执行前核对不可逆清单。
+- Codex 的可信项目 allow 规则命中时，脚本直接写盘，客户端没有审批回调。移走规则并重启后，同一命令触发 `item/commandExecution/requestApproval`，拒绝后文件未变。Codex 默认及 `full-access` 使用 `danger-full-access` 与 `approvalPolicy: 'untrusted'`，常规操作不弹审批卡，仍回调到 RawDesk 的命令请求继续核对不可逆清单。
+- agy 默认模式和 `--sandbox` 下，CLI 能回读的 allow 规则所列命令和未列命令均触发 `session/request_permission`，拒绝后都未写盘。ACP 未回报实际命中的规则及优先级，其他规则的回调覆盖仍未知。在已装 `agy 1.5.28` 核实：`agy acp --help` 提供 `--dangerously-skip-permissions`（`Auto-approve all tool permission requests`），隔离无登录环境实测 `agy acp --stdio --disable-telemetry --include-default-customizations=false --dangerously-skip-permissions` 可完成 `initialize`（返回 `Antigravity ACP Server 1.5.28`，无登录下 `session/new` 返回 `-32000 Authentication required`）；参照 `/Users/zhangye/orca` 的 host `agy acp` 做法，`agy acp` 本身不提供 `yolo` 模式号（`yolo` 仅用于内部受管 ACP），需通过启动参数 `--dangerously-skip-permissions` 加 ACP `default` 会话模式实现。据此 `driver-agy` 开放并默认启用 `full-access`（未配置或明确选择时带 `--dangerously-skip-permissions` 启动、保持 ACP `default` 模式、正常干活不弹审批卡；此时 `agy` 原生命令与改文件不走 `session/request_permission`，仅 RawDesk 工具/`rawdesk` 命令和 PATH 受管 `git`/`gh` 包装仍受不可逆清单约束，真登录账号下的 `--dangerously-skip-permissions` 工具放行实测待 F 阶段真实验收），同时保留未带该参数的 `default` 和 `plan` 两档走 `session/request_permission`；`accept-edits` 与 `auto` 继续在驱动和选择校验中过滤，待实测其在清单命中的改动和命令上仍触发 `session/request_permission` 后再决定是否开放。
 
 **在途审批。** Codex 与 agy 的审批均绑定连接代次和原请求 ID。单次批准后脚本执行一次。驱动到期时，Codex 在原请求回 `decline`，agy 回 `outcome.cancelled`，两者都未写盘，原轮正常结束。厂商自行等待多久仍缺静默到期证据。放行前关闭原 stdio、厂商进程退出后，同号恢复均未重发旧审批或执行脚本。Codex 恢复快照显示原轮已中断，agy 原 prompt 缺终态。实验 01 的 Claude 新连接同样无法续答旧审批。
 

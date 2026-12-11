@@ -7,7 +7,7 @@ import { checkExecutionFrame, type AuthenticatedRoundLink, type ExecutionFrame, 
 import { negotiate, sessionParameters, type AgySessionConfig } from './capabilities.js';
 import { nonEmptyString, object, permissionRequest, permissionResult, promptTerminal, type AgyPermission, type Fields,
   type Observation, type Prompt, type RpcId } from './events.js';
-import { agyModeTable } from './models.js';
+import { agyAcpModes } from './models.js';
 
 interface Session {
   models: string[];
@@ -295,7 +295,7 @@ export class AgyConnection implements TrustedExecutionPort {
         s.models = Array.isArray(models) ? models.map(item => object(item)?.modelId).filter(nonEmptyString) : [];
       }
       if (result.modes !== undefined) {
-        s.modes = (agyModeTable(result.modes, false) ?? []).map(row => row.mode);
+        s.modes = agyAcpModes(result.modes);
       }
       if (s.recovery) {
         if (s.recovery.id !== id) return [response, ...this.disconnect('Overlapping ACP session responses')];

@@ -21,7 +21,8 @@ import { createSessionTools } from '../../src/mcp/server.js';
 import { groups } from '../../src/runtime/readers.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { mailHandlers } from '../../src/server.js';
-import { business, ceo, editor, fixture, global, host, owner, world } from '../support/world.js';
+import { takePermissionReply } from '../../src/execution/provider-requests.js';
+import { business, ceo, editor, fixture, global, host, office, owner, studio, world } from '../support/world.js';
 import { header, link, running } from '../support/role-commands.js';
 
 const roleActor = sessionCaller({ ...global, role: ceo, tokenDigest: '1'.repeat(64), execution: host, revoked: false,
@@ -31,18 +32,28 @@ const claudeTable = {
   state: 'listed', observedAtMs: 1, sourceRef: 'claude/probe',
   models: [{ model: 'claude-sonnet-x', aliases: ['sonnet'], efforts: ['high'], isDefault: true }],
   permissionModes: [
-    { mode: 'default', asks: true, isDefault: true },
+    { mode: 'default', asks: true },
     { mode: 'acceptEdits', asks: true },
     { mode: 'plan', asks: true },
-    { mode: 'bypassPermissions', asks: false },
+    { mode: 'bypassPermissions', asks: false, isDefault: true },
   ],
 };
 const agyTable = {
   state: 'listed', observedAtMs: 1, sourceRef: 'acp/new',
   models: [{ model: 'gemini-x', efforts: [], isDefault: true }],
   permissionModes: [
-    { mode: 'default', asks: true, isDefault: true },
+    { mode: 'default', asks: true },
     { mode: 'plan', asks: true },
+    { mode: 'full-access', displayName: 'Full Access', description: '这一档下 Antigravity 自己执行的命令不经审批', asks: false, isDefault: true },
+  ],
+};
+const codexTable = {
+  state: 'listed', observedAtMs: 1, sourceRef: 'codex/probe',
+  models: [{ model: 'gpt-5', efforts: ['medium'], isDefault: true }],
+  permissionModes: [
+    { mode: 'read-only', asks: true },
+    { mode: 'auto', asks: true },
+    { mode: 'full-access', asks: false, isDefault: true },
   ],
 };
 
@@ -52,23 +63,29 @@ function setup(withAgyList = false) {
   onTestFinished(() => { f.db.close(); rmSync(root, { recursive: true, force: true }); });
   const claudeReg = { execution: host, driverId: 'claude', authMode: 'subscription' as const, configRef: 'claude' };
   const agyReg = { execution: host, driverId: 'agy', authMode: 'subscription' as const, configRef: 'agy' };
+  const codexReg = { execution: host, driverId: 'codex', authMode: 'subscription' as const, configRef: 'codex' };
   const claudePaths = { executable: join(root, 'claude'), configDir: join(root, '.claude') };
   const agyPaths = { executable: join(root, 'agy'), configDir: join(root, '.agy') };
+  const codexPaths = { executable: join(root, 'codex'), configDir: join(root, '.codex') };
   writeFileSync(join(root, 'execution.json'), JSON.stringify({
     accounts: {
       claude: { driverId: 'claude', ...claudePaths, model: 'claude-sonnet-x', driverVersion: 'sdk', currency: 'USD', estimatedMicros: 0, estimateSource: 'fixture', windows: [],
         contextCapacity: { model: 'claude-sonnet-x', contextTokens: 16000, outputReserveTokens: 256, estimateMarginTokens: 256 } },
       agy: { driverId: 'agy', ...agyPaths, model: 'gemini-x', driverVersion: 'acp', currency: 'USD', estimatedMicros: 0, estimateSource: 'fixture', windows: [],
         contextCapacity: { model: 'gemini-x', contextTokens: 16000, outputReserveTokens: 256, estimateMarginTokens: 256 } },
+      codex: { driverId: 'codex', ...codexPaths, model: 'gpt-5', driverVersion: 'app', currency: 'USD', estimatedMicros: 0, estimateSource: 'fixture', windows: [],
+        contextCapacity: { model: 'gpt-5', contextTokens: 16000, outputReserveTokens: 256, estimateMarginTokens: 256 } },
     },
     localAgents: [
       { name: 'Claude', state: 'available', version: '1.0.0', ...claudePaths, registration: claudeReg },
-      { name: 'Agy', state: 'available', version: '1.5.27', ...agyPaths, registration: agyReg },
+      { name: 'Agy', state: 'available', version: '1.5.28', ...agyPaths, registration: agyReg },
+      { name: 'Codex', state: 'available', version: '0.171.0', ...codexPaths, registration: codexReg },
     ],
   }));
   writeFileSync(join(root, 'agent-models.json'), JSON.stringify({
     entries: {
       claude: { driverId: 'claude', ...claudePaths, table: claudeTable },
+      codex: { driverId: 'codex', ...codexPaths, table: codexTable },
       ...(withAgyList ? { agy: { driverId: 'agy', ...agyPaths, table: agyTable } } : {}),
     },
   }));
@@ -80,7 +97,8 @@ function setup(withAgyList = false) {
     liveControls: new Map(), idle: new Map(), profilesChanged() {}, committed: { postMessage() {} }, schedule() {}, toolDescriptions: () => '' });
   const claudeRef = f.write(tx => { const r = registerAccount(tx, claudeReg); tx.apply(r.changes); return r.result.accountRef; });
   const agyRef = f.write(tx => { const r = registerAccount(tx, agyReg); tx.apply(r.changes); return r.result.accountRef; });
-  return { ...f, root, options, commit, placement: placement.handlers, claudeRef, agyRef };
+  const codexRef = f.write(tx => { const r = registerAccount(tx, codexReg); tx.apply(r.changes); return r.result.accountRef; });
+  return { ...f, root, options, commit, placement: placement.handlers, claudeRef, agyRef, codexRef };
 }
 
 it('validates permissionMode on selectAgent with and without loginRef, propagates to prepareRound, and enforces M1/S6 for agy', async () => {
@@ -112,13 +130,15 @@ it('validates permissionMode on selectAgent with and without loginRef, propagate
 
   // M1: once agy has its mode list, plan is accepted and auto / accept-edits are rejected.
   const g = setup(true);
-  const gSelect = (commandId: string, permissionMode: string) => g.placement.get('occupancy.selectAgent')!({
-    protocolMajor: 1, commandId, method: 'occupancy.selectAgent', target: editor, expectedVersion: 0,
+  const gSelect = (commandId: string, permissionMode: string, expectedVersion = 0) => g.placement.get('occupancy.selectAgent')!({
+    protocolMajor: 1, commandId, method: 'occupancy.selectAgent', target: editor, expectedVersion,
     params: { agent: { driverId: 'agy', execution: host }, scope: business('a'), permissionMode, occupancyGeneration: 0 },
   }, owner);
   expect(await gSelect('agy-auto', 'auto')).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.permissionMode' } });
   expect(await gSelect('agy-ae', 'accept-edits')).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.permissionMode' } });
-  expect(await gSelect('agy-plan', 'plan')).toMatchObject({ status: 'applied' });
+  expect(await gSelect('agy-full', 'full-access', 0)).toMatchObject({ status: 'applied' });
+  expect(await gSelect('agy-default', 'default', 1)).toMatchObject({ status: 'applied' });
+  expect(await gSelect('agy-plan', 'plan', 2)).toMatchObject({ status: 'applied' });
 });
 
 it('rejects role callers supplying permissionMode (string or null) at all four entries while preserving inherited mode (M2)', async () => {
@@ -271,4 +291,80 @@ it('preserves seat permissionMode in prepareAdoption config for adopted vendorTu
   if (typeof plan !== 'object') throw Error('Expected adoption plan');
   // Config uses the seat's permissionMode ('default'), not the profile's ('bypassPermissions').
   expect(plan.config).toMatchObject({ permissionMode: 'default' });
+});
+
+it('defaults unconfigured, newly created, and cleared roles to Full Access across all three drivers while preserving explicit default selections', async () => {
+  const f = setup(true);
+  const create = mailHandlers(world, f.root, creatorAgent(f.root))('organization.create');
+  const createRole = (id: string, selection?: HarnessSelection) => execute(f.writer, {
+    protocolMajor: 1, commandId: 'cr-' + id, expectedVersion: 0, target: world, method: 'organization.create',
+    params: { kind: 'role', id, displayName: id, executionScope: global, ...(selection && { selection }) },
+  }, owner, create);
+
+  // 1. Newly created roles without permissionMode across Codex, Claude, and agy omit permissionMode (land on Full Access).
+  for (const [id, accountRef] of [['new-codex', f.codexRef], ['new-claude', f.claudeRef], ['new-agy', f.agyRef]] as const) {
+    expect(createRole(id, { accountRef })).toMatchObject({ status: 'applied' });
+    const roleAddr = { ...world, roleId: id };
+    expect(f.write(tx => readAccountBinding(tx, roleAddr, global)?.selection)).not.toHaveProperty('permissionMode');
+    expect(f.post(global, 'wake-' + id, office, roleAddr).status).toBe('received');
+    const wake = prepareRound({ options: f.options, world, db: f.db, commit: f.commit, idle: new Map(), prepareWake: prepareMailWake }, roleAddr);
+    expect(wake?.config.permissionMode).toBeUndefined();
+  }
+
+  // 2. Unconfigured parent spawning a worker leaves the worker without permissionMode (lands on Full Access).
+  const spawn = assignmentHandlers({ settingsFor: assignmentSettings(f.options as never, world),
+    sessions: {} as never, artifacts: {} as never })['organization.spawnWorker'];
+  expect(await f.placement.get('occupancy.selectAgent')!({ protocolMajor: 1, commandId: 'ceo-unconf', method: 'occupancy.selectAgent',
+    target: ceo, expectedVersion: 0, params: { agent: { driverId: 'agy', execution: host }, scope: global, occupancyGeneration: 0 } }, owner))
+    .toMatchObject({ status: 'applied' });
+  const spawned = execute(f.writer, { protocolMajor: 1, commandId: 'spawn-full', method: 'organization.spawnWorker',
+    target: ceo, params: { displayName: 'unconf-worker', baseRoleId: editor.roleId } }, owner, spawn);
+  if (!('result' in spawned)) throw Error(JSON.stringify(spawned));
+  const workerRole = (spawned.result as Worker).role;
+  expect(f.write(tx => readAccountBinding(tx, workerRole, global)?.selection)).not.toHaveProperty('permissionMode');
+  expect(f.write(tx => tx.readRow({ domain: 'occupancy.current', id: workerRole.roleId })?.value)).not.toHaveProperty('permissionMode');
+
+  // 3. Clearing an explicit 'default' back to null removes the stored string mode so it lands on Full Access again.
+  expect(await f.placement.get('occupancy.selectAgent')!({ protocolMajor: 1, commandId: 'ed-explicit', method: 'occupancy.selectAgent',
+    target: editor, expectedVersion: 0, params: { agent: { driverId: 'claude', execution: host }, scope: business('a'),
+      permissionMode: 'default', occupancyGeneration: 0 } }, owner)).toMatchObject({ status: 'applied' });
+  expect(f.write(tx => readAccountBinding(tx, editor, business('a'))?.selection)).toMatchObject({ permissionMode: 'default' });
+  expect(await f.placement.get('occupancy.selectAgent')!({ protocolMajor: 1, commandId: 'ed-clear', method: 'occupancy.selectAgent',
+    target: editor, expectedVersion: 1, params: { agent: { driverId: 'claude', execution: host }, scope: business('a'),
+      permissionMode: null, occupancyGeneration: 0 } }, owner)).toMatchObject({ status: 'applied' });
+  expect(f.write(tx => readAccountBinding(tx, editor, business('a'))?.selection)).toMatchObject({ permissionMode: null });
+  expect(f.post(business('a'), 'wake-cleared', studio, editor).status).toBe('received');
+  const clearedWake = prepareRound({ options: f.options, world, db: f.db, commit: f.commit, idle: new Map(), prepareWake: prepareMailWake }, editor);
+  expect(clearedWake?.config.permissionMode).toBeUndefined();
+
+  // 4. Existing data: explicitly stored 'default' on Claude or agy stays 'default' (asking), whereas omitted stays Full Access.
+  for (const [id, accountRef] of [['keep-claude', f.claudeRef], ['keep-agy', f.agyRef]] as const) {
+    expect(createRole(id, { accountRef, permissionMode: 'default' })).toMatchObject({ status: 'applied' });
+    const roleAddr = { ...world, roleId: id };
+    expect(f.write(tx => readAccountBinding(tx, roleAddr, global)?.selection)).toMatchObject({ permissionMode: 'default' });
+    expect(f.write(tx => readAgentBinding(tx, roleAddr, global))).toMatchObject({ permissionMode: 'default' });
+    expect(f.post(global, 'wake-' + id, office, roleAddr).status).toBe('received');
+    const wake = prepareRound({ options: f.options, world, db: f.db, commit: f.commit, idle: new Map(), prepareWake: prepareMailWake }, roleAddr);
+    expect(wake?.config.permissionMode).toBe('default');
+    expect(f.write(tx => tx.readRow({ domain: 'occupancy.current', id })?.value)).toMatchObject({ permissionMode: 'default' });
+  }
+
+  // 5. Irreversible list still blocks Full Access callbacks that reach RawDesk, while unlisted callbacks emit no ownerAsk card.
+  const rUnlisted = running();
+  rUnlisted.report({ ...rUnlisted.permission });
+  expect(rUnlisted.write(tx =>
+    takePermissionReply(tx, link, rUnlisted.session, rUnlisted.permission, rUnlisted.action, undefined, 'allow-unlisted', 1000)
+  )?.frame.intent).toMatchObject({ kind: 'permissionReply', basis: 'notListed', decision: 'allow' });
+  expect(rUnlisted.row('owner-inbox.item', JSON.stringify(['execution.permissionPending', JSON.stringify([rUnlisted.round.attemptId, rUnlisted.permission.vendorRequestId])]))).toBeUndefined();
+  expect(rUnlisted.row('approvals.approval', 'approval/' + rUnlisted.action.binding.actionId)).toBeUndefined();
+
+  const r = running();
+  r.write(tx => put(tx, { domain: 'approvals.rules', id: 'world' }, { version: 1,
+    rules: [{ ruleId: 'push', operation: r.action.binding.operation }] }));
+  r.report({ ...r.permission });
+  expect(r.write(tx =>
+    takePermissionReply(tx, link, r.session, r.permission, r.action, undefined, 'wait-brake', 1000)
+  )).toBeUndefined();
+  expect(r.row('approvals.approval', 'approval/' + r.action.binding.actionId)).toMatchObject({ state: 'pending' });
+  expect(r.row('owner-inbox.item', JSON.stringify(['execution.permissionPending', JSON.stringify([r.round.attemptId, r.permission.vendorRequestId])]))).toBeUndefined();
 });

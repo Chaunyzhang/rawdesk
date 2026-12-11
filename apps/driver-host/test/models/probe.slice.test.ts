@@ -124,8 +124,10 @@ it.skipIf(process.platform === 'win32')('opens a bare ACP session for agy with i
     { model: 'gemini-4-carbon-medium', efforts: [], displayName: 'Gemini 4 Carbon (Medium)' },
   ]);
   expect(output.permissionModes).toEqual([
-    { mode: 'default', asks: true, displayName: 'Default', description: 'Ask before irreversible actions', isDefault: true },
+    { mode: 'default', asks: true, displayName: 'Default', description: 'Ask before irreversible actions' },
     { mode: 'plan', asks: true, displayName: 'Plan', description: 'Read-only planning' },
+    { mode: 'full-access', asks: false, displayName: 'Full Access',
+      description: '这一档下 Antigravity 自己执行的命令不经审批', isDefault: true },
   ]);
   expect(output.sourceRef).toMatch(/^agy\/session\/new\//);
   const canonicalRoot = realpathSync(result.root);

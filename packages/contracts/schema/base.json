@@ -134,7 +134,7 @@
         "driverId": {"type": "string", "minLength": 1},
         "model": {"type": ["string", "null"], "minLength": 1},
         "reasoningEffort": {"description": "Reasoning effort for the selected model; null selects the vendor default.", "type": ["string", "null"], "minLength": 1},
-        "permissionMode": {"description": "The Agent's own permission mode, by the ID the Agent reports; null clears it, so the Agent starts in its usual setup and RawDesk answers its permission questions.", "type": ["string", "null"], "minLength": 1}
+        "permissionMode": {"description": "The Agent's permission mode, by the ID its driver exposes; null clears it, so the Agent starts in its default mode (marked by isDefault, Full Access).", "type": ["string", "null"], "minLength": 1}
       },
       "required": ["accountRef"]
     },

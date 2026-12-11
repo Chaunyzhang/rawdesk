@@ -2,8 +2,10 @@ import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import type { ApprovalPending } from '@rawdesk/contracts/driver';
 import { executionDigest, type ExecutionFrame, type LiveExecution } from '@rawdesk/contracts/harness';
+import { agyLaunchArguments } from '../../src/capabilities.js';
 import { AgyConnection } from '../../src/acp.js';
 import { type Fields } from '../../src/events.js';
+import { agyAcpMode, agyAcpModes, agyAsksOwner, agyFullAccessMode, agyModeTable, isAllowedAgyMode } from '../../src/models.js';
 
 function fixture<T>(name: string): T {
   return JSON.parse(readFileSync(new URL('../../../../fixtures/provider-streams/agy/' + name + '.json', import.meta.url), 'utf8'));
@@ -71,4 +73,43 @@ it('stamps ownerAsk on permission requests only when ownerAsk is enabled and rej
     intent: { kind: 'permissionReply', actionId: 'act-2', toolCallId: legacyReq.toolCallId, decision: 'allow', basis: 'ownerAnswer' } };
   await expect(legacyRun.execute(forged, { ...forged, permission: { basis: 'ownerAnswer', request: { ...legacyReq, ownerAsk: true } } }))
     .rejects.toThrow('ACCESS_DENIED');
+});
+
+it('exposes full-access as default with short UI copy, sets --dangerously-skip-permissions only for Full Access, and restricts ACP setMode to verified wire modes', () => {
+  const table = agyModeTable({
+    currentModeId: 'default',
+    availableModes: [
+      { id: 'default', name: 'Default', description: 'Ask before edits and commands.' },
+      { id: 'accept-edits', name: 'Accept edits' },
+      { id: 'auto', name: 'Auto' },
+      { id: 'plan', name: 'Plan' },
+    ],
+  }, true);
+  expect(table).toEqual([
+    { mode: 'default', displayName: 'Default', description: 'Ask before edits and commands.', asks: true },
+    { mode: 'plan', displayName: 'Plan', asks: true },
+    { mode: 'full-access', displayName: 'Full Access', description: '这一档下 Antigravity 自己执行的命令不经审批', asks: false, isDefault: true },
+  ]);
+  expect(agyFullAccessMode.isDefault).toBe(true);
+  expect(isAllowedAgyMode('full-access')).toBe(true);
+  expect(isAllowedAgyMode('default')).toBe(true);
+  expect(isAllowedAgyMode('plan')).toBe(true);
+  expect(isAllowedAgyMode('auto')).toBe(false);
+  expect(isAllowedAgyMode('accept-edits')).toBe(false);
+
+  expect(agyAsksOwner(undefined)).toBe(false);
+  expect(agyAsksOwner('full-access')).toBe(false);
+  expect(agyAsksOwner('default')).toBe(true);
+  expect(agyAsksOwner('plan')).toBe(true);
+
+  expect(agyLaunchArguments(undefined)).toContain('--dangerously-skip-permissions');
+  expect(agyLaunchArguments('full-access')).toContain('--dangerously-skip-permissions');
+  expect(agyLaunchArguments('default')).not.toContain('--dangerously-skip-permissions');
+  expect(agyLaunchArguments('plan')).not.toContain('--dangerously-skip-permissions');
+
+  expect(agyAcpMode(undefined)).toBe('default');
+  expect(agyAcpMode('full-access')).toBe('default');
+  expect(agyAcpMode('default')).toBe('default');
+  expect(agyAcpMode('plan')).toBe('plan');
+  expect(agyAcpModes({ availableModes: [{ id: 'default' }, { id: 'auto' }, { id: 'plan' }] })).toEqual(['default', 'plan']);
 });

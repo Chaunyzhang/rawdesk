@@ -60,8 +60,9 @@ it('reports only verified asking agy modes (default and plan) and filters out ac
   const { booting, observed } = await open();
   await booting;
   expect(observed[0]!.permissionModes).toEqual([
-    { mode: 'default', displayName: 'Default', description: 'Ask before edits and commands.', asks: true, isDefault: true },
-    { mode: 'plan', displayName: 'Plan', asks: true }]);
+    { mode: 'default', displayName: 'Default', description: 'Ask before edits and commands.', asks: true },
+    { mode: 'plan', displayName: 'Plan', asks: true },
+    { mode: 'full-access', displayName: 'Full Access', description: '这一档下 Antigravity 自己执行的命令不经审批', asks: false, isDefault: true }]);
 });
 
 it('switches to a verified chosen mode after opening, sends nothing when already in it, and rejects unverified modes', async () => {

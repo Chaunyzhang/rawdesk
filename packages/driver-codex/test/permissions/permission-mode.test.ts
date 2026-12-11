@@ -39,6 +39,7 @@ function codexRig(permissionMode?: string) {
 it('maps each Codex preset to its sandbox and keeps the approval policy for the irreversible list', () => {
   expect(codexPermissionModes.map(row => [row.mode, row.sandbox, row.asks])).toEqual([
     ['read-only', 'read-only', true], ['auto', 'workspace-write', true], ['full-access', 'danger-full-access', false]]);
+  expect(codexPermissionModes.filter(row => 'isDefault' in row && row.isDefault).map(row => row.mode)).toEqual(['full-access']);
   expect(codexSandbox('read-only')).toBe('read-only');
   expect(codexSandbox('auto')).toBe('workspace-write');
   expect(codexSandbox(undefined)).toBe('danger-full-access');

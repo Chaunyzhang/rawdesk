@@ -17,7 +17,7 @@ import type { DriverHandshake, FrameHeader, HostSession, ResolvedWorkspace } fro
 import { agyDataArguments, checkExecutionFrame, executionDigest, officialEnvironment, type ExecutionFrame, type LiveExecution, type OpenRound as HarnessOpen, type RegisteredAccount,
   type SessionObservation } from '@rawdesk/contracts/harness';
 import type { TreeChallenge, TreeOutput } from '@rawdesk/contracts/tree';
-import { agyArguments } from '@rawdesk/driver-agy/capabilities';
+import { agyLaunchArguments } from '@rawdesk/driver-agy/capabilities';
 import { codexLaunchArgs } from '@rawdesk/driver-codex/capabilities';
 import { writeSdkInput } from '@rawdesk/driver-claude/sdk';
 import { CheckpointFile } from './checkpoint.js';
@@ -156,7 +156,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     credentialsEnv = credentials;
     const env = await officialEnvironment(driver, config.configDir, instanceRoot);
     const args = driver === 'codex' ? await codexLaunchArgs(config.configDir, ['rawdesk']) :
-      [...agyArguments, ...agyDataArguments(env, config.configDir)];
+      [...agyLaunchArguments(config.permissionMode), ...agyDataArguments(env, config.configDir)];
     const url = await call<string>('launch', { command: config.executable, args, cwd: boot.cwd,
       env: { ...credentials, ...env } });
     input = createConnection(localIpcPath(boot.sockets, 'input-ack.sock'));

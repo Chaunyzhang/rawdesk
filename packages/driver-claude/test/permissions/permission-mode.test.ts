@@ -72,10 +72,10 @@ async function launchClaude(permissionMode?: string) {
   }
 }
 
-it('offers the modes that keep the owner in charge, and one that never asks', () => {
+it('offers the modes that keep the owner in charge, and defaults to Full Access (bypassPermissions)', () => {
   expect(claudePermissionModes.map(row => [row.mode, row.asks])).toEqual([
     ['default', true], ['acceptEdits', true], ['plan', true], ['bypassPermissions', false]]);
-  expect(claudePermissionModes.filter(row => row.isDefault).map(row => row.mode)).toEqual(['default']);
+  expect(claudePermissionModes.filter(row => row.isDefault).map(row => row.mode)).toEqual(['bypassPermissions']);
 });
 
 it('puts can_use_tool to the owner only under a chosen mode that asks', () => {
@@ -102,12 +102,13 @@ it('marks the question for the owner unless already owner-approved in PreToolUse
   expect(legacy).not.toHaveProperty('brakeChecked');
 });
 
-it('passes --permission-mode and opt-in only when chosen, keeps PreToolUse under bypassPermissions, and stays unchanged without a mode', async () => {
+it('defaults to bypassPermissions with PreToolUse when omitted, keeps explicit opt-in, and honors explicit asking modes', async () => {
   const none = await launchClaude(undefined);
-  expect(none.argv.some(arg => arg.startsWith('--permission-mode'))).toBe(false);
-  expect(none.argv).not.toContain('--allow-dangerously-skip-permissions');
-  expect(none.evidence.some(arg => arg.startsWith('--permission-mode'))).toBe(false);
-  expect(none.evidence).not.toContain('--allow-dangerously-skip-permissions');
+  expect(none.argv.join(' ')).toMatch(/--permission-mode[= ]bypassPermissions/);
+  expect(none.argv).toContain('--allow-dangerously-skip-permissions');
+  expect(none.evidence.join(' ')).toMatch(/--permission-mode[= ]bypassPermissions/);
+  expect(none.evidence).toContain('--allow-dangerously-skip-permissions');
+  expect((none.init.hooks as { PreToolUse?: unknown[] } | undefined)?.PreToolUse?.length).toBeGreaterThan(0);
 
   const askMode = await launchClaude('default');
   expect(askMode.argv.join(' ')).toMatch(/--permission-mode[= ]default/);
