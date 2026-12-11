@@ -57,7 +57,7 @@ function setup(db?: DatabaseSync) {
 }
 
 for (const mail of ['world', 'business'] as const) {
-  it(mail + ' mail on editor uses editor seat home scope and credentials regardless of message scope', async () => {
+  it(mail + ' mail uses the appointment shown by default and exact queries', async () => {
     const f = setup(), accountRef = f.configure();
     const work = mail === 'world' ? global : home, workspace = mail === 'world' ? office : repo;
     const agent = { driverId: 'codex', execution: host };
