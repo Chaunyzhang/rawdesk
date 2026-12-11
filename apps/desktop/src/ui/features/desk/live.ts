@@ -85,6 +85,13 @@ interface Run {
   timer?: ReturnType<typeof setTimeout>;
 }
 
+/** 预览里每种通知事件对应哪些找老板的事，照引擎的默认（packages/domains/owner-inbox 的 notificationKinds） */
+const previewKinds = {
+  ownerAction: ['approval', 'material', 'question', 'decision', 'execution.formPending', 'execution.permissionPending'],
+  problems: ['execution.VENDOR_ERROR', 'execution.ACCOUNT_LOGIN_REQUIRED', 'execution.ACCOUNT_QUOTA_EXHAUSTED', 'execution.accountMissing', 'execution.invalidReport', 'execution.unsent', 'execution.processStopFailed', 'budget.alert'],
+  system: ['runtime.failed', 'runtime.buildFailed'],
+};
+
 const tick = 650;
 
 /** 逐字说话（流式输出）：每 30–50 毫秒吐 2–6 个字（2026-12-06 定的节奏） */
@@ -220,7 +227,7 @@ export class LiveDesk {
   private noticeTimer: ReturnType<typeof setTimeout> | undefined;
   private manage: ManageData = {
     ...emptyManage(),
-    notifications: { settings: { enabled: false, sound: false }, version: 0 },
+    notifications: { settings: { enabled: false, sound: false }, kinds: previewKinds, version: 0 },
     // 预览用：这台电脑登记了一个目录（就是各业务在用的那个），引擎有上一版可退
     folders: [{ ownerDeviceId: 'device-1', rootId: 'root-1', localPath: '~/yiren' }],
     runtime: { build: '8c1f2a94e7', stage: 'idle', previous: '3b7d0e15c2' },
@@ -705,7 +712,7 @@ export class LiveDesk {
       this.manage.orgCharts = buildSampleOrgCharts(created, new Set((this.manage.templates ?? []).map((t) => t.id)));
     };
     if (op.kind === 'notifications') {
-      this.manage.notifications = { settings: { enabled: op.enabled, sound: op.sound }, version: (this.manage.notifications?.version ?? 0) + 1 };
+      this.manage.notifications = { settings: { enabled: op.enabled, sound: op.sound }, kinds: previewKinds, version: (this.manage.notifications?.version ?? 0) + 1 };
       text = '已保存（预览）';
     } else if (op.kind === 'org.create') {
       const tpl = this.manage.templates?.find((t) => t.id === op.templateId);
