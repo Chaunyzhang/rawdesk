@@ -15,7 +15,7 @@ import { occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { hasRole, isClosedWorker } from '@rawdesk/organization/workers';
 import { agentItem, systemMessage } from '@rawdesk/owner-inbox/system-messages';
 import { record } from '@rawdesk/owner-inbox/item';
-import { configureNotifications, notificationSettingsRef, notificationStatus, registerNotification } from '@rawdesk/owner-inbox/notifications';
+import { configureNotifications, notificationSettingsRef, notificationStatus, notifies, registerNotification } from '@rawdesk/owner-inbox/notifications';
 import { appendResponse, inboxItemRef, isQuestion, openQuestion } from '@rawdesk/owner-inbox/questions';
 import { seatExecutionScope } from '@rawdesk/occupancy/accounts';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
@@ -473,7 +473,7 @@ export function inboxViews(tx: ReadRows, items: readonly InboxItem[], viewer: Co
       if (memberKey(intent.target) !== memberKey(viewer.author)) return;
       const item = read(intent.itemId);
       const { settings } = notificationStatus(tx);
-      if (item && belongsInInbox(item) && (settings.enabled || settings.sound)) return { intent, item, settings };
+      if (item && belongsInInbox(item) && notifies(settings, item.kind, item.sourceRole.roleId)) return { intent, item, settings };
     },
   };
 }

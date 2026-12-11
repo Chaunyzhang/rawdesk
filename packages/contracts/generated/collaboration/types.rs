@@ -1239,26 +1239,79 @@ pub enum WaitRegistrationStatus {
     Satisfied,
 }
 
+/// settings always carries events and mutedRoles. kinds lists the inbox item kinds that
+/// belong to each event; kinds not listed never notify. The engine only records
+/// NotificationIntent for question (including decision asks) and material request cards; the
+/// desktop classifies all other categories using kinds. done has no inbox kinds: deliveries
+/// and RAW replies are found in conversations.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NotificationStatus {
+    /// Inbox item kinds belonging to each event. The engine only records NotificationIntent for
+    /// question and material cards (inbox.ask and inbox.requestMaterial); the desktop classifies
+    /// all other categories using kinds.
+    pub kinds: Kinds,
+
     pub settings: NotificationSettings,
 
     pub version: i64,
 }
 
+/// Inbox item kinds belonging to each event. The engine only records NotificationIntent for
+/// question and material cards (inbox.ask and inbox.requestMaterial); the desktop classifies
+/// all other categories using kinds.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Kinds {
+    pub owner_action: Vec<String>,
+
+    pub problems: Vec<String>,
+
+    pub system: Vec<String>,
+}
+
+/// enabled turns system notifications on, sound plays with them. events turns each kind of
+/// event on or off; mutedRoles are role IDs of this world whose events never notify, while
+/// their items still reach the inbox. A change that leaves events or mutedRoles out keeps
+/// their current values. A world that has never set them notifies: enabled on, sound off,
+/// ownerAction and problems on, done and system off, no muted roles.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NotificationSettings {
     pub enabled: bool,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub events: Option<NotificationEvents>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub muted_roles: Option<Vec<String>>,
+
     pub sound: bool,
+}
+
+/// ownerAction: the owner has to act (approval, material, question, decision, form,
+/// permission). done: a delivery handed to the owner or a reply of RAW. problems: an Agent
+/// error, a login or quota that ran out, a budget at its line, a role without an Agent.
+/// system: RawDesk itself, such as a failed update.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationEvents {
+    pub done: bool,
+
+    pub owner_action: bool,
+
+    pub problems: bool,
+
+    pub system: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NotificationStatusParams {
 }
 
-/// Deduplicate by itemId, itemVersion and target. Resolve visible content only for its
-/// authenticated reader.
+/// Emitted only for question (including decision asks) and material request cards
+/// (inbox.ask, inbox.requestMaterial, and their replies); the desktop classifies other
+/// categories using NotificationStatus.kinds. Deduplicate by itemId, itemVersion and target.
+/// Resolve visible content only for its authenticated reader.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NotificationIntent {

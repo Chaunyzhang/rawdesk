@@ -373,7 +373,13 @@ pub struct SettingsChange {
     pub params: ParamsClass,
 }
 
+/// enabled turns system notifications on, sound plays with them. events turns each kind of
+/// event on or off; mutedRoles are role IDs of this world whose events never notify, while
+/// their items still reach the inbox. A change that leaves events or mutedRoles out keeps
+/// their current values. A world that has never set them notifies: enabled on, sound off,
+/// ownerAction and problems on, done and system off, no muted roles.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BeforeClass {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<Limit>,
@@ -388,7 +394,29 @@ pub struct BeforeClass {
     pub enabled: Option<bool>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub events: Option<NotificationEvents>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub muted_roles: Option<Vec<String>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sound: Option<bool>,
+}
+
+/// ownerAction: the owner has to act (approval, material, question, decision, form,
+/// permission). done: a delivery handed to the owner or a reply of RAW. problems: an Agent
+/// error, a login or quota that ran out, a budget at its line, a role without an Agent.
+/// system: RawDesk itself, such as a failed update.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationEvents {
+    pub done: bool,
+
+    pub owner_action: bool,
+
+    pub problems: bool,
+
+    pub system: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -406,7 +434,13 @@ pub enum Method {
     PrivacySetGrant,
 }
 
+/// enabled turns system notifications on, sound plays with them. events turns each kind of
+/// event on or off; mutedRoles are role IDs of this world whose events never notify, while
+/// their items still reach the inbox. A change that leaves events or mutedRoles out keeps
+/// their current values. A world that has never set them notifies: enabled on, sound off,
+/// ownerAction and problems on, done and system off, no muted roles.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ParamsClass {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<BudgetLimitEdit>,
@@ -419,6 +453,12 @@ pub struct ParamsClass {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub events: Option<NotificationEvents>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub muted_roles: Option<Vec<String>>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sound: Option<bool>,
@@ -459,6 +499,11 @@ pub struct OwnerChallenge {
     pub kind: Option<OwnerChallengeKind>,
 
     pub request: ChallengeRequest,
+
+    /// Display names for role IDs referenced in a settings challenge, supplied by the issuing
+    /// world.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role_names: Option<HashMap<String, String>>,
 
     pub world: WorldAddress,
 }

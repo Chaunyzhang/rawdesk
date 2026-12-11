@@ -29,8 +29,11 @@ const limitEdit: SettingsChange = { method: 'budget.setLimit', expectedVersion: 
   before: { limit: { scope, limit: null } }, params: { limit: { scope, limit: 1000000 } } };
 const grantEdit: SettingsChange = { method: 'privacy.setGrant', expectedVersion: 0,
   before: { grant: { ...grant, granted: false } }, params: { grant } };
+// A world that never set notifications has them on, without sound.
 const notice: SettingsChange = { method: 'notifications.configure', expectedVersion: 0,
-  before: { enabled: false, sound: false }, params: { enabled: true, sound: true } };
+  before: { enabled: true, sound: false }, params: { enabled: true, sound: true } };
+// The fixed signing vector below was made for these bytes.
+const vector: SettingsChange = { ...notice, before: { enabled: false, sound: false } };
 const batch = (...changes: ApplySettingsParams['changes']) => ({
   protocolMajor: 1, commandId: 'save', method: 'owner.applySettings' as const, target, params: { changes },
 });
@@ -86,7 +89,8 @@ it('commits three settings under one original signature and returns the committe
   expect(rows('owner.decision')).toHaveLength(1);
   expect(owner('#/definitions/OwnerDecision')(rows('owner.decision')[0])).toBe(true);
   expect(rows('privacy.grant')).toMatchObject([{ granted: true }]);
-  expect(rows('notifications.settings')).toEqual([{ enabled: true, sound: true }]);
+  expect(rows('notifications.settings')).toEqual([{ enabled: true, sound: true,
+    events: { ownerAction: true, done: false, problems: true, system: false }, mutedRoles: [] }]);
 });
 
 it('reports the second version conflict and commits none of the three settings or the signature consumption', () => {
@@ -100,7 +104,7 @@ it('reports the second version conflict and commits none of the three settings o
 it('checks the before values shown to the owner and uses the domain rule writer', () => {
   const edit: SettingsChange = { method: 'approvals.setRules', expectedVersion: 0, before: { rules: [] },
     params: { rules: [{ ruleId: 'merge', operation: 'git.merge', repository: 'studio/web', targetBranch: 'main' }] } };
-  const command = signed(batch(edit, { ...notice, before: { enabled: true, sound: false } }));
+  const command = signed(batch(edit, { ...notice, before: { enabled: false, sound: false } }));
   expect(submit(command)).toMatchObject({ error: { location: 'params.changes[1].before' } });
   expect(rows('approvals.rules')).toEqual([]);
   const save = batch(edit);
@@ -168,7 +172,7 @@ it('accepts a local notification-only save before owner key enrollment', () => {
 });
 
 it('matches the fixed UTF-8 signing vector and rejects a one-byte setting change', () => {
-  const command = batch(notice);
+  const command = batch(vector);
   const bytes = '{"method":"owner.applySettings","params":{"changes":[{"before":{"enabled":false,"sound":false},"expectedVersion":0,"method":"notifications.configure","params":{"enabled":true,"sound":true}}]},"target":{"deviceId":"mac","instanceId":"test","worldId":"studio"}}';
   expect(ownerOperationBytes(command)).toBe(bytes);
   const request = challengeRequest(command, 'owner.settings:studio');
@@ -196,4 +200,59 @@ it('rejects different budget and grant targets before issuing a challenge', () =
       error: { code: 'INVALID_ARGUMENT', location: 'params.changes[1]' } });
   }
   expect(rows('owner.challenge')).toEqual([]);
+});
+
+it('requires before events and muted roles when params sets them, while keeping legacy saves without either', () => {
+  const events = { ownerAction: true, done: false, problems: true, system: false };
+  const missingEvents: SettingsChange = { ...notice, params: { enabled: true, sound: true, events } };
+  const missingMuted: SettingsChange = { ...notice, params: { enabled: true, sound: true, mutedRoles: ['editor'] } };
+  for (const invalid of [missingEvents, missingMuted]) {
+    expect(executeSettings(writer, batch(invalid), caller, undefined, budget, units))
+      .toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.changes[0].before' } });
+    expect(issueOwnerChallenge(writer, { ...batch(limitEdit, invalid), commandId: 'bad-ch-' + Object.keys(invalid.params).join(','),
+      method: 'owner.challenge', params: challengeRequest(batch(limitEdit, invalid), 'owner.settings:studio') }, caller, control))
+      .toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.changes[1]' } });
+  }
+  expect(rows('notifications.settings')).toEqual([]);
+  expect(rows('owner.challenge')).toEqual([]);
+
+  const mute: SettingsChange = { ...notice, before: { ...notice.before, mutedRoles: [] },
+    params: { enabled: true, sound: true, mutedRoles: ['editor'] } };
+  expect(executeSettings(writer, batch(mute), caller, undefined, budget, units)).toMatchObject({ result: { versions: [1] } });
+  const stale: SettingsChange = { method: 'notifications.configure', expectedVersion: 1,
+    before: { enabled: true, sound: true, events, mutedRoles: [] }, params: { enabled: false, sound: true } };
+  expect(executeSettings(writer, { ...batch(stale), commandId: 'stale' }, caller, undefined, budget, units))
+    .toMatchObject({ error: { code: 'WRITE_CONFLICT', location: 'params.changes[0].before' } });
+  const older: SettingsChange = { ...stale, before: { enabled: true, sound: true } };
+  expect(executeSettings(writer, { ...batch(older), commandId: 'older' }, caller, undefined, budget, units))
+    .toMatchObject({ result: { versions: [2] } });
+  expect(rows('notifications.settings')).toEqual([{ enabled: false, sound: true, events, mutedRoles: ['editor'] }]);
+});
+
+it('attaches display names for muted roles on owner settings challenges and commits signed saves', () => {
+  const workerId = '84a3c0eb-4d55-4ae3-bd9c-ca060927e855';
+  const missingId = '11111111-1111-4111-8111-111111111111';
+  db!.prepare('INSERT INTO current_rows (domain, id, version, value_json, commit_sequence) VALUES (?, ?, 1, ?, 0)')
+    .run('organization.role', workerId, JSON.stringify({
+      displayName: '临时校对',
+      organization: { archived: false, values: { displayName: '临时校对', executionScope: { scope: 'world', worldId: target.worldId } } },
+    }));
+  const muteWorkers: SettingsChange = {
+    method: 'notifications.configure', expectedVersion: 0,
+    before: { enabled: true, sound: false, mutedRoles: [] },
+    params: { enabled: true, sound: false, mutedRoles: [workerId, missingId] },
+  };
+  const command = batch(limitEdit, muteWorkers);
+  const issued = issueOwnerChallenge(writer, { ...command, commandId: 'issue-roles', method: 'owner.challenge',
+    params: challengeRequest(command, 'owner.settings:studio') }, caller, control);
+  if ('error' in issued) throw Error(issued.error.location);
+  expect(owner('#/definitions/OwnerChallenge')(issued.result)).toBe(true);
+  expect(issued.result.roleNames).toEqual({ [workerId]: '临时校对' });
+  const signedCmd = { ...command, params: { ...command.params,
+    proof: { challenge: issued.result, signature: sig(ownerChallengeBytes(issued.result)) } } };
+  expect(owner()(signedCmd)).toBe(true);
+  expect(submit(signedCmd)).toMatchObject({ status: 'applied', result: { versions: [1, 1] } });
+  expect(rows('notifications.settings')).toEqual([{ enabled: true, sound: false,
+    events: { ownerAction: true, done: false, problems: true, system: false },
+    mutedRoles: [missingId, workerId].sort() }]);
 });

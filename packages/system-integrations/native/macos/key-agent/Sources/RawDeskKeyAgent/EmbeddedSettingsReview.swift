@@ -44,6 +44,10 @@ function settingsReview(raw, details, detailsHash) {
             Object.keys(value).every(key => required.includes(key) || optional.includes(key)));
     }
     const name = settingsName;
+    function clean(value) {
+        check(typeof value === 'string' && value.length > 0);
+        return value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, ' ');
+    }
     function version(value) { check(typeof value === 'number' && Number.isSafeInteger(value) && value >= 0); }
     function on(value) { check(typeof value === 'boolean'); return value ? '开' : '关'; }
     function describe(value) {
@@ -92,6 +96,19 @@ function settingsReview(raw, details, detailsHash) {
         check(!('resourceKind' in grant) || grant.resourceKind === 'credential' || grant.resourceKind === 'browserIdentity');
         check(typeof grant.granted === 'boolean');
         return grant.granted ? '允许' : '不允许';
+    }
+    function events(value) {
+        const labels = { ownerAction: '要老板出面', done: '做完了', problems: '出问题', system: '系统' };
+        const keys = Object.keys(labels);
+        fields(value, keys);
+        return keys.filter(key => on(value[key]) === '开').map(key => labels[key]).join('、') || '都不通知';
+    }
+    function roles(list) {
+        check(Array.isArray(list));
+        return list.map(id => {
+            const fallback = clean(id);
+            return roleNames && Object.hasOwn(roleNames, id) ? clean(roleNames[id]) : fallback;
+        }).join('、') || '无';
     }
     function budget(edit, previous) {
         fields(edit, ['scope', 'limit'], ['creditsEnabled']);
@@ -160,10 +177,22 @@ function settingsReview(raw, details, detailsHash) {
                     name(grant.execution.instanceId) + '」使用' + (grant.resourceKind === 'browserIdentity' ? '浏览身份' : '凭据') +
                     '「' + name(grant.credentialRef) + '」从' + from + '改为' + to;
             }
-            case 'notifications.configure':
-                fields(before, ['enabled', 'sound']);
-                fields(params, ['enabled', 'sound']);
-                return '系统通知从' + on(before.enabled) + '改为' + on(params.enabled) + '，声音从' + on(before.sound) + '改为' + on(params.sound);
+            case 'notifications.configure': {
+                fields(before, ['enabled', 'sound'], ['events', 'mutedRoles']);
+                fields(params, ['enabled', 'sound'], ['events', 'mutedRoles']);
+                check(!('events' in params) || 'events' in before);
+                check(!('mutedRoles' in params) || 'mutedRoles' in before);
+                if ('events' in before && !('events' in params))
+                    events(before.events);
+                if ('mutedRoles' in before && !('mutedRoles' in params))
+                    roles(before.mutedRoles);
+                const parts = ['系统通知从' + on(before.enabled) + '改为' + on(params.enabled) + '，声音从' + on(before.sound) + '改为' + on(params.sound)];
+                if ('events' in params)
+                    parts.push('通知的事从「' + events(before.events) + '」改为「' + events(params.events) + '」');
+                if ('mutedRoles' in params)
+                    parts.push('静音的岗位从「' + roles(before.mutedRoles) + '」改为「' + roles(params.mutedRoles) + '」');
+                return parts.join('，');
+            }
             default: throw new Error('INVALID_ARGUMENT');
         }
     }
@@ -173,6 +202,14 @@ function settingsReview(raw, details, detailsHash) {
     const { request, world: issuer } = challenge;
     const batch = request?.operation === 'owner.applySettings';
     check(!('device' in challenge) && (batch ? challenge.kind === 'settings' : !('kind' in challenge)));
+    const roleNames = challenge.roleNames;
+    if ('roleNames' in challenge) {
+        check(batch && roleNames && typeof roleNames === 'object' && !Array.isArray(roleNames));
+        for (const [id, label] of Object.entries(roleNames)) {
+            check(id.length > 0);
+            clean(label);
+        }
+    }
     fields(request, ['operation', 'operationDigest', 'targetId', 'targetVersion', ...(batch ? ['settingsBytes'] : [])]);
     fields(issuer, ['deviceId', 'instanceId', 'worldId']);
     name(challenge.challengeId);
