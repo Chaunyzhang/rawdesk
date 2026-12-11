@@ -16,6 +16,10 @@
       "types": "./target/src/files.d.ts",
       "default": "./target/src/files.js"
     },
+    "./managed-cli": {
+      "types": "./target/src/managed-cli.d.ts",
+      "default": "./target/src/managed-cli.js"
+    },
     "./ports": {
       "types": "./target/src/ports.d.ts",
       "default": "./target/src/ports.js"

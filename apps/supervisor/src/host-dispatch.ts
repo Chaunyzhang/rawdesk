@@ -181,7 +181,8 @@ export function hostDispatch(deps: {
       workspace = await startTreeMod.resolveWorkspace(instanceRoot, local, open.workspace);
       if (!previous) mkdirSync(dir, { mode: 0o700 });
       wrapperPath = previous?.environment.PATH ?? await installManagedTools(join(instanceRoot, 'trees', launchId, 'bin'),
-        [process.execPath, join(versionRoot, 'bin/cli.js'), '--managed-tool', localIpcPath(dir, 'git.sock')], process.env.PATH);
+        [process.execPath, join(versionRoot, 'bin/cli.js'), '--managed-tool', localIpcPath(dir, 'git.sock')],
+        process.env.PATH, process.platform, [process.execPath, join(versionRoot, 'bin/cli.js')]);
       if (cancelled()) throw localFailure('HOST_OFFLINE');
       vendor = previous?.vendor ?? await allocate(config as VendorConfig, versionRoot, open, challenge,
         () => (reserving && !resolvingSeats.has(seat)) || cancelled());

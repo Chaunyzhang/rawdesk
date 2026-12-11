@@ -113,6 +113,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     return response(require('node:fs').existsSync(file) ? JSON.parse(require('node:fs').readFileSync(file)) :
       { ordinaryUsageAllowed: true, rateLimits: {} });
   }
+  if (method === 'skills/extraRoots/set') return send({ id, error: { code: -32601, message: 'Method not found' } });
   if (method === 'thread/start' || method === 'session/new') log('session-settings', { thread, params });
   if (method === 'thread/resume') thread = params.threadId;
   if (method === 'thread/resume' && existsSync(join(process.cwd(), 'old-effect'))) {

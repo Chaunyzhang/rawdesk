@@ -24,9 +24,15 @@ import type { LocalMail, LocalRoundDeps } from './round-admission.js';
 import { budgetFor } from './round-config.js';
 import { attemptRef, intentRef, put, settleSummary, type MailIntent, type WakeRequest } from './wake.js';
 
+export interface RoleSkillEntry {
+  name: string;
+  packageId: string;
+  installedPath: string;
+}
+
 export interface IdleRound {
   tree: OpenRoundV2['tree']; generation: number; proxyHeader: OpenRoundV2['header'];
-  configuration: string; systemPrompt?: string; through: number; cliSecret: string; occupancyGeneration: number;
+  configuration: string; systemPrompt?: string; skills?: readonly RoleSkillEntry[]; through: number; cliSecret: string; occupancyGeneration: number;
 }
 
 // An open applies the occupant's model, effort and permission mode. The profile can already carry a newer selection.
@@ -104,8 +110,9 @@ function prepareSummaryInput({ options, db, idle, now = Date.now }: Pick<LocalRo
     // A different idle or cold-resumed tree of this session must exit before a new tree resumes the vendor session.
     const retiringTree = previous ?? (resume?.sourceTree && !isDeepStrictEqual(resume.sourceTree, intent.tree)
       ? { tree: resume.sourceTree, occupancyGeneration: round.occupancyGeneration } : undefined);
+    const skills = input.skills.map(({ name, packageId, installedPath }) => ({ name, packageId, installedPath }));
     return { intent, scope: seatScope, request, credentials, configuration, reuse, previous: retiringTree, systemPrompt: reuse?.systemPrompt ?? input.prompt,
-      config: seated(config, seat.model, seat), budget };
+      ...(skills.length && { skills }), config: seated(config, seat.model, seat), budget };
   };
   return { request, budget, accountRef: config.accountRef, finish };
 }
@@ -247,8 +254,9 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
     const fallbackTree = recoveryTree ?? resume?.sourceTree;
     const retiringTree = previous ?? (fallbackTree && !isDeepStrictEqual(fallbackTree, intent.tree)
       ? { tree: fallbackTree, occupancyGeneration: round.occupancyGeneration } : undefined);
+    const skills = input.skills.map(({ name, packageId, installedPath }) => ({ name, packageId, installedPath }));
     return { intent, scope: seatScope, request, credentials, configuration, reuse, previous: retiringTree, systemPrompt,
-      config: seated(config, boundModel, bound), budget };
+      ...(skills.length && { skills }), config: seated(config, boundModel, bound), budget };
   };
   return { request, budget, accountRef: config.accountRef, finish };
 }

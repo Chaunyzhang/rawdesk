@@ -30,16 +30,25 @@ export async function initializeCodex(io: CodexStdio) {
   return response;
 }
 export type ThreadSettings = { cwd: string; model?: string; baseInstructions: string;
-  skillPaths: readonly string[]; roleMcp: { name: string; url: string };
+  skillPaths: readonly string[]; skillRoots?: readonly string[]; roleMcp: { name: string; url: string };
   // The role's chosen preset (codexPermissionModes). Absent runs Full Access, as before.
-  permissionMode?: string };
+  permissionMode?: string; shellEnv?: Record<string, string> };
 export class CodexResumeRefused extends Error {
   constructor(readonly reason: 'sessionMismatch', readonly sourceRef: string, message = 'Codex resumed a different thread') {
     super(message);
   }
 }
+function isSkillRootsUnsupported(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  return /-32601\b/.test(message) || message.includes('unknown variant `skills/extraRoots/set`');
+}
 export async function openCodexThread(io: CodexStdio, settings: ThreadSettings, resumeId?: string) {
-  const { roleMcp, skillPaths } = settings;
+  const { roleMcp, skillPaths, skillRoots, shellEnv } = settings;
+  if (skillRoots?.length) {
+    try { await io.request('skills/extraRoots/set', { extraRoots: [...skillRoots] }); }
+    catch (error) { if (!isSkillRootsUnsupported(error)) throw error; }
+  }
+  const pinnedEnv = Object.fromEntries(Object.entries(shellEnv ?? {}).map(([key, value]) => [`shell_environment_policy.set.${key}`, value]));
   const baseInstructions = [settings.baseInstructions, ...skillPaths].join('\n');
   const { result, evidence } = await io.request(resumeId ? 'thread/resume' : 'thread/start', {
     ...(resumeId && { threadId: resumeId }), cwd: settings.cwd, ...(settings.model && { model: settings.model }),
@@ -48,6 +57,7 @@ export async function openCodexThread(io: CodexStdio, settings: ThreadSettings, 
       ['mcp_servers.' + roleMcp.name]: { url: roleMcp.url, enabled: true },
       'features.default_mode_request_user_input': false,
       'tools.experimental_request_user_input': { enabled: false },
+      ...pinnedEnv,
     },
   });
   const thread = fields(result.thread);

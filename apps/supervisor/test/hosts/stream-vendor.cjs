@@ -112,6 +112,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     agentCapabilities: { sessionCapabilities: { resume: {} }, _meta: { antigravity: { systemPrompt: { append: true } } } } });
   if (method === 'account/read') return reply({ requiresOpenaiAuth: true, account: { type: 'chatgpt', email: 'fixture@example.test' } });
   if (method === 'account/rateLimits/read') return reply({ ordinaryUsageAllowed: true, rateLimits: {} });
+  if (method === 'skills/extraRoots/set') return send({ id, error: { code: -32601, message: 'Method not found' } });
   if (method === 'thread/resume') session = params.threadId;
   if (method === 'thread/start' || method === 'thread/resume') return reply({ thread: { id: session, path: join(root, session), cliVersion: 'fixture' },
     model: params.model, cwd: params.cwd });

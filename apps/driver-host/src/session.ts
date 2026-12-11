@@ -711,9 +711,8 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
     const child = claudeRequests(state).find(([, entry]) => entry.kind === 'claudeCanUseTool' &&
       entry.state === 'waiting' && entry.vendorRequestId === call.requestId &&
       isDeepStrictEqual(entry.target, target))?.[1];
-    const ask = child ? !!child.ownerAsk
-      : claudeAsksOwner(this.permissionMode(state, permissionMode)) &&
-        !hasApprovedPreToolUse(state, target.round.attemptId, call.toolUseId, digest);
+    const ask = child ? !!child.ownerAsk : claudeAsksOwner(this.permissionMode(state, permissionMode)) &&
+      !hasApprovedPreToolUse(state, target.round.attemptId, call.toolUseId, digest);
     return ask ? this.awaitOwner(target, call.requestId, call.signal) : this.ports.decide(target, call);
   }
 
