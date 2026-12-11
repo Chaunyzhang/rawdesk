@@ -2,16 +2,10 @@ import type { TransactionReader } from '@rawdesk/command-runtime/ports';
 import type { AgentRef } from '@rawdesk/contracts/harness';
 import type { RoleInput } from './role-input.js';
 import { readExecutionScope, type ExecutionScope, type RoleAddress } from '@rawdesk/contracts/base';
-import { workScope } from '@rawdesk/command-runtime/assignment-commands';
 import { inheritedBindingRef, seatExecutionScope } from '@rawdesk/occupancy/accounts';
-import { occupancyOf } from '@rawdesk/occupancy/close-worker';
-import { organizationObject } from '@rawdesk/organization/relations';
 import { resolveAccountConfig } from './account-config.js';
 
-// A supplied query scope is exact. Opening work may use a home appointment,
-// but the work itself always keeps the scope from its mail or occurrence.
 export function roleAgent(tx: TransactionReader, role: RoleAddress, scope?: ExecutionScope, useHomeScope = false) {
-  if (scope) scope = seatExecutionScope(role, scope);
   function at(selectionScope: ExecutionScope) {
     const result = resolveAccountConfig(tx, role, selectionScope);
     const binding = 'binding' in result ? result.binding : undefined;
@@ -27,15 +21,13 @@ export function roleAgent(tx: TransactionReader, role: RoleAddress, scope?: Exec
     return { selectionScope, selection, agent, execution: agent?.execution, version, provenance, model: selection?.model,
       reasoningEffort: selection?.reasoningEffort, permissionMode: selection?.permissionMode, ...result };
   }
-  const current = !scope && occupancyOf(tx, role, false).current;
-  const work = scope ?? (current && current.sessionId && current.scope
-    ? readExecutionScope(tx.world.worldId, current) : workScope(tx, {}, role));
-  const selected = at(work);
+  const seatScope = scope ? seatExecutionScope(role, scope) : seatExecutionScope(tx, role);
+  const selected = at(seatScope);
   if (scope && !useHomeScope || selected.provenance === 'explicit' || selected.provenance === 'inherited') {
     return selected;
   }
-  const home = organizationObject(tx, { kind: 'role', id: role.roleId })?.values.executionScope;
-  if (!home || home.scope === work.scope && (home.scope !== 'node' || work.scope !== 'node' || home.scopeId === work.scopeId)) {
+  const home = seatExecutionScope(tx, role);
+  if (home.scope === seatScope.scope && (home.scope !== 'node' || seatScope.scope !== 'node' || home.scopeId === seatScope.scopeId)) {
     return selected;
   }
   const appointed = at(readExecutionScope(tx.world.worldId, home));

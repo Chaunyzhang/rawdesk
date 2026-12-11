@@ -39,7 +39,11 @@ export function worldAgentProfiles(options: Start, db: DatabaseSync, commit: Com
         const roles = new Map<string, AccountBinding['role']>();
         for (const row of bindings.iterate()) {
           const binding = JSON.parse(String(row.value_json)) as AccountBinding;
-          const appointed = roleAgent(tx, binding.role, readExecutionScope(tx.world.worldId, binding.scope));
+          const info = organizationObject(tx, { kind: 'role', id: binding.role.roleId });
+          if (!info || info.archived) continue;
+          const seatScope = seatExecutionScope(tx, binding.role);
+          if (!isDeepStrictEqual(readExecutionScope(tx.world.worldId, binding.scope), seatScope)) continue;
+          const appointed = roleAgent(tx, binding.role, seatScope);
           if (appointed.source === 'explicit') placements.set(appointed.account.accountRef, binding);
           roles.set(binding.role.roleId, binding.role);
         }
@@ -48,7 +52,7 @@ export function worldAgentProfiles(options: Start, db: DatabaseSync, commit: Com
         for (const role of roles.values()) {
           const mail = nextMailSelection(db, tx, role);
           if (!mail) continue;
-          const scope = seatExecutionScope(role, mail.scope);
+          const scope = seatExecutionScope(tx, role);
           const agent = roleAgent(tx, role, scope, true);
           if (agent.source === 'explicit') placements.set(agent.account.accountRef, { role, scope });
         }
@@ -182,7 +186,7 @@ export function agentReaders(options: Start): NonNullable<EngineAssembly['reader
       const world = ctx.world(request.target.worldId);
       const [inventory, page] = await Promise.all([
         localInventory(options, ctx.signal, !!request.params.view),
-        world.read({ domains: request.params.view ? ['occupancy.account', 'occupancy.accountConfig', 'occupancy.accountStatus', 'occupancy.accountBinding', 'occupancy.agentBinding', 'occupancy.agentLoginRoute', 'occupancy.accountIdentity', 'execution.accountAnchor', 'execution.accountStop'] : ['occupancy.account'] }),
+        world.read({ domains: request.params.view ? ['organization.role', 'organization.worker', 'occupancy.current', 'occupancy.account', 'occupancy.accountConfig', 'occupancy.accountStatus', 'occupancy.accountBinding', 'occupancy.agentBinding', 'occupancy.agentLoginRoute', 'occupancy.accountIdentity', 'execution.accountAnchor', 'execution.accountStop'] : ['occupancy.account'] }),
       ]);
       if (request.params.view && inventory.agents.some(a => a.observation &&
           installedAgent(options.endpoint.instanceRoot, a.registration)?.observation?.sourceRef !== a.observation.sourceRef))
@@ -195,7 +199,11 @@ export function agentReaders(options: Start): NonNullable<EngineAssembly['reader
         const bindings = page.rows.flatMap(({ ref, row }) => {
           if (ref.domain !== 'occupancy.accountBinding') return [];
           const { role, scope } = row.value as AccountBinding;
-          const appointment = roleAgent(tx, role, readExecutionScope(tx.world.worldId, scope));
+          const info = organizationObject(tx, { kind: 'role', id: role.roleId });
+          if (!info || info.archived) return [];
+          const seatScope = seatExecutionScope(tx, role);
+          if (!isDeepStrictEqual(readExecutionScope(tx.world.worldId, scope), seatScope)) return [];
+          const appointment = roleAgent(tx, role, seatScope);
           return (appointment.source === 'explicit' || appointment.source === 'suspectedIdentityChange') && appointment.binding ? [appointment.binding] : [];
         });
         catalogView = catalog(options.endpoint.instanceRoot, tx, inventory.agents, registered, bindings);

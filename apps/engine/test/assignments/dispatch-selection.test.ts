@@ -25,7 +25,7 @@ it('delivers legacy desktop and rootless scoped chat into a running Worker and r
     expect(f.post(scope, 'rootless', undefined, editor).status).toBe('received');
     f.write(tx => {
       const message = (id: string) => tx.readRow({ domain: 'conversations.message', id })!.value;
-      expect(message('desktop')).toMatchObject(scope);
+      expect(message('desktop')).toMatchObject(global);
       expect(message('desktop').workspace).toEqual(studio);
       expect(message('rootless')).not.toHaveProperty('workspace');
       expect(takeInterventionMail(f.db, tx, first.round, 'inRound')?.messageIds).toEqual(['rootless']);
@@ -63,9 +63,9 @@ it('delivers work to the origin in its own root and returns rework to the claima
     f.write(tx => {
       const delivery = tx.readRow({ domain: 'conversations.message', id: 'delivery' })!.value as Message;
       expect(dispatchWorkspace(tx, ceo, { ...delivery, workspace: checkout })).toBeUndefined();
-      expect(nextMailSelection(f.db, tx, ceo)).toEqual({ scope, workspace: studio });
+      expect(nextMailSelection(f.db, tx, ceo)).toEqual({ scope: global, workspace: office });
     });
-    const origin = f.open(ceo, scope, studio);
+    const origin = f.open(ceo, global, office);
     expect(origin.frame.inputs.map(input => 'messageId' in input ? input.messageId : input.occurrenceId)).toEqual(['delivery']);
     f.accept(origin.frame);
     const followup = execute(f.writer, { protocolMajor: 1, commandId: 'more', target: editor, method: 'assignments.deliver',

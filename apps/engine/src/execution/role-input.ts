@@ -23,7 +23,7 @@ export interface RoleSelection {
 // Only the relationships of this seat and selection enter its frozen input.
 export function settingsFor(tx: TransactionReader, role: RoleAddress, selection: RoleSelection) {
   const isRaw = role.roleId === BUILTIN_RAW_ROLE_ID;
-  const scope = seatExecutionScope(role, selection.scope);
+  const scope = seatExecutionScope(tx, role);
   const subject = { kind: 'role' as const, id: role.roleId };
   const seat = organizationObject(tx, subject);
   if (!seat || role.worldId !== tx.world.worldId || scope.worldId !== role.worldId ||
@@ -70,7 +70,7 @@ export function prepareRoleSession(db: DatabaseSync, tx: WriteTransaction, role:
   options: { hotReload?: boolean; reopen?: boolean; resumeRefused?: boolean; explicitSelection?: boolean; selectedModel?: string } = {}) {
   const seat = organizationObject(tx, { kind: 'role', id: role.roleId });
   if (!seat || seat.archived) return;
-  const seatScope = seatExecutionScope(role, input.scope);
+  const seatScope = seatExecutionScope(tx, role);
   const desired = { ...account, ...seatScope, relationVersion: input.relationVersion, settingsVersion: input.settingsVersion,
     model: options.selectedModel ?? account.model };
   const holder = prepareOccupant(tx, role, desired, options);

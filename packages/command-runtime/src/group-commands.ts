@@ -1,4 +1,3 @@
-import { validateGroupSelection } from '@rawdesk/organization/relations';
 import { isDeepStrictEqual } from 'node:util';
 import type { BlindReplyView, CommandError, FailedReceipt, Message, MessageAuthor, RecordSourceRef, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { MembershipSnapshot, RevealDelivery } from '@rawdesk/contracts/collaboration';
@@ -9,11 +8,12 @@ import { membershipRef, sendMessage } from '@rawdesk/conversations/mailbox';
 import type { ConversationViewer } from '@rawdesk/conversations/visibility';
 import { originalId } from '@rawdesk/memory/originals';
 import { isClosedWorker } from '@rawdesk/organization/workers';
+import { seatExecutionScope } from '@rawdesk/occupancy/accounts';
 import { markMailPending, mailWakeupRef } from '@rawdesk/wakeups/mail';
 import { fileBlindReply, membershipVersionRef, revealDeliveryRef, revealRecipients, type CollaborationRequest } from './collaboration-ports.js';
 import type { CommandHandler } from './execute.js';
 import type { AuthenticatedCaller, DomainChanges, TransactionReader } from './ports.js';
-import { assertSelectableExecutionScope, workDirectory, workScope } from './assignment-commands.js';
+import { assertSelectableExecutionScope, validateGroupForTargets, workDirectory } from './assignment-commands.js';
 import { enforceConstraints, subjectOrgId, type ConstraintPort } from './constraint-port.js';
 import type { SessionToken } from '@rawdesk/contracts/work';
 
@@ -84,9 +84,8 @@ function publicMail(tx: TransactionReader, caller: AuthenticatedCaller, commandI
   now: () => number, causeRecordId?: string, checkSelectable = true) {
   const callerSession = (caller as AuthenticatedCaller & { session?: SessionToken }).session;
   const session = callerSession && memberKey(asMember(callerSession.role)) === memberKey(sender) ? callerSession : undefined;
-  const role = sender.kind === 'role' ? { ...tx.world, roleId: sender.subjectId } : params.recipients[0];
-  if (!role) throw Object.assign(new Error('No role can own this mail'), { code: 'INVALID_ARGUMENT', location: 'params.conversationId' });
-  const rawScope = workScope(tx, session ?? {}, role);
+  const role = sender.kind === 'role' ? { ...tx.world, roleId: sender.subjectId } : undefined;
+  const rawScope = role ? seatExecutionScope(tx, role) : { scope: 'world' as const, worldId: tx.world.worldId };
   const scope = checkSelectable ? assertSelectableExecutionScope(tx, rawScope) : rawScope;
   const { workspace, roots } = workDirectory(tx, scope, role);
   const sent = sendMessage({ protocolMajor: 1, method: 'conversation.send', commandId, target: tx.world,
@@ -114,7 +113,7 @@ function publicMail(tx: TransactionReader, caller: AuthenticatedCaller, commandI
     ...(round && attempt && { round, settingsVersion: attempt.binding.settingsVersion }),
     ...(replyTo && { replyTo }),
   });
-  validateGroupSelection(tx, scope, params, sent.message.mentions ?? []);
+  validateGroupForTargets(tx, scope, params, sent.message.mentions ?? []);
   const wakes = sent.wakeRecipients.flatMap(recipient =>
     markMailPending(sent.message, recipient, tx.readRow(mailWakeupRef(recipient))?.version ?? 0).rows);
   const rows: NonNullable<DomainChanges['rows']>[number][] = [...sent.changes.rows, ...wakes];

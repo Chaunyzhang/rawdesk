@@ -17,8 +17,9 @@ import { agentItem, systemMessage } from '@rawdesk/owner-inbox/system-messages';
 import { record } from '@rawdesk/owner-inbox/item';
 import { configureNotifications, notificationSettingsRef, notificationStatus, registerNotification } from '@rawdesk/owner-inbox/notifications';
 import { appendResponse, inboxItemRef, isQuestion, openQuestion } from '@rawdesk/owner-inbox/questions';
+import { seatExecutionScope } from '@rawdesk/occupancy/accounts';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
-import { assertSelectableExecutionScope, workDirectory, workScope } from './assignment-commands.js';
+import { assertSelectableExecutionScope, workDirectory } from './assignment-commands.js';
 import { ensureFreshMailDelivery, membershipVersionRef, type CollaborationRequest } from './collaboration-ports.js';
 import type { CommandDecision, CommandHandler } from './execute.js';
 import type { AuthenticatedCaller, DomainChanges, MessageOriginFact, TransactionPort, TransactionReader } from './ports.js';
@@ -226,8 +227,7 @@ function open(tx: TransactionReader, request: Open, caller: SessionCaller, actor
   const chat = tx.readRow(membershipRef(conversationId))?.value as ConversationMembership | undefined;
   if (chat?.kind && !chat.members.some(member => memberKey(member) === memberKey(actor))) fail('ACCESS_DENIED', 'params.conversationId');
   const replyTo = checkPublication(tx, params, services);
-  const session = actor.kind === 'role' ? caller.session : undefined;
-  const scope = assertSelectableExecutionScope(tx, workScope(tx, session ?? {}, target));
+  const scope = assertSelectableExecutionScope(tx, seatExecutionScope(tx, target));
   const directory = workDirectory(tx, scope, target);
   const item = openQuestion(params, { role: target, conversationId, messageId }, scope, { commandId, commitSequence: tx.commitSequence });
   if (tx.readRow(inboxItemRef(item.itemId))) fail('WRITE_CONFLICT', 'params.itemId');
@@ -324,7 +324,9 @@ function reply(tx: TransactionReader, request: Reply, caller: SessionCaller, vie
   if (params.causeId !== causeId) fail('INVALID_ARGUMENT', 'params.causeId');
   const replyTo = checkPublication(tx, params, services);
   const consult = response.kind === 'forward' || response.kind === 'opinion';
-  const scope = consult ? workScope(tx, {}, authorRole) : workScope(tx, item, item.sourceRole);
+  const scope = consult
+    ? (authorRole ? seatExecutionScope(tx, authorRole) : { scope: 'world' as const, worldId: tx.world.worldId })
+    : seatExecutionScope(tx, item.sourceRole);
   // The original chat's committed directory still belongs to this reply if
   // the world later moves its preferred root.
   const directory = consult || !original.workspace ? workDirectory(tx, scope, authorRole)

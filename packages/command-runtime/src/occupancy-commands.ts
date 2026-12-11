@@ -10,7 +10,6 @@ import { currentRef, decideSessionLifetime, placementRef, type Occupant, type Oc
 import { beginHandoff, holdForSummary, placementReceipt, summaryRef, type FirstInput, type OutgoingSeat, type PlacementHandoff, type SummaryHandoff } from '@rawdesk/occupancy/handoff';
 import { canAppointRole } from '@rawdesk/organization/workers';
 import { accountHandlers, type AccountCommandPorts } from './account-commands.js';
-import { workScope } from './assignment-commands.js';
 import type { CommandHandler } from './execute.js';
 import { checkHarnessCaller, type HarnessRequest } from './harness-ports.js';
 import type { AuthenticatedCaller, DomainChanges, TransactionReader } from './ports.js';
@@ -109,8 +108,8 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
     let summaryTarget: SummaryHandoff['target'] | undefined;
     let oldScope: ExecutionScope | undefined;
     if (method !== 'occupancy.close') {
-      oldScope = seatExecutionScope(role, occupied ? readExecutionScope(role.worldId, occupied) : workScope(tx, {}, role));
-      const scope = seatExecutionScope(role, accountIntent ? readExecutionScope(role.worldId, accountIntent.scope) : oldScope);
+      oldScope = seatExecutionScope(tx, role);
+      const scope = seatExecutionScope(tx, role);
       const qualifiedRemote = 'instanceId' in params && !sameInstance(params, tx.world);
       const explicit = qualifiedRemote || ('instanceId' in params && params.selection);
       const previousDriver = occupied && readRegisteredAccount(tx, occupied.accountRef)?.account.registration.driverId;

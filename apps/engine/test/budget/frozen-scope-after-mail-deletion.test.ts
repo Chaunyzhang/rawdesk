@@ -190,13 +190,13 @@ it('keeps pre-move nodeA assignment and worktree isolated from post-move nodeB w
   expect(completed.map(c => c.messageId)).toContain('open-work');
   expect(await h.readDomainRow('conversations.message', 'open-work')).toBeUndefined();
 
-  // Frozen round settlement still bills nodeA, while pre-move assignment stays pinned to nodeA/repo
-  // and even executing the queued pre-move offer resolves to frozen nodeA/repo after the move.
+  // Frozen round settlement still bills nodeA, while pre-move assignment keeps its frozen checkout repo
+  // and runs the post-move round on nodeB (deliverable 5: role move takes effect next round).
   h.f.finish(opened.frame);
   const storedAssn = await h.readDomainRow<Assignment>('assignments.assignment', offered.assignmentId);
   expect(storedAssn).toMatchObject({ scope: 'node', scopeId: 'a', workspace: repo });
 
-  const queuedOfferRound = h.f.open(editor, business('a'), repo, true, h.roundAccount);
+  const queuedOfferRound = h.f.open(editor, business('b'), repo, true, h.roundAccount);
   h.f.accept(queuedOfferRound.frame);
   h.f.finish(queuedOfferRound.frame);
 
@@ -208,8 +208,8 @@ it('keeps pre-move nodeA assignment and worktree isolated from post-move nodeB w
   h.f.accept(movedRound.frame);
   h.f.finish(movedRound.frame);
 
-  expect((await h.readNodeBudget('a')).node).toMatchObject({ used: 40, reserved: 0 });
-  expect((await h.readNodeBudget('b')).node).toMatchObject({ used: 20, reserved: 0 });
+  expect((await h.readNodeBudget('a')).node).toMatchObject({ used: 20, reserved: 0 });
+  expect((await h.readNodeBudget('b')).node).toMatchObject({ used: 40, reserved: 0 });
 });
 
 it('preserves historical nodeA budget.read figures after nodeA is archived post-move and mail deletion', async () => {

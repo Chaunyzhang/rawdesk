@@ -376,7 +376,7 @@ export async function buildWorld({
       const { round, tree, estimate } = request;
       const binding = mods.attemptMod.bind(tx, round);
       const { execution } = binding;
-      const seatScope = rid === rawId ? worldScope : scope;
+      const seatScope = rid === rawId ? worldScope : bizScope;
       const currentRef = { domain: 'occupancy.current', id: rid };
       const current = tx.readRow(currentRef);
       const { scope: _ok, worldId: _w, scopeId: _b, ...holder } = current.value;
@@ -390,8 +390,7 @@ export async function buildWorld({
         findReceipt: key => tx.findReceipt(key),
         readRow: ref => (ref.domain === currentRef.domain && ref.id === currentRef.id ? { version: current.version, value } : tx.readRow(ref)),
       };
-      const roundScope = rid === rawId ? scope : undefined;
-      const decision = mods.assignmentCommands.admitWorkRound(admission, budget, round, estimate, roundScope);
+      const decision = mods.assignmentCommands.admitWorkRound(admission, budget, round, estimate);
       if ('paused' in decision || !decision.admitted) throw new Error(`admitWorkRound failed for ${rid}`);
       tx.apply(decision.changes);
       if (request.roleInput) tx.apply(mods.appliedSettingsMod.submitSettings(tx, round, request.roleInput));
@@ -474,9 +473,7 @@ export async function buildWorld({
       tx.apply(mods.admitRound.settleRound(tx, budget, dispatch.frame.permit.consumptionId, report));
       const { header: _h, ...wireFact } = report;
       const sourceIdRes = JSON.stringify([round.attemptId, 'result', sourceRef, null]);
-      const scopeOwner = scope.scope === 'node'
-        ? { scope: 'node', worldId: world.worldId, scopeId: scope.scopeId }
-        : { scope: 'world', worldId: world.worldId };
+      const scopeOwner = scope;
       const sourceRes = {
         ...scopeOwner, sourceId: sourceIdRes, originalRef: sourceRef, commandId: intent.commandId, causeId: intent.causeId,
         holder: attempt.binding.execution, round, settingsVersion: attempt.binding.settingsVersion,
@@ -534,11 +531,9 @@ export async function buildWorld({
   });
 
   const pendingByRoleAndWs = new Map();
-  const scopeOfMsg = msg => (msg.scope === 'world' ? { scope: 'world', worldId: world.worldId } : bizScope);
-  const scopeKeyOf = s => (s.scope === 'world' ? 'world' : `node:${s.scopeId}`);
   const trackDelivery = (rid, msg, wsObj) => {
-    const scope = scopeOfMsg(msg);
-    const key = `${rid}|${wsObj.rootId}|${scopeKeyOf(scope)}`;
+    const scope = rid === rawId ? worldScope : bizScope;
+    const key = `${rid}|${wsObj.rootId}`;
     let bucket = pendingByRoleAndWs.get(key);
     if (!bucket) {
       bucket = { rid, wsObj, scope, msgs: [] };

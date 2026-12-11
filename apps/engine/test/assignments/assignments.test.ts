@@ -182,9 +182,9 @@ it('uses the graph author, role and implicit ownership when another role trigger
   const intent = f.read({ domain: 'assignments.todoDispatch', id: JSON.stringify([assignmentId, dispatch.messageId]) });
   expect(intent).toMatchObject({ commandId: 'ready', dispatch });
   const childId = intent.assignmentId as string;
-  expect(f.view(childId)).toMatchObject({ assignment: { ...scope, origin: { role: ceo, messageId: dispatch.messageId } } });
+  expect(f.view(childId)).toMatchObject({ assignment: { ...global, origin: { role: ceo, messageId: dispatch.messageId } } });
   expect(f.read({ domain: 'conversations.message', id: dispatch.messageId })).toMatchObject({
-    ...scope, body: dispatch.body, sender: { ...world, kind: 'role', subjectId: ceo.roleId },
+    ...global, body: dispatch.body, sender: { ...world, kind: 'role', subjectId: ceo.roleId },
   });
   const event = f.db.prepare('SELECT event_json FROM events WHERE event_id=?').get(childId);
   expect(JSON.parse(String(event?.event_json))).toMatchObject({ kind: 'assignments.dispatched', target: ceo, causeId: assignmentId });

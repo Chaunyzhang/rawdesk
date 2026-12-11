@@ -40,23 +40,6 @@ export function canAppointRole(tx: OrganizationReader, role: RoleAddress) {
   return saved?.archived !== true && organizationWorker(tx, role.roleId)?.archived !== true;
 }
 
-export function roleScope(tx: OrganizationReader, role: RoleAddress, inheritedScope?: ExecutionScope): ExecutionScope {
-  const seat = roleRow(tx, role);
-  if (!seat) throw invalid('target.roleId');
-  const savedScope = (seat.value.organization as { values?: { executionScope?: Partial<ExecutionScope> } } | undefined)?.values?.executionScope;
-  const appointed = savedScope && (savedScope.scope === 'world' || savedScope.scope === 'node')
-    ? readExecutionScope(tx.world.worldId, savedScope)
-    : seat.value.scope === 'world' || seat.value.scope === 'node'
-      ? readExecutionScope(tx.world.worldId, seat.value as Partial<ExecutionScope>)
-      : undefined;
-  if (inheritedScope) {
-    if (inheritedScope.worldId !== tx.world.worldId) throw invalid('organization.scope');
-    return readExecutionScope(tx.world.worldId, inheritedScope);
-  }
-  if (appointed) return appointed;
-  throw invalid('organization.scope');
-}
-
 export function nodeWorkspace(tx: OrganizationReader, scopeId: string): WorkspaceRef {
   const preferred = organizationObject(tx, { kind: 'node', id: scopeId })?.values.roots?.preferredRoot;
   if (!preferred) throw invalid('organization.node');

@@ -5,14 +5,13 @@ import { inboxViews } from '@rawdesk/command-runtime/inbox-commands';
 import { organizationRevisionReaders, readOrganizationAvatar } from '@rawdesk/command-runtime/organization-commands';
 import type { OrganizationRequest } from '@rawdesk/command-runtime/organization-ports';
 import type { AuthenticatedCaller, TransactionReader } from '@rawdesk/command-runtime/ports';
-import { workScope } from '@rawdesk/command-runtime/assignment-commands';
 import type { CollaborationRequest } from '@rawdesk/command-runtime/collaboration-ports';
+import { seatExecutionScope } from '@rawdesk/occupancy/accounts';
 import type { OperationTypes as Devices } from '@rawdesk/contracts/devices/operations';
 import type { DeliveryStatus } from '@rawdesk/contracts/intervention';
 import type { Assignment } from '@rawdesk/contracts/work';
 import { peerDeliveryStatus } from '../execution/peer-mail-read.js';
 import { checkRoleReadiness, toReadinessIssue, type RoleReadinessIssue } from '../execution/role-readiness.js';
-import { mailScope } from '../execution/wake.js';
 import type {
   CommandEnvelope, ExclusivePosition, Message, RecordSourceRef, SubscribeConversationParams, WorldAddress, WireCommandEnvelope,
 } from '@rawdesk/contracts/base';
@@ -76,11 +75,7 @@ function enrichQueuedDeliveryReadiness(
   return messages.map(entry => {
     if (entry.state !== 'queued') return entry;
     const recipient = entry.message.role;
-    const mail = tx.readRow({ domain: 'conversations.message', id: entry.message.messageId })?.value as Message | undefined;
-    const assignment = mail?.causeKind === 'assignment' && typeof mail.causeId === 'string'
-      ? tx.readRow({ domain: 'assignments.assignment', id: mail.causeId })?.value as Assignment | undefined
-      : undefined;
-    const scope = mail ? mailScope(txReader, recipient, mail, assignment) : workScope(txReader, {}, recipient);
+    const scope = seatExecutionScope(txReader, recipient);
     const key = JSON.stringify([recipient.roleId, recipient.worldId, recipient.deviceId, recipient.instanceId,
       scope.scope, scope.scope === 'node' ? scope.scopeId : null]);
     let issue: RoleReadinessIssue | undefined;

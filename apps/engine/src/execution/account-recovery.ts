@@ -4,7 +4,6 @@ import type { CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { BudgetSource } from '@rawdesk/budget/limits';
 import type { AccountBudgetState } from '@rawdesk/budget/reserve';
 import { createBudgetPort } from '@rawdesk/command-runtime/admit-round';
-import { workScope } from '@rawdesk/command-runtime/assignment-commands';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { prepareMailWake } from './wake.js';
 import { recoverWakeWork } from './triggers.js';
@@ -514,7 +513,7 @@ function recheckSelection(db: DatabaseSync, tx: TransactionReader, request: Wake
   const occurrence = request.occurrence && occurrenceSelection(db, tx, round.role, request.occurrence);
   const mail = !request.occurrence && nextMail(db, tx, round.role);
   const wake = occurrence || (mail && mail.selection);
-  const seatScope = wake && seatExecutionScope(round.role, wake.scope);
+  const seatScope = wake && seatExecutionScope(tx, round.role);
   if (!wake || !seatScope || (roleInput && (!equal(roleInput.scope, seatScope) || !equal(roleInput.workspace, wake.workspace)))) return;
   const source = mail ? { domain: 'conversations.message', id: mail.first.messageId } : occurrenceRef(request.occurrence!.id);
   const target = recheckTarget(db, tx, round.role, seatScope);
@@ -620,16 +619,16 @@ export function publicAccountRecovery(db: DatabaseSync, tx: TransactionReader, r
   const nowMs = Date.now();
   const bound = (scope: ExecutionScope) => recoveryAgent(tx, role, scope)?.binding.selection.accountRef;
   const { current } = occupancyOf(tx, role, false);
+  const scope = seatExecutionScope(tx, role);
   const mail = nextMailSelection(db, tx, role);
-  const mailAccount = mail && bound(mail.scope);
+  const mailAccount = mail && bound(scope);
   if (mail && mailAccount && (!params.accountRef || params.accountRef === mailAccount))
-    return readAccountRecovery(db, tx, role, mail.scope, mailAccount, nowMs);
+    return readAccountRecovery(db, tx, role, scope, mailAccount, nowMs);
   const occurrence = recoverWakeWork(db, nowMs).occurrences.find(item => {
     if (!equal(item.role, role)) return false;
-    const account = bound(workScope(tx, item.scope));
+    const account = bound(scope);
     return account && (!params.accountRef || account === params.accountRef);
   });
-  const scope = occurrence ? workScope(tx, occurrence.scope) : workScope(tx, current ?? {}, role);
   const account = params.accountRef ?? bound(scope) ?? current?.accountRef;
   if (typeof account !== 'string') throw localFailure('NOT_FOUND', request.commandId);
   return readAccountRecovery(db, tx, role, scope, account, nowMs, occurrence && { id: occurrence.occurrenceId, scope });

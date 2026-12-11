@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto';
-import type { ExecutionScope, RoleAddress } from '@rawdesk/contracts/base';
+import { readExecutionScope, type ExecutionScope, type RoleAddress } from '@rawdesk/contracts/base';
 import type { AccountBinding, AccountRegistration, AgentBinding, AgentModelTable, AgentRef, HarnessSelection, RegisteredAccount } from '@rawdesk/contracts/harness';
 
 type AccountReader = {
   readRow(ref: { domain: string; id: string }): { version: number; value: Record<string, unknown> } | undefined;
 };
+
+export type SeatScopeReader = AccountReader & { world?: { worldId: string } };
 
 // Supplied by the trusted execution side from an official observation.
 export interface AccountIdentityEvidence {
@@ -88,11 +90,58 @@ export function registerAccount(tx: AccountReader, registration: AccountRegistra
   return { result, changes: { rows }, pending: false };
 }
 
+function scopeFromFields(worldId: string, fields: unknown): ExecutionScope | undefined {
+  if (!fields || typeof fields !== 'object') return undefined;
+  const rec = fields as { scope?: unknown; worldId?: unknown; scopeId?: unknown };
+  if (rec.scope !== 'world' && rec.scope !== 'node') return undefined;
+  try {
+    return readExecutionScope(worldId, rec as Parameters<typeof readExecutionScope>[1]);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Single authoritative resolver for a seat's execution scope:
+ * - `raw` always executes on the world scope;
+ * - an organizational role executes on its `executionScope` node (or world);
+ * - a temporary worker executes on the scope recorded on `organization.worker`;
+ * - falls back to `occupancy.current` only when neither org nor worker row records a scope.
+ */
+export function seatExecutionScope(tx: SeatScopeReader, role: RoleAddress): ExecutionScope;
 export function seatExecutionScope(role: RoleAddress, scope: ExecutionScope): ExecutionScope;
 export function seatExecutionScope(role: RoleAddress, scope: AccountBinding['scope']): AccountBinding['scope'];
-export function seatExecutionScope(role: RoleAddress, scope: AccountBinding['scope']): AccountBinding['scope'] {
-  // Built-in `raw` owns the whole world seat; any caller-supplied node scope stays normalized to world.
-  return role.roleId === 'raw' ? { scope: 'world', worldId: role.worldId } : scope;
+export function seatExecutionScope(
+  txOrRole: SeatScopeReader | RoleAddress,
+  roleOrScope: RoleAddress | AccountBinding['scope'],
+): ExecutionScope | AccountBinding['scope'] {
+  if (!('readRow' in txOrRole)) {
+    const role = txOrRole;
+    const scope = roleOrScope as AccountBinding['scope'];
+    // Built-in `raw` owns the whole world seat; any caller-supplied node scope stays normalized to world.
+    return role.roleId === 'raw' ? { scope: 'world', worldId: role.worldId } : scope;
+  }
+  const tx = txOrRole;
+  const role = roleOrScope as RoleAddress;
+  const worldId = tx.world?.worldId ?? role.worldId;
+  if (role.roleId === 'raw' || (tx.world && role.worldId !== tx.world.worldId)) return { scope: 'world', worldId: role.worldId };
+
+  const seat = tx.readRow({ domain: 'organization.role', id: role.roleId })?.value;
+  const orgValues = seat?.organization && typeof seat.organization === 'object'
+    ? (seat.organization as { values?: { executionScope?: unknown } }).values
+    : undefined;
+  const fromSeat = scopeFromFields(worldId, orgValues?.executionScope) ?? scopeFromFields(worldId, seat);
+  if (fromSeat) return fromSeat;
+
+  const worker = tx.readRow({ domain: 'organization.worker', id: role.roleId })?.value;
+  const fromWorker = scopeFromFields(worldId, worker);
+  if (fromWorker) return fromWorker;
+
+  const current = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value;
+  const fromCurrent = scopeFromFields(worldId, current);
+  if (fromCurrent) return fromCurrent;
+
+  return { scope: 'world', worldId: role.worldId };
 }
 
 export function accountBindingRef(role: RoleAddress, scope: AccountBinding['scope']) {
@@ -144,6 +193,35 @@ export function accountBindingChange(binding: AccountBinding) {
   const { handoffId: _handoffId, ...rawEffective } = binding;
   const effective = { ...rawEffective, scope: seatExecutionScope(rawEffective.role, rawEffective.scope) };
   return { rows: [rowChange(accountBindingRef(effective.role, effective.scope), effective.version - 1, effective)] };
+}
+
+// Clean up stale binding, agent projection, login route, and inheritance marker rows when a role leaves a scope.
+export function deleteScopeBindingChanges(tx: AccountReader, role: RoleAddress, scope: AccountBinding['scope']) {
+  const ref = accountBindingRef(role, scope);
+  const agentRef = agentBindingRef(role, scope);
+  const inheritedRef = inheritedBindingRef(role, scope);
+  const bindingRow = tx.readRow(ref);
+  const agentRow = tx.readRow(agentRef);
+  const inheritedRow = tx.readRow(inheritedRef);
+  const appointed = agentRow?.value as AgentBinding | undefined;
+  const binding = bindingRow?.value as AccountBinding | undefined;
+  const account = binding?.selection.accountRef ? readRegisteredAccount(tx, binding.selection.accountRef)?.account : undefined;
+  const routeIds = new Set<string>();
+  const addRoute = (execution?: AgentRef['execution'], driverId?: string) => {
+    if (execution && driverId) routeIds.add(JSON.stringify([execution.deviceId, execution.instanceId, driverId, ref.id]));
+  };
+  addRoute(appointed?.agent.execution, appointed?.agent.driverId);
+  addRoute(account?.registration.execution, account?.registration.driverId ?? binding?.selection.driverId);
+  const deletes: { ref: { domain: string; id: string }; expectedVersion: number }[] = [];
+  for (const [candidateRef, candidateRow] of [[ref, bindingRow], [agentRef, agentRow], [inheritedRef, inheritedRow]] as const) {
+    if (candidateRow) deletes.push({ ref: candidateRef, expectedVersion: candidateRow.version });
+  }
+  for (const id of routeIds) {
+    const routeRef = { domain: 'occupancy.agentLoginRoute', id };
+    const routeRow = tx.readRow(routeRef);
+    if (routeRow) deletes.push({ ref: routeRef, expectedVersion: routeRow.version });
+  }
+  return { deletes };
 }
 
 // An omitted model, effort or permission mode keeps the previous one for the same Agent and is cleared for another.

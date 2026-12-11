@@ -108,7 +108,7 @@ export function takeOpen(tx: WriteTransaction, attemptId: string, link: Authenti
         scope: readExecutionScope(intent.round.role.worldId, intent.scope!), prompt: intent.summary.prompt }];
     } else if (intent.occurrence) {
       const { occurrenceId, scope, prompt, reason, payload, kind } = intent.occurrence;
-      const input: OccurrenceInput = { kind: 'occurrence', occurrenceId, scope: readExecutionScope(intent.round.role.worldId, scope),
+      const input: OccurrenceInput = { kind: 'occurrence', occurrenceId, scope: readExecutionScope(intent.round.role.worldId, intent.scope ?? scope),
         ...(prompt ? { prompt, ...(reason && { reason }) } : {
           reason: kind === 'source' ? reason + '\n' + JSON.stringify(payload) : reason!,
         }) };

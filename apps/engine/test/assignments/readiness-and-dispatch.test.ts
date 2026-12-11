@@ -1038,23 +1038,12 @@ describe('role readiness at dispatch and deliveryStatus', () => {
     expect('reasonCode' in crossWorld.result).toBe(false);
     expect('reason' in crossWorld.result).toBe(false);
 
-    // Multi-scope parity on the same role / same conversation:
-    // 1) editor bound in home scopeA (ready), unbound in scopeB -> home fallback makes scopeB ready too.
+    // Dispatching to editor with scopeA OR scopeB evaluates editor's own seat scopeA (codex, ready),
+    // while reviewer (seat scopeB, bound to unlogged agy) reports loginRequired!
     await h.selectAgent(editor, scopeA, 'codex');
-    const fallbackScopeB = await h.dispatchLocal({
-      ...scopeB,
-      messageId: 'm-scope-b-fallback',
-      offeredTo: editor,
-      body: '业务B借用主配置任务',
-      workspace: shop,
-    });
-    expect('reasonCode' in fallbackScopeB.result).toBe(false);
-
-    // 2) Explicitly bind editor in scopeB to an unlogged agy installation while scopeA stays Codex ready:
-    // same role + same conversation reflects each message's own ExecutionScope!
     h.writeExecutionJson({
       ...h.executionJson,
-      accounts: { ...h.executionJson.accounts, 'editor-b-agy': h.editorAgyProfile },
+      accounts: { ...h.executionJson.accounts, 'reviewer-b-agy': h.editorAgyProfile },
       localAgents: [
         ...h.executionJson.localAgents,
         {
@@ -1063,16 +1052,45 @@ describe('role readiness at dispatch and deliveryStatus', () => {
           configDir: h.editorAgyProfile.configDir,
           state: 'loginRequired',
           authenticated: false,
-          registration: { execution: host, driverId: 'agy', authMode: 'subscription', configRef: 'editor-b-agy' },
-          observation: { accountRef: 'editor-b-agy', state: 'loginRequired', sourceRef: 'scan/b', observedAtMs: 10 },
+          registration: { execution: host, driverId: 'agy', authMode: 'subscription', configRef: 'reviewer-b-agy' },
+          observation: { accountRef: 'reviewer-b-agy', state: 'loginRequired', sourceRef: 'scan/b', observedAtMs: 10 },
         },
       ],
     });
+
+    const readyScopeA = await h.dispatchLocal({
+      ...scopeA,
+      messageId: 'm-scope-a',
+      offeredTo: editor,
+      body: '业务A任务',
+      workspace: repo,
+    });
+    const readyCrossScopeB = await h.dispatchLocal({
+      ...scopeB,
+      messageId: 'm-scope-b-cross',
+      offeredTo: editor,
+      body: '跨层给业务A编辑的任务',
+      workspace: shop,
+    });
+    expect('reasonCode' in readyScopeA.result).toBe(false);
+    expect('reasonCode' in readyCrossScopeB.result).toBe(false);
+
+    // Unbound reviewer in scopeB reports notConnected, then binding to unlogged agy reports loginRequired.
+    const unboundReviewer = await h.dispatchLocal({
+      ...scopeB,
+      messageId: 'm-reviewer-unbound',
+      offeredTo: reviewer,
+      body: '未绑定的审稿B任务',
+      workspace: shop,
+    });
+    expect(unboundReviewer.result.reasonCode).toBe('notConnected');
+    expect(unboundReviewer.result.reason).toBe('这个岗位没连 Agent，连上后自动开工。');
+
     const bAccount = h.commit('test.bindB', tx => {
-      const regB = registerAccount(tx, { execution: host, driverId: 'agy', authMode: 'subscription', configRef: 'editor-b-agy' });
+      const regB = registerAccount(tx, { execution: host, driverId: 'agy', authMode: 'subscription', configRef: 'reviewer-b-agy' });
       tx.apply(regB.changes);
       tx.apply(accountBindingChange({
-        role: editor,
+        role: reviewer,
         scope: scopeB,
         occupancyGeneration: 0,
         version: 1,
@@ -1082,36 +1100,6 @@ describe('role readiness at dispatch and deliveryStatus', () => {
     });
     expect(bAccount.accountRef).toBeDefined();
 
-    const readyScopeA = await h.dispatchLocal({
-      ...scopeA,
-      messageId: 'm-scope-a',
-      offeredTo: editor,
-      body: '业务A任务',
-      workspace: repo,
-    });
-    const unreadyScopeB = await h.dispatchLocal({
-      ...scopeB,
-      messageId: 'm-scope-b',
-      offeredTo: editor,
-      body: '业务B任务',
-      workspace: shop,
-    });
-    expect('reasonCode' in readyScopeA.result).toBe(false);
-    expect(unreadyScopeB.result.reasonCode).toBe('loginRequired');
-    expect(unreadyScopeB.result.reason).toBe('这个岗位的 Agent 还没登录，老板登录后自动开工。');
-
-    const status = await h.deliveryStatus(readyScopeA.result.assignment.origin.conversationId);
-    const msgA = status.messages.find(m => m.message.messageId === 'm-scope-a')!;
-    const msgB = status.messages.find(m => m.message.messageId === 'm-scope-b')!;
-    expect(msgA.state).toBe('queued');
-    expect('reasonCode' in msgA).toBe(false);
-    expect(msgB).toMatchObject({
-      state: 'queued',
-      reasonCode: 'loginRequired',
-      reason: '这个岗位的 Agent 还没登录，老板登录后自动开工。',
-    });
-
-    // Also verify reviewer (home = scopeB, unbound) gets notConnected on its own home scope while editor stays ready in scopeA.
     const unreadyReviewer = await h.dispatchLocal({
       ...scopeB,
       messageId: 'm-reviewer-b',
@@ -1119,7 +1107,22 @@ describe('role readiness at dispatch and deliveryStatus', () => {
       body: '审稿B任务',
       workspace: shop,
     });
-    expect(unreadyReviewer.result.reasonCode).toBe('notConnected');
-    expect(unreadyReviewer.result.reason).toBe('这个岗位没连 Agent，连上后自动开工。');
+    expect(unreadyReviewer.result.reasonCode).toBe('loginRequired');
+    expect(unreadyReviewer.result.reason).toBe('这个岗位的 Agent 还没登录，老板登录后自动开工。');
+
+    const status = await h.deliveryStatus(readyScopeA.result.assignment.origin.conversationId);
+    const revStatus = await h.deliveryStatus(unreadyReviewer.result.assignment.origin.conversationId, reviewer);
+    const msgA = status.messages.find(m => m.message.messageId === 'm-scope-a')!;
+    const msgCross = status.messages.find(m => m.message.messageId === 'm-scope-b-cross')!;
+    const msgRev = revStatus.messages.find(m => m.message.messageId === 'm-reviewer-b')!;
+    expect(msgA.state).toBe('queued');
+    expect('reasonCode' in msgA).toBe(false);
+    expect(msgCross.state).toBe('queued');
+    expect('reasonCode' in msgCross).toBe(false);
+    expect(msgRev).toMatchObject({
+      state: 'queued',
+      reasonCode: 'loginRequired',
+      reason: '这个岗位的 Agent 还没登录，老板登录后自动开工。',
+    });
   });
 });

@@ -315,7 +315,10 @@ it('shows the origin copy of an open assignment without inventing a next-round d
 
 it('uses the author’s scope for a reveal executed from a collector’s different business session', () => {
   const f = groupFixture();
-  f.write(tx => f.configure(tx, artist, business('a'), '美术', 1));
+  f.write(tx => {
+    f.configure(tx, reviewer, business('b'), '审稿', 1);
+    f.configure(tx, artist, business('a'), '美术', 1);
+  });
   openBlind(f, [editor, reviewer, artist]);
   const caller = sessionCaller({ ...business('b'), role: reviewer, tokenDigest: 'a'.repeat(64), revoked: false,
     sessionId: 'review-session', occupancyGeneration: 1, execution: host, tree: { treeId: 'tree', launchId: 'launch', treeGeneration: 1 } });

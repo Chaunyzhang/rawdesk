@@ -10,11 +10,12 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import { ChunkSendError, sendMissingChunks, type ChunkChannel } from '@rawdesk/artifact-store/chunk-client';
 import { createChunkReceiver } from '@rawdesk/artifact-store/chunks';
 import { registered } from '@rawdesk/artifact-store/delivery';
-import { workScope, type PeerMailServices } from '@rawdesk/command-runtime/assignment-commands';
+import { type PeerMailServices } from '@rawdesk/command-runtime/assignment-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
 import type { PeerSentLetter } from '@rawdesk/command-runtime/peer-outbox';
 import type { AuthenticatedCaller, TransactionPort, TransactionReader } from '@rawdesk/command-runtime/ports';
 import { isLocalOwner } from '@rawdesk/command-runtime/session-caller';
+import { seatExecutionScope } from '@rawdesk/occupancy/accounts';
 import { canonicalJson, readExecutionScope, type WorldAddress, type ExecutionScope, type InstanceAddress, type Message,
   type Receipt, type RoleAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { checkPeerIdentity, peerCommandKey, sameWorld, sameInstance, type ChunkProgress, type ChunkTransferRef, type DeviceObservation,
@@ -420,8 +421,7 @@ export function worldArtifacts(options: Start, world: WorldAddress, db: Database
     if (replay.get(world.worldId, caller.source.deviceId, caller.principal,
       caller.subjectId, caller.sourceGeneration, wire.commandId)) return run();
     if (implicit.length) {
-      const session = currentSession(tx, caller);
-      const scope = workScope({ ...tx, commitSequence: 0, findReceipt: () => undefined }, session ?? {}, wire.target as RoleAddress);
+      const scope = seatExecutionScope({ world, readRow: ref => tx.readRow(ref) }, wire.target as RoleAddress);
       for (const version of implicit) if (!assets.some(asset => equal(asset.version, version))) assets.push({ version, scope });
     }
     const ready = new Map<string, ChunkManifest>();

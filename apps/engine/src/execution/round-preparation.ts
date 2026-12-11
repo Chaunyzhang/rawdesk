@@ -42,8 +42,8 @@ function seated<T extends { reasoningEffort?: string; permissionMode?: string }>
 // otherwise on a new tree that resumes the last verified vendor session. It never starts a blank session.
 function prepareSummaryInput({ options, db, idle, now = Date.now }: Pick<LocalRoundDeps, 'options' | 'db' | 'idle' | 'now'>,
   tx: WriteTransaction, role: RoleAddress, { selected, summary }: LocalMail & { summary: SummaryHandoff }) {
-  const { scope, workspace } = selected;
-  const seatScope = seatExecutionScope(role, scope);
+  const { scope: _scope, workspace } = selected;
+  const seatScope = seatExecutionScope(tx, role);
   const seat = tx.readRow(currentRef(role))?.value as Occupant | undefined;
   if (!seat || seat.sessionId !== summary.session.sessionId || seat.occupancyGeneration !== summary.record.generation) return;
   const account = roleAgent(tx, role, seatScope, true);
@@ -115,8 +115,8 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
   tx: WriteTransaction, role: RoleAddress, source: LocalMail, unsent?: MailIntent) {
   if (source.summary) return prepareSummaryInput({ options, db, idle, ...(now && { now }) }, tx, role, { ...source, summary: source.summary });
   const { selected, mailWake, prior, currentId, wait, trigger } = source;
-  const { scope, workspace } = selected;
-  const seatScope = seatExecutionScope(role, scope);
+  const { scope: _scope, workspace } = selected;
+  const seatScope = seatExecutionScope(tx, role);
   const original = unsent && readOriginalAccountSnapshot(tx, unsent.round);
   if (unsent && (!original || original.intent.intentId !== unsent.intentId || !isDeepStrictEqual(unsent.tree, original.intent.tree) ||
       !isDeepStrictEqual(selected.scope, original.scope) || !isDeepStrictEqual(selected.workspace, original.intent.workspace))) return;
@@ -259,7 +259,7 @@ export function preparePeerInput(db: DatabaseSync, tx: WriteTransaction, role: R
   if (unsent && (!original?.account || original.intent.intentId !== unsent.intentId || !isDeepStrictEqual(unsent.tree, original.intent.tree) ||
       !isDeepStrictEqual(selected.scope, original.scope) || !isDeepStrictEqual(selected.workspace, original.intent.workspace))) return;
   if (original) unsent = original.intent;
-  const seatScope = seatExecutionScope(role, selected.scope);
+  const seatScope = seatExecutionScope(tx, role);
   const appointed = !unsent ? roleAgent(tx, role, seatScope, true) : undefined;
   if (appointed && appointed.source !== 'missing' && appointed.source !== 'explicit') return;
   const account = original?.account ?? readRegisteredAccount(tx, seat.accountRef)?.account;

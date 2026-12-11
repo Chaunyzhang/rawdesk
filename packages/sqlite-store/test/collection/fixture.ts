@@ -10,9 +10,9 @@ export const [task4, { letterCompletion }, { mailHandlers }, intervene, { execut
   'apps/engine/src/execution/intervene.ts', 'packages/command-runtime/src/execute.ts', 'apps/engine/src/memory/consume-final.ts',
   'apps/engine/src/memory/mail-evidence.ts', 'packages/command-runtime/src/group-commands.ts',
 ].map(load));
-export const { fixture, owner, world, host, ceo, editor, business, studio } = task4 as {
+export const { fixture, owner, world, host, ceo, editor, business, global, office, studio } = task4 as {
   fixture: (db?: DatabaseSync) => any; owner: AuthenticatedCaller; world: WorldAddress; host: { deviceId: string; instanceId: string };
-  ceo: RoleAddress; editor: RoleAddress; business: (scopeId: string) => ExecutionScope; studio: WorkspaceRef;
+  ceo: RoleAddress; editor: RoleAddress; business: (scopeId: string) => ExecutionScope; global: ExecutionScope; office: WorkspaceRef; studio: WorkspaceRef;
 };
 
 export type Completed = { messageId: string; position: { commitSequence: number; ordinal: number }; deletedRows: number };
