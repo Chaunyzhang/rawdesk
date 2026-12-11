@@ -1,3 +1,4 @@
+import type { LaunchToolServer } from '@rawdesk/contracts/tool-servers';
 import type { PreparedInputs } from '@rawdesk/contracts/driver';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { codexAccountStatus } from './account-probe.js';
@@ -6,9 +7,10 @@ import type { ApprovalPending, HostSession, TerminalFailure, VendorRoundRef } fr
 import type { AgentModel, AgentPermissionMode, AuthenticatedRoundLink, ExecutionFrame, LiveExecution, SessionObservation } from '@rawdesk/contracts/harness';
 import type { TreeOutput } from '@rawdesk/contracts/tree';
 import { AgyConnection } from '@rawdesk/driver-agy/acp';
+import { agyToolServers } from '@rawdesk/driver-agy/capabilities';
 import { nonEmptyString, type Observation } from '@rawdesk/driver-agy/events';
 import { agyAsksOwner, agyModeTable, agyModelTable } from '@rawdesk/driver-agy/models';
-import { CodexAppServer, initializeCodex, openCodexThread, type CodexStdio } from '@rawdesk/driver-codex/app-server';
+import { CodexAppServer, codexToolServers, initializeCodex, openCodexThread, type CodexStdio } from '@rawdesk/driver-codex/app-server';
 import { fields, type Fields, type Evidence, type TurnBinding } from '@rawdesk/driver-codex/events';
 
 interface Ports {
@@ -16,6 +18,8 @@ interface Ports {
   meterCheckpoint?: import('@rawdesk/driver-codex/events').MeterCheckpoint | undefined;
   resume?: { vendorSessionId: string; generation: number };
   session: HostSession; accountRef: string; cwd: string; systemPrompt: string; model?: string; url: string;
+  // The role's MCP servers, and the launch environment that carries their credentials.
+  toolServers?: LaunchToolServer[]; toolEnvironment?: Record<string, string>;
   // Codex takes it on each turn. agy carries the effort in its model ID; a selection never sets one for agy.
   reasoningEffort?: string;
   // The Agent's own permission mode the role chose. Absent: the Agent's usual setup, and RawDesk answers its questions.
@@ -212,7 +216,7 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
         await p.milestone({ phase: 'initialized', sourceRef: init.evidence.sourceRef });
         const resumeId = p.resume?.vendorSessionId;
         const openId = agy.open({ cwd: p.cwd, rolePrompt: p.systemPrompt, skillPaths: [],
-          mcpServers: [{ name: 'rawdesk', type: 'http', url: p.url, headers: [] }] }, resumeId ? { sessionId: resumeId, confirmedIdle: true, withdrawOldPrompt: false } : undefined);
+          mcpServers: [...agyToolServers(p.toolServers ?? [], p.toolEnvironment ?? {}), { name: 'rawdesk', type: 'http', url: p.url, headers: [] }] }, resumeId ? { sessionId: resumeId, confirmedIdle: true, withdrawOldPrompt: false } : undefined);
         const ready = await request(openId);
         const sessionId = resumeId ?? ready.result.sessionId;
         if (resumeId && !agy.drained(resumeId, openId, outputSequence)) throw Error('ACP restore boundary not confirmed');
@@ -236,7 +240,7 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
       }
       await initializeCodex(io);
       const thread = await openCodexThread(io, { cwd: p.cwd, ...(p.model && { model: p.model }), ...(p.permissionMode && { permissionMode: p.permissionMode }), baseInstructions: p.systemPrompt,
-        skillPaths: [], roleMcp: { name: 'rawdesk', url: p.url } }, p.resume?.vendorSessionId);
+        skillPaths: [], roleMcp: { name: 'rawdesk', url: p.url }, toolServers: codexToolServers(p.toolServers ?? [], p.toolEnvironment ?? {}) }, p.resume?.vendorSessionId);
       codex = new CodexAppServer(io, { session: p.session, accountRef: p.accountRef, vendorConnectionGeneration: generation,
         live: p.live, claim: () => undefined, // SessionEndpoint persisted the claim before dispatch.
         bindTurn(binding) { turn = binding; if (binding.target.vendorRoundId) turns.set(binding.target.vendorRoundId, binding); },

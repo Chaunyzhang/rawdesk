@@ -6,9 +6,12 @@ import type { ToolServer } from '@rawdesk/contracts/organization';
 import { operations } from '@rawdesk/contracts/organization/operations';
 import { execute } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
-import { mcpHandlers, mcpRegistry } from '../../src/execution/mcp-servers.js';
+import { toolServerVariable } from '@rawdesk/contracts/tool-servers';
+import { grantRef } from '@rawdesk/privacy/grant';
+import { launchToolServers, mcpHandlers, mcpRegistry, recordLaunchedToolServers } from '../../src/execution/mcp-servers.js';
+import { put } from '../../src/execution/wake.js';
 import { readWorldView } from '../../src/runtime/world-views.js';
-import { ceo, editor, fixture, owner, world } from '../support/world.js';
+import { business, ceo, editor, fixture, host, owner, world } from '../support/world.js';
 
 const github: ToolServer = { name: 'github', transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'],
   env: [{ name: 'GITHUB_PERSONAL_ACCESS_TOKEN', credentialRef: 'github' }, { name: 'GITHUB_HOST', text: 'github.com' }] };
@@ -89,3 +92,44 @@ it('takes secrets only as credential names or plain text once per name, and keep
   for (const method of ['mcp.list', 'mcp.setServer', 'mcp.removeServer', 'mcp.select'])
     expect((operations as Record<string, { callers: readonly string[] }>)[method]?.callers, method).toEqual(['owner', 'role']);
 });
+
+it('gives a launch only the chosen servers whose credentials the owner granted to the role there, named by variable', () => {
+  const { f, run } = registry();
+  const scope = business('a');
+  run('mcp.setServer', { server: github, expectedVersion: 0 });
+  run('mcp.setServer', { server: { ...figma, headers: [{ name: 'Authorization', credentialRef: 'figma', prefix: 'Bearer ' }] }, expectedVersion: 0 });
+  run('mcp.setServer', { server: { name: 'files', transport: 'stdio', command: 'files-mcp' }, expectedVersion: 0 });
+  run('mcp.select', { servers: ['figma', 'files', 'github'], expectedVersion: 0 }, editor);
+  const grant = (credentialRef: string, granted: boolean) => f.write(tx => put(tx, grantRef({ ...scope, execution: host, credentialRef }),
+    { ...scope, execution: host, credentialRef, granted }));
+  const launch = (carries = true, credentials: Record<string, string> = { github: 'GITHUB_TOKEN' }) =>
+    f.write(tx => launchToolServers(tx, editor, scope, host, carries, credentials));
+
+  grant('github', true);
+  grant('figma', false);
+  const first = launch();
+  expect(first.servers).toEqual([
+    { name: 'files', transport: 'stdio', command: 'files-mcp', args: [], env: [] },
+    { name: 'github', transport: 'stdio', command: 'npx', args: github.args,
+      env: [{ name: 'GITHUB_PERSONAL_ACCESS_TOKEN', variable: 'GITHUB_TOKEN' }, { name: 'GITHUB_HOST', text: 'github.com' }] },
+  ]);
+  expect(first.skipped).toEqual([{ name: 'figma', reason: 'credentialNotGranted', credentialRef: 'figma' }]);
+  expect(first.credentials).toEqual({ github: 'GITHUB_TOKEN' });
+
+  grant('figma', true);
+  const second = launch();
+  const variable = toolServerVariable('figma');
+  expect(variable).toMatch(/^RAWDESK_MCP_[0-9A-F]{16}$/);
+  expect(second.servers[0]).toEqual({ name: 'figma', transport: 'http', url: figma.url,
+    headers: [{ name: 'Authorization', variable, prefix: 'Bearer ' }] });
+  expect(second.credentials).toEqual({ github: 'GITHUB_TOKEN', figma: variable });
+  expect(launch(false).skipped.map(row => [row.name, row.reason])).toEqual([['figma', 'noCredentials'], ['github', 'noCredentials']]);
+  // Nothing in the launch carries a value.
+  expect(JSON.stringify(second)).not.toMatch(/ghp_|Bearer [^"]/);
+
+  f.write(tx => tx.apply({ rows: recordLaunchedToolServers(tx, editor, first.servers, first.skipped) }));
+  expect(f.write(tx => recordLaunchedToolServers(tx, editor, first.servers, first.skipped))).toEqual([]);
+  expect(f.write(tx => mcpRegistry(f.db, tx)).roles).toEqual([{ roleId: 'editor', servers: ['figma', 'files', 'github'], version: 1,
+    connected: ['files', 'github'], skipped: [{ name: 'figma', reason: 'credentialNotGranted', credentialRef: 'figma' }] }]);
+});
+

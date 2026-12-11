@@ -1,3 +1,4 @@
+import { launchableToolServers, toolServerRecord, toolServerValues, type LaunchToolServer } from '@rawdesk/contracts/tool-servers';
 import { codexAsksOwner, codexSandbox, codexThreadPolicy } from './capabilities.js';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
@@ -31,6 +32,8 @@ export async function initializeCodex(io: CodexStdio) {
 }
 export type ThreadSettings = { cwd: string; model?: string; baseInstructions: string;
   skillPaths: readonly string[]; roleMcp: { name: string; url: string };
+  // The role's MCP servers, from codexToolServers.
+  toolServers?: Record<string, unknown>;
   // The role's chosen preset (codexPermissionModes). Absent runs Full Access, as before.
   permissionMode?: string };
 export class CodexResumeRefused extends Error {
@@ -38,6 +41,18 @@ export class CodexResumeRefused extends Error {
     super(message);
   }
 }
+// The role's servers as thread/start config keys. Codex takes the config on standard input, so values are written
+// out: a stdio server gets its env, an http server its http_headers. enabled wins over a launch override that turned
+// off a server of the same name in config.toml. Not measured on this computer (no Codex installed, 12-11); the keys
+// are the ones Codex's config.toml documents for mcp_servers.
+export function codexToolServers(servers: readonly LaunchToolServer[], environment: Readonly<Record<string, string>>) {
+  const { ready } = launchableToolServers(servers, environment);
+  const value = (variable: string, prefix: string) => prefix + environment[variable]!;
+  return Object.fromEntries(ready.map(server => ['mcp_servers.' + server.name, server.transport === 'stdio'
+    ? { command: server.command, args: server.args, env: toolServerRecord(toolServerValues(server.env, value)), enabled: true }
+    : { url: server.url, http_headers: toolServerRecord(toolServerValues(server.headers, value)), enabled: true }]));
+}
+
 export async function openCodexThread(io: CodexStdio, settings: ThreadSettings, resumeId?: string) {
   const { roleMcp, skillPaths } = settings;
   const baseInstructions = [settings.baseInstructions, ...skillPaths].join('\n');
@@ -45,6 +60,7 @@ export async function openCodexThread(io: CodexStdio, settings: ThreadSettings, 
     ...(resumeId && { threadId: resumeId }), cwd: settings.cwd, ...(settings.model && { model: settings.model }),
     ...codexThreadPolicy, sandbox: codexSandbox(settings.permissionMode), baseInstructions,
     config: {
+      ...settings.toolServers,
       ['mcp_servers.' + roleMcp.name]: { url: roleMcp.url, enabled: true },
       'features.default_mode_request_user_input': false,
       'tools.experimental_request_user_input': { enabled: false },

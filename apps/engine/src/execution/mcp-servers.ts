@@ -1,15 +1,18 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { ErrorCode, FailedReceipt, RoleAddress } from '@rawdesk/contracts/base';
+import type { ErrorCode, ExecutionScope, FailedReceipt, InstanceAddress, RoleAddress } from '@rawdesk/contracts/base';
 import type { CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller, TransactionReader } from '@rawdesk/command-runtime/ports';
 import type { ToolServerRegistry, RoleToolServers, ToolServer, ToolServerEntry, RemoveToolServerParams, RemovedToolServer, SelectToolServersParams,
-  SetToolServerParams } from '@rawdesk/contracts/organization';
+  SetToolServerParams, SkippedToolServer } from '@rawdesk/contracts/organization';
 import { canAppointRole } from '@rawdesk/organization/workers';
+import { grantRef } from '@rawdesk/privacy/grant';
+import { toolServerVariable, type LaunchToolServer, type LaunchValue } from '@rawdesk/contracts/tool-servers';
 
 // The MCP servers the owner and roles registered in a world, and the ones each role chose. Secrets are credential names:
 // the value and its grant stay with the owner (principle 3). A removed server keeps its row, so its version keeps counting.
 export const mcpServerRef = (name: string) => ({ domain: 'extensions.mcpServer', id: name });
 export const mcpSelectionRef = (roleId: string) => ({ domain: 'extensions.mcpSelection', id: roleId });
+export const mcpConnectedRef = (roleId: string) => ({ domain: 'extensions.mcpConnected', id: roleId });
 
 type Rows = Pick<TransactionReader, 'world' | 'readRow'>;
 type SavedServer = { server: ToolServer } | { removed: true };
@@ -99,11 +102,56 @@ export function mcpHandlers(db: DatabaseSync) {
   };
 }
 
-// The registry from committed rows: servers by name, and the choices of roles that are still live.
+// The registry from committed rows: servers by name, and the choices of roles that are still live, each with
+// what its latest launch connected and left out.
 export function mcpRegistry(db: DatabaseSync, tx: Rows): ToolServerRegistry {
   const servers = db.prepare("SELECT id FROM current_rows WHERE domain='extensions.mcpServer' ORDER BY id").all()
     .flatMap(row => mcpServer(tx, String(row.id)) ?? []);
   const roles = selectionRows(db).filter(row => canAppointRole(tx, { ...tx.world, roleId: row.roleId }))
-    .map(({ roleId, servers: names, version }) => ({ roleId, servers: names, version }));
+    .map(({ roleId, servers: names, version }) => {
+      const launched = tx.readRow(mcpConnectedRef(roleId))?.value as { connected: string[]; skipped: SkippedToolServer[] } | undefined;
+      return { roleId, servers: names, version, ...(launched && { connected: launched.connected, skipped: launched.skipped }) };
+    });
   return { servers, roles };
+}
+
+// The servers a role's next launch connects, from its choice at the time the round is prepared. A credential
+// goes in only where the owner granted it to the role's scope on the computer that runs the role (principle 3);
+// otherwise the server is left out and reported. credentials maps each credential to the variable that carries
+// it, as the execution profile names it; the servers' credentials are added under their own variables.
+export function launchToolServers(tx: Rows, role: RoleAddress, scope: ExecutionScope, execution: InstanceAddress,
+  carriesCredentials: boolean, credentials: Readonly<Record<string, string>>) {
+  const servers: LaunchToolServer[] = [], skipped: SkippedToolServer[] = [];
+  const variables: Record<string, string> = { ...credentials };
+  for (const name of mcpSelection(tx, role.roleId).servers) {
+    const server = mcpServer(tx, name)?.server;
+    if (!server) continue;
+    const list = (server.transport === 'stdio' ? server.env : server.headers) ?? [];
+    const refs = [...new Set(list.flatMap(value => value.credentialRef ?? []))];
+    const refused = refs.find(credentialRef => !carriesCredentials ||
+      tx.readRow(grantRef({ ...scope, execution, credentialRef }))?.value.granted !== true);
+    if (refused !== undefined) {
+      skipped.push({ name, reason: carriesCredentials ? 'credentialNotGranted' : 'noCredentials', credentialRef: refused });
+      continue;
+    }
+    const launch = list.map((value): LaunchValue => {
+      if (value.credentialRef === undefined) return { name: value.name, text: value.text ?? '' };
+      const variable = variables[value.credentialRef] ??= toolServerVariable(value.credentialRef);
+      const prefix = (value as { prefix?: string }).prefix;
+      return prefix ? { name: value.name, variable, prefix } : { name: value.name, variable };
+    });
+    servers.push(server.transport === 'stdio'
+      ? { name, transport: 'stdio', command: server.command!, args: server.args ?? [], env: launch }
+      : { name, transport: 'http', url: server.url!, headers: launch });
+  }
+  return { servers, skipped, credentials: variables };
+}
+
+// What the role's launch connects, for mcp.list. Written with the round's preparation; unchanged rows stay as they are.
+export function recordLaunchedToolServers(tx: Rows, role: RoleAddress, servers: readonly { name: string }[], skipped: readonly SkippedToolServer[]) {
+  const ref = mcpConnectedRef(role.roleId);
+  const row = tx.readRow(ref);
+  const value = { connected: servers.map(server => server.name).sort(), skipped: [...skipped] };
+  if (row && JSON.stringify(row.value) === JSON.stringify(value)) return [];
+  return [{ ref, expectedVersion: row?.version ?? 0, next: { version: (row?.version ?? 0) + 1, value } }];
 }

@@ -105,7 +105,7 @@ Codex 的 `thread/resume` 响应在 `thread.turns` 返回历史轮。首个新�
 
 重新查找和活轮探测分别记录登录、额度窗口和余额的来源与时间。Claude 的官方状态确认原主体已登录后可以解除失登提醒，仍然耗尽的额度保留自己的提醒。Codex 的身份回包可以确认登录，额度取对应窗口的读数。agy 的用量回包可以确认原设备绑定的订阅槽，厂商未给账号主体时保留未知。工作台恢复等待中的来信时还要核对原任命、会话和执行目录。
 
-- **Claude Code** 沿用官方登录。默认目录省略 `CLAUDE_CONFIG_DIR`，自定义官方目录显式传入。SDK 设置 `settingSources: []`、`strictMcpConfig: true`、`mcpServers: {}` 和 `autoMemoryEnabled: false`，工作台通过原有 SDK 接口注入岗位工具与审批回调。实验 03 验证了全局 MCP 的屏蔽。个人规则、技能、插件及强制策略的实际覆盖范围需按厂商版本和平台验证。[Claude Agent SDK 参数](https://code.claude.com/docs/en/agent-sdk/typescript)
+- **Claude Code** 沿用官方登录。默认目录省略 `CLAUDE_CONFIG_DIR`，自定义官方目录显式传入。SDK 设置 `settingSources: []`、`strictMcpConfig: true`、`mcpServers` 只放岗位勾选的 MCP（见下文）和 `autoMemoryEnabled: false`，工作台通过原有 SDK 接口注入岗位工具与审批回调。实验 03 验证了全局 MCP 的屏蔽。个人规则、技能、插件及强制策略的实际覆盖范围需按厂商版本和平台验证。[Claude Agent SDK 参数](https://code.claude.com/docs/en/agent-sdk/typescript)
 - **Codex** 的 app-server 通过 `-c` 合并配置。新发现的 Agent 以实例内的独立 `HOME` 运行工作会话和状态探测。老板从工作台打开官方 `codex login`，在独立的 `CODEX_HOME` 下登录一次。交互登录保留宿主浏览器环境，探测和工作会话沿用该登录根。工作线程有各自的工具端点和执行作用域。旧手写档案和已绑定登录保留原 `CODEX_HOME` 以便续接。[Codex 配置位置](https://developers.openai.com/codex/config-advanced) · [Codex 官方登录](https://developers.openai.com/codex/auth)
 - **agy** 在实例内有独立的用户配置主目录。macOS 实测同一台设备的官方订阅共用一个登录。新实例通过现有设备订阅槽定位官方数据目录，升级沿用已固定的目录。交互登录保留宿主浏览器环境，通过 `--app-data-dir` 选择官方数据目录。工作会话使用 `--app-data-dir` 和 `--include-default-customizations=false`。实验 03 观察到仅传后一个参数仍会拉起全局 MCP。状态探测只用已验证零轮次的版本与命令，ACP 握手无法证明订阅身份。[Antigravity 自定义配置查找](https://antigravity.google/docs/customization-discovery/) · [Antigravity CLI 参数](https://antigravity.google/docs/cli/reference/)。以下为 **agy 1.5.27 在 macOS 上的实测结论，Windows 与 Linux 未测**：
   - `--app-data-dir` 只接受相对 `$HOME/.gemini` 的路径，传绝对路径会报 `must not be absolute` 后退出。干活路径不按版本放行，旧版本若不认相对路径只能升级 agy；Windows 上若数据目录与启动主目录不在同一个盘，`agyDataArguments` 直接报错拒绝启动。
@@ -113,6 +113,12 @@ Codex 的 `thread/resume` 响应在 `thread.turns` 返回历史轮。首个新�
   - 私有主目录里的 `Library/Keychains` 指向老板真实的钥匙串目录：Agent 在该环境下执行 `rm -rf ~/Library/Keychains/*` 这类命令删的是真实文件（`rm -rf ~/Library` 只删符号链接本身）。
   - 三个入口的 `HOME`：交互登录使用老板真实 `HOME`（桌面端起登录时必须照原样使用返回环境变量里的 `HOME`，否则 `--app-data-dir` 相对路径会解析错位置）；工作会话与查额度探测使用实例内的私有 `HOME`（`agent-homes/agy`）。
   - `usage` 不接受 `--app-data-dir`（参数放子命令前后都会报 `flags provided but not defined: -app-data-dir` 后退出），固定按启动 `HOME` 经钥匙串找到的那份登录查额度；当前零轮查额度白名单只放行 1.5.27。macOS 上 agy 一台机器只绑一个订阅，所以这份额度就是岗位在用的那个号（`boundUsage: true`）；以后放开 macOS 上 agy 多账号时须重新评估 `boundUsage`。1.5.22、1.5.23 的旧证据是在传绝对路径时测得的，改传相对路径后没有实测证据。
+- **岗位勾选的 MCP**（`mcp.select`，2026-12-11 本机实测）：开轮时把岗位勾选、凭据已授权的 MCP 交给官方程序。凭据的值由 RawDesk 的凭据注入放进官方程序的环境变量（未在执行档案里命名的凭据用 `RAWDESK_MCP_<摘要>`）；值没送到的 MCP 不接。
+  - **Claude Code 2.1.316**：SDK 把 `mcpServers` 写成命令行参数 `--mcp-config <JSON>`，本机其他进程用 `ps` 看得到。所以凭据只写成 `${变量名}`：Claude 启动时会在 stdio 的 `env` 和 http 的 `headers` 里按自己的环境展开，参数里只有变量名。启动后用 `setMcpServers` 加的服务，`env` 不展开、`headers` 展开，所以岗位的 MCP 在启动时传，RawDesk 自己的 `rawdesk` 仍在启动后加，两者互不覆盖。stdio 服务继承 Claude 进程的全部环境变量。
+  - **agy 1.5.27**：`session/new` 的 `mcpServers` 里，`env` 和 `headers` 都不展开 `${变量名}`，只能写值。`session/new` 走官方程序的标准输入，RawDesk 不落盘标准输入；写入后在 `~/.gemini` 下查不到这个值。stdio 服务同样继承 agy 进程的环境变量。
+  - **agy 的全局 MCP**：agy 1.5.27 带 `--include-default-customizations=false` 时，仍会启动 `$HOME/.gemini/config/mcp_config.json` 里的服务。工作会话的 `HOME` 是实例内的私有主目录，那里 RawDesk 不放这个文件，所以老板本人在 agy 里装的全局 MCP 不会被岗位加载；Agent 自己往私有主目录写了这个文件的，下次启动会被加载。
+  - **Codex**：本机没装 Codex，未实测。按 Codex `config.toml` 的 `mcp_servers` 字段在 `thread/start` 的 `config` 里写 `command`、`args`、`env`（http 写 `url`、`http_headers`），值写明文，同样走标准输入；带 `enabled = true`，盖过启动参数里关掉同名全局 MCP 的设置。
+  - 在其他电脑（执行机）上跑的岗位暂不接这些 MCP，`mcp.list` 里标 `executor`。
 
 - **短时断网或超时。** 记录最后确认位置，重连后先查原会话、回调、输入和动作状态。安全的读取可以退避重试，结果未知的写入走动作核对。
 - **429、额度耗尽、登录失效。** 429 表示限流，使用同一登录的岗位共享厂商给出的冷却时间。确认额度耗尽时，在该 Agent 下显示窗口耗尽。[收信与重新准入](ARCHITECTURE.md#预算的三本账) 确认登录失效时，给老板显示该 Agent 的登录提醒，保留原岗位的派单和信箱。老板在官方程序重登，核实同一登录和会话后继续。

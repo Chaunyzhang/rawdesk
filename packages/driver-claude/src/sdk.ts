@@ -8,6 +8,7 @@ import type { EventEmitter } from 'node:events';
 import { query, type EffortLevel, type PermissionMode, type SDKUserMessage, type SpawnedProcess, type SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
 import type * as Tree from '@rawdesk/contracts/tree';
 import type { PreparedImage, ResolvedWorkspace } from '@rawdesk/contracts/driver';
+import { launchableToolServers, toolServerRecord, toolServerValues, type LaunchToolServer } from '@rawdesk/contracts/tool-servers';
 import { claudeMaxBudgetUsd, claudePromptDigest, type ClaudeApiBudget, type ClaudeLaunchEvidence } from './capabilities.js';
 import type { PreToolUseHooks } from './pre-tool.js';
 
@@ -32,6 +33,19 @@ export interface SessionConfig {
   apiBudget?: ClaudeApiBudget;
   // Already selected on the holder. Never inherit the shared host's environment.
   environment: Record<string, string>;
+  // The role's MCP servers. Credentials stay in environment and are named by variable.
+  toolServers?: LaunchToolServer[];
+}
+
+// The role's servers for --mcp-config. The SDK passes that config in argv, so a credential is written as
+// ${VARIABLE}: Claude Code 2.1.316 expands it from its own environment in a stdio server's env and in an http
+// server's headers (measured 12-11), and argv carries only the name. setMcpServers does not expand it in env.
+export function claudeToolServers(servers: readonly LaunchToolServer[], environment: Readonly<Record<string, string>>) {
+  const { ready } = launchableToolServers(servers, environment);
+  const value = (variable: string, prefix: string) => prefix + '${' + variable + '}';
+  return Object.fromEntries(ready.map(server => [server.name, server.transport === 'stdio'
+    ? { type: 'stdio' as const, command: server.command, args: server.args, env: toolServerRecord(toolServerValues(server.env, value)) }
+    : { type: 'http' as const, url: server.url, headers: toolServerRecord(toolServerValues(server.headers, value)) }]));
 }
 
 export interface ProxyChild {
@@ -172,7 +186,7 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
     ...(config.permissionMode && { permissionMode: config.permissionMode as PermissionMode }),
     ...(config.permissionMode === 'bypassPermissions' && { allowDangerouslySkipPermissions: true }),
     systemPrompt: { type: 'preset', preset: 'claude_code', append: config.systemPrompt },
-    tools: { type: 'preset', preset: 'claude_code' }, disallowedTools: ['AskUserQuestion'], mcpServers: {}, strictMcpConfig: true, settingSources: [],
+    tools: { type: 'preset', preset: 'claude_code' }, disallowedTools: ['AskUserQuestion'], mcpServers: claudeToolServers(config.toolServers ?? [], env), strictMcpConfig: true, settingSources: [],
     settings: { autoMemoryEnabled: false }, includePartialMessages: true,
     ...(maxBudgetUsd !== undefined && { maxBudgetUsd }),
     extraArgs: { 'system-prompt-snapshot': 'off', 'replay-user-messages': null },

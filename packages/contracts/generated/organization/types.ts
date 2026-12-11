@@ -20,10 +20,33 @@ export type ToolServerRegistry = {
  * none.
  */
 export type RoleToolServers = {
-    roleId:  string;
-    servers: string[];
-    version: number;
+    /**
+     * In mcp.list only: the servers the role's latest launch was given, sorted. A server whose
+     * credential value did not reach that computer is still left out when the Agent starts.
+     * Absent before the role's first launch.
+     */
+    connected?: string[];
+    roleId:     string;
+    servers:    string[];
+    /**
+     * In mcp.list only: chosen servers that launch left out, and why.
+     */
+    skipped?: SkippedToolServer[];
+    version:  number;
 }
+
+/**
+ * credentialNotGranted: the owner has not granted credentialRef for the role's scope on the
+ * computer that runs it. noCredentials: the role's scope carries no credentials. executor:
+ * the role runs on another computer, where MCP servers are not connected yet.
+ */
+export type SkippedToolServer = {
+    credentialRef?: string;
+    name:           string;
+    reason:         Reason;
+}
+
+export type Reason = "credentialNotGranted" | "noCredentials" | "executor";
 
 export type ToolServerEntry = {
     server:  ToolServer;
@@ -61,7 +84,11 @@ export type ToolServerEnv = {
 export type ToolServerHeader = {
     credentialRef?: string;
     name:           string;
-    text?:          string;
+    /**
+     * Text sent before the credential value, such as "Bearer ". Only with credentialRef.
+     */
+    prefix?: string;
+    text?:   string;
 }
 
 export type Transport = "stdio" | "http";

@@ -22,6 +22,8 @@ import { placementExecution } from '../../src/execution/handoff-worker.js';
 import { explicitProfile, refreshExecutionConfig, selectLocalLogin } from '../../src/execution/account-config.js';
 import { interventionMailHandler, ingestInterventionReport } from '../../src/execution/intervene.js';
 import { prepareRound } from '../../src/execution/prepare-round.js';
+import { mcpHandlers, mcpRegistry } from '../../src/execution/mcp-servers.js';
+import { hostConfig } from '../../src/execution/open-round.js';
 import { prepareRoleSession, settingsFor } from '../../src/execution/role-input.js';
 import { preparePeerInput, type IdleRound } from '../../src/execution/round-preparation.js';
 import { releaseWaitRounds } from '../../src/execution/wait-boundary.js';
@@ -590,4 +592,43 @@ it('clears resolved execution.resumeRefused and avoids deadlock when a recovered
   expect(wake3!.request.resume).toMatchObject({ vendorSessionId: 'vs-recover', generation: 3, sourceTree: r2.dispatch.frame.tree });
   const staleRefusal = e.commit('check.ref', tx => tx.readRow(resumeRefusedRef(r1.round, 'vs-recover'))?.value);
   expect(staleRefusal).toBeUndefined();
+});
+
+it('connects the MCP servers the role chose from its next launch, and starts a new process when the choice changes', async () => {
+  const e = engineEnv('claude');
+  const raw: RoleAddress = { ...e.worldAddr, roleId: BUILTIN_RAW_ROLE_ID };
+  const rawScope = { scope: 'world' as const, worldId: e.worldAddr.worldId };
+  await e.selectAgent(raw, rawScope, e.primaryRef, { model: 'model-v1' });
+  const mcp = mcpHandlers(e.db);
+  const run = (method: keyof typeof mcp, params: Record<string, unknown>, target: object = e.worldAddr) =>
+    execute(e.writer, { protocolMajor: 1, commandId: randomUUID(), method, target, params } as never, owner, mcp[method] as never);
+  run('mcp.setServer', { server: { name: 'files', transport: 'stdio', command: 'files-mcp', args: ['--root', '.'] }, expectedVersion: 0 });
+  run('mcp.setServer', { server: { name: 'notes', transport: 'http', url: 'http://127.0.0.1:9/mcp' }, expectedVersion: 0 });
+  // RAW works for the whole world, and the world carries no credentials: a server that needs one is left out.
+  run('mcp.setServer', { server: { name: 'github', transport: 'stdio', command: 'gh-mcp', env: [{ name: 'TOKEN', credentialRef: 'github' }] }, expectedVersion: 0 });
+  run('mcp.select', { servers: ['files', 'github'], expectedVersion: 0 }, raw);
+
+  e.post(raw, rawScope, 'm1', office);
+  const r1 = e.runRound(raw, 'claude-vs-1', 1)!;
+  expect(r1.wake.toolServers).toEqual([{ name: 'files', transport: 'stdio', command: 'files-mcp', args: ['--root', '.'], env: [] }]);
+  expect(r1.wake.request.credentialRefs).toEqual([]);
+  const list = () => e.commit('read.mcp', tx => mcpRegistry(e.db, tx)).roles;
+  expect(list()).toEqual([{ roleId: 'raw', servers: ['files', 'github'], version: 1, connected: ['files'],
+    skipped: [{ name: 'github', reason: 'noCredentials', credentialRef: 'github' }] }]);
+
+  // An unchanged choice keeps the running process.
+  e.post(raw, rawScope, 'm2', office);
+  const r2 = e.runRound(raw, 'claude-vs-1', 1)!;
+  expect(r2.wake.reuse).toBeDefined();
+  // A changed choice takes effect with the next launch, in the same session.
+  run('mcp.select', { servers: ['files', 'notes'], expectedVersion: 1 }, raw);
+  e.post(raw, rawScope, 'm3', office);
+  const r3 = e.runRound(raw, 'claude-vs-1', 2)!;
+  expect(r3.wake.reuse).toBeUndefined();
+  expect(r3.round.sessionId).toBe(r1.round.sessionId);
+  expect(r3.wake.toolServers?.map(server => server.name)).toEqual(['files', 'notes']);
+  expect(list()[0]).toMatchObject({ connected: ['files', 'notes'], skipped: [] });
+  // The driver host gets the servers with the launch settings; with none chosen the field stays out.
+  expect(hostConfig(r3.wake.config, 'v', 'prompt', r3.wake.toolServers).toolServers).toEqual(r3.wake.toolServers);
+  expect(hostConfig(r3.wake.config, 'v', 'prompt', [])).not.toHaveProperty('toolServers');
 });

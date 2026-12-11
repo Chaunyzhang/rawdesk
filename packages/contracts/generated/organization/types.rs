@@ -19,11 +19,47 @@ pub struct ToolServerRegistry {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoleToolServers {
+    /// In mcp.list only: the servers the role's latest launch was given, sorted. A server whose
+    /// credential value did not reach that computer is still left out when the Agent starts.
+    /// Absent before the role's first launch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connected: Option<Vec<String>>,
+
     pub role_id: String,
 
     pub servers: Vec<String>,
 
+    /// In mcp.list only: chosen servers that launch left out, and why.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<Vec<SkippedToolServer>>,
+
     pub version: i64,
+}
+
+/// credentialNotGranted: the owner has not granted credentialRef for the role's scope on the
+/// computer that runs it. noCredentials: the role's scope carries no credentials. executor:
+/// the role runs on another computer, where MCP servers are not connected yet.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkippedToolServer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential_ref: Option<String>,
+
+    pub name: String,
+
+    pub reason: Reason,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Reason {
+    #[serde(rename = "credentialNotGranted")]
+    CredentialNotGranted,
+
+    Executor,
+
+    #[serde(rename = "noCredentials")]
+    NoCredentials,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,6 +116,10 @@ pub struct ToolServerHeader {
     pub credential_ref: Option<String>,
 
     pub name: String,
+
+    /// Text sent before the credential value, such as "Bearer ". Only with credentialRef.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,

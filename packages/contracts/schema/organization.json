@@ -278,10 +278,11 @@
       "properties": {
         "name": {"type": "string", "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$"},
         "text": {"type": "string", "maxLength": 4096},
-        "credentialRef": {"type": "string", "minLength": 1, "maxLength": 128}
+        "credentialRef": {"type": "string", "minLength": 1, "maxLength": 128},
+        "prefix": {"description": "Text sent before the credential value, such as \"Bearer \". Only with credentialRef.", "type": "string", "maxLength": 64}
       },
       "required": ["name"],
-      "oneOf": [{"required": ["text"]}, {"required": ["credentialRef"]}]
+      "oneOf": [{"required": ["text"], "not": {"required": ["prefix"]}}, {"required": ["credentialRef"]}]
     },
     "ToolServer": {
       "description": "stdio starts command with args on the computer that runs the role; http connects to url. Each env or header name appears once.",
@@ -311,6 +312,17 @@
         }
       ]
     },
+    "SkippedToolServer": {
+      "description": "credentialNotGranted: the owner has not granted credentialRef for the role's scope on the computer that runs it. noCredentials: the role's scope carries no credentials. executor: the role runs on another computer, where MCP servers are not connected yet.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {"$ref": "#/definitions/ToolServerName"},
+        "reason": {"type": "string", "enum": ["credentialNotGranted", "noCredentials", "executor"]},
+        "credentialRef": {"type": "string", "minLength": 1, "maxLength": 128}
+      },
+      "required": ["name", "reason"]
+    },
     "ToolServerEntry": {
       "type": "object",
       "additionalProperties": false,
@@ -327,7 +339,9 @@
       "properties": {
         "roleId": {"type": "string", "minLength": 1},
         "servers": {"type": "array", "uniqueItems": true, "maxItems": 64, "items": {"$ref": "#/definitions/ToolServerName"}},
-        "version": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+        "version": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "connected": {"description": "In mcp.list only: the servers the role's latest launch was given, sorted. A server whose credential value did not reach that computer is still left out when the Agent starts. Absent before the role's first launch.", "type": "array", "items": {"$ref": "#/definitions/ToolServerName"}},
+        "skipped": {"description": "In mcp.list only: chosen servers that launch left out, and why.", "type": "array", "items": {"$ref": "#/definitions/SkippedToolServer"}}
       },
       "required": ["roleId", "servers", "version"]
     },
