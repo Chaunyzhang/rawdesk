@@ -24,7 +24,7 @@ const changes: SettingsChange[] = [
   { method: 'budget.setLimit', expectedVersion: 0, before: { limit: { scope, limit: null } }, params: { limit: { scope, limit: 2500000 } } },
   { method: 'approvals.setRules', expectedVersion: 0, before: { rules: [] }, params: { rules: [{ ruleId: 'merge', operation: 'git.merge',
     repository: 'studio/web', targetBranch: 'main' }] } },
-  { method: 'notifications.configure', expectedVersion: 0, before: { enabled: false, sound: false }, params: { enabled: true, sound: false } },
+  { method: 'notifications.configure', expectedVersion: 0, before: { enabled: true, sound: false }, params: { enabled: true, sound: true } },
 ];
 
 async function withOwnerCli(test: (run: (args: string[]) => ReturnType<typeof runOwnerCli>, methods: string[], reviews: string[]) => Promise<void>) {
@@ -82,7 +82,7 @@ it('confirms each protected CLI save once, including a budget-only save, and sub
   await withOwnerCli(async (run, methods, reviews) => {
     const invoke = (items: typeof changes, id: string) => run(['apply-settings', '--command-id', id, '--params', JSON.stringify({ changes: items })]);
     expect(await invoke(changes, 'one')).toMatchObject({ result: { versions: [1, 1, 1] } });
-    expect(await invoke([{ ...changes[2]!, expectedVersion: 1, before: { enabled: true, sound: false },
+    expect(await invoke([{ ...changes[2]!, expectedVersion: 1, before: { enabled: true, sound: true },
       params: { enabled: false, sound: false } }], 'two')).toMatchObject({ result: { versions: [2] } });
     expect(methods).toEqual(['owner.challenge', 'owner.applySettings', 'owner.applySettings']);
     expect(reviews).toHaveLength(1);

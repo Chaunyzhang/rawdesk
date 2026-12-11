@@ -202,13 +202,13 @@ it('applies two settings changes with freshly read versions and rejects a stale 
     const handler = inboxHandlers({ trustedOwner: () => true, canReadSource: () => true })['notifications.configure'];
     const read = () => f.read('notifications.status') as { version: number };
     const configure = (id: string, version: number, sound: boolean) => execute(f.writer, {
-      ...f.envelope('notifications.configure', { enabled: true, sound }), commandId: id, expectedVersion: version,
+      ...f.envelope('notifications.configure', { enabled: false, sound }), commandId: id, expectedVersion: version,
     }, owner, handler);
     const first = read().version;
     expect(first).toBe(0);
     expect(configure('first', first, false)).toMatchObject({ status: 'applied', result: { version: 1 } });
     expect(configure('second', read().version, true)).toMatchObject({ status: 'applied', result: { version: 2 } });
     expect(configure('stale', 1, false)).toMatchObject({ error: { code: 'WRITE_CONFLICT', location: 'expectedVersion' } });
-    expect(read()).toEqual({ version: 2, settings: { enabled: true, sound: true } });
+    expect(read()).toMatchObject({ version: 2, settings: { enabled: false, sound: true } });
   } finally { f.db.close(); }
 });

@@ -735,14 +735,48 @@ export type WaitRegistration = {
 
 export type WaitRegistrationStatus = "pending" | "satisfied" | "expired";
 
+/**
+ * settings always carries events and mutedRoles. kinds lists the inbox item kinds that
+ * belong to each event; kinds not listed never notify. done has no inbox kinds: deliveries
+ * and RAW replies are found in conversations.
+ */
 export type NotificationStatus = {
+    kinds:    Kinds;
     settings: NotificationSettings;
     version:  number;
 }
 
+export type Kinds = {
+    ownerAction: string[];
+    problems:    string[];
+    system:      string[];
+}
+
+/**
+ * enabled turns system notifications on, sound plays with them. events turns each kind of
+ * event on or off; mutedRoles are role IDs of this world whose events never notify, while
+ * their items still reach the inbox. A change that leaves events or mutedRoles out keeps
+ * their current values. A world that has never set them notifies: enabled on, sound off,
+ * ownerAction and problems on, done and system off, no muted roles.
+ */
 export type NotificationSettings = {
-    enabled: boolean;
-    sound:   boolean;
+    enabled:     boolean;
+    events?:     NotificationEvents;
+    mutedRoles?: string[];
+    sound:       boolean;
+}
+
+/**
+ * ownerAction: the owner has to act (approval, material, question, decision, form,
+ * permission). done: a delivery handed to the owner or a reply of RAW. problems: an Agent
+ * error, a login or quota that ran out, a budget at its line, a role without an Agent.
+ * system: RawDesk itself, such as a failed update.
+ */
+export type NotificationEvents = {
+    done:        boolean;
+    ownerAction: boolean;
+    problems:    boolean;
+    system:      boolean;
 }
 
 export type NotificationStatusParams = {

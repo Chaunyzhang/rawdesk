@@ -6,7 +6,7 @@ import { getValidator } from '@rawdesk/contracts/owner/validate';
 import type { NotificationSettings } from '@rawdesk/contracts/collaboration';
 import { rules, rulesTargetId, setRules } from '@rawdesk/approvals/decision';
 import { limitTarget, readLedger } from '@rawdesk/budget/limits';
-import { configureNotifications, notificationStatus } from '@rawdesk/owner-inbox/notifications';
+import { configureNotifications, fullSettings, notificationStatus } from '@rawdesk/owner-inbox/notifications';
 import { grantRef, grantTargetId } from '@rawdesk/privacy/grant';
 import { grantChanges, OwnerDenial, settingsWrite, type RegisteredOwnerControl, type SettingDecision } from './owner-authorize.js';
 import { accountingLimitChanges, type AccountUnits } from './pricing-ports.js';
@@ -53,7 +53,8 @@ function applyItem(tx: TransactionReader, command: Save, item: SettingsChange, d
     }
     case 'notifications.configure': {
       const previous = notificationStatus(tx);
-      checkPrevious(item, previous.version, previous.settings);
+      // A before without events or mutedRoles was read before they existed and does not compare them.
+      checkPrevious({ ...item, before: fullSettings(item.before as NotificationSettings, previous.settings) }, previous.version, previous.settings);
       const { result, rows } = configureNotifications(tx, params as NotificationSettings);
       return { version: result.version, changes: { rows } };
     }
