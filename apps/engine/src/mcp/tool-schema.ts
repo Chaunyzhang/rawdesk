@@ -65,7 +65,7 @@ const versionedMethods = new Set([
   'wakeups.update', 'wakeups.remove',
   'occupancy.close',
   'conversation.open', 'conversation.send', 'assignments.deliver', 'assignments.returnForRework',
-  'extensions.updateSkill', 'notifications.configure', 'wakeups.schedule', 'wakeups.subscribeSource', 'wakeups.setLoop',
+  'extensions.updateSkill', 'mcp.setServer', 'mcp.removeServer', 'notifications.configure', 'wakeups.schedule', 'wakeups.subscribeSource', 'wakeups.setLoop',
 ]);
 
 function isExpectedVersionBan(key: string, value: unknown) {

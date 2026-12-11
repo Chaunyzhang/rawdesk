@@ -202,11 +202,150 @@
           "x-owner": "extensions",
           "x-callers": ["owner", "role"],
           "x-result": {"$ref": "#/definitions/CallPluginToolResult"}
+        },
+        {
+          "description": "List the MCP servers registered in this world. Each role chooses from them in its settings (mcpServers, changed with organization.reviseSettings).",
+          "properties": {
+            "method": {"const": "mcp.list"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
+            "params": {"$ref": "#/definitions/ListToolServersParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "extensions",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/ToolServerRegistry"}
+        },
+        {
+          "description": "Register an MCP server in this world, or change one. expectedVersion is the server's current version, 0 for a new name. Secrets go in by credential name only, never in the URL; the owner grants the credential.",
+          "properties": {
+            "method": {"const": "mcp.setServer"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
+            "params": {"$ref": "#/definitions/SetToolServerParams"}
+          },
+          "required": ["expectedVersion"],
+          "x-kind": "command",
+          "x-owner": "extensions",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/ToolServerEntry"}
+        },
+        {
+          "description": "Remove an MCP server from this world. expectedVersion is the server's current version. The name leaves the settings of every role that chose it, in the same change.",
+          "properties": {
+            "method": {"const": "mcp.removeServer"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
+            "params": {"$ref": "#/definitions/RemoveToolServerParams"}
+          },
+          "required": ["expectedVersion"],
+          "x-kind": "command",
+          "x-owner": "extensions",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/RemovedToolServer"}
         }
       ]
     }
   ],
   "definitions": {
+    "ToolServerName": {
+      "description": "Letters, digits, - and _, starting with a letter or digit. rawdesk is RawDesk's own server and cannot be registered.",
+      "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$", "not": {"pattern": "^[Rr][Aa][Ww][Dd][Ee][Ss][Kk]$"}
+    },
+    "ToolServerEnv": {
+      "description": "An environment variable of a local server: plain text for settings that are not secret, or a credential by name.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"},
+        "text": {"type": "string", "maxLength": 4096},
+        "credentialRef": {"type": "string", "minLength": 1, "maxLength": 128}
+      },
+      "required": ["name"],
+      "oneOf": [{"required": ["text"]}, {"required": ["credentialRef"]}]
+    },
+    "ToolServerHeader": {
+      "description": "An HTTP header of a remote server: plain text for values that are not secret, or a credential by name.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$"},
+        "text": {"type": "string", "maxLength": 4096},
+        "credentialRef": {"type": "string", "minLength": 1, "maxLength": 128}
+      },
+      "required": ["name"],
+      "oneOf": [{"required": ["text"]}, {"required": ["credentialRef"]}]
+    },
+    "ToolServer": {
+      "description": "stdio starts command with args on the computer that runs the role; http connects to url. Each env or header name appears once.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "name": {"$ref": "#/definitions/ToolServerName"},
+            "transport": {"const": "stdio"},
+            "command": {"type": "string", "minLength": 1, "maxLength": 1024},
+            "args": {"type": "array", "maxItems": 64, "items": {"type": "string", "maxLength": 4096}},
+            "env": {"type": "array", "maxItems": 64, "items": {"$ref": "#/definitions/ToolServerEnv"}}
+          },
+          "required": ["name", "transport", "command"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "name": {"$ref": "#/definitions/ToolServerName"},
+            "transport": {"const": "http"},
+            "url": {"description": "No user name, password or secret-looking query parameter (key, token, secret, password, auth, signature); send secrets as headers by credentialRef.", "type": "string", "minLength": 8, "maxLength": 2048, "pattern": "^https?://"},
+            "headers": {"type": "array", "maxItems": 64, "items": {"$ref": "#/definitions/ToolServerHeader"}}
+          },
+          "required": ["name", "transport", "url"]
+        }
+      ]
+    },
+    "ToolServerEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "server": {"$ref": "#/definitions/ToolServer"},
+        "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+      },
+      "required": ["server", "version"]
+    },
+    "ToolServerRegistry": {
+      "description": "servers sorted by name.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "servers": {"type": "array", "items": {"$ref": "#/definitions/ToolServerEntry"}}
+      },
+      "required": ["servers"]
+    },
+    "ListToolServersParams": {"type": "object", "additionalProperties": false, "properties": {}},
+    "SetToolServerParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "server": {"$ref": "#/definitions/ToolServer"}
+      },
+      "required": ["server"]
+    },
+    "RemoveToolServerParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {"$ref": "#/definitions/ToolServerName"}
+      },
+      "required": ["name"]
+    },
+    "RemovedToolServer": {
+      "description": "roles are the roles whose settings dropped the server, sorted.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {"$ref": "#/definitions/ToolServerName"},
+        "roles": {"type": "array", "items": {"type": "string", "minLength": 1}}
+      },
+      "required": ["name", "roles"]
+    },
     "OrganizationSubject": {
       "description": "Stable object inside the addressed world.",
       "type": "object",
@@ -511,7 +650,8 @@
         "configurations": {"type": "array", "items": {"$ref": "#/definitions/NamedConfiguration"}},
         "selectedConfiguration": {"type": "string", "minLength": 1},
         "skills": {"type": "array", "items": {"$ref": "#/definitions/SkillRef"}, "uniqueItems": true},
-        "upfrontTools": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true}
+        "upfrontTools": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "mcpServers": {"description": "Names from the world's MCP list (mcp.list) selected for this role. Selection is stored only; drivers do not connect these servers yet. Left out or empty selects none.", "type": "array", "uniqueItems": true, "items": {"$ref": "#/definitions/ToolServerName"}}
       },
       "minProperties": 1
     },
@@ -537,7 +677,8 @@
         "configurations": {"type": "array", "items": {"$ref": "#/definitions/NamedConfiguration"}},
         "selectedConfiguration": {"type": "string", "minLength": 1},
         "skills": {"type": "array", "items": {"$ref": "#/definitions/SkillRef"}, "uniqueItems": true},
-        "upfrontTools": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true}
+        "upfrontTools": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "mcpServers": {"description": "Names from the world's MCP list (mcp.list) selected for this role. Selection is stored only; drivers do not connect these servers yet. Left out or empty selects none.", "type": "array", "uniqueItems": true, "items": {"$ref": "#/definitions/ToolServerName"}}
       },
       "minProperties": 1
     },

@@ -217,8 +217,13 @@ export type MediaType = "image/png" | "image/jpeg" | "image/webp";
  * NodeSettings.
  */
 export type ObjectSettings = {
-    configurations?:        NamedConfiguration[];
-    defaultHelperRoleId?:   string;
+    configurations?:      NamedConfiguration[];
+    defaultHelperRoleId?: string;
+    /**
+     * Names from the world's MCP list (mcp.list) selected for this role. Selection is stored
+     * only; drivers do not connect these servers yet. Left out or empty selects none.
+     */
+    mcpServers?:            string[];
     prompt?:                string;
     rules?:                 string;
     selectedConfiguration?: string;

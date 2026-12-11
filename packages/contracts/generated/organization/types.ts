@@ -1,5 +1,82 @@
 // Generated from packages/contracts/schema/organization.json by scripts/gen-contracts.mjs. Do not edit.
 
+/**
+ * Letters, digits, - and _, starting with a letter or digit. rawdesk is RawDesk's own
+ * server and cannot be registered.
+ */
+type ToolServerName = string;
+
+/**
+ * servers sorted by name.
+ */
+export type ToolServerRegistry = {
+    servers: ToolServerEntry[];
+}
+
+export type ToolServerEntry = {
+    server:  ToolServer;
+    version: number;
+}
+
+/**
+ * stdio starts command with args on the computer that runs the role; http connects to url.
+ * Each env or header name appears once.
+ */
+export type ToolServer = {
+    args?:     string[];
+    command?:  string;
+    env?:      ToolServerEnv[];
+    name:      string;
+    transport: Transport;
+    headers?:  ToolServerHeader[];
+    /**
+     * No user name, password or secret-looking query parameter (key, token, secret, password,
+     * auth, signature); send secrets as headers by credentialRef.
+     */
+    url?: string;
+}
+
+/**
+ * An environment variable of a local server: plain text for settings that are not secret,
+ * or a credential by name.
+ */
+export type ToolServerEnv = {
+    credentialRef?: string;
+    name:           string;
+    text?:          string;
+}
+
+/**
+ * An HTTP header of a remote server: plain text for values that are not secret, or a
+ * credential by name.
+ */
+export type ToolServerHeader = {
+    credentialRef?: string;
+    name:           string;
+    text?:          string;
+}
+
+export type Transport = "stdio" | "http";
+
+export type ListToolServersParams = {
+}
+
+export type SetToolServerParams = {
+    server: ToolServer;
+}
+
+export type RemoveToolServerParams = {
+    name: string;
+}
+
+/**
+ * roles are the roles whose settings dropped the server, sorted.
+ */
+export type RemovedToolServer = {
+    name:  string;
+    roles: string[];
+}
+
 export type ApplyOrgStep = {
     displayName: string;
     key:         string;
@@ -225,8 +302,13 @@ export type InstalledSkillVersion = {
  * Desired settings. The occupancy records their observed application independently.
  */
 export type RoleSettings = {
-    configurations?:        NamedConfiguration[];
-    defaultHelperRoleId?:   string;
+    configurations?:      NamedConfiguration[];
+    defaultHelperRoleId?: string;
+    /**
+     * Names from the world's MCP list (mcp.list) selected for this role. Selection is stored
+     * only; drivers do not connect these servers yet. Left out or empty selects none.
+     */
+    mcpServers?:            string[];
     prompt?:                string;
     selectedConfiguration?: string;
     skills?:                SkillRef[];
@@ -300,8 +382,13 @@ export type MediaType = "image/png" | "image/jpeg" | "image/webp";
  * NodeSettings.
  */
 export type ObjectSettings = {
-    configurations?:        NamedConfiguration[];
-    defaultHelperRoleId?:   string;
+    configurations?:      NamedConfiguration[];
+    defaultHelperRoleId?: string;
+    /**
+     * Names from the world's MCP list (mcp.list) selected for this role. Selection is stored
+     * only; drivers do not connect these servers yet. Left out or empty selects none.
+     */
+    mcpServers?:            string[];
     prompt?:                string;
     rules?:                 string;
     selectedConfiguration?: string;

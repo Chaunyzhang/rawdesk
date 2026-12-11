@@ -273,6 +273,60 @@ export const operations = {
       "call"
     ],
     "mcp": "tools_call"
+  },
+  "mcp.list": {
+    "description": "List the MCP servers registered in this world. Each role chooses from them in its settings (mcpServers, changed with organization.reviseSettings).",
+    "kind": "query",
+    "owner": "extensions",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/WorldAddress",
+    "params": "#/definitions/ListToolServersParams",
+    "result": "#/definitions/ToolServerRegistry",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "mcp",
+      "list"
+    ],
+    "mcp": "mcp_list"
+  },
+  "mcp.setServer": {
+    "description": "Register an MCP server in this world, or change one. expectedVersion is the server's current version, 0 for a new name. Secrets go in by credential name only, never in the URL; the owner grants the credential.",
+    "kind": "command",
+    "owner": "extensions",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/WorldAddress",
+    "params": "#/definitions/SetToolServerParams",
+    "result": "#/definitions/ToolServerEntry",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "mcp",
+      "set-server"
+    ],
+    "mcp": "mcp_set_server"
+  },
+  "mcp.removeServer": {
+    "description": "Remove an MCP server from this world. expectedVersion is the server's current version. The name leaves the settings of every role that chose it, in the same change.",
+    "kind": "command",
+    "owner": "extensions",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/WorldAddress",
+    "params": "#/definitions/RemoveToolServerParams",
+    "result": "#/definitions/RemovedToolServer",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "mcp",
+      "remove-server"
+    ],
+    "mcp": "mcp_remove_server"
   }
 } as const;
 
@@ -356,5 +410,20 @@ export interface OperationTypes {
     target: import("./types.js").PluginToolTarget;
     params: import("./types.js").CallPluginToolParams;
     result: import("./types.js").CallPluginToolResult;
+  };
+  "mcp.list": {
+    target: import("../base/types.js").WorldAddress;
+    params: Record<string, never>;
+    result: import("./types.js").ToolServerRegistry;
+  };
+  "mcp.setServer": {
+    target: import("../base/types.js").WorldAddress;
+    params: import("./types.js").SetToolServerParams;
+    result: import("./types.js").ToolServerEntry;
+  };
+  "mcp.removeServer": {
+    target: import("../base/types.js").WorldAddress;
+    params: import("./types.js").RemoveToolServerParams;
+    result: import("./types.js").RemovedToolServer;
   };
 }

@@ -433,6 +433,11 @@ pub struct ObjectSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_helper_role_id: Option<String>,
 
+    /// Names from the world's MCP list (mcp.list) selected for this role. Selection is stored
+    /// only; drivers do not connect these servers yet. Left out or empty selects none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp_servers: Option<Vec<String>>,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
 

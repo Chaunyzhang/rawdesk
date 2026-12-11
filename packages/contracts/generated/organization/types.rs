@@ -3,6 +3,105 @@
 use serde::{Serialize, Deserialize};
 use std::collections::HashMap;
 
+pub type ToolServerName = String;
+
+/// servers sorted by name.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolServerRegistry {
+    pub servers: Vec<ToolServerEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolServerEntry {
+    pub server: ToolServer,
+
+    pub version: i64,
+}
+
+/// stdio starts command with args on the computer that runs the role; http connects to url.
+/// Each env or header name appears once.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolServer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub args: Option<Vec<String>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env: Option<Vec<ToolServerEnv>>,
+
+    pub name: String,
+
+    pub transport: Transport,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub headers: Option<Vec<ToolServerHeader>>,
+
+    /// No user name, password or secret-looking query parameter (key, token, secret, password,
+    /// auth, signature); send secrets as headers by credentialRef.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// An environment variable of a local server: plain text for settings that are not secret,
+/// or a credential by name.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolServerEnv {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential_ref: Option<String>,
+
+    pub name: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// An HTTP header of a remote server: plain text for values that are not secret, or a
+/// credential by name.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolServerHeader {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential_ref: Option<String>,
+
+    pub name: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Transport {
+    Http,
+
+    Stdio,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ListToolServersParams {
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetToolServerParams {
+    pub server: ToolServer,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoveToolServerParams {
+    pub name: String,
+}
+
+/// roles are the roles whose settings dropped the server, sorted.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemovedToolServer {
+    pub name: String,
+
+    pub roles: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApplyOrgStep {
@@ -454,6 +553,11 @@ pub struct RoleSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_helper_role_id: Option<String>,
 
+    /// Names from the world's MCP list (mcp.list) selected for this role. Selection is stored
+    /// only; drivers do not connect these servers yet. Left out or empty selects none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp_servers: Option<Vec<String>>,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
 
@@ -581,6 +685,11 @@ pub struct ObjectSettings {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_helper_role_id: Option<String>,
+
+    /// Names from the world's MCP list (mcp.list) selected for this role. Selection is stored
+    /// only; drivers do not connect these servers yet. Left out or empty selects none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp_servers: Option<Vec<String>>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
