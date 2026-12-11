@@ -19,7 +19,7 @@ import { readExecutionScope } from '@rawdesk/contracts/base';
 import { authenticated, launchRef, type Launch, type PeerLink, type PeerOpenContext } from './peer-placement.js';
 import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import { grantRef as resourceGrant } from '@rawdesk/privacy/grant';
-import { injectPeerGrants, scopedCredentialValue } from './peer-grants.js';
+import { injectPeerGrants, scopedCredentialValue, type HeldCredential } from './peer-grants.js';
 import { replaceProviderHost } from './provider-requests.js';
 import { intentRef, openInputRef, put, reconnectRef, requeueUnsentMail, type MailIntent } from './wake.js';
 
@@ -161,13 +161,13 @@ export function peerRoundAction(tx: WriteTransaction, db: DatabaseSync, peer: Pe
     if (params.driverLaunchId !== checkpoint.driverLaunchId || tx.readRow(grantRef)) return invalid();
     const environment: Record<string, string> = Object.create(null);
     const audits: Record<string, string> = Object.create(null);
-    const held: { credentialRef: string; version: number }[] = [];
+    const held: HeldCredential[] = [];
     const result = injectPeerGrants(tx, { world: tx.world, round, tree, execution, ...scope,
       trustVersion: peer.trustVersion, subject: peer.subject, connectionGeneration: peer.connectionGeneration,
       signal: new AbortController().signal, processKind: 'root', encrypted: true, resident: params.resident,
-      inject(name, value, version) { environment[credentialNames[name]!] = value; held.push({ credentialRef: name, version }); },
+      inject(name, value, version, valueStamp) { environment[credentialNames[name]!] = value; held.push({ credentialRef: name, version, valueStamp }); },
       pendingAudit(name, auditId) { audits[name] = auditId; },
-    }, scope => Object.hasOwn(credentialNames, scope.credentialRef) ? scopedCredentialValue(tx.world.worldId, scope) : undefined);
+    }, scope => Object.hasOwn(credentialNames, scope.credentialRef) ? scopedCredentialValue(tx, scope) : undefined);
     if (result.status === 'replaceProcess') return { ...result };
     if (params.resident !== 'unknown') held.push(...params.resident.credentials);
     put(tx, grantRef, { audits, held, confirmed: false, driverLaunchId: checkpoint.driverLaunchId });

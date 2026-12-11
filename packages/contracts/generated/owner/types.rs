@@ -348,6 +348,51 @@ pub struct GrantSetting {
     pub grant: ScopeGrant,
 }
 
+/// A credential the owner registered in this world. Its value lives in the system keychain
+/// of the world's computer, written by the owner's own client after the change commits; it
+/// never travels in a command. valueVersion counts the values: 0 is no value, the next
+/// number registers or replaces the value, and 0 again removes the credential and revokes
+/// every grant of it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CredentialSetting {
+    pub credential: Credential,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Credential {
+    pub credential_ref: String,
+
+    pub value_version: i64,
+
+    pub world_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ListCredentialsParams {
+}
+
+/// Registered credentials of this world by name. Values are never returned.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CredentialSnapshot {
+    pub credentials: Vec<RegisteredCredential>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegisteredCredential {
+    pub credential_ref: String,
+
+    /// Grants of this credential in this world that are on.
+    pub grants: Vec<VersionedGrant>,
+
+    pub registered_at_ms: i64,
+
+    pub updated_at_ms: i64,
+
+    pub value_version: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApplySettingsParams {
     pub changes: Vec<SettingsChange>,
@@ -373,6 +418,12 @@ pub struct SettingsChange {
     pub params: ParamsClass,
 }
 
+/// A credential the owner registered in this world. Its value lives in the system keychain
+/// of the world's computer, written by the owner's own client after the change commits; it
+/// never travels in a command. valueVersion counts the values: 0 is no value, the next
+/// number registers or replaces the value, and 0 again removes the credential and revokes
+/// every grant of it.
+///
 /// enabled turns system notifications on, sound plays with them. events turns each kind of
 /// event on or off; mutedRoles are role IDs of this world whose events never notify, while
 /// their items still reach the inbox. A change that leaves events or mutedRoles out keeps
@@ -389,6 +440,9 @@ pub struct BeforeClass {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grant: Option<ScopeGrant>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential: Option<Credential>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
@@ -430,10 +484,19 @@ pub enum Method {
     #[serde(rename = "notifications.configure")]
     NotificationsConfigure,
 
+    #[serde(rename = "privacy.setCredential")]
+    PrivacySetCredential,
+
     #[serde(rename = "privacy.setGrant")]
     PrivacySetGrant,
 }
 
+/// A credential the owner registered in this world. Its value lives in the system keychain
+/// of the world's computer, written by the owner's own client after the change commits; it
+/// never travels in a command. valueVersion counts the values: 0 is no value, the next
+/// number registers or replaces the value, and 0 again removes the credential and revokes
+/// every grant of it.
+///
 /// enabled turns system notifications on, sound plays with them. events turns each kind of
 /// event on or off; mutedRoles are role IDs of this world whose events never notify, while
 /// their items still reach the inbox. A change that leaves events or mutedRoles out keeps
@@ -450,6 +513,9 @@ pub struct ParamsClass {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grant: Option<ScopeGrant>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential: Option<Credential>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,

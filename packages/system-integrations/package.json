@@ -36,6 +36,10 @@
       "types": "./target/src/git/merge.d.ts",
       "default": "./target/src/git/merge.js"
     },
+    "./credentials/keychain": {
+      "types": "./target/src/credentials/keychain.d.ts",
+      "default": "./target/src/credentials/keychain.js"
+    },
     "./skills/local-package": {
       "types": "./target/src/skills/local-package.d.ts",
       "default": "./target/src/skills/local-package.js"

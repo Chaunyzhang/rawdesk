@@ -6,11 +6,13 @@ import { join } from 'node:path';
 import { MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { canonicalJson, type InstanceAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
-import { isChallengeControl, ownerChallengeBytes, scopeGrantKeys, type InboxItem, type OwnerChallenge, type ScopeGrant } from '@rawdesk/contracts/owner';
+import { credentialKey, isChallengeControl, ownerChallengeBytes, scopeGrantKeys, type ApplySettingsParams, type InboxItem, type OwnerChallenge, type ScopeGrant } from '@rawdesk/contracts/owner';
 import { getValidator as devicesValidator } from '@rawdesk/contracts/devices/validate';
 import type { TrustSubject } from '@rawdesk/contracts/devices';
+import type { CredentialVault } from '@rawdesk/system-integrations/credentials/keychain';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
 import { challengeRequest, executeWorldTrustChange, executeSetGrant, issueOwnerChallenge, readOwnerGrants } from '@rawdesk/command-runtime/owner-authorize';
+import { executeSettings } from '@rawdesk/command-runtime/owner-settings';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { inboxHandlers } from '@rawdesk/command-runtime/inbox-commands';
 import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
@@ -21,7 +23,8 @@ import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { canReadEvidence, readWorldView } from '../../src/runtime/world-views.js';
-import { freezePeerGrants, injectPeerGrants, runWithTestCredentials, scopedCredentialValue, type PeerGrantPort } from '../../src/execution/peer-grants.js';
+import { freezePeerGrants, injectPeerGrants, removeLeftoverCredentialValues, runWithTestCredentials, scopedCredentialValue,
+  type HeldCredential, type PeerGrantPort } from '../../src/execution/peer-grants.js';
 import { attemptRef, intentRef, put, type MailIntent } from '../../src/execution/wake.js';
 import { borrowMemoryWorldDb } from '../support/db-pool.js';
 
@@ -133,7 +136,7 @@ function bind(device: ReturnType<typeof pair>, businessId: string | undefined, r
     freezePeerGrants(tx, round, requests);
   });
   const environment = new Map<string, string>();
-  const resident: { credentialRef: string; version: number }[] = [];
+  const resident: HeldCredential[] = [];
   function connect(subject: TrustSubject) {
     const channel = new MessageChannel();
     channels.add(channel);
@@ -142,13 +145,13 @@ function bind(device: ReturnType<typeof pair>, businessId: string | undefined, r
     const receiverBinding = canonicalJson({ ...placement, generation: subject.connectionGeneration });
     const port: PeerGrantPort = { ...placement, subject, connectionGeneration: subject.connectionGeneration, trustVersion: 1,
       encrypted: true, signal: new AbortController().signal, processKind: 'root', resident: { placement, credentials: resident },
-      inject(credentialRef, value, version) {
+      inject(credentialRef, value, version, valueStamp) {
         const iv = randomBytes(12);
         const cipher = createCipheriv('aes-256-gcm', device.key, iv);
         const { world, execution, scope, worldId, round, tree, connectionGeneration: generation } = this;
         const scopeId = this.scope === 'node' ? this.scopeId : undefined;
         cipher.setAAD(Buffer.from(canonicalJson({ world, execution, scope, worldId, ...(scopeId !== undefined && { scopeId }), round, tree, generation })));
-        const payload = JSON.stringify({ credentialRef, value, version });
+        const payload = JSON.stringify({ credentialRef, value, version, valueStamp });
         channel.port1.postMessage({ iv, bytes: Buffer.concat([cipher.update(payload), cipher.final()]), tag: cipher.getAuthTag() });
         const packet = receiveMessageOnPort(channel.port2)!.message;
         const receiver = createDecipheriv('aes-256-gcm', device.key, packet.iv);
@@ -156,7 +159,7 @@ function bind(device: ReturnType<typeof pair>, businessId: string | undefined, r
         receiver.setAAD(Buffer.from(receiverBinding));
         const accepted = JSON.parse(Buffer.concat([receiver.update(packet.bytes), receiver.final()]).toString());
         environment.set(accepted.credentialRef, accepted.value);
-        resident.push({ credentialRef: accepted.credentialRef, version: accepted.version });
+        resident.push({ credentialRef: accepted.credentialRef, version: accepted.version, valueStamp: accepted.valueStamp });
       } };
     return port;
   }
@@ -170,6 +173,21 @@ function marker(businessId: string, execution: InstanceAddress, vars: Record<str
   const hash = createHash('sha256').update(JSON.stringify(['node', world.worldId, businessId, execution.deviceId, execution.instanceId, name])).digest('hex');
   vars['RAWDESK_CREDENTIAL_' + hash] = value;
   return value;
+}
+
+// The owner registers, replaces or removes the credential's value through a signed owner.applySettings. Returns the
+// registry row version, the stamp its value is kept with.
+function setCredentialValue(from: number, to: number, expectedVersion: number, ref = name) {
+  const named = (valueVersion: number) => ({ credential: { worldId: world.worldId, credentialRef: ref, valueVersion } });
+  const changes: ApplySettingsParams['changes'] = [{ method: 'privacy.setCredential', expectedVersion, before: named(from), params: named(to) }];
+  const save = { protocolMajor: 1 as const, commandId: randomUUID(), method: 'owner.applySettings' as const, target: world, params: { changes } };
+  const issued = issueOwnerChallenge(writer, { protocolMajor: 1, commandId: randomUUID(), target: world, method: 'owner.challenge',
+    params: challengeRequest(save, 'owner.settings:' + world.worldId) }, caller, control);
+  if ('error' in issued) throw Error(issued.error.location);
+  const proof = { challenge: issued.result, signature: sign('sha256', ownerChallengeBytes(issued.result), keys.privateKey).toString('base64') };
+  const receipt = executeSettings(writer, { ...save, params: { ...save.params, proof } }, caller, control, {} as never, {} as never);
+  if ('error' in receipt) throw Error(receipt.error.location);
+  return receipt.result.versions[0]!;
 }
 
 function items() {
@@ -278,7 +296,7 @@ it('keeps same-name browser consent separate and never resolves it as a credenti
       expect(sink).not.toHaveBeenCalled();
     });
     expect([...target.environment]).toEqual([[name, 'only-credential']]);
-    expect(scopedCredentialValue(world.worldId, { ...scope, ...browser })).toBeUndefined();
+    expect(scopedCredentialValue({ world, readRow: () => undefined }, { ...scope, ...browser })).toBeUndefined();
     const read = () => readOwnerGrants(world, { protocolMajor: 1, commandId: randomUUID(),
       method: 'privacy.listGrants', target: world, params: { scope: 'node', worldId: world.worldId, scopeId: 'edit' } }, caller, control, 1,
       async query => snapshotReader(db)(query));
@@ -324,6 +342,53 @@ it('rejects a different holder or stale link and retires a prewarmed process aft
     expect(resolve).not.toHaveBeenCalled();
     expect(fresh.environment.size).toBe(0);
   });
+});
+
+it('replaces a process that holds an older value once the owner replaces the registered credential\'s value', () => {
+  const b = pair(first);
+  decide({ ...credential, execution: first, scope: 'node', worldId: world.worldId, scopeId: 'edit', granted: true });
+  setCredentialValue(0, 1, 0);
+  const target = bind(b, 'edit', 'editor');
+  expect(transact(tx => injectPeerGrants(tx, target.port, () => 'first-value'))).toEqual({ status: 'ready', missing: [] });
+  expect(target.environment.get(name)).toBe('first-value');
+  const reconnect = (connectionGeneration: number) => {
+    const subject = { ...b.subject, connectionGeneration };
+    transact(tx => tx.apply(reconnectWorldPeer(tx, subject, world)));
+    return target.connect(subject);
+  };
+  const same = reconnect(2);
+  expect(transact(tx => injectPeerGrants(tx, same, () => 'first-value'))).toEqual({ status: 'ready', missing: [] });
+  setCredentialValue(1, 2, 1);
+  const replaced = reconnect(3);
+  expect(transact(tx => injectPeerGrants(tx, replaced, () => 'second-value'))).toEqual({ status: 'replaceProcess', missing: [] });
+  expect(target.environment.get(name)).toBe('first-value');
+});
+
+it('removes a value its removal left in the keychain on the next try, and keeps the values of registered credentials', () => {
+  const stored = new Map<string, { stamp: number; value: string }>();
+  let locked = false;
+  const vault: CredentialVault = {
+    read: (key, stamp) => stored.get(key)?.stamp === stamp ? stored.get(key)!.value : undefined,
+    write(key, stamp, value) { if ((stored.get(key)?.stamp ?? 0) <= stamp) stored.set(key, { stamp, value }); },
+    remove(key, stamp) {
+      if (locked) throw Error('locked');
+      if ((stored.get(key)?.stamp ?? Infinity) <= stamp) stored.delete(key);
+    },
+  };
+  const account = credentialKey(world, name), other = credentialKey(world, 'other');
+  vault.write(account, setCredentialValue(0, 1, 0), 'account-value');
+  vault.write(other, setCredentialValue(0, 1, 0, 'other'), 'other-value');
+  // The owner's client failed to remove the value after this save.
+  setCredentialValue(1, 0, 1);
+  locked = true;
+  removeLeftoverCredentialValues(db, world, vault);
+  expect(stored.has(account)).toBe(true);
+  locked = false;
+  removeLeftoverCredentialValues(db, world, vault);
+  expect([...stored.keys()]).toEqual([other]);
+  vault.write(account, setCredentialValue(0, 1, 2), 'registered-again');
+  removeLeftoverCredentialValues(db, world, vault);
+  expect(new Map([...stored].map(([key, item]) => [key, item.value]))).toEqual(new Map([[other, 'other-value'], [account, 'registered-again']]));
 });
 
 function refuse(item: InboxItem) {
