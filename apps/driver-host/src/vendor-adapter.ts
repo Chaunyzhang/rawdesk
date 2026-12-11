@@ -7,7 +7,7 @@ import type { AgentModel, AgentPermissionMode, AuthenticatedRoundLink, Execution
 import type { TreeOutput } from '@rawdesk/contracts/tree';
 import { AgyConnection } from '@rawdesk/driver-agy/acp';
 import { nonEmptyString, type Observation } from '@rawdesk/driver-agy/events';
-import { agyAsksOwner, agyModeTable, agyModelTable } from '@rawdesk/driver-agy/models';
+import { agyAcpModes, agyAsksOwner, agyModeTable, agyModelTable } from '@rawdesk/driver-agy/models';
 import { CodexAppServer, initializeCodex, openCodexThread, type CodexStdio } from '@rawdesk/driver-codex/app-server';
 import { fields, type Fields, type Evidence, type TurnBinding } from '@rawdesk/driver-codex/events';
 
@@ -228,11 +228,12 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
         let model = ready.result.models && fields(ready.result.models).currentModelId;
         if (p.model && model !== p.model) { await request(agy.setModel(sessionId, p.model)); model = p.model; }
         const mode = ready.result.modes && fields(ready.result.modes).currentModeId;
-        const targetMode = p.permissionMode === undefined || p.permissionMode === 'full-access' ? 'default' : p.permissionMode;
-        if (p.permissionMode && p.permissionMode !== 'full-access') {
-          if (mode !== targetMode) await request(agy.setMode(sessionId, targetMode));
-        } else if ((resumeId || mode !== undefined) && mode !== targetMode && permissionModes?.some(row => row.mode === targetMode)) {
-          await request(agy.setMode(sessionId, targetMode));
+        if (p.permissionMode === undefined || p.permissionMode === 'full-access') {
+          if (mode !== 'default' && agyAcpModes(ready.result.modes).includes('default')) {
+            await request(agy.setMode(sessionId, 'default'));
+          }
+        } else {
+          if (mode !== p.permissionMode) await request(agy.setMode(sessionId, p.permissionMode));
         }
         actualModel = nonEmptyString(model) ? model : undefined;
         return { sessionId, resumable: !!(agy.handshake?.resume || agy.handshake?.load), version,

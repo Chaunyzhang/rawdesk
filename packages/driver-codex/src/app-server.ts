@@ -1,4 +1,4 @@
-import { codexAsksOwner, codexSandbox, codexThreadPolicy } from './capabilities.js';
+import { codexAsksOwner, codexThreadSettings } from './capabilities.js';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { canonicalJson } from '@rawdesk/contracts/base';
@@ -50,9 +50,10 @@ export async function openCodexThread(io: CodexStdio, settings: ThreadSettings, 
   }
   const pinnedEnv = Object.fromEntries(Object.entries(shellEnv ?? {}).map(([key, value]) => [`shell_environment_policy.set.${key}`, value]));
   const developerInstructions = [settings.developerInstructions, ...skillPaths].join('\n');
+  const { sandbox, approvalPolicy } = codexThreadSettings(settings.permissionMode);
   const { result, evidence } = await io.request(resumeId ? 'thread/resume' : 'thread/start', {
     ...(resumeId && { threadId: resumeId }), cwd: settings.cwd, ...(settings.model && { model: settings.model }),
-    ...codexThreadPolicy, sandbox: codexSandbox(settings.permissionMode), developerInstructions,
+    approvalPolicy, sandbox, developerInstructions,
     config: {
       ['mcp_servers.' + roleMcp.name]: { url: roleMcp.url, enabled: true },
       'features.default_mode_request_user_input': false,
@@ -340,7 +341,7 @@ export class CodexAppServer implements TrustedExecutionPort {
       } else if (permissionMethods.has(method)) {
         report = { kind: 'driver.approvalPending', ...base, toolCallId: string(p.itemId), toolName: method, input: p,
           ...codexApprovalPresentation(method, p),
-          ...(codexAsksOwner(this.permissionMode, method, p) && { ownerAsk: true as const }) };
+          ...(codexAsksOwner(this.permissionMode) && { ownerAsk: true as const }) };
       } else return this.unsupported(frame, evidence, target);
       const prior = this.pending.get(vendorRequestId);
       if (prior && !prior.closed) {

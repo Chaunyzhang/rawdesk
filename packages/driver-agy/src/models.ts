@@ -25,25 +25,30 @@ export function agyModelTable(models: unknown, newSession: boolean): AgentModel[
   return [...table.values()];
 }
 
-// Only modes with evidence that edits and commands still go through session/request_permission
-// (or plan mode, which does not execute). Accept edits and Auto are withheld until measured
-// against the owner's irreversible list (see docs/architecture/EXTERNAL_SERVICES.md).
-const verifiedAgyModes: Record<string, { asks: boolean }> = {
-  default: { asks: true },
-  plan: { asks: true },
+export const agyFullAccessMode: AgentPermissionMode = {
+  mode: 'full-access',
+  displayName: 'Full Access',
+  description: '这一档下 Antigravity 自己执行的命令不经审批',
+  asks: false,
 };
 
-export function isAllowedAgyMode(mode: string): boolean {
-  return Object.hasOwn(verifiedAgyModes, mode);
-}
-
 export function agyAsksOwner(mode: string | undefined): boolean {
-  return mode !== undefined && Object.hasOwn(verifiedAgyModes, mode) && verifiedAgyModes[mode]!.asks;
+  return mode !== undefined && mode !== agyFullAccessMode.mode;
 }
 
-// The modes field of an ACP session/new, session/resume or session/load reply: agy's own permission modes.
-// Only verified modes are exposed; their asks flag comes from verifiedAgyModes, never assumed for unknown modes.
-// Only a new session's currentModeId is the mode agy starts in.
+export function agyAcpModes(modes: unknown): string[] {
+  const state = object(modes);
+  if (!state || !Array.isArray(state.availableModes)) return [];
+  const modesOut = new Set<string>();
+  for (const item of state.availableModes) {
+    const mode = text(object(item)?.id);
+    if (mode) modesOut.add(mode);
+  }
+  return [...modesOut];
+}
+
+// The modes field of an ACP session/new, session/resume or session/load reply: agy's reported ACP modes verbatim
+// plus RawDesk's Full Access launch-flag mode. Only a new session's currentModeId marks the default mode.
 export function agyModeTable(modes: unknown, newSession: boolean): AgentPermissionMode[] | undefined {
   const state = object(modes);
   if (!state || !Array.isArray(state.availableModes)) return;
@@ -51,13 +56,14 @@ export function agyModeTable(modes: unknown, newSession: boolean): AgentPermissi
   for (const item of state.availableModes) {
     const row = object(item);
     const mode = text(row?.id);
-    if (!mode || !isAllowedAgyMode(mode) || table.has(mode)) continue;
+    if (!mode || table.has(mode)) continue;
     const displayName = text(row!.name);
-    table.set(mode, { mode, asks: verifiedAgyModes[mode]!.asks, ...(displayName && { displayName }),
+    table.set(mode, { mode, asks: mode !== agyFullAccessMode.mode, ...(displayName && { displayName }),
       ...(typeof row!.description === 'string' && { description: row!.description }) });
   }
   if (!table.size) return;
   const current = newSession ? text(state.currentModeId) : undefined;
   if (current && table.has(current)) table.get(current)!.isDefault = true;
+  if (!table.has(agyFullAccessMode.mode)) table.set(agyFullAccessMode.mode, { ...agyFullAccessMode });
   return [...table.values()];
 }

@@ -11,7 +11,7 @@ const evidence = {
 
 it('disables default_mode_request_user_input and experimental_request_user_input on both thread/start and thread/resume', async () => {
   const io: CodexStdio = {
-    request: vi.fn(async () => ({ result: { thread: { id: 'thread-1', turns: [] }, approvalPolicy: 'untrusted' } as Fields, evidence })),
+    request: vi.fn(async () => ({ result: { thread: { id: 'thread-1', turns: [] }, approvalPolicy: 'never' } as Fields, evidence })),
     finishRequest: vi.fn(),
     respond: vi.fn(async () => ({ state: 'possiblySent' as const, sourceRef: 'reply' })),
     initialized: vi.fn(async () => {}),
@@ -26,7 +26,7 @@ it('disables default_mode_request_user_input and experimental_request_user_input
 
   await openCodexThread(io, settings);
   expect(io.request).toHaveBeenNthCalledWith(1, 'thread/start', expect.objectContaining({
-    approvalPolicy: 'untrusted',
+    approvalPolicy: 'never',
     config: {
       'mcp_servers.rawdesk': { url: 'http://127.0.0.1:9000/mcp', enabled: true },
       'features.default_mode_request_user_input': false,

@@ -27,6 +27,7 @@ const environment = (home: string) => {
     PATH: process.env.PATH, HOME: home, USERPROFILE: home };
 };
 const validModel = getValidator('#/definitions/AgentModel');
+const validPermissionMode = getValidator('#/definitions/AgentPermissionMode');
 const roots: string[] = [];
 const pids: number[] = [];
 
@@ -59,12 +60,21 @@ afterEach(() => {
 it('asks Claude through initialize only, without a session file, MCP or personal settings, and reaps the CLI', async () => {
   const custom = await probe('claude', claude);
   expect('output' in custom, JSON.stringify(custom)).toBe(true);
-  const { output } = custom as { output: { models: unknown[]; observedAtMs: number; sourceRef: string } };
+  const { output } = custom as { output: { models: unknown[]; permissionModes?: unknown[]; observedAtMs: number; sourceRef: string } };
   for (const model of output.models) expect(validModel(model)).toBe(true);
+  for (const mode of output.permissionModes ?? []) expect(validPermissionMode(mode)).toBe(true);
   expect(output.models).toEqual([
     { model: 'claude-fixture-sonnet', efforts: ['low', 'medium', 'high'], aliases: ['sonnet'], displayName: 'Fixture Sonnet',
       description: 'balanced', isDefault: true },
     { model: 'claude-fixture-haiku', efforts: [], displayName: 'Fixture Haiku', description: 'fast' },
+  ]);
+  expect(output.permissionModes).toEqual([
+    { mode: 'default', displayName: 'Default', description: 'Ask before edits and commands.', asks: true, isDefault: true },
+    { mode: 'acceptEdits', displayName: 'Accept edits', description: 'Make file edits without asking; ask before commands.', asks: true },
+    { mode: 'plan', displayName: 'Plan mode', description: 'Read and plan without changing anything; ask before carrying out the plan.', asks: true },
+    { mode: 'auto', displayName: 'Auto', description: 'Use a classifier to approve safe calls; ask when uncertain.', asks: true },
+    { mode: 'dontAsk', displayName: "Don't ask", description: 'Run allowed tools without asking; refuse calls not already allowed.', asks: false },
+    { mode: 'bypassPermissions', displayName: 'Bypass permissions', description: 'Run every tool without asking.', asks: false },
   ]);
   expect(output.sourceRef).toMatch(/^claude\/initialize\//);
   const [start, ...received] = custom.log;
@@ -84,7 +94,13 @@ it('asks Claude through initialize only, without a session file, MCP or personal
 it.skipIf(process.platform === 'win32')('asks Codex only for initialize and model/list in its own home, ignores diagnostic stdout lines, pages to the end, and reaps the app-server', async () => {
   const result = await probe('codex', codex(), undefined, root => writeFileSync(join(root, 'codex-banner'), ''));
   expect('output' in result, JSON.stringify(result)).toBe(true);
-  const { output } = result as { output: { models: { model: string }[]; sourceRef: string } };
+  const { output } = result as { output: { models: { model: string }[]; permissionModes?: unknown[]; sourceRef: string } };
+  for (const mode of output.permissionModes ?? []) expect(validPermissionMode(mode)).toBe(true);
+  expect(output.permissionModes).toEqual([
+    { mode: 'read-only', displayName: 'Read Only', description: 'Read files and run safe commands; ask before editing or going further.', asks: true },
+    { mode: 'auto', displayName: 'Auto', description: 'Edit and run commands in the working directory; ask before going beyond it.', asks: true },
+    { mode: 'full-access', displayName: 'Full Access', description: 'Edit files and run commands anywhere without asking.', asks: false, isDefault: true },
+  ]);
   expect(output.models).toEqual([
     { model: 'gpt-fixture-a', aliases: ['fixture-a'], efforts: ['low', 'medium'], defaultEffort: 'medium', isDefault: true,
       displayName: 'Fixture A', description: 'a' },
@@ -123,9 +139,13 @@ it.skipIf(process.platform === 'win32')('opens a bare ACP session for agy with i
     { model: 'gemini-4-hydrogen-high', efforts: [], displayName: 'Gemini 4 Hydrogen (High)', description: 'reasoning', isDefault: true },
     { model: 'gemini-4-carbon-medium', efforts: [], displayName: 'Gemini 4 Carbon (Medium)' },
   ]);
+  for (const mode of output.permissionModes ?? []) expect(validPermissionMode(mode)).toBe(true);
   expect(output.permissionModes).toEqual([
     { mode: 'default', asks: true, displayName: 'Default', description: 'Ask before irreversible actions', isDefault: true },
     { mode: 'plan', asks: true, displayName: 'Plan', description: 'Read-only planning' },
+    { mode: 'auto', asks: true, displayName: 'Auto', description: 'Unverified mode' },
+    { mode: 'full-access', asks: false, displayName: 'Full Access',
+      description: '这一档下 Antigravity 自己执行的命令不经审批' },
   ]);
   expect(output.sourceRef).toMatch(/^agy\/session\/new\//);
   const canonicalRoot = realpathSync(result.root);
