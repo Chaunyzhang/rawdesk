@@ -256,7 +256,7 @@
           "x-result": {"$ref": "#/definitions/WakeStatus"}
         },
         {
-          "description": "Set local system notifications and sound.",
+          "description": "Set local system notifications, sound, which events notify and which roles are muted.",
           "properties": {
             "method": {"const": "notifications.configure"},
             "target": {"$ref": "base.json#/definitions/WorldAddress"},
@@ -1069,22 +1069,47 @@
       "required": ["watermark", "waits", "schedules", "sources", "loops", "occurrences"]
     },
     "NotificationSettings": {
+      "description": "enabled turns system notifications on, sound plays with them. events turns each kind of event on or off; mutedRoles are role IDs of this world whose events never notify, while their items still reach the inbox. A change that leaves events or mutedRoles out keeps their current values. A world that has never set them notifies: enabled on, sound off, ownerAction and problems on, done and system off, no muted roles.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "enabled": {"type": "boolean"},
-        "sound": {"type": "boolean"}
+        "sound": {"type": "boolean"},
+        "events": {"$ref": "#/definitions/NotificationEvents"},
+        "mutedRoles": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
       },
       "required": ["enabled", "sound"]
     },
+    "NotificationEvents": {
+      "description": "ownerAction: the owner has to act (approval, material, question, decision, form, permission). done: a delivery handed to the owner or a reply of RAW. problems: an Agent error, a login or quota that ran out, a budget at its line, a role without an Agent. system: RawDesk itself, such as a failed update.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ownerAction": {"type": "boolean"},
+        "done": {"type": "boolean"},
+        "problems": {"type": "boolean"},
+        "system": {"type": "boolean"}
+      },
+      "required": ["ownerAction", "done", "problems", "system"]
+    },
     "NotificationStatus": {
+      "description": "settings always carries events and mutedRoles. kinds lists the inbox item kinds that belong to each event; kinds not listed never notify. done has no inbox kinds: deliveries and RAW replies are found in conversations.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "settings": {"$ref": "#/definitions/NotificationSettings"},
-        "version": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+        "version": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "kinds": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "ownerAction": {"type": "array", "items": {"type": "string", "minLength": 1}},
+            "problems": {"type": "array", "items": {"type": "string", "minLength": 1}},
+            "system": {"type": "array", "items": {"type": "string", "minLength": 1}}
+          },
+          "required": ["ownerAction", "problems", "system"]
+        }
       },
-      "required": ["settings", "version"]
+      "required": ["settings", "version", "kinds"]
     },
     "NotificationStatusParams": {"type": "object", "additionalProperties": false, "properties": {}},
     "NotificationIntent": {

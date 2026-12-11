@@ -36,8 +36,8 @@ it('saves through the public engine and world writer and reads back the removal 
     await Promise.race([started, closed.then(() => { throw Error(stderr || 'Engine exited before registration'); })]);
     const client = engineAt(endpoint, launch);
     const command = (method: string, params: Record<string, unknown>) => ({ commandId: randomUUID(), protocolMajor: 1, target, method, params });
-    const notify = { method: 'notifications.configure', expectedVersion: 0, before: { enabled: false, sound: false },
-      params: { enabled: true, sound: false } };
+    const notify = { method: 'notifications.configure', expectedVersion: 0, before: { enabled: true, sound: false },
+      params: { enabled: true, sound: true } };
     expect(await client.command(command('owner.applySettings', { changes: [notify] }))).toMatchObject({ result: { versions: [1] } });
     const owner = generateKeyPairSync('ec', { namedCurve: 'P-256' });
     const ownerPoint = point(owner.publicKey), credential = randomBytes(32);

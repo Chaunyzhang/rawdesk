@@ -29,8 +29,11 @@ const limitEdit: SettingsChange = { method: 'budget.setLimit', expectedVersion: 
   before: { limit: { scope, limit: null } }, params: { limit: { scope, limit: 1000000 } } };
 const grantEdit: SettingsChange = { method: 'privacy.setGrant', expectedVersion: 0,
   before: { grant: { ...grant, granted: false } }, params: { grant } };
+// A world that never set notifications has them on, without sound.
 const notice: SettingsChange = { method: 'notifications.configure', expectedVersion: 0,
-  before: { enabled: false, sound: false }, params: { enabled: true, sound: true } };
+  before: { enabled: true, sound: false }, params: { enabled: true, sound: true } };
+// The fixed signing vector below was made for these bytes.
+const vector: SettingsChange = { ...notice, before: { enabled: false, sound: false } };
 const batch = (...changes: ApplySettingsParams['changes']) => ({
   protocolMajor: 1, commandId: 'save', method: 'owner.applySettings' as const, target, params: { changes },
 });
@@ -86,7 +89,8 @@ it('commits three settings under one original signature and returns the committe
   expect(rows('owner.decision')).toHaveLength(1);
   expect(owner('#/definitions/OwnerDecision')(rows('owner.decision')[0])).toBe(true);
   expect(rows('privacy.grant')).toMatchObject([{ granted: true }]);
-  expect(rows('notifications.settings')).toEqual([{ enabled: true, sound: true }]);
+  expect(rows('notifications.settings')).toEqual([{ enabled: true, sound: true,
+    events: { ownerAction: true, done: false, problems: true, system: false }, mutedRoles: [] }]);
 });
 
 it('reports the second version conflict and commits none of the three settings or the signature consumption', () => {
@@ -100,7 +104,7 @@ it('reports the second version conflict and commits none of the three settings o
 it('checks the before values shown to the owner and uses the domain rule writer', () => {
   const edit: SettingsChange = { method: 'approvals.setRules', expectedVersion: 0, before: { rules: [] },
     params: { rules: [{ ruleId: 'merge', operation: 'git.merge', repository: 'studio/web', targetBranch: 'main' }] } };
-  const command = signed(batch(edit, { ...notice, before: { enabled: true, sound: false } }));
+  const command = signed(batch(edit, { ...notice, before: { enabled: false, sound: false } }));
   expect(submit(command)).toMatchObject({ error: { location: 'params.changes[1].before' } });
   expect(rows('approvals.rules')).toEqual([]);
   const save = batch(edit);
@@ -168,7 +172,7 @@ it('accepts a local notification-only save before owner key enrollment', () => {
 });
 
 it('matches the fixed UTF-8 signing vector and rejects a one-byte setting change', () => {
-  const command = batch(notice);
+  const command = batch(vector);
   const bytes = '{"method":"owner.applySettings","params":{"changes":[{"before":{"enabled":false,"sound":false},"expectedVersion":0,"method":"notifications.configure","params":{"enabled":true,"sound":true}}]},"target":{"deviceId":"mac","instanceId":"test","worldId":"studio"}}';
   expect(ownerOperationBytes(command)).toBe(bytes);
   const request = challengeRequest(command, 'owner.settings:studio');
@@ -196,4 +200,18 @@ it('rejects different budget and grant targets before issuing a challenge', () =
       error: { code: 'INVALID_ARGUMENT', location: 'params.changes[1]' } });
   }
   expect(rows('owner.challenge')).toEqual([]);
+});
+
+it('compares events and muted roles only when the before shown to the owner has them', () => {
+  const events = { ownerAction: true, done: false, problems: true, system: false };
+  const mute: SettingsChange = { ...notice, params: { enabled: true, sound: true, mutedRoles: ['editor'] } };
+  expect(executeSettings(writer, batch(mute), caller, undefined, budget, units)).toMatchObject({ result: { versions: [1] } });
+  const stale: SettingsChange = { method: 'notifications.configure', expectedVersion: 1,
+    before: { enabled: true, sound: true, events, mutedRoles: [] }, params: { enabled: false, sound: true } };
+  expect(executeSettings(writer, { ...batch(stale), commandId: 'stale' }, caller, undefined, budget, units))
+    .toMatchObject({ error: { code: 'WRITE_CONFLICT', location: 'params.changes[0].before' } });
+  const older: SettingsChange = { ...stale, before: { enabled: true, sound: true } };
+  expect(executeSettings(writer, { ...batch(older), commandId: 'older' }, caller, undefined, budget, units))
+    .toMatchObject({ result: { versions: [2] } });
+  expect(rows('notifications.settings')).toEqual([{ enabled: false, sound: true, events, mutedRoles: ['editor'] }]);
 });

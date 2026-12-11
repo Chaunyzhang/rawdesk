@@ -1,4 +1,5 @@
 import { canonicalJson } from '@rawdesk/contracts/base';
+import type { NotificationEvents } from '@rawdesk/contracts/collaboration';
 import { sameSettingsTarget, type BudgetLimitEdit, type IrreversibleRule, type ScopeGrant, type SettingsChange } from '@rawdesk/contracts/owner';
 
 export function settingsName(value: unknown): string {
@@ -65,6 +66,16 @@ export function settingsReview(raw: string, details: string, detailsHash: string
     check(typeof grant.granted === 'boolean');
     return grant.granted ? '允许' : '不允许';
   }
+  function events(value: NotificationEvents) {
+    const labels = { ownerAction: '要老板出面', done: '做完了', problems: '出问题', system: '系统' };
+    const keys = Object.keys(labels) as (keyof NotificationEvents)[];
+    fields(value, keys);
+    return keys.filter(key => on(value[key]) === '开').map(key => labels[key]).join('、') || '都不通知';
+  }
+  function roles(list: string[]) {
+    check(Array.isArray(list));
+    return list.map(name).join('、') || '无';
+  }
   function budget(edit: BudgetLimitEdit, previous: boolean) {
     fields(edit, ['scope', 'limit'], ['creditsEnabled']);
     const { scope, limit } = edit;
@@ -115,9 +126,15 @@ export function settingsReview(raw: string, details: string, detailsHash: string
           name(grant.execution.instanceId) + '」使用' + (grant.resourceKind === 'browserIdentity' ? '浏览身份' : '凭据') +
           '「' + name(grant.credentialRef) + '」从' + from + '改为' + to;
       }
-      case 'notifications.configure':
-        fields(before, ['enabled', 'sound']); fields(params, ['enabled', 'sound']);
-        return '系统通知从' + on(before.enabled) + '改为' + on(params.enabled) + '，声音从' + on(before.sound) + '改为' + on(params.sound);
+      case 'notifications.configure': {
+        fields(before, ['enabled', 'sound'], ['events', 'mutedRoles']); fields(params, ['enabled', 'sound'], ['events', 'mutedRoles']);
+        const parts = ['系统通知从' + on(before.enabled) + '改为' + on(params.enabled) + '，声音从' + on(before.sound) + '改为' + on(params.sound)];
+        // A before without events or mutedRoles was read before they existed: only the new value is shown.
+        const from = (key: 'events' | 'mutedRoles', show: (value: never) => string) => key in before ? '从「' + show(before[key] as never) + '」' : '';
+        if ('events' in params) parts.push('通知的事' + from('events', events) + '改为「' + events(params.events!) + '」');
+        if ('mutedRoles' in params) parts.push('静音的岗位' + from('mutedRoles', roles) + '改为「' + roles(params.mutedRoles!) + '」');
+        return parts.join('，');
+      }
       default: throw new Error('INVALID_ARGUMENT');
     }
   }

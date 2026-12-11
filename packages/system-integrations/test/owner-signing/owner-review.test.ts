@@ -100,6 +100,12 @@ it('keeps TS, Windows/Linux review-source.h, and Swift EmbeddedSettingsReview id
     { method: 'privacy.setGrant', expectedVersion: 1, before: { grant: { ...grantA, granted: false } }, params: { grant: grantA } },
     { method: 'privacy.setGrant', expectedVersion: 3, before: { grant: { ...grantB, granted: true } }, params: { grant: grantB } },
     { method: 'approvals.setRules', expectedVersion: 0, before: { rules: [] }, params: { rules: [rule] } },
+    // A before read before events and mutedRoles existed shows only their new values.
+    { method: 'notifications.configure', expectedVersion: 0, before: { enabled: true, sound: false },
+      params: { enabled: true, sound: true, events: { ownerAction: true, done: true, problems: true, system: false }, mutedRoles: ['writer', 'editor'] } },
+    { method: 'notifications.configure', expectedVersion: 1,
+      before: { enabled: true, sound: true, events: { ownerAction: true, done: true, problems: true, system: false }, mutedRoles: ['editor'] },
+      params: { enabled: false, sound: true, events: { ownerAction: false, done: false, problems: false, system: false }, mutedRoles: [] } },
   ];
   const batchDetails = canonicalJson({ method: 'owner.applySettings', target, params: { changes: batchChanges } });
   const batchChallenge = canonicalJson({
@@ -113,6 +119,8 @@ it('keeps TS, Windows/Linux review-source.h, and Swift EmbeddedSettingsReview id
     '节点「news」在设备「laptop-a」的实例「worker-1」使用凭据「api-key」从不允许改为允许',
     '节点「news」在设备「edge-b」的实例「worker-2」使用浏览身份「browser-id」从允许改为不允许',
     '需要本人批准的操作从「无」改为「合并代码，仓库 org/repo，分支 main」',
+    '系统通知从开改为开，声音从关改为开，通知的事改为「要老板出面、做完了、出问题」，静音的岗位改为「writer、editor」',
+    '系统通知从开改为关，声音从开改为开，通知的事从「要老板出面、做完了、出问题」改为「都不通知」，静音的岗位从「editor」改为「无」',
   ].join('\n');
 
   const role = { ...target, roleId: 'editor' };
