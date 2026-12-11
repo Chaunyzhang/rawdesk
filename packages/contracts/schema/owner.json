@@ -166,11 +166,18 @@
         "controlId": {"type": "string", "minLength": 1},
         "world": {"$ref": "base.json#/definitions/WorldAddress"},
         "request": {"$ref": "#/definitions/ChallengeRequest"},
+        "roleNames": {
+          "description": "Display names for role IDs referenced in a settings challenge, supplied by the issuing world.",
+          "type": "object",
+          "propertyNames": {"minLength": 1},
+          "additionalProperties": {"type": "string", "minLength": 1}
+        },
         "expiresAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
       },
       "required": ["challengeId", "controlId", "world", "request", "expiresAtMs"],
       "if": {"properties": {"request": {"properties": {"operation": {"const": "owner.applySettings"}}}}},
-      "then": {"required": ["kind"]}, "else": {"not": {"required": ["kind"]}}
+      "then": {"required": ["kind"]},
+      "else": {"not": {"anyOf": [{"required": ["kind"]}, {"required": ["roleNames"]}]}}
     },
     "DeviceChallengeRequest": {
       "description": "Digest the complete local instance command, excluding proof, exactly as for a world challenge. The operation binds the peer identity, trust version and pairing session.",

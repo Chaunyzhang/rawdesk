@@ -13,6 +13,7 @@ import type {
 } from '@rawdesk/contracts/owner';
 import { changeWorldTrust, trustRef, type worldPairings } from '@rawdesk/privacy/device-trust';
 import { resolveGrantItems } from '@rawdesk/owner-inbox/item';
+import { organizationName } from '@rawdesk/owner-inbox/system-messages';
 import { canCarryCredentialGrant, readNodeScopeCapabilities } from '@rawdesk/organization/world';
 import { grantDomains, grantRef, grantTargetId, listGrants, setGrant, type GrantRowsSnapshot } from '@rawdesk/privacy/grant';
 import { execute } from './execute.js';
@@ -42,7 +43,7 @@ const domainRetry = {
   INVALID_ARGUMENT: 'correctInput', ACCESS_DENIED: 'none', WRITE_CONFLICT: 'reconcileFirst',
   EFFECT_UNKNOWN: 'reconcileFirst', INSTANCE_MISMATCH: 'none', PEER_IDENTITY_MISMATCH: 'none', PROTOCOL_UNSUPPORTED: 'none',
   HOST_OFFLINE: 'sameCommand', ACCOUNT_LOGIN_REQUIRED: 'loginAgain', EXTERNAL_UNAVAILABLE: 'sameCommand',
-  CONSTRAINT_REJECTED: 'correctInput', CONSTRAINT_UNAVAILABLE: 'sameCommand',
+  CONSTRAINT_REJECTED: 'correctInput', CONSTRAINT_UNAVAILABLE: 'sameCommand', CONFIG_CORRUPT: 'none',
 } as const satisfies Record<ErrorCode, FailedReceipt['error']['retry']>;
 
 function failed(commandId: string, code: ErrorCode, location: string): FailedReceipt {
@@ -156,6 +157,7 @@ export function issueOwnerChallenge(
       }
       const { settingsBytes } = command.params;
       const batch = operation === 'owner.applySettings';
+      let roleNames: Record<string, string> | undefined;
       if (batch) {
         if (typeof settingsBytes !== 'string' || createHash('sha256').update(settingsBytes).digest('hex') !== operationDigest ||
             targetId !== 'owner.settings:' + tx.world.worldId || targetVersion !== 0)
@@ -163,17 +165,36 @@ export function issueOwnerChallenge(
         let details;
         try { details = JSON.parse(settingsBytes); } catch { throw new OwnerDenial('INVALID_ARGUMENT', 'owner.challenge.settings'); }
         if (Array.isArray(details?.params?.changes)) {
-          const index = details.params.changes.findIndex((item: unknown) => !ownerSchema('#/definitions/SettingsChange')(item) ||
-            !sameSettingsTarget(item as SettingsChange, tx.world.worldId));
+          const invalidItem = (item: unknown) => {
+            if (!ownerSchema('#/definitions/SettingsChange')(item) || !sameSettingsTarget(item as SettingsChange, tx.world.worldId)) return true;
+            const change = item as SettingsChange;
+            return change.method === 'notifications.configure' &&
+              ((change.params.events !== undefined && change.before.events === undefined) ||
+               (change.params.mutedRoles !== undefined && change.before.mutedRoles === undefined));
+          };
+          const index = details.params.changes.findIndex(invalidItem);
           if (index >= 0) throw new OwnerDenial('INVALID_ARGUMENT', 'params.changes[' + index + ']');
         }
         if (!details || details.method !== operation || !isDeepStrictEqual(details.target, tx.world) ||
             !details.params || Object.keys(details.params).length !== 1 || !ownerSchema('#/definitions/ApplySettingsParams')(details.params) ||
             ownerOperationBytes({ method: operation, target: tx.world, params: details.params }) !== settingsBytes)
           throw new OwnerDenial('INVALID_ARGUMENT', 'owner.challenge.settings');
+        const names = new Map<string, string>();
+        for (const item of details.params.changes as SettingsChange[]) {
+          if (item.method !== 'notifications.configure') continue;
+          for (const list of [item.before.mutedRoles, item.params.mutedRoles]) {
+            for (const roleId of list ?? []) {
+              if (names.has(roleId)) continue;
+              const displayName = organizationName(tx, 'role', roleId);
+              if (displayName) names.set(roleId, displayName);
+            }
+          }
+        }
+        if (names.size > 0) roleNames = Object.fromEntries(names);
       } else if (settingsBytes !== undefined) throw new OwnerDenial('INVALID_ARGUMENT', 'owner.challenge.settings');
       const challenge: OwnerChallenge = {
         ...(batch && { kind: 'settings' as const }),
+        ...(roleNames && { roleNames }),
         challengeId: randomBytes(32).toString('base64url'), controlId: control!.controlId, world: tx.world,
         request: { operation, operationDigest, targetId, targetVersion, ...(batch && { settingsBytes }) }, expiresAtMs: now() + 60_000,
       };

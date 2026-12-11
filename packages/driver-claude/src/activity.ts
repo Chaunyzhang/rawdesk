@@ -34,7 +34,9 @@ export function activityOwner(msg: SDKMessage, owners?: ActivityOwners): Target 
   if ('tool_use_id' in msg && msg.tool_use_id) return owners.calls[key(msg.tool_use_id)]?.target;
 }
 
-export function observeActivity(msg: SDKMessage, sequence: number, active?: Target, owners?: ActivityOwners): Report[] {
+// thinking: the main loop's streamed thinking durations (events.ts), one taken per thinking block in order.
+export function observeActivity(msg: SDKMessage, sequence: number, active?: Target, owners?: ActivityOwners,
+  thinking?: { thinkingMs?: number[] }): Report[] {
   const target = activityOwner(msg, owners) ?? active;
   const reports: Report[] = [];
   const ref = msg.session_id + '/' + msg.uuid;
@@ -46,7 +48,12 @@ export function observeActivity(msg: SDKMessage, sequence: number, active?: Targ
     for (const [i, block] of (msg.message.content ?? []).entries()) {
       const suffix = '/block/' + i;
       if (block.type === 'text') add(target, suffix, { kind: 'speech' }, block.text);
-      else if (block.type === 'tool_use' || block.type === 'server_tool_use' || block.type === 'mcp_tool_use') {
+      else if (block.type === 'thinking' || block.type === 'redacted_thinking') {
+        // Redacted thinking is encrypted: report that the model thought, with no text.
+        const durationMs = thinking?.thinkingMs?.shift();
+        add(target, suffix, { kind: 'thinking', ...(durationMs !== undefined && { durationMs }) },
+          block.type === 'thinking' ? block.thinking : '');
+      } else if (block.type === 'tool_use' || block.type === 'server_tool_use' || block.type === 'mcp_tool_use') {
         const { name, id, input } = block;
         if (owners && target) {
           const path = object(input).file_path ?? object(input).notebook_path;
@@ -55,7 +62,7 @@ export function observeActivity(msg: SDKMessage, sequence: number, active?: Targ
         }
         add(target, suffix, { kind: name === 'Bash' || name === 'PowerShell' ? 'command' : agentTool(name) ? 'subagent' : 'toolCall',
           toolName: name, toolCallId: id }, JSON.stringify(input) ?? '厂商未提供');
-      } else if (block.type !== 'thinking' && block.type !== 'redacted_thinking') {
+      } else {
         const id = 'tool_use_id' in block ? block.tool_use_id : undefined;
         add(target, suffix, id ? { kind: 'toolResult', toolCallId: id } : { kind: 'vendorEvent' }, JSON.stringify(block));
       }

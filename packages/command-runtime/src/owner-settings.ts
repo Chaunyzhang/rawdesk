@@ -6,7 +6,7 @@ import { getValidator } from '@rawdesk/contracts/owner/validate';
 import type { NotificationSettings } from '@rawdesk/contracts/collaboration';
 import { rules, rulesTargetId, setRules } from '@rawdesk/approvals/decision';
 import { limitTarget, readLedger } from '@rawdesk/budget/limits';
-import { configureNotifications, notificationStatus } from '@rawdesk/owner-inbox/notifications';
+import { configureNotifications, fullSettings, notificationStatus } from '@rawdesk/owner-inbox/notifications';
 import { grantRef, grantTargetId } from '@rawdesk/privacy/grant';
 import { grantChanges, OwnerDenial, settingsWrite, type RegisteredOwnerControl, type SettingDecision } from './owner-authorize.js';
 import { accountingLimitChanges, type AccountUnits } from './pricing-ports.js';
@@ -52,9 +52,16 @@ function applyItem(tx: TransactionReader, command: Save, item: SettingsChange, d
       return { version: expectedVersion + 1, changes: grantChanges(tx, grant, decision(grantTargetId(grant))) };
     }
     case 'notifications.configure': {
+      const before = item.before as NotificationSettings;
+      const next = params as NotificationSettings;
+      if ((next.events !== undefined && before.events === undefined) ||
+          (next.mutedRoles !== undefined && before.mutedRoles === undefined)) {
+        throw new OwnerDenial('INVALID_ARGUMENT', 'before');
+      }
       const previous = notificationStatus(tx);
-      checkPrevious(item, previous.version, previous.settings);
-      const { result, rows } = configureNotifications(tx, params as NotificationSettings);
+      // An older caller that omits events and mutedRoles in both before and params leaves them unchanged.
+      checkPrevious({ ...item, before: fullSettings(before, previous.settings) }, previous.version, previous.settings);
+      const { result, rows } = configureNotifications(tx, next);
       return { version: result.version, changes: { rows } };
     }
   }

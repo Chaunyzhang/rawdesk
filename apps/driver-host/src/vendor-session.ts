@@ -133,7 +133,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
       const { target, header } = report;
       const { vendorRequestId, messageIds } = opening;
       const executing = report.kind === 'driver.speechDraft' || report.kind === 'driver.toolResult' || report.kind === 'driver.approvalPending' || report.kind === 'driver.formPending' ||
-        (report.kind === 'driver.activity' && (modelActivity || ['speech', 'command', 'fileChange', 'subagent', 'toolCall'].includes(report.activity.kind)));
+        (report.kind === 'driver.activity' && (modelActivity || ['speech', 'thinking', 'command', 'fileChange', 'subagent', 'toolCall'].includes(report.activity.kind)));
       if (executing && !opening.consumed) {
         batch.push({ kind: 'driver.consumed', target, header, vendorRequestId, messageIds,
           evidenceRef: report.kind === 'driver.speechDraft' ? header.requestId : report.sourceRef });
@@ -181,6 +181,12 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     const reader = output = createConnection(localIpcPath(boot.sockets, 'output.sock'));
     await once(reader, 'connect');
     const lines = createInterface({ input: reader });
+    const activeChild = (sessionId: string) => {
+      const state = store.snapshot();
+      const matches = Object.values(state.children ?? {}).filter(c => c.child.taskId === sessionId && !c.ended &&
+        c.target.vendorConnectionGeneration === state.vendorConnectionGeneration);
+      return matches.length === 1 ? matches[0] : undefined;
+    };
     adapter = vendorAdapter(driver as 'codex' | 'agy', {
       generation: store.snapshot().vendorConnectionGeneration, meterCheckpoint: store.snapshot().codexMeter, ...(initial.resume && { resume: initial.resume }), session: address, cwd: boot.cwd, accountRef: binding.accountRef, url, systemPrompt,
       skillPaths: staged.skillPaths, skillRoots: [staged.skillsRoot],
@@ -207,12 +213,8 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
         if (!resolved?.authority || checkExecutionFrame({ ...current, connectionGeneration: current.generation }, frame, resolved.authority)) return;
         return resolved.credentials.find(([key]) => key === ref)?.[1];
       },
-      childSession: sessionId => {
-        const state = store.snapshot();
-        const matches = Object.values(state.children ?? {}).filter(c => c.child.taskId === sessionId && !c.ended &&
-          c.target.vendorConnectionGeneration === state.vendorConnectionGeneration);
-        return matches.length === 1 ? matches[0]!.target : undefined;
-      },
+      childSession: sessionId => activeChild(sessionId)?.target,
+      childCallId: sessionId => activeChild(sessionId)?.callId,
       childTarget: (sessionId, callId) => childForTool(store.snapshot(), sessionId, callId)?.target,
       live(frame) {
         const live = executions.get(frame.header.requestId);

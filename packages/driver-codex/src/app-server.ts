@@ -216,6 +216,7 @@ export class CodexAppServer implements TrustedExecutionPort {
   private readonly pending = new Map<string, Pending>();
   private readonly interrupts = new Map<string, Promise<SendEvidence>>();
   private readonly speechDrafts = new Map<string, Map<string, string>>();
+  private readonly reasoningStarts = new Map<string, Map<string, number>>();
   private starting = 0;
   private readonly awaitingBinding: { frame: Fields; evidence: Evidence }[] = [];
   account?: AccountSnapshot;
@@ -361,10 +362,17 @@ export class CodexAppServer implements TrustedExecutionPort {
       drafts = new Map();
       this.speechDrafts.set(turnId, drafts);
     }
-    const reports = turnObservations(method, p, { ...binding, ...(drafts && { speechDrafts: drafts }) }, this.meter, this.host.session, evidence, frame);
+    let starts = this.reasoningStarts.get(turnId);
+    if (!starts && method === 'item/started') {
+      starts = new Map();
+      this.reasoningStarts.set(turnId, starts);
+    }
+    const reports = turnObservations(method, p, { ...binding, ...(drafts && { speechDrafts: drafts }),
+      ...(starts && { reasoningStarts: starts }) }, this.meter, this.host.session, evidence, frame);
     if (reports.some(report => report.kind === 'driver.terminal')) {
       this.interrupts.delete(turnId);
       this.speechDrafts.delete(turnId);
+      this.reasoningStarts.delete(turnId);
       // Retain the original binding for a later serverRequest/resolved notification.
       for (const request of this.pending.values()) {
         if (request.report.kind === 'driver.formPending' && request.report.target.vendorRoundId === turnId) request.closed = true;

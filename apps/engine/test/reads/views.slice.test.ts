@@ -178,8 +178,8 @@ it('preserves notifications, avatar, open inbox items, group members, and catch-
     expect(roster.worlds[0]?.world).toEqual(world);
     expect((await client.query(req('inbox.list', {}) as Parameters<typeof client.query>[0])).items).toEqual([]);
 
-    expect(await client.command(req('notifications.configure', { enabled: true, sound: false }, world, { expectedVersion: 0 }) as Parameters<typeof client.command>[0]))
-      .toMatchObject({ status: 'applied', result: { version: 1, settings: { enabled: true, sound: false } } });
+    expect(await client.command(req('notifications.configure', { enabled: true, sound: true }, world, { expectedVersion: 0 }) as Parameters<typeof client.command>[0]))
+      .toMatchObject({ status: 'applied', result: { version: 1, settings: { enabled: true, sound: true } } });
 
     const sysSub = client.subscribe(req('system.subscribe', { afterSequence: 0 }) as Parameters<typeof client.subscribe>[0])[Symbol.asyncIterator]();
     let noticeItemId = '';
@@ -284,8 +284,8 @@ it('preserves notifications, avatar, open inbox items, group members, and catch-
 
     const inboxAfterRestart = await client2.query(req('inbox.list', {}) as Parameters<typeof client2.query>[0]) as InboxSnapshot;
     expect(inboxAfterRestart.items).toEqual([askedItem]);
-    expect(await client2.query(req('notifications.status', {}) as Parameters<typeof client2.query>[0])).toEqual({
-      settings: { enabled: true, sound: false }, version: 1,
+    expect(await client2.query(req('notifications.status', {}) as Parameters<typeof client2.query>[0])).toMatchObject({
+      settings: { enabled: true, sound: true }, version: 1,
     });
 
     const roster2 = await client2.query(req('organization.read', {}, instance) as Parameters<typeof client2.query>[0]) as {
@@ -429,16 +429,19 @@ it('preserves notifications, avatar, open inbox items, group members, and catch-
 it('rejects stale notification versions and applies configuration updates at the current version', async () => {
   await withInProcessEngine('rd-3f08-notif-', async ({ world, req, client }) => {
     const initial = await client.query(req('notifications.status', {}) as Parameters<typeof client.query>[0]);
-    expect(initial).toEqual({ settings: { enabled: false, sound: false }, version: 0 });
+    // A world that never set notifications has them on for what the owner must act on and what went wrong.
+    expect(initial).toMatchObject({ version: 0, settings: { enabled: true, sound: false,
+      events: { ownerAction: true, done: false, problems: true, system: false }, mutedRoles: [] },
+      kinds: { ownerAction: expect.arrayContaining(['approval', 'question']), system: ['runtime.failed', 'runtime.buildFailed'] } });
 
-    await expect(client.command(req('notifications.configure', { enabled: true, sound: false }, world, { expectedVersion: 9 }) as Parameters<typeof client.command>[0]))
+    await expect(client.command(req('notifications.configure', { enabled: true, sound: true }, world, { expectedVersion: 9 }) as Parameters<typeof client.command>[0]))
       .rejects.toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
 
-    expect(await client.command(req('notifications.configure', { enabled: true, sound: false }, world, { expectedVersion: 0 }) as Parameters<typeof client.command>[0]))
-      .toMatchObject({ status: 'applied', result: { version: 1, settings: { enabled: true, sound: false } } });
+    expect(await client.command(req('notifications.configure', { enabled: true, sound: true }, world, { expectedVersion: 0 }) as Parameters<typeof client.command>[0]))
+      .toMatchObject({ status: 'applied', result: { version: 1, settings: { enabled: true, sound: true } } });
 
     expect(await client.query(req('notifications.status', {}) as Parameters<typeof client.query>[0]))
-      .toEqual({ settings: { enabled: true, sound: false }, version: 1 });
+      .toMatchObject({ settings: { enabled: true, sound: true }, version: 1 });
   });
 });
 

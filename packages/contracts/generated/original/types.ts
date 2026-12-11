@@ -80,9 +80,16 @@ export type RoundActivityItem = {
 
 /**
  * Classification and correlations from this fact. Files name observed changes; vendorResult
- * preserves the optional structured tool result as JSON.
+ * preserves the optional structured tool result as JSON. A thinking fact carries the
+ * reasoning text the vendor showed as its body, empty when the vendor withheld it.
  */
 export type ActivityDetail = {
+    /**
+     * For thinking: how long the vendor spent on this block, measured by the driver from the
+     * block's first and last streamed events. Absent when the driver did not see the block
+     * stream.
+     */
+    durationMs?:       number;
     files?:            string[];
     isError?:          boolean;
     kind:              ActivityKind;
@@ -99,7 +106,7 @@ export type ActivityDetail = {
     vendorResult?: string;
 }
 
-export type ActivityKind = "speech" | "toolCall" | "command" | "toolResult" | "fileChange" | "subagent" | "backgroundTask" | "approval" | "intervention" | "interrupt" | "message" | "terminal" | "vendorEvent";
+export type ActivityKind = "speech" | "thinking" | "toolCall" | "command" | "toolResult" | "fileChange" | "subagent" | "backgroundTask" | "approval" | "intervention" | "interrupt" | "message" | "terminal" | "vendorEvent";
 
 /**
  * In the round view, message identifies an explicit outgoing letter. A reply is the final
@@ -233,7 +240,7 @@ export type CommandError = {
  * Error codes returned in FailedReceipt. 【待产品定】CONSTRAINT_REJECTED：所属组织的约束插件拒绝了当前操作，携带插件 ID
  * 与原因；CONSTRAINT_UNAVAILABLE：所属组织的约束插件不可用或检查出错，操作未执行。
  */
-export type ErrorCode = "HOST_OFFLINE" | "ACCOUNT_LOGIN_REQUIRED" | "PROTOCOL_UNSUPPORTED" | "WRITE_CONFLICT" | "EFFECT_UNKNOWN" | "INSTANCE_MISMATCH" | "INVALID_ARGUMENT" | "ACCESS_DENIED" | "EXTERNAL_UNAVAILABLE" | "NOT_FOUND" | "PEER_IDENTITY_MISMATCH" | "CONSTRAINT_REJECTED" | "CONSTRAINT_UNAVAILABLE";
+export type ErrorCode = "HOST_OFFLINE" | "ACCOUNT_LOGIN_REQUIRED" | "PROTOCOL_UNSUPPORTED" | "WRITE_CONFLICT" | "EFFECT_UNKNOWN" | "INSTANCE_MISMATCH" | "INVALID_ARGUMENT" | "ACCESS_DENIED" | "EXTERNAL_UNAVAILABLE" | "NOT_FOUND" | "PEER_IDENTITY_MISMATCH" | "CONSTRAINT_REJECTED" | "CONSTRAINT_UNAVAILABLE" | "CONFIG_CORRUPT";
 
 export type Retry = "sameCommand" | "reconcileFirst" | "loginAgain" | "correctInput" | "none";
 

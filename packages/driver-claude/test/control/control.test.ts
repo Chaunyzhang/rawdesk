@@ -39,9 +39,9 @@ function host(patch: Partial<AppliedConfig> = {}) {
     if (!snapshot || !baseline) return [];
     return modelUsageDifferences('charge', baseline, { ...snapshot, previousSourceId: baseline.sourceId }) ?? [];
   }
-  const output = (frame: object) => {
+  const output = (frame: object, observedAtMs = 100) => {
     const reports = translateClaudeControlLine(state.active, { ...config, ...patch },
-      JSON.stringify({ session_id: session.vendorSessionId, ...frame }), ++sequence, 100, resultReadings, session);
+      JSON.stringify({ session_id: session.vendorSessionId, ...frame }), ++sequence, observedAtMs, resultReadings, session);
     // A second host can recover the counters and pending batches from JSON.
     if (reports.some(report => report.kind === 'driver.terminal')) delete state.active;
     else if (state.active) state.active = JSON.parse(JSON.stringify(state.active));
@@ -217,4 +217,62 @@ it('keeps the original Claude prompt live after its interrupt reply until the ab
   expect(h.state.active?.promptId).toBe(promptId);
   const terminal = h.output(fixture[3]).filter(r => r.kind === 'driver.terminal');
   expect(terminal).toMatchObject([{ target, state: 'interrupted', sourceRef: 'claude-session/interrupted' }]);
+});
+
+function thinkingHost() {
+  const h = host();
+  const stream = (event: object, at: number, child: string | null = null) => h.output({ type: 'stream_event', uuid: 'event-' + at,
+    parent_tool_use_id: child, event }, at);
+  const assistant = (uuid: string, content: object[], at: number, child: string | null = null) => h.output({ type: 'assistant', uuid,
+    parent_tool_use_id: child, message: { id: 'm1', role: 'assistant', model: 'expected-model', content, usage: {} } }, at);
+  return { stream, assistant };
+}
+
+it('records streamed thinking duration when the assistant message arrives before content_block_stop and drops the trailing stop', () => {
+  const { stream, assistant } = thinkingHost();
+  // Claude Code 2.1.316 order: the assistant message carrying the block comes before the stream's content_block_stop.
+  stream({ type: 'message_start', message: { id: 'm1' } }, 1000);
+  stream({ type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } }, 1000);
+  stream({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: '先看 git 状态' } }, 2000);
+  const thought = assistant('thought', [{ type: 'thinking', thinking: '先看 git 状态', signature: 'sig' }], 4200)
+    .filter(r => r.kind === 'driver.activity');
+  expect(thought).toMatchObject([{ target, sourceRef: 'claude-session/thought/block/0',
+    activity: { kind: 'thinking', durationMs: 3200 }, body: '先看 git 状态' }]);
+  expect(getValidator('#/definitions/RoundActivity')({ ...thought[0], header })).toBe(true);
+  stream({ type: 'content_block_stop', index: 0 }, 4300);
+  expect(assistant('after-stop', [{ type: 'thinking', thinking: '继续', signature: 'sig' }], 4400)
+    .filter(r => r.kind === 'driver.activity')).toEqual([expect.objectContaining({ activity: { kind: 'thinking' }, body: '继续' })]);
+});
+
+it('measures thinking duration when content_block_stop arrives before the assistant message', () => {
+  const { stream, assistant } = thinkingHost();
+  stream({ type: 'message_start', message: { id: 'm1' } }, 1000);
+  stream({ type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } }, 5000);
+  stream({ type: 'content_block_stop', index: 0 }, 5600);
+  expect(assistant('stopped-first', [{ type: 'thinking', thinking: '先看测试', signature: 'sig' }], 5700)
+    .filter(r => r.kind === 'driver.activity')).toMatchObject([{ activity: { kind: 'thinking', durationMs: 600 }, body: '先看测试' }]);
+});
+
+it('reports redacted_thinking as a thinking activity with an empty body', () => {
+  const { stream, assistant } = thinkingHost();
+  stream({ type: 'message_start', message: { id: 'm1' } }, 1000);
+  stream({ type: 'content_block_start', index: 1, content_block: { type: 'redacted_thinking', data: 'x' } }, 5000);
+  stream({ type: 'content_block_stop', index: 1 }, 5600);
+  expect(assistant('hidden', [{ type: 'redacted_thinking', data: 'x' }], 5700).filter(r => r.kind === 'driver.activity'))
+    .toMatchObject([{ activity: { kind: 'thinking', durationMs: 600 }, body: '' }]);
+});
+
+it('omits durationMs when a thinking block was not streamed', () => {
+  const { assistant } = thinkingHost();
+  expect(assistant('unstreamed', [{ type: 'thinking', thinking: '再想想', signature: 'sig' }], 5800)
+    .filter(r => r.kind === 'driver.activity')).toEqual([expect.objectContaining({ activity: { kind: 'thinking' }, body: '再想想' })]);
+});
+
+it('drops unconsumed thinking durations when a new API message starts', () => {
+  const { stream, assistant } = thinkingHost();
+  stream({ type: 'content_block_start', index: 2, content_block: { type: 'thinking', thinking: '' } }, 6000);
+  stream({ type: 'content_block_stop', index: 2 }, 6500);
+  stream({ type: 'message_start', message: { id: 'm2' } }, 7000);
+  expect(assistant('next', [{ type: 'thinking', thinking: '新一步', signature: 'sig' }], 9000)
+    .filter(r => r.kind === 'driver.activity')).toEqual([expect.objectContaining({ activity: { kind: 'thinking' } })]);
 });

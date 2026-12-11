@@ -309,7 +309,7 @@ export const operations = {
     "mcp": "wakeups_status"
   },
   "notifications.configure": {
-    "description": "Set local system notifications and sound.",
+    "description": "Set local system notifications, sound, which events notify and which roles are muted.",
     "kind": "command",
     "owner": "owner-inbox",
     "callers": [

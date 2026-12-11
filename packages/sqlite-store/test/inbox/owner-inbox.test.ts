@@ -241,7 +241,8 @@ it('answers a material request in the original chat with one mail, one wake and 
   }
   expect(stored('owner.decision')).toEqual([]);
   expect(stored('owner.audit')).toEqual([]);
-  expect(views(boss, read => read.notificationStatus())).toEqual({ version: 1, settings: { enabled: false, sound: true } });
+  expect(views(boss, read => read.notificationStatus())).toMatchObject({ version: 1,
+    settings: { enabled: false, sound: true, events: { ownerAction: true, problems: true }, mutedRoles: [] } });
 }, { inMemory: false }));
 
 it.each(['decision', 'question', 'material'] as const)('keeps an invited opinion on the same %s and accepts the final decision from the trusted owner', kind =>
@@ -292,7 +293,9 @@ it.each(['decision', 'question', 'material'] as const)('keeps an invited opinion
     expect(stored('conversations.message').find(row => row.id === 'chosen')?.value)
       .toMatchObject({ conversationId: chat, causeId: 'report', recipients: [editor], body: '采用 B\n可以印刷' });
     expect(stored('wakeups.mail')).toMatchObject([{ id: editor.roleId, version: 1 }, { id: reviewer.roleId, version: 1 }]);
-    expect(stored('notifications.intent')).toEqual([]);
+    // Notifications are on by default: each version of the item notifies the member it is now with, once.
+    expect(stored('notifications.intent').map(row => [row.value.itemVersion, (row.value as NotificationIntent).target.subjectId]))
+      .toEqual([[1, 'owner'], [2, 'reviewer'], [3, 'owner'], [4, 'editor']]);
     expect(events().filter(event => event.kind.startsWith('inbox.')).map(event => event.kind))
       .toEqual(['inbox.opened', 'inbox.forward', 'inbox.opinion', 'inbox.decision']);
   }));
@@ -500,4 +503,48 @@ it('sends a material checklist to the selected role and settles pending items af
         .toMatchObject({ conversationId, memberVersion: 1, recipients: [recipient] });
       expect(stored('wakeups.mail').find(row => row.id === recipient.roleId)?.value).toMatchObject({ messageId });
     }
+  }));
+
+const ask = (from: typeof editor, itemId: string) => wire('inbox.ask', itemId, { itemId, conversationId: 'owner/' + from.roleId,
+  messageId: itemId, recipient: boss, body: '要你定一下' }, from);
+const notified = (stored: (domain: string) => { value: Record<string, unknown> }[]) =>
+  stored('notifications.intent').map(row => row.value.itemId);
+
+it('notifies the owner of a question from the start, without sound', () =>
+  withInbox(({ command, stored, views }) => {
+    const status = views(boss, read => read.notificationStatus());
+    expect(status).toMatchObject({ version: 0, settings: { enabled: true, sound: false,
+      events: { ownerAction: true, done: false, problems: true, system: false }, mutedRoles: [] } });
+    expect(validate({ ...wire('notifications.configure', 'check', status.settings) })).toBe(true);
+    result(command('inbox.ask', ask(editor, 'first'), editorAuthor));
+    expect(notified(stored)).toEqual(['first']);
+  }));
+
+it('keeps a muted role and a turned-off event out of notifications but not out of the inbox', () =>
+  withInbox(({ command, stored, views }) => {
+    result(command('notifications.configure', wire('notifications.configure', 'mute', { enabled: true, sound: false, mutedRoles: [editor.roleId] }), boss));
+    result(command('inbox.ask', ask(editor, 'muted'), editorAuthor));
+    result(command('inbox.ask', ask(lead, 'heard'), leadAuthor));
+    expect(notified(stored)).toEqual(['heard']);
+    expect(views(boss, read => read.list().map(item => item.itemId)).sort()).toEqual(['heard', 'muted']);
+    const intent = stored('notifications.intent')[0]!.value as NotificationIntent;
+    expect(views(boss, read => read.notification(intent))).toMatchObject({ item: { itemId: 'heard' } });
+    // Leaving mutedRoles out keeps the muted role.
+    const off = result(command('notifications.configure', wire('notifications.configure', 'quiet', { enabled: true, sound: false,
+      events: { ownerAction: false, done: false, problems: true, system: false } }), boss));
+    expect(off).toMatchObject({ version: 2, settings: { events: { ownerAction: false }, mutedRoles: [editor.roleId] } });
+    expect(views(boss, read => read.notification(intent))).toBeUndefined();
+    result(command('inbox.ask', ask(lead, 'later'), leadAuthor));
+    expect(notified(stored)).toEqual(['heard']);
+    expect(views(boss, read => read.list().map(item => item.itemId)).sort()).toEqual(['heard', 'later', 'muted']);
+  }));
+
+it('reads notification settings saved before events and muted roles existed with their defaults', () =>
+  withInbox(({ tx, views, command }) => {
+    tx(tx => tx.apply({ rows: [change('notifications.settings', world.worldId, { enabled: true, sound: true })] }));
+    expect(views(boss, read => read.notificationStatus())).toMatchObject({ version: 1, settings: { enabled: true, sound: true,
+      events: { ownerAction: true, done: false, problems: true, system: false }, mutedRoles: [] } });
+    // The same values in the old shape change nothing.
+    expect(result(command('notifications.configure', wire('notifications.configure', 'same', { enabled: true, sound: true }), boss)))
+      .toMatchObject({ version: 1 });
   }));
