@@ -19,6 +19,10 @@
     "./host": {
       "types": "./target/src/host.d.ts",
       "default": "./target/src/host.js"
+    },
+    "./mcp-servers": {
+      "types": "./target/src/mcp-servers.d.ts",
+      "default": "./target/src/mcp-servers.js"
     }
   },
   "dependencies": {

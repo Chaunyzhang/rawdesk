@@ -33,7 +33,7 @@ const EXPECTED_VERSION_METHODS = new Set([
   'wakeups.update', 'wakeups.remove',
   'occupancy.close',
   'conversation.open', 'conversation.send', 'assignments.deliver', 'assignments.returnForRework',
-  'extensions.updateSkill', 'notifications.configure', 'wakeups.schedule', 'wakeups.subscribeSource', 'wakeups.setLoop',
+  'extensions.updateSkill', 'mcp.setServer', 'mcp.removeServer', 'notifications.configure', 'wakeups.schedule', 'wakeups.subscribeSource', 'wakeups.setLoop',
 ]);
 
 const SELF_TARGET_TOOLS = new Set([

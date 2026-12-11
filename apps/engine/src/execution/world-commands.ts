@@ -4,6 +4,7 @@ import type { ConstraintPort } from '@rawdesk/command-runtime/constraint-port';
 import type { DatabaseSync } from 'node:sqlite';
 import { groupHandlers } from '@rawdesk/command-runtime/group-commands';
 import { inboxHandlers } from '@rawdesk/command-runtime/inbox-commands';
+import { mcpHandlers } from '@rawdesk/command-runtime/mcp-commands';
 import type { AuthenticatedCaller, TransactionPort } from '@rawdesk/command-runtime/ports';
 import { skillCommands } from '@rawdesk/command-runtime/skill-commands';
 import { waitHandlers, type WaitServices } from '@rawdesk/command-runtime/wait-commands';
@@ -19,7 +20,6 @@ import { reconcileReservation } from '@rawdesk/budget/settle';
 import { reconcileAction } from './provider-requests.js';
 import { keepAwakeHandlers, keepAwakeSupported } from './keep-awake.js';
 import { triggerHandlers } from './triggers.js';
-import { mcpHandlers } from './mcp-servers.js';
 
 export function waitServices(db: DatabaseSync, now = Date.now): WaitServices {
   return {
@@ -33,6 +33,12 @@ export function waitServices(db: DatabaseSync, now = Date.now): WaitServices {
   };
 }
 
+// Roles whose settings name the MCP server, read inside the writer's transaction.
+function rolesUsingMcp(db: DatabaseSync) {
+  return (_tx: unknown, name: string) => db.prepare(`SELECT id FROM current_rows WHERE domain='organization.role' AND EXISTS
+    (SELECT 1 FROM json_each(value_json, '$.organization.settings.mcpServers') WHERE value=?) ORDER BY id`).all(name).map(row => String(row.id));
+}
+
 export function worldMutations(db: DatabaseSync, mail: ReturnType<typeof mailHandlers>,
   trustedOwner: (caller: AuthenticatedCaller) => boolean, peerMail?: PeerMailServices, constraints?: ConstraintPort) {
   const groups = groupHandlers({ trustedOwner, readBlindReply: (...args) => readBlindReply(db, ...args), ...(constraints !== undefined && { constraints }) });
@@ -41,7 +47,7 @@ export function worldMutations(db: DatabaseSync, mail: ReturnType<typeof mailHan
   const post = interventionMailHandler(groups['conversation.send']);
   return {
     ...groups, ...inboxHandlers({ trustedOwner, canReadSource: (_tx, ...args) => canReadEvidence(db, ...args) }),
-    ...triggerHandlers(Date.now), ...keepAwakeHandlers(db, Date.now, keepAwakeSupported), ...mcpHandlers(db), ...waitHandlers(waitServices(db)), 'actions.reconcile': reconcileAction(db, reconcileReservation),
+    ...triggerHandlers(Date.now), ...keepAwakeHandlers(db, Date.now, keepAwakeSupported), ...mcpHandlers(rolesUsingMcp(db)), ...waitHandlers(waitServices(db)), 'actions.reconcile': reconcileAction(db, reconcileReservation),
     'organization.create': mail('organization.create'), 'organization.apply': mail('organization.apply'),
     'organization.archive': mail('organization.archive'),
     'organization.update': mail('organization.update'), 'organization.reviseSettings': mail('organization.reviseSettings'),

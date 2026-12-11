@@ -7,22 +7,10 @@
 type ToolServerName = string;
 
 /**
- * servers sorted by name; roles lists the live roles that chose at least once, sorted by
- * roleId.
+ * servers sorted by name.
  */
 export type ToolServerRegistry = {
-    roles:   RoleToolServers[];
     servers: ToolServerEntry[];
-}
-
-/**
- * servers are names in the registry, sorted. version 0 means the role never chose and uses
- * none.
- */
-export type RoleToolServers = {
-    roleId:  string;
-    servers: string[];
-    version: number;
 }
 
 export type ToolServerEntry = {
@@ -41,7 +29,11 @@ export type ToolServer = {
     name:      string;
     transport: Transport;
     headers?:  ToolServerHeader[];
-    url?:      string;
+    /**
+     * No user name, password or secret-looking query parameter (key, token, secret, password,
+     * auth, signature); send secrets as headers by credentialRef.
+     */
+    url?: string;
 }
 
 /**
@@ -70,26 +62,19 @@ export type ListToolServersParams = {
 }
 
 export type SetToolServerParams = {
-    expectedVersion: number;
-    server:          ToolServer;
+    server: ToolServer;
 }
 
 export type RemoveToolServerParams = {
-    expectedVersion: number;
-    name:            string;
+    name: string;
 }
 
 /**
- * roles are the roles that stopped using the server, sorted.
+ * roles are the roles whose settings dropped the server, sorted.
  */
 export type RemovedToolServer = {
     name:  string;
     roles: string[];
-}
-
-export type SelectToolServersParams = {
-    expectedVersion: number;
-    servers:         string[];
 }
 
 export type ApplyOrgStep = {
@@ -317,8 +302,13 @@ export type InstalledSkillVersion = {
  * Desired settings. The occupancy records their observed application independently.
  */
 export type RoleSettings = {
-    configurations?:        NamedConfiguration[];
-    defaultHelperRoleId?:   string;
+    configurations?:      NamedConfiguration[];
+    defaultHelperRoleId?: string;
+    /**
+     * Names from the world's MCP list (mcp.list) this role connects from its next round. Left
+     * out or empty connects none.
+     */
+    mcpServers?:            string[];
     prompt?:                string;
     selectedConfiguration?: string;
     skills?:                SkillRef[];
@@ -392,8 +382,13 @@ export type MediaType = "image/png" | "image/jpeg" | "image/webp";
  * NodeSettings.
  */
 export type ObjectSettings = {
-    configurations?:        NamedConfiguration[];
-    defaultHelperRoleId?:   string;
+    configurations?:      NamedConfiguration[];
+    defaultHelperRoleId?: string;
+    /**
+     * Names from the world's MCP list (mcp.list) this role connects from its next round. Left
+     * out or empty connects none.
+     */
+    mcpServers?:            string[];
     prompt?:                string;
     rules?:                 string;
     selectedConfiguration?: string;

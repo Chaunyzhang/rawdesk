@@ -5,25 +5,10 @@ use std::collections::HashMap;
 
 pub type ToolServerName = String;
 
-/// servers sorted by name; roles lists the live roles that chose at least once, sorted by
-/// roleId.
+/// servers sorted by name.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolServerRegistry {
-    pub roles: Vec<RoleToolServers>,
-
     pub servers: Vec<ToolServerEntry>,
-}
-
-/// servers are names in the registry, sorted. version 0 means the role never chose and uses
-/// none.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RoleToolServers {
-    pub role_id: String,
-
-    pub servers: Vec<String>,
-
-    pub version: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,6 +38,8 @@ pub struct ToolServer {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub headers: Option<Vec<ToolServerHeader>>,
 
+    /// No user name, password or secret-looking query parameter (key, token, secret, password,
+    /// auth, signature); send secrets as headers by credentialRef.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
 }
@@ -98,35 +85,21 @@ pub struct ListToolServersParams {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct SetToolServerParams {
-    pub expected_version: i64,
-
     pub server: ToolServer,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct RemoveToolServerParams {
-    pub expected_version: i64,
-
     pub name: String,
 }
 
-/// roles are the roles that stopped using the server, sorted.
+/// roles are the roles whose settings dropped the server, sorted.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemovedToolServer {
     pub name: String,
 
     pub roles: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SelectToolServersParams {
-    pub expected_version: i64,
-
-    pub servers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -580,6 +553,11 @@ pub struct RoleSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_helper_role_id: Option<String>,
 
+    /// Names from the world's MCP list (mcp.list) this role connects from its next round. Left
+    /// out or empty connects none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp_servers: Option<Vec<String>>,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
 
@@ -707,6 +685,11 @@ pub struct ObjectSettings {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_helper_role_id: Option<String>,
+
+    /// Names from the world's MCP list (mcp.list) this role connects from its next round. Left
+    /// out or empty connects none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp_servers: Option<Vec<String>>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,

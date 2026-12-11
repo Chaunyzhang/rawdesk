@@ -72,6 +72,10 @@
       "types": "./target/src/skill-commands.d.ts",
       "default": "./target/src/skill-commands.js"
     },
+    "./mcp-commands": {
+      "types": "./target/src/mcp-commands.d.ts",
+      "default": "./target/src/mcp-commands.js"
+    },
     "./harness-ports": {
       "types": "./target/src/harness-ports.d.ts",
       "default": "./target/src/harness-ports.js"

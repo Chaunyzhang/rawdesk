@@ -13,7 +13,7 @@ import type { Assignment } from '@rawdesk/contracts/work';
 import { peerDeliveryStatus } from '../execution/peer-mail-read.js';
 import { checkRoleReadiness, toReadinessIssue, type RoleReadinessIssue } from '../execution/role-readiness.js';
 import { keepAwakeStatus, keepAwakeSupported } from '../execution/keep-awake.js';
-import { mcpRegistry } from '../execution/mcp-servers.js';
+import { registry as mcpRegistry } from '@rawdesk/extensions/mcp-servers';
 import type {
   CommandEnvelope, ExclusivePosition, Message, RecordSourceRef, SubscribeConversationParams, WorldAddress, WireCommandEnvelope,
 } from '@rawdesk/contracts/base';
@@ -131,7 +131,8 @@ export function readWorldView(db: DatabaseSync, tx: Pick<TransactionReader, 'wor
   ).all(since, ...(id === undefined ? [] : [id])).map(row => JSON.parse(String(row.value_json)) as InboxItem);
   if (method === 'notifications.status') return inboxViews(tx, [], viewer, canRead).notificationStatus();
   if (method === 'power.status') return keepAwakeStatus(db, tx, Date.now(), keepAwakeSupported);
-  if (method === 'mcp.list') return mcpRegistry(db, tx);
+  if (method === 'mcp.list') return mcpRegistry(tx, db.prepare("SELECT id FROM current_rows WHERE domain='extensions.mcpServer' ORDER BY id")
+    .all().map(row => String(row.id)));
   if (method === 'conversation.read') {
     const { target } = request as CommandEnvelope<'conversation.read'>;
     const conversationId = params.conversationId as string | undefined;

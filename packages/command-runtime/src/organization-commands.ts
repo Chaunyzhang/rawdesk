@@ -21,6 +21,7 @@ import {
   organizationObject, organizationRef, organizationValue, organizationWorker, validateOrganizationValues, type OrganizationReader,
 } from '@rawdesk/organization/relations';
 import { roleAvatarRef, validateSettings } from '@rawdesk/organization/settings';
+import { mcpServer } from '@rawdesk/extensions/mcp-servers';
 import {
   assertBuiltinRawIntact,
   BUILTIN_RAW_ROLE_ID,
@@ -130,6 +131,7 @@ const fieldLabels: Record<string, string> = {
   'settings.selectedConfiguration': '选用的模型配置',
   'settings.skills': '技能',
   'settings.upfrontTools': '预载工具清单',
+  'settings.mcpServers': 'MCP 工具',
 };
 
 function changeSummary(revisions: readonly OrganizationRevision[], prior: OrganizationObject | undefined) {
@@ -141,6 +143,13 @@ function changeSummary(revisions: readonly OrganizationRevision[], prior: Organi
     return `创建了世界，包含 ${nodes} 个节点和 ${roles.length} 个岗位${names.length ? '（' + names.join('、') + '）' : ''}。`;
   }
 
+  // One change to the settings of several existing roles, such as removing an MCP server they all chose, names each role.
+  if (prior && revisions.length > 1 && revisions.every(({ state, summary }) => state.subject.kind === 'role' &&
+      summary.previousVersion !== undefined && summary.changedFields.every(field => field.startsWith('settings.')))) {
+    const names = revisions.map(({ state }) => '「' + (state.values.displayName ?? state.subject.id) + '」').join('、');
+    const fields = [...new Set(revisions.flatMap(({ summary }) => summary.changedFields).map(field => fieldLabels[field] ?? '配置'))];
+    return `更新了岗位${names}的${fields.join('、')}。`;
+  }
   const label = { world: '世界', org: '组织', node: '节点', role: '岗位' }[state.subject.kind];
   const name = state.values.displayName;
   const oldName = prior?.values.displayName;
@@ -332,7 +341,8 @@ function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCa
         if (Object.hasOwn(settings, 'rules')) {
           return failure(commandId, 'INVALID_ARGUMENT', prefix + 'rules');
         }
-        const invalid = validateSettings(settings as RoleSettings, skill => !!tx.readRow(skillVersionRef(skill)));
+        const invalid = validateSettings(settings as RoleSettings, skill => !!tx.readRow(skillVersionRef(skill)),
+          name => !!mcpServer(tx, name));
         if (invalid) return failure(commandId, 'INVALID_ARGUMENT', prefix + invalid);
         if ((settings as RoleSettings).defaultHelperRoleId !== undefined) {
           try {
@@ -420,6 +430,19 @@ function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCa
     ...(migrated.deletes.length && { deletes: migrated.deletes }),
     events: change.changes.events,
   } };
+}
+
+// Another domain's command changes role settings with the same revision record and owner notice as organization.reviseSettings.
+export function reviseRoleSettings(tx: WriteReader, request: { commandId: string }, caller: OrganizationCaller,
+  roleIds: readonly string[], revise: (settings: RoleSettings) => RoleSettings): DomainChanges | undefined {
+  const before = roleIds.flatMap(id => organizationObject(tx, { kind: 'role', id }) ?? []);
+  if (!before.length) return { rows: [] };
+  const states = before.map(prior => ({ ...prior, version: prior.version + 1, settingsVersion: prior.version + 1,
+    settings: revise((prior.settings ?? {}) as RoleSettings) }));
+  const change = recordChange(tx, request, caller, states, subject => before.find(prior => prior.subject.id === subject.id));
+  if (!change) return undefined;
+  return { rows: [...states.map((state): RowChange => ({ ref: organizationRef(state.subject), expectedVersion: state.version - 1,
+    next: { version: state.version, value: organizationValue(tx, state) } })), ...change.changes.rows], events: change.changes.events };
 }
 
 // Install these handlers with execute() in the world writer. The caller is the authenticated connection or current token.
