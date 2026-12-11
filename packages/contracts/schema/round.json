@@ -428,6 +428,7 @@
         "paused": {"type": "boolean"},
         "attempt": {"$ref": "#/definitions/RoundAttempt"},
         "summaryHandoff": {"$ref": "#/definitions/SummaryHandoffStatus"},
+        "mcpServers": {"description": "The MCP servers the role's session actually has besides RawDesk's own rawdesk, as its driver reported them when the role's latest round opened. Left out before any driver reported them.", "type": "array", "items": {"$ref": "driver.json#/definitions/McpConnection"}},
         "commitSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
       },
       "required": ["role", "paused", "commitSequence"]

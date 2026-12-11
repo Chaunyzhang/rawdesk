@@ -16,6 +16,7 @@ import type { ExecutionScope, Message, MessageAuthor, MessageCauseKind, Receipt,
 import type { LiveResource } from '@rawdesk/contracts/driver';
 import { currentRef } from '@rawdesk/occupancy/attempt';
 import { occupancyStatus } from '../execution/wake.js';
+import { mcpServersRef } from '../execution/role-mcp.js';
 import { publicAccountRecovery } from '../execution/account-recovery.js';
 import { workViews } from '@rawdesk/command-runtime/assignment-commands';
 import { readApprovalCard } from '@rawdesk/command-runtime/managed-action';
@@ -353,6 +354,7 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string; in
               if (typeof id === 'string') append(page, byKey.get('occupancy.attempt', id));
               append(page, byKey.get('occupancy.dispatch', role.roleId));
               append(page, byKey.get('occupancy.summary', role.roleId));
+              append(page, byKey.get(mcpServersRef(role.roleId).domain, role.roleId));
               const handoffId = query.request.params?.handoffId;
               if (typeof handoffId !== 'string') return occupancyStatus(page, role);
               const code = checkHarnessCaller(query.request as HarnessRequest, query.caller);

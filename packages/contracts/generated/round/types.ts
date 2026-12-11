@@ -320,9 +320,15 @@ export type OccupancyStatusParams = {
 }
 
 export type OccupancyStatus = {
-    attempt?:             RoundAttempt;
-    commitSequence:       number;
-    handoff?:             HandoffStatus;
+    attempt?:       RoundAttempt;
+    commitSequence: number;
+    handoff?:       HandoffStatus;
+    /**
+     * The MCP servers the role's session actually has besides RawDesk's own rawdesk, as its
+     * driver reported them when the role's latest round opened. Left out before any driver
+     * reported them.
+     */
+    mcpServers?:          MCPConnection[];
     occupancyGeneration?: number;
     paused:               boolean;
     role:                 RoleAddress;
@@ -448,6 +454,58 @@ export type TreeClass = {
 }
 
 export type HandoffState = "active" | "released" | "pendingRecovery" | "blocked";
+
+/**
+ * One MCP server of a session. source role: chosen in the role's settings (mcpServers);
+ * vendorGlobal: the vendor program starts it from its own configuration and RawDesk cannot
+ * turn it off. state connected, pending or failed: what the vendor reported, its own words
+ * in detail; submitted: handed to the vendor, which reports no connection state; unknown:
+ * the vendor's report does not name it, or RawDesk cannot see a vendorGlobal server;
+ * notConnected: RawDesk did not hand it to the vendor, for the reason given.
+ */
+export type MCPConnection = {
+    /**
+     * The credential, command or setting that is missing or refused, or the vendor's words for
+     * the state. Never a credential value.
+     */
+    detail?: string;
+    /**
+     * The server name, or * for every server a vendor starts from its own global configuration
+     * when RawDesk cannot see their names.
+     */
+    name: string;
+    /**
+     * noCredentials: the server names a credential, and the role's execution scope carries
+     * none; notApproved: the server names a credential, and the owner has not saved it with
+     * mcp.setServer as it now stands (a role added or changed it); notGranted: the role's
+     * execution scope has no grant for a credential of the server on this computer;
+     * credentialUnavailable: granted, but its value could not be read; grantChanged: the grant
+     * changed after the round was prepared; unsafeValue: a setting holds ${, which an Agent
+     * program would replace with one of its own environment variables; commandNotFound: the
+     * command is not found on the computer that runs the role; cannotDisable: a vendor global
+     * server RawDesk cannot turn off.
+     */
+    reason?: Reason;
+    source:  Source;
+    state:   MCPServerState;
+}
+
+/**
+ * noCredentials: the server names a credential, and the role's execution scope carries
+ * none; notApproved: the server names a credential, and the owner has not saved it with
+ * mcp.setServer as it now stands (a role added or changed it); notGranted: the role's
+ * execution scope has no grant for a credential of the server on this computer;
+ * credentialUnavailable: granted, but its value could not be read; grantChanged: the grant
+ * changed after the round was prepared; unsafeValue: a setting holds ${, which an Agent
+ * program would replace with one of its own environment variables; commandNotFound: the
+ * command is not found on the computer that runs the role; cannotDisable: a vendor global
+ * server RawDesk cannot turn off.
+ */
+export type Reason = "noCredentials" | "notApproved" | "notGranted" | "credentialUnavailable" | "grantChanged" | "unsafeValue" | "commandNotFound" | "cannotDisable";
+
+export type Source = "role" | "vendorGlobal";
+
+export type MCPServerState = "connected" | "pending" | "failed" | "submitted" | "unknown" | "notConnected";
 
 /**
  * waiting: the original round has not ended. opening: the summary round is being prepared.

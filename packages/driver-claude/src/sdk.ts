@@ -5,7 +5,8 @@ import { isAbsolute, join, relative } from 'node:path';
 import { homedir, userInfo } from 'node:os';
 import { PassThrough, Readable, Writable } from 'node:stream';
 import type { EventEmitter } from 'node:events';
-import { query, type EffortLevel, type PermissionMode, type PermissionUpdate, type SdkPluginConfig, type SDKUserMessage, type SpawnedProcess, type SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
+import { query, type EffortLevel, type McpServerConfig, type PermissionMode, type PermissionUpdate, type SdkPluginConfig, type SDKUserMessage, type SpawnedProcess, type SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
+import type { RoleMcpServer } from '@rawdesk/contracts/harness';
 export type { PermissionUpdate };
 import type * as Tree from '@rawdesk/contracts/tree';
 import type { PreparedImage, ResolvedWorkspace } from '@rawdesk/contracts/driver';
@@ -159,7 +160,8 @@ export function claudeContent(text: string, images: readonly PreparedImage[] = [
 
 export function startClaude(config: SessionConfig, sessionId: string, port: TreeProcessPort, callbacks: SessionCallbacks): {
   nativeSetup?(): Promise<{ sessionId: string; cliVersion: string; sourceRef: string } | undefined>;
-  finished: Promise<void>; launchEvidence(): ClaudeLaunchEvidence | undefined; publishRawdeskMcp(url: string): Promise<void>;
+  finished: Promise<void>; launchEvidence(): ClaudeLaunchEvidence | undefined;
+  publishRawdeskMcp(url: string, servers?: readonly RoleMcpServer[]): Promise<void>;
   send(uuid: ReturnType<typeof randomUUID>, body: ClaudeContent): void; stopTask?(id: string): Promise<void>;
   // Writes the CLI's control_request interrupt, the same frame the tree proxy writes for an owner interrupt.
   interrupt?(): Promise<void>;
@@ -246,9 +248,14 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
     },
     stopTask: (id: string) => sdk.stopTask(id),
     async interrupt() { await sdk.interrupt(); },
-    async publishRawdeskMcp(url: string): Promise<void> {
+    // The role's chosen servers go in the same call, next to rawdesk. strictMcpConfig and settingSources: [] keep every
+    // other server out. A chosen server that fails to connect does not stop the round; the init message reports it.
+    async publishRawdeskMcp(url: string, servers: readonly RoleMcpServer[] = []): Promise<void> {
       await sdk.initializationResult();
-      const result = await sdk.setMcpServers({ rawdesk: { type: 'http', url } });
+      const chosen = Object.fromEntries(servers.map((server): [string, McpServerConfig] => [server.name, server.transport === 'stdio'
+        ? { type: 'stdio', command: server.command, args: server.args, env: server.env }
+        : { type: 'http', url: server.url, headers: server.headers }]));
+      const result = await sdk.setMcpServers({ ...chosen, rawdesk: { type: 'http', url } });
       if (Object.hasOwn(result.errors, 'rawdesk') || !result.added.includes('rawdesk')) {
         throw new Error('Claude did not add the RawDesk MCP server');
       }

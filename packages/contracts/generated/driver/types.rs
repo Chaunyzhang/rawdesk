@@ -1418,7 +1418,7 @@ pub struct DeclineVendorTurn {
 
     pub kind: DeclineVendorTurnKind,
 
-    pub reason: Reason,
+    pub reason: DeclineVendorTurnReason,
 
     pub target: VendorRoundRef,
 
@@ -1435,7 +1435,7 @@ pub enum DeclineVendorTurnKind {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum Reason {
+pub enum DeclineVendorTurnReason {
     Handoff,
 
     #[serde(rename = "openFailed")]
@@ -1527,11 +1527,114 @@ pub struct SettingsEvidence {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_effective_round: Option<RoundRef>,
 
+    /// The MCP servers of this session besides RawDesk's own rawdesk, as the driver knew them
+    /// when the round opened, sorted by name. Left out when the driver does not know them, for
+    /// example after another host took the session over.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp_servers: Option<Vec<McpConnection>>,
+
     pub settings_version: String,
 
     pub source_ref: String,
 
     pub state: SettingsEvidenceState,
+}
+
+/// One MCP server of a session. source role: chosen in the role's settings (mcpServers);
+/// vendorGlobal: the vendor program starts it from its own configuration and RawDesk cannot
+/// turn it off. state connected, pending or failed: what the vendor reported, its own words
+/// in detail; submitted: handed to the vendor, which reports no connection state; unknown:
+/// the vendor's report does not name it, or RawDesk cannot see a vendorGlobal server;
+/// notConnected: RawDesk did not hand it to the vendor, for the reason given.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpConnection {
+    /// The credential, command or setting that is missing or refused, or the vendor's words for
+    /// the state. Never a credential value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+
+    /// The server name, or * for every server a vendor starts from its own global configuration
+    /// when RawDesk cannot see their names.
+    pub name: String,
+
+    /// noCredentials: the server names a credential, and the role's execution scope carries
+    /// none; notApproved: the server names a credential, and the owner has not saved it with
+    /// mcp.setServer as it now stands (a role added or changed it); notGranted: the role's
+    /// execution scope has no grant for a credential of the server on this computer;
+    /// credentialUnavailable: granted, but its value could not be read; grantChanged: the grant
+    /// changed after the round was prepared; unsafeValue: a setting holds ${, which an Agent
+    /// program would replace with one of its own environment variables; commandNotFound: the
+    /// command is not found on the computer that runs the role; cannotDisable: a vendor global
+    /// server RawDesk cannot turn off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<McpConnectionReason>,
+
+    pub source: Source,
+
+    pub state: McpConnectionState,
+}
+
+/// noCredentials: the server names a credential, and the role's execution scope carries
+/// none; notApproved: the server names a credential, and the owner has not saved it with
+/// mcp.setServer as it now stands (a role added or changed it); notGranted: the role's
+/// execution scope has no grant for a credential of the server on this computer;
+/// credentialUnavailable: granted, but its value could not be read; grantChanged: the grant
+/// changed after the round was prepared; unsafeValue: a setting holds ${, which an Agent
+/// program would replace with one of its own environment variables; commandNotFound: the
+/// command is not found on the computer that runs the role; cannotDisable: a vendor global
+/// server RawDesk cannot turn off.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum McpConnectionReason {
+    #[serde(rename = "cannotDisable")]
+    CannotDisable,
+
+    #[serde(rename = "commandNotFound")]
+    CommandNotFound,
+
+    #[serde(rename = "credentialUnavailable")]
+    CredentialUnavailable,
+
+    #[serde(rename = "grantChanged")]
+    GrantChanged,
+
+    #[serde(rename = "noCredentials")]
+    NoCredentials,
+
+    #[serde(rename = "notApproved")]
+    NotApproved,
+
+    #[serde(rename = "notGranted")]
+    NotGranted,
+
+    #[serde(rename = "unsafeValue")]
+    UnsafeValue,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Source {
+    Role,
+
+    #[serde(rename = "vendorGlobal")]
+    VendorGlobal,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum McpConnectionState {
+    Connected,
+
+    Failed,
+
+    #[serde(rename = "notConnected")]
+    NotConnected,
+
+    Pending,
+
+    Submitted,
+
+    Unknown,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

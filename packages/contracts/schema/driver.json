@@ -519,7 +519,8 @@
         "settingsVersion": {"type": "string", "minLength": 1},
         "state": {"type": "string", "enum": ["submitted", "effective"]},
         "sourceRef": {"type": "string", "minLength": 1},
-        "firstEffectiveRound": {"$ref": "round.json#/definitions/RoundRef"}
+        "firstEffectiveRound": {"$ref": "round.json#/definitions/RoundRef"},
+        "mcpServers": {"description": "The MCP servers of this session besides RawDesk's own rawdesk, as the driver knew them when the round opened, sorted by name. Left out when the driver does not know them, for example after another host took the session over.", "type": "array", "items": {"$ref": "#/definitions/McpConnection"}}
       },
       "required": ["settingsVersion", "state", "sourceRef"],
       "allOf": [{"if": {"properties": {"state": {"const": "effective"}}, "required": ["state"]}, "then": {"required": ["firstEffectiveRound"]}, "else": {"not": {"anyOf": [{"required": ["firstEffectiveRound"]}]}}}]
@@ -541,6 +542,20 @@
         "settings": {"$ref": "#/definitions/SettingsEvidence"}
       },
       "required": ["kind", "header", "session", "target", "openRequestId", "workspaceIdentity", "runtime", "sourceRef"]
+    },
+    "McpConnection": {
+      "description": "One MCP server of a session. source role: chosen in the role's settings (mcpServers); vendorGlobal: the vendor program starts it from its own configuration and RawDesk cannot turn it off. state connected, pending or failed: what the vendor reported, its own words in detail; submitted: handed to the vendor, which reports no connection state; unknown: the vendor's report does not name it, or RawDesk cannot see a vendorGlobal server; notConnected: RawDesk did not hand it to the vendor, for the reason given.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {"description": "The server name, or * for every server a vendor starts from its own global configuration when RawDesk cannot see their names.", "type": "string", "minLength": 1, "maxLength": 128},
+        "source": {"type": "string", "enum": ["role", "vendorGlobal"]},
+        "state": {"type": "string", "enum": ["connected", "pending", "failed", "submitted", "unknown", "notConnected"]},
+        "reason": {"description": "noCredentials: the server names a credential, and the role's execution scope carries none; notApproved: the server names a credential, and the owner has not saved it with mcp.setServer as it now stands (a role added or changed it); notGranted: the role's execution scope has no grant for a credential of the server on this computer; credentialUnavailable: granted, but its value could not be read; grantChanged: the grant changed after the round was prepared; unsafeValue: a setting holds ${, which an Agent program would replace with one of its own environment variables; commandNotFound: the command is not found on the computer that runs the role; cannotDisable: a vendor global server RawDesk cannot turn off.", "type": "string", "enum": ["noCredentials", "notApproved", "notGranted", "credentialUnavailable", "grantChanged", "unsafeValue", "commandNotFound", "cannotDisable"]},
+        "detail": {"description": "The credential, command or setting that is missing or refused, or the vendor's words for the state. Never a credential value.", "type": "string", "maxLength": 1024}
+      },
+      "required": ["name", "source", "state"],
+      "allOf": [{"if": {"properties": {"state": {"const": "notConnected"}}, "required": ["state"]}, "then": {"required": ["reason"]}}]
     },
     "CapabilityEvidence": {
       "description": "A conclusive claim must resolve to a matching measurement for this runtime and capability.",

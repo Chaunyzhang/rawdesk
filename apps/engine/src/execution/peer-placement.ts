@@ -3,7 +3,8 @@ import type { WorldAddress, InstanceAddress, RoleAddress, WorkspaceRef } from '@
 import { checkPeerIdentity, sameWorld, sameInstance, type TrustSubject } from '@rawdesk/contracts/devices';
 import { checkExecutionPlacement, type AuthenticatedExecutionLink, type RemoteOpenRound } from '@rawdesk/contracts/devices/execution';
 import type { HarnessSelection, RegisteredAccount } from '@rawdesk/contracts/harness';
-import type { OpenRoundRejected } from '@rawdesk/contracts/driver';
+import type { MCPConnection, OpenRoundRejected } from '@rawdesk/contracts/driver';
+import type { ToolServer } from '@rawdesk/contracts/organization';
 import type { TreeChallenge } from '@rawdesk/contracts/tree';
 import type { TreeRef } from '@rawdesk/contracts/round';
 import type { TransactionReader } from '@rawdesk/command-runtime/ports';
@@ -65,7 +66,7 @@ export type PeerLink = PeerRoute & {
   credentialNames?: Record<string, Record<string, string>> };
 // resume names the vendor session this round continues and the tree that last held it.
 export type PeerOpenContext = { account: RegisteredAccount; systemPrompt: string; settingsVersion: string;
-  challenge: TreeChallenge; credentialNames: Record<string, string>;
+  challenge: TreeChallenge; credentialNames: Record<string, string>; mcpServers?: ToolServer[]; mcpWithheld?: MCPConnection[];
   resume?: { vendorSessionId: string; generation: number; sourceTree: TreeRef } };
 export type Launch = RemoteOpenRound['launch'];
 // sourceRetired: a launch refused for missing source-tree evidence was looked up again, and that tree is now retired.

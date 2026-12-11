@@ -27,6 +27,7 @@ import { EngineLink, type EngineConnection } from './engine-link.js';
 import { rootCredentialReader } from './session.js';
 import { HostedSessions, type SessionAuthority } from './sessions.js';
 import { vendorAdapter } from './vendor-adapter.js';
+import { mcpReport, roleMcpPlan, type RoleMcpConfig, type RoleMcpPlan } from './role-mcp.js';
 
 export interface VendorBoot {
   meterSource?: { tree: TreeChallenge['tree']; checkpoint: string };
@@ -35,12 +36,14 @@ export interface VendorBoot {
   workspaceIdentity: ResolvedWorkspace; sockets: string; wrapperPath?: string;
   config: { account: RegisteredAccount; executable: string; configDir: string; driverVersion: string; model: string;
     settingsVersion: string; systemPrompt: string; officialDefaultModel?: boolean; reasoningEffort?: string; permissionMode?: string;
-    skills?: readonly RoleSkillRef[] };
+    skills?: readonly RoleSkillRef[] } & RoleMcpConfig;
+  credentialNames?: Record<string, string>;
 }
 type Call = <T>(method: string, params?: unknown) => Promise<T>;
 type Reply = { open?: HarnessOpen; issued?: Awaited<ReturnType<SessionAuthority['issuedOpen']>> };
 
-function immutableConfig({ systemPrompt: _prompt, settingsVersion: _settings, skills: _skills, ...identity }: VendorBoot['config']) {
+function immutableConfig({ systemPrompt: _prompt, settingsVersion: _settings, skills: _skills, mcpServers: _servers, mcpWithheld: _withheld,
+  ...identity }: VendorBoot['config']) {
   return identity;
 }
 
@@ -69,6 +72,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
   const address: HostSession = { tree, driverLaunchId: hosts.driverLaunchId, vendorInstanceId: randomUUID() };
   let input: Socket | undefined, output: Socket | undefined;
   let credentialsEnv: Record<string, string> | undefined;
+  let roleMcp: RoleMcpPlan | undefined;
   let closed = false, lostReported = false;
   let adapter: ReturnType<typeof vendorAdapter> | undefined;
   let runtime: Awaited<ReturnType<ReturnType<typeof vendorAdapter>['initialize']>> | undefined;
@@ -159,11 +163,12 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
   }
   const readCredentials = rootCredentialReader(hosts.driverLaunchId, call);
   async function start() {
-    const { environment: credentials, systemPrompt } = await readCredentials(boot.open, !!input, config.systemPrompt);
+    const { environment: credentials, systemPrompt, missing } = await readCredentials(boot.open, !!input, config.systemPrompt);
     credentialsEnv = credentials;
     const env = await officialEnvironment(driver, config.configDir, instanceRoot);
     const staged = stageInstanceSkills({ rootDir: instanceSkillsRoot(initial.checkpoint), skills: config.skills });
     const searchPath = boot.wrapperPath ?? env.PATH ?? process.env.PATH;
+    roleMcp = roleMcpPlan(config, { environment: credentials, names: boot.credentialNames ?? {}, missing }, { path: searchPath, cwd: boot.cwd });
     const managedCli = managedCliPathFromSearchPath(boot.wrapperPath);
     const codexShellEnv = driver === 'codex' ? {
       ...Object.fromEntries(Object.entries(credentials).filter(([key, value]) => key.startsWith('RAWDESK_') && typeof value === 'string')),
@@ -189,7 +194,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     };
     adapter = vendorAdapter(driver as 'codex' | 'agy', {
       generation: store.snapshot().vendorConnectionGeneration, meterCheckpoint: store.snapshot().codexMeter, ...(initial.resume && { resume: initial.resume }), session: address, cwd: boot.cwd, accountRef: binding.accountRef, url, systemPrompt,
-      skillPaths: staged.skillPaths, skillRoots: [staged.skillsRoot],
+      skillPaths: staged.skillPaths, skillRoots: [staged.skillsRoot], mcpServers: roleMcp.servers,
       ...(codexShellEnv && { shellEnv: codexShellEnv }),
       ...(!config.officialDefaultModel && { model: config.model }), ...(config.reasoningEffort && { reasoningEffort: config.reasoningEffort }),
       ...(config.permissionMode && { permissionMode: config.permissionMode }),
@@ -316,6 +321,8 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
       if (!adapter) await start();
       else { await sampling; await call('resume'); }
       sampling = undefined;
+      // What the vendor says of each chosen server as this round opens.
+      const mcpServers = roleMcp && mcpReport(roleMcp, await adapter!.mcpStatus());
       current();
       const observed = runtime!;
       const target = { round: frame.permit.binding.round, vendorSessionId: observed.sessionId, vendorConnectionGeneration: initial.resume?.generation ?? 1 };
@@ -328,7 +335,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
           openRequestId: frame.header.requestId, session: address, target, workspaceIdentity: boot.workspaceIdentity,
           sourceRef: observed.sourceRef, ...(typeof observed.model === 'string' && { actualModel: observed.model }),
           runtime: runtimeIdentity(observed),
-          settings: { state: 'submitted', sourceRef: observed.sourceRef, settingsVersion: config.settingsVersion } });
+          settings: { state: 'submitted', sourceRef: observed.sourceRef, settingsVersion: config.settingsVersion, ...(mcpServers && { mcpServers }) } });
       }, send: async () => {
         engine.flush();
         const intent = { kind: 'submit' as const, inputs: frame.inputs };

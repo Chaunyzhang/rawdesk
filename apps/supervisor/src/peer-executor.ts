@@ -10,6 +10,8 @@ import { getValidator as harnessValidator } from '@rawdesk/contracts/harness/val
 import { getValidator as treeValidator } from '@rawdesk/contracts/tree/validate';
 import { getValidator as roundValidator } from '@rawdesk/contracts/round/validate';
 import type { TreeChallenge } from '@rawdesk/contracts/tree';
+import type { MCPConnection } from '@rawdesk/contracts/driver';
+import type { ToolServer } from '@rawdesk/contracts/organization';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { readInventory, inventoryKey, publishRecord, readRecord } from './inventory.js';
 
@@ -17,6 +19,8 @@ export type PeerLaunch = RemoteOpenRound['launch'];
 export interface PeerOpenContext {
   account: RegisteredAccount; challenge: TreeChallenge; credentialNames: Record<string,string>;
   systemPrompt: string; settingsVersion: string;
+  // The role's chosen MCP servers the world host hands over, and those it kept out with the reason.
+  mcpServers?: ToolServer[]; mcpWithheld?: MCPConnection[];
   // The world host fixes the vendor session this round continues and the tree that last held it.
   resume?: { vendorSessionId: string; generation: number; sourceTree: PeerLaunch['tree'] };
 }
@@ -134,6 +138,8 @@ export function peerExecutor(root: string, local: InstanceAddress, run: PeerRun,
         typeof context.systemPrompt !== 'string' || context.settingsVersion !== permit.binding.settingsVersion ||
         !context.credentialNames || typeof context.credentialNames !== 'object' || Array.isArray(context.credentialNames) ||
         Object.values(context.credentialNames).some(name => typeof name !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) ||
+        (context.mcpServers !== undefined && !Array.isArray(context.mcpServers)) ||
+        (context.mcpWithheld !== undefined && !Array.isArray(context.mcpWithheld)) ||
         !/^[0-9a-f-]{36}$/.test(tree.launchId) || !validResume(context.resume, tree)) throw localFailure('PEER_IDENTITY_MISMATCH');
     const id = tree.launchId;
     const digest = createHash('sha256').update(canonicalJson(context)).digest('hex');

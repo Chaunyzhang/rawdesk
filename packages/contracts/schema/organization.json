@@ -216,7 +216,7 @@
           "x-result": {"$ref": "#/definitions/ToolServerRegistry"}
         },
         {
-          "description": "Register an MCP server in this world, or change one. expectedVersion is the server's current version, 0 for a new name. Secrets go in by credential name only, never in the URL; the owner grants the credential.",
+          "description": "Register an MCP server in this world, or change one. expectedVersion is the server's current version, 0 for a new name. Secrets go in by credential name only, never in the URL; the owner grants the credential. A server that names a credential reaches a role only while it stands as the owner last saved it: the owner's save approves it, and a role's save of such a server waits for the owner to save it again (awaitingOwner). A local command starts with only its own env and the variables the MCP SDK passes on that platform: on Windows APPDATA, HOMEDRIVE, HOMEPATH, LOCALAPPDATA, PATH, PROCESSOR_ARCHITECTURE, SYSTEMDRIVE, SYSTEMROOT, TEMP, USERNAME, USERPROFILE and PROGRAMFILES; elsewhere HOME, LOGNAME, PATH, SHELL, TERM and USER. No setting may hold ${.",
           "properties": {
             "method": {"const": "mcp.setServer"},
             "target": {"$ref": "base.json#/definitions/WorldAddress"},
@@ -306,9 +306,10 @@
       "additionalProperties": false,
       "properties": {
         "server": {"$ref": "#/definitions/ToolServer"},
-        "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+        "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "awaitingOwner": {"description": "true when the server names a credential, and the owner has not saved it as it now stands: no role gets it until the owner saves it with mcp.setServer.", "type": "boolean"}
       },
-      "required": ["server", "version"]
+      "required": ["server", "version", "awaitingOwner"]
     },
     "ToolServerRegistry": {
       "description": "servers sorted by name.",
@@ -651,7 +652,7 @@
         "selectedConfiguration": {"type": "string", "minLength": 1},
         "skills": {"type": "array", "items": {"$ref": "#/definitions/SkillRef"}, "uniqueItems": true},
         "upfrontTools": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
-        "mcpServers": {"description": "Names from the world's MCP list (mcp.list) selected for this role. Selection is stored only; drivers do not connect these servers yet. Left out or empty selects none.", "type": "array", "uniqueItems": true, "items": {"$ref": "#/definitions/ToolServerName"}}
+        "mcpServers": {"description": "Names from the world's MCP list (mcp.list) selected for this role. Takes effect from the role's next round: the driver hands each one to the Agent next to RawDesk's own rawdesk, with the values of credentials granted to the role's execution scope on the computer that runs it. A server with a credential that the owner has not saved as it stands, a credential not granted or not readable, or a command not found on that computer, is left out. occupancy.status shows what the session actually has. Left out or empty selects none.", "type": "array", "uniqueItems": true, "items": {"$ref": "#/definitions/ToolServerName"}}
       },
       "minProperties": 1
     },
@@ -678,7 +679,7 @@
         "selectedConfiguration": {"type": "string", "minLength": 1},
         "skills": {"type": "array", "items": {"$ref": "#/definitions/SkillRef"}, "uniqueItems": true},
         "upfrontTools": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
-        "mcpServers": {"description": "Names from the world's MCP list (mcp.list) selected for this role. Selection is stored only; drivers do not connect these servers yet. Left out or empty selects none.", "type": "array", "uniqueItems": true, "items": {"$ref": "#/definitions/ToolServerName"}}
+        "mcpServers": {"description": "Names from the world's MCP list (mcp.list) selected for this role. Takes effect from the role's next round: the driver hands each one to the Agent next to RawDesk's own rawdesk, with the values of credentials granted to the role's execution scope on the computer that runs it. A server with a credential that the owner has not saved as it stands, a credential not granted or not readable, or a command not found on that computer, is left out. occupancy.status shows what the session actually has. Left out or empty selects none.", "type": "array", "uniqueItems": true, "items": {"$ref": "#/definitions/ToolServerName"}}
       },
       "minProperties": 1
     },

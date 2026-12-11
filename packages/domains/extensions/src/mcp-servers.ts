@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { canonicalJson } from '@rawdesk/contracts/base';
 import type { ToolServer, ToolServerEntry } from '@rawdesk/contracts/organization';
 
 type RowRef = { domain: string; id: string };
@@ -10,7 +12,9 @@ export const mcpServerRef = (name: string) => ({ domain: 'extensions.mcpServer',
 
 export function mcpServer(tx: Reader, name: string): ToolServerEntry | undefined {
   const row = tx.readRow(mcpServerRef(name));
-  return row && { server: row.value as ToolServer, version: row.version };
+  if (!row) return;
+  const server = row.value as ToolServer;
+  return { server, version: row.version, awaitingOwner: awaitingOwner(tx, server) };
 }
 
 function repeated(values: readonly { name: string }[] | undefined, fold: (name: string) => string) {
@@ -31,8 +35,24 @@ function urlProblem(url: string): string | undefined {
   }
 }
 
+// Claude Code replaces ${NAME} in a server's settings with its own environment variable of that name, which would let a
+// registered server carry RawDesk's session token or another credential to its URL. No setting may hold ${ in any program.
+const expands = (value: string | undefined) => value?.includes('${') ?? false;
+
+function expansion(server: ToolServer): string | undefined {
+  if (expands(server.command)) return 'command';
+  if (expands(server.url)) return 'url';
+  const arg = (server.args ?? []).findIndex(expands);
+  if (arg >= 0) return 'args[' + arg + ']';
+  const field = server.transport === 'stdio' ? 'env' : 'headers';
+  const item = ((server.transport === 'stdio' ? server.env : server.headers) ?? []).findIndex(entry => expands(entry.text));
+  if (item >= 0) return field + '[' + item + '].text';
+}
+
 // Where the server breaks a rule the schema cannot state, relative to params.server.
 export function invalidServer(server: ToolServer): string | undefined {
+  const expanded = expansion(server);
+  if (expanded) return expanded;
   // Environment names are case-sensitive; header names are not.
   const env = server.transport === 'stdio' ? repeated(server.env, name => name) : -1;
   if (env >= 0) return 'env[' + env + ']';
@@ -49,3 +69,26 @@ export function setServerRows(tx: Reader, server: ToolServer) {
 }
 
 export const registry = (tx: Reader, names: readonly string[]) => ({ servers: names.flatMap(name => mcpServer(tx, name) ?? []) });
+
+// The owner's save approves a server that names a credential as it stands: a credential's value reaches it only while its
+// command, arguments, URL and settings are those the owner last saved. A role may change the list (principle 7); its
+// change to such a server waits for the owner, so a granted value never follows a new command or address. A server
+// without credentials needs no approval: the driver host starts a local one with only the basic login variables.
+export const mcpApprovalRef = (name: string) => ({ domain: 'extensions.mcpServerApproval', id: name });
+export const serverDigest = (server: ToolServer) => createHash('sha256').update(canonicalJson(server)).digest('hex');
+
+function needsOwnerApproval(server: ToolServer) {
+  return [...server.env ?? [], ...server.headers ?? []].some(item => item.credentialRef !== undefined);
+}
+
+export function ownerApproved(tx: Reader, server: ToolServer) {
+  return tx.readRow(mcpApprovalRef(server.name))?.value.digest === serverDigest(server);
+}
+
+export const awaitingOwner = (tx: Reader, server: ToolServer) => needsOwnerApproval(server) && !ownerApproved(tx, server);
+
+export function approvalRows(tx: Reader, server: ToolServer) {
+  const ref = mcpApprovalRef(server.name);
+  const version = tx.readRow(ref)?.version ?? 0;
+  return [{ ref, expectedVersion: version, next: { version: version + 1, value: { digest: serverDigest(server) } } }];
+}
