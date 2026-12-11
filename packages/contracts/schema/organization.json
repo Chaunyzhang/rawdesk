@@ -651,7 +651,7 @@
         "selectedConfiguration": {"type": "string", "minLength": 1},
         "skills": {"type": "array", "items": {"$ref": "#/definitions/SkillRef"}, "uniqueItems": true},
         "upfrontTools": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
-        "mcpServers": {"description": "Names from the world's MCP list (mcp.list) this role connects from its next round. Left out or empty connects none.", "type": "array", "uniqueItems": true, "maxItems": 64, "items": {"$ref": "#/definitions/ToolServerName"}}
+        "mcpServers": {"description": "Names from the world's MCP list (mcp.list) selected for this role. Selection is stored only; drivers do not connect these servers yet. Left out or empty selects none.", "type": "array", "uniqueItems": true, "items": {"$ref": "#/definitions/ToolServerName"}}
       },
       "minProperties": 1
     },
@@ -678,7 +678,7 @@
         "selectedConfiguration": {"type": "string", "minLength": 1},
         "skills": {"type": "array", "items": {"$ref": "#/definitions/SkillRef"}, "uniqueItems": true},
         "upfrontTools": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
-        "mcpServers": {"description": "Names from the world's MCP list (mcp.list) this role connects from its next round. Left out or empty connects none.", "type": "array", "uniqueItems": true, "maxItems": 64, "items": {"$ref": "#/definitions/ToolServerName"}}
+        "mcpServers": {"description": "Names from the world's MCP list (mcp.list) selected for this role. Selection is stored only; drivers do not connect these servers yet. Left out or empty selects none.", "type": "array", "uniqueItems": true, "items": {"$ref": "#/definitions/ToolServerName"}}
       },
       "minProperties": 1
     },

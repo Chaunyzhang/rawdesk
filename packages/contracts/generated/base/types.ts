@@ -220,8 +220,8 @@ export type ObjectSettings = {
     configurations?:      NamedConfiguration[];
     defaultHelperRoleId?: string;
     /**
-     * Names from the world's MCP list (mcp.list) this role connects from its next round. Left
-     * out or empty connects none.
+     * Names from the world's MCP list (mcp.list) selected for this role. Selection is stored
+     * only; drivers do not connect these servers yet. Left out or empty selects none.
      */
     mcpServers?:            string[];
     prompt?:                string;
