@@ -175,9 +175,10 @@ it('replaces user-visible 公司 with 世界 and 账号 with Agent (suggestion #
   expect((live.world.systemMessages ?? []).map((m) => m.body).join('\n')).not.toContain('账号');
 });
 
-it('keeps open-source desktop comments and UI-DESIGN-SPEC free of Pro, closed-repo paths, /tmp paths, and extensions/ (suggestion #8)', () => {
+it('keeps desktop base comments and UI-DESIGN-SPEC free of /tmp paths and closed-repo paths (suggestion #8)', () => {
   const desktopRoot = join(import.meta.dirname, '../..');
-  // 只查基础版自己的文件。产品仓在 src/ui/extensions/ 放 Pro，那里不归基础版管；开源仓不许出现这个目录由推送检查拦。
+  // 只查基础版自己的文件；Pro 在 src/ui/extensions/pro，有自己的 PRO-SPEC。
+  // 老板 2026-12-11 定桌面端全部开源、两套界面都留，基础版里提到 Pro 不再算问题；闭源仓不再放代码，基础版不该引用它的路径。
   const walk = (dir: string, out: string[] = []): string[] => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (entry.name === 'generated' || entry.name === 'target' || entry.name === 'node_modules') continue;
@@ -193,7 +194,7 @@ it('keeps open-source desktop comments and UI-DESIGN-SPEC free of Pro, closed-re
   for (const file of files) {
     const lines = readFileSync(file, 'utf8').split('\n');
     lines.forEach((line, idx) => {
-      if (/(?<![A-Za-z])Pro(?![A-Za-z])|\/tmp\/|views\/chat|rawdesk-desktop|extensions\/pro/i.test(line) && !/SF Pro/.test(line)) {
+      if (/\/tmp\/|rawdesk-desktop/i.test(line)) {
         offending.push(`${file}:${idx + 1}`);
       }
     });
