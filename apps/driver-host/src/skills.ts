@@ -1,5 +1,6 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, posix } from 'node:path';
 import { resolveBuiltInSkill } from '@rawdesk/process-platform/managed-cli';
 
 export interface RoleSkillRef {
@@ -12,6 +13,18 @@ export interface StagedTreeSkills {
   skillsRoot: string;
   skillPaths: string[];
   claudePluginDir?: string;
+}
+
+interface StagedSkillFile {
+  relPath: string;
+  content: Buffer;
+  executable: boolean;
+}
+
+interface PreparedSkill {
+  dirName: string;
+  entryRel: string;
+  files: StagedSkillFile[];
 }
 
 function uniqueSkillDirectoryName(name: string, index: number, usedNames: Set<string>): string {
@@ -27,21 +40,90 @@ function uniqueSkillDirectoryName(name: string, index: number, usedNames: Set<st
   return candidate;
 }
 
-function copyRoleSkill(installedPath: string, destinationDir: string): string | undefined {
+function collectDirectoryFiles(dir: string, relPrefix: string, out: StagedSkillFile[]) {
+  const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    const full = join(dir, entry.name);
+    const rel = relPrefix ? posix.join(relPrefix, entry.name) : entry.name;
+    let info;
+    try { info = statSync(full); } catch { continue; }
+    if (info.isDirectory()) collectDirectoryFiles(full, rel, out);
+    else if (info.isFile()) out.push({ relPath: rel, content: readFileSync(full), executable: (info.mode & 0o111) !== 0 });
+  }
+}
+
+function readRoleSkill(installedPath: string): { entryRel: string; files: StagedSkillFile[] } | undefined {
   let info;
   try { info = statSync(installedPath); } catch { return undefined; }
   if (info.isDirectory()) {
-    cpSync(installedPath, destinationDir, { recursive: true });
-    const entry = join(destinationDir, 'SKILL.md');
-    return existsSync(entry) ? entry : destinationDir;
+    const files: StagedSkillFile[] = [];
+    collectDirectoryFiles(installedPath, '', files);
+    const entryRel = files.some(file => file.relPath === 'SKILL.md') ? 'SKILL.md' : '';
+    return { entryRel, files };
   }
   if (info.isFile()) {
-    mkdirSync(destinationDir, { recursive: true });
-    const entry = join(destinationDir, 'SKILL.md');
-    writeFileSync(entry, readFileSync(installedPath));
-    return entry;
+    return {
+      entryRel: 'SKILL.md',
+      files: [{ relPath: 'SKILL.md', content: readFileSync(installedPath), executable: (info.mode & 0o111) !== 0 }],
+    };
   }
   return undefined;
+}
+
+function prepareStagedSkills(skills?: readonly RoleSkillRef[] | undefined): PreparedSkill[] {
+  const prepared: PreparedSkill[] = [];
+  const usedNames = new Set<string>(['rawdesk-batch']);
+
+  const batch = resolveBuiltInSkill('rawdesk-batch');
+  if (batch) {
+    prepared.push({
+      dirName: 'rawdesk-batch',
+      entryRel: 'SKILL.md',
+      files: [{ relPath: 'SKILL.md', content: readFileSync(batch.filePath), executable: false }],
+    });
+  }
+
+  for (const [index, skill] of (skills ?? []).entries()) {
+    const loaded = readRoleSkill(skill.installedPath);
+    if (!loaded) continue;
+    prepared.push({
+      dirName: uniqueSkillDirectoryName(skill.name || skill.packageId, index, usedNames),
+      ...loaded,
+    });
+  }
+  return prepared;
+}
+
+function writePreparedSkills(skillsRoot: string, prepared: readonly PreparedSkill[]): string[] {
+  mkdirSync(skillsRoot, { recursive: true });
+  const skillPaths: string[] = [];
+  for (const skill of prepared) {
+    const skillDir = join(skillsRoot, skill.dirName);
+    mkdirSync(skillDir, { recursive: true });
+    for (const file of skill.files) {
+      const dest = join(skillDir, ...file.relPath.split('/'));
+      mkdirSync(dirname(dest), { recursive: true });
+      writeFileSync(dest, file.content, file.executable ? { mode: 0o755 } : undefined);
+    }
+    skillPaths.push(skill.entryRel ? join(skillDir, skill.entryRel) : skillDir);
+  }
+  return skillPaths;
+}
+
+function stagedSkillPaths(skillsRoot: string, prepared: readonly PreparedSkill[]): string[] {
+  return prepared.map(skill => (skill.entryRel ? join(skillsRoot, skill.dirName, skill.entryRel) : join(skillsRoot, skill.dirName)));
+}
+
+function digestPreparedSkills(prepared: readonly PreparedSkill[]): string {
+  const hash = createHash('sha256');
+  for (const skill of prepared) {
+    hash.update(skill.dirName).update('\0').update(skill.entryRel).update('\0');
+    for (const file of skill.files) {
+      hash.update(file.relPath).update('\0').update(file.executable ? '1' : '0').update('\0');
+      hash.update(String(file.content.length)).update('\0').update(file.content).update('\0');
+    }
+  }
+  return hash.digest('hex').slice(0, 24);
 }
 
 // Materialize built-in and role skills inside the per-tree runtime directory only
@@ -51,26 +133,10 @@ export function stageTreeSkills(options: {
   skills?: readonly RoleSkillRef[] | undefined;
   forClaude?: boolean | undefined;
 }): StagedTreeSkills {
+  const prepared = prepareStagedSkills(options.skills);
   const skillsRoot = join(options.treeDir, 'skills');
   rmSync(skillsRoot, { recursive: true, force: true });
-  mkdirSync(skillsRoot, { recursive: true });
-  const skillPaths: string[] = [];
-  const usedNames = new Set<string>(['rawdesk-batch']);
-
-  const batch = resolveBuiltInSkill('rawdesk-batch');
-  if (batch) {
-    const batchDir = join(skillsRoot, 'rawdesk-batch');
-    mkdirSync(batchDir, { recursive: true });
-    const batchFile = join(batchDir, 'SKILL.md');
-    writeFileSync(batchFile, readFileSync(batch.filePath));
-    skillPaths.push(batchFile);
-  }
-
-  for (const [index, skill] of (options.skills ?? []).entries()) {
-    const targetDir = join(skillsRoot, uniqueSkillDirectoryName(skill.name || skill.packageId, index, usedNames));
-    const copied = copyRoleSkill(skill.installedPath, targetDir);
-    if (copied) skillPaths.push(copied);
-  }
+  const skillPaths = writePreparedSkills(skillsRoot, prepared);
 
   let claudePluginDir: string | undefined;
   if (options.forClaude) {
@@ -87,4 +153,33 @@ export function stageTreeSkills(options: {
   }
 
   return { skillsRoot, skillPaths, ...(claudePluginDir && { claudePluginDir }) };
+}
+
+/** Materialize an immutable, content-addressed skill snapshot so identical skills share deterministic paths across trees. */
+export function stageInstanceSkills(options: {
+  rootDir: string;
+  skills?: readonly RoleSkillRef[] | undefined;
+}): StagedTreeSkills {
+  const prepared = prepareStagedSkills(options.skills);
+  const container = join(options.rootDir, digestPreparedSkills(prepared));
+  const skillsRoot = join(container, 'skills');
+  const readyMarker = join(container, '.ready');
+
+  if (!existsSync(readyMarker)) {
+    mkdirSync(options.rootDir, { recursive: true });
+    const tempContainer = join(options.rootDir, `.tmp-${process.pid}-${randomUUID()}`);
+    try {
+      writePreparedSkills(join(tempContainer, 'skills'), prepared);
+      writeFileSync(join(tempContainer, '.ready'), '');
+      try {
+        renameSync(tempContainer, container);
+      } catch (error) {
+        if (!existsSync(readyMarker)) throw error;
+      }
+    } finally {
+      rmSync(tempContainer, { recursive: true, force: true });
+    }
+  }
+
+  return { skillsRoot, skillPaths: stagedSkillPaths(skillsRoot, prepared) };
 }

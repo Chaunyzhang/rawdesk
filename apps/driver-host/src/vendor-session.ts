@@ -4,11 +4,11 @@ import { sameInstance } from '@rawdesk/contracts/devices';
 import { localIpcPath } from '@rawdesk/device-transport/local';
 import { managedCliPathFromSearchPath } from '@rawdesk/process-platform/managed-cli';
 import { installedDriver } from './installed-runtime.js';
-import { stageTreeSkills, type RoleSkillRef } from './skills.js';
+import { stageInstanceSkills, type RoleSkillRef } from './skills.js';
 import { agyChildren, childForTool, codexChildNotification, codexChildren, observeChild } from './child-observations.js';
 import { agyAccountStatus } from './account-probe.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { createConnection, type Socket } from 'node:net';
@@ -162,7 +162,10 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     const { environment: credentials, systemPrompt } = await readCredentials(boot.open, !!input, config.systemPrompt);
     credentialsEnv = credentials;
     const env = await officialEnvironment(driver, config.configDir, instanceRoot);
-    const staged = stageTreeSkills({ treeDir: dirname(initial.checkpoint), skills: config.skills, forClaude: false });
+    const treeDir = dirname(initial.checkpoint);
+    // Keep staged skill paths identical across handoff/reset trees of the same instance while keeping single-dir test fixtures self-contained.
+    const skillsStagingRoot = basename(dirname(treeDir)) === 'trees' ? join(instanceRoot, 'staged-skills') : join(treeDir, 'staged-skills');
+    const staged = stageInstanceSkills({ rootDir: skillsStagingRoot, skills: config.skills });
     const searchPath = boot.wrapperPath ?? env.PATH ?? process.env.PATH;
     const managedCli = managedCliPathFromSearchPath(boot.wrapperPath);
     const codexShellEnv = driver === 'codex' ? {
