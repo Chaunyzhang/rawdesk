@@ -38,6 +38,34 @@ export const operations = {
     ],
     "mcp": "devices_capabilities"
   },
+  "devices.name": {
+    "description": "Read the name people see for this instance. A paired peer reads it after it connects.",
+    "kind": "query",
+    "owner": "devices",
+    "callers": [
+      "owner"
+    ],
+    "target": "base.json#/definitions/InstanceAddress",
+    "params": "#/definitions/DeviceNameParams",
+    "result": "#/definitions/DeviceNameStatus",
+    "error": "base.json#/definitions/CommandError",
+    "cli": null,
+    "mcp": null
+  },
+  "devices.rename": {
+    "description": "Give this instance the name people see. It is an ordinary setting: no owner proof, and each change is kept in revisions.",
+    "kind": "command",
+    "owner": "devices",
+    "callers": [
+      "owner"
+    ],
+    "target": "base.json#/definitions/InstanceAddress",
+    "params": "#/definitions/RenameDeviceParams",
+    "result": "#/definitions/DeviceNameStatus",
+    "error": "base.json#/definitions/CommandError",
+    "cli": null,
+    "mcp": null
+  },
   "devices.attachVm": {
     "description": "Locate a self-managed VM as a pairing candidate.",
     "kind": "command",
@@ -486,6 +514,16 @@ export interface OperationTypes {
     target: import("./types.js").DeviceQueryTarget;
     params: import("./types.js").StatusParams;
     result: import("./types.js").DeviceCapabilities;
+  };
+  "devices.name": {
+    target: import("../base/types.js").InstanceAddress;
+    params: Record<string, never>;
+    result: import("./types.js").DeviceNameStatus;
+  };
+  "devices.rename": {
+    target: import("../base/types.js").InstanceAddress;
+    params: import("./types.js").RenameDeviceParams;
+    result: import("./types.js").DeviceNameStatus;
   };
   "devices.attachVm": {
     target: import("../base/types.js").WorldAddress;

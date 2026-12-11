@@ -17,6 +17,7 @@ import {
 } from '@rawdesk/device-transport/port-preview';
 import { openDeviceTrust } from './device-trust.js';
 import { readInventory } from './inventory.js';
+import { cleanDeviceName, deviceNames, type DeviceNames } from './device-name.js';
 import { announcePairing } from './pairing-discovery.js';
 import { pairingCodes } from './pairing-code.js';
 
@@ -49,6 +50,7 @@ export interface PairOptions {
   worldRemote?: Pick<LanPorts, 'operations' | 'deliver'>;
   requiredPeerOperations?(peer: PeerIdentity, required: readonly string[]): readonly string[];
   bindListener?: (listener: ReturnType<typeof createLanNode>, host: string, port: number) => Promise<number>
+  names?: DeviceNames;
 }
 type Snapshot = { peers: RegisteredPeer[]; watermark: number };
 const reads = ['devices.status', 'devices.capabilities'];
@@ -75,7 +77,7 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
   const { address, mode } = config;
   const device = mode === 'executor' ? openDeviceTrust(endpoint) : undefined;
   const settings = options.settings ?? configFile<PairSettings>(endpoint.instanceRoot, 'pairing.json');
-  const routes = deviceRoutes(), codes = pairingCodes();
+  const routes = deviceRoutes(), codes = pairingCodes(), names = options.names ?? deviceNames(endpoint.instanceRoot);
   const pending = new Map<string, Exchange>();
   let node: ReturnType<typeof createLanNode> | undefined, self: PeerIdentity | undefined, port: number | undefined;
   let discovery: Awaited<ReturnType<typeof announcePairing>> | undefined;
@@ -92,6 +94,18 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
     observationsCommitted = update.catch(() => { });
     return update;
   }
+  // A peer that answers devices.name reports its name once the link is up. Older peers do not, and keep none.
+  async function learnName(peer: PeerIdentity, binding: { connectionGeneration: number; trustVersion: number }) {
+    const link = node?.control(peer);
+    if (!node || link?.commandVersions['devices.name'] !== 1) return;
+    const reply = await node.request(peer, 'query', { protocolMajor: 1, commandId: randomUUID(), method: 'devices.name',
+      target: peer.address, params: {} }, undefined, undefined, binding.connectionGeneration) as { name?: unknown } | undefined;
+    const name = cleanDeviceName(reply?.name);
+    const item = name && routes.named(peer, binding.connectionGeneration, binding.trustVersion, name);
+    if (!item) return;
+    notify();
+    await publish(item);
+  }
   async function snapshot(id?: string): Promise<Snapshot> {
     if (device) return device.snapshot();
     await observationsCommitted;
@@ -102,6 +116,7 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
   }
   const operations = {
     'devices.status': { kind: 'query', version: 1 }, 'devices.capabilities': { kind: 'query', version: 1 },
+    'devices.name': { kind: 'query', version: 1 },
     'pairing.probe': { kind: 'query', version: 1 }, 'pairing.watchStatus': { kind: 'subscription', version: 1 }
   } as const;
   const worldRemote = mode === 'world' ? options.worldRemote : undefined;
@@ -129,7 +144,7 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
       return node.request(row.peer, 'query', { ...wire, target: row.peer.address, params: {} }, undefined, signal);
     }
     // A persisted online sample from a previous guardian is no evidence of a live socket in this one.
-    const live = routes.observations();
+    const live = routes.observations().map(({ name, ...item }) => remote || name === undefined ? item : { ...item, name });
     return deviceSnapshot(wire.target, params, remote ? peers.filter(p => sameInstance(p.peer.address, remote.address)) : peers,
       watermark, !device && (wire.target.worldId ?? worldId ?? settings?.worldId) !== settings?.worldId ? [] : live);
   }
@@ -162,6 +177,7 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
       notify();
       for (const notifyLink of linkListeners) notifyLink(subject.peer, binding.connectionGeneration, online);
       if (item) void publish(item).catch(() => { });
+      if (online) void learnName(subject.peer, binding).catch(() => { });
     },
     operations: available,
     requiredPeerOperations(peer) {
@@ -194,6 +210,9 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
         }
         const inventory = await readInventory(endpoint.instanceRoot);
         yield { availableMemoryBytes: freemem(), ...(inventory.length === 0 && { activeSessions: 0 }) };
+      } else if (wire.method === 'devices.name') {
+        if (Object.keys(wire.params).length) throw localFailure('INVALID_ARGUMENT');
+        yield { ...names.read(), revisions: [] };
       } else if (wire.method === 'pairing.watchStatus') {
         let wake = Promise.withResolvers<void>();
         const changed = () => wake.resolve();
@@ -288,6 +307,12 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
       }
       yield receipt; return;
     }
+    if (wire.method === 'devices.name' || wire.method === 'devices.rename') {
+      if (kind !== (wire.method === 'devices.name' ? 'query' : 'command') || !valid(wire) || !sameInstance(wire.target, address))
+        throw localFailure('INVALID_ARGUMENT', wire.commandId);
+      yield wire.method === 'devices.name' ? names.read() : await names.rename((wire.params as { name: string }).name);
+      return;
+    }
     const p = wire.params as any;
     if (!wire.target || wire.protocolMajor !== 1) throw localFailure('INVALID_ARGUMENT', wire.commandId);
     if (!sameInstance(wire.target, address)) {
@@ -372,7 +397,8 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
     },
     config, local, preview, handles(method: string) {
       return (method === listPortsMethod && !!previewHost) ||
-        reads.includes(method) || method.startsWith('pairing.') || (!!device && changes.includes(method));
+        reads.includes(method) || method === 'devices.name' || method === 'devices.rename' ||
+        method.startsWith('pairing.') || (!!device && changes.includes(method));
     },
     bind(call: NonNullable<typeof writerCall>, ids: () => string[]) { writerCall = call; worldIds = ids; },
     client(peer: PeerIdentity) {

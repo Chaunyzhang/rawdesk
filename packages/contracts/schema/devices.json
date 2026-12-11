@@ -17,6 +17,16 @@
         "x-kind": "query", "x-owner": "devices", "x-callers": ["owner", "role"], "x-result": {"$ref": "#/definitions/DeviceCapabilities"}
       },
       {
+        "description": "Read the name people see for this instance. A paired peer reads it after it connects.",
+        "properties": {"method": {"const": "devices.name"}, "target": {"$ref": "base.json#/definitions/InstanceAddress"}, "params": {"$ref": "#/definitions/DeviceNameParams"}},
+        "x-kind": "query", "x-owner": "devices", "x-callers": ["owner"], "x-result": {"$ref": "#/definitions/DeviceNameStatus"}
+      },
+      {
+        "description": "Give this instance the name people see. It is an ordinary setting: no owner proof, and each change is kept in revisions.",
+        "properties": {"method": {"const": "devices.rename"}, "target": {"$ref": "base.json#/definitions/InstanceAddress"}, "params": {"$ref": "#/definitions/RenameDeviceParams"}},
+        "x-kind": "command", "x-owner": "devices", "x-callers": ["owner"], "x-result": {"$ref": "#/definitions/DeviceNameStatus"}
+      },
+      {
         "description": "Locate a self-managed VM as a pairing candidate.",
         "properties": {"method": {"const": "devices.attachVm"}, "target": {"$ref": "base.json#/definitions/WorldAddress"}, "params": {"$ref": "#/definitions/VirtualMachineLocation"}},
         "x-kind": "command", "x-owner": "devices", "x-callers": ["owner", "role"], "x-result": {"$ref": "#/definitions/PeerIdentity"}
@@ -155,6 +165,24 @@
   ],
   "definitions": {
     "Id": {"type": "string", "minLength": 1},
+    "DeviceName": {"description": "Shown to people only. It never identifies the device.", "type": "string", "minLength": 1, "maxLength": 64, "pattern": "\\S"},
+    "DeviceNameParams": {"type": "object", "additionalProperties": false, "properties": {}},
+    "RenameDeviceParams": {"type": "object", "additionalProperties": false, "properties": {"name": {"$ref": "#/definitions/DeviceName"}}, "required": ["name"]},
+    "DeviceNameStatus": {
+      "description": "source is system until the owner renames the instance: the name then comes from the computer name. revisions lists each rename, oldest first.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "name": {"$ref": "#/definitions/DeviceName"},
+        "source": {"type": "string", "enum": ["system", "owner"]},
+        "version": {"$ref": "#/definitions/Sequence"},
+        "revisions": {"type": "array", "items": {
+          "type": "object", "additionalProperties": false,
+          "properties": {"version": {"$ref": "#/definitions/PositiveSequence"}, "name": {"$ref": "#/definitions/DeviceName"}, "renamedAtMs": {"$ref": "#/definitions/Sequence"}},
+          "required": ["version", "name", "renamedAtMs"]
+        }}
+      },
+      "required": ["name", "source", "version", "revisions"]
+    },
     "Digest": {"$ref": "work.json#/definitions/ArtifactVersionRef/properties/digest"},
     "Sequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
     "PositiveSequence": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
@@ -346,10 +374,11 @@
       "if": {"properties": {"state": {"const": "unknown"}}}, "then": {"required": ["reason"]}
     },
     "DeviceObservation": {
-      "description": "Omitted capacity and login observations are unavailable. An unknown connectivity observation includes its reason.",
+      "description": "Omitted capacity and login observations are unavailable. An unknown connectivity observation includes its reason. name is the name the peer last reported for itself; peers that do not report one have none.",
       "type": "object", "additionalProperties": false,
       "properties": {
         "peer": {"$ref": "#/definitions/PeerIdentity"}, "trustVersion": {"$ref": "#/definitions/Sequence"},
+        "name": {"$ref": "#/definitions/DeviceName"},
         "state": {"type": "string", "enum": ["online", "offline", "unknown"]}, "reason": {"$ref": "#/definitions/Id"},
         "observedAtMs": {"$ref": "#/definitions/Sequence"}, "connectionGeneration": {"$ref": "#/definitions/PositiveSequence"},
         "availableMemoryBytes": {"$ref": "#/definitions/Sequence"}, "activeSessions": {"$ref": "#/definitions/Sequence"},
