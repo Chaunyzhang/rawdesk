@@ -27,7 +27,7 @@ export const notificationKinds: NotificationStatus['kinds'] = {
   ownerAction: ['approval', 'material', 'question', 'decision', 'execution.formPending', 'execution.permissionPending'],
   problems: ['execution.VENDOR_ERROR', 'execution.ACCOUNT_LOGIN_REQUIRED', 'execution.ACCOUNT_QUOTA_EXHAUSTED',
     'execution.accountMissing', 'execution.invalidReport', 'execution.unsent', 'execution.processStopFailed', 'budget.alert'],
-  system: ['runtime.failed'],
+  system: ['runtime.failed', 'runtime.buildFailed'],
 };
 
 export function notificationEvent(kind: string): Event | undefined {
@@ -53,7 +53,7 @@ export function notifies(settings: FullNotificationSettings, kind: string, roleI
 }
 
 export function sameNotificationSettings(a: FullNotificationSettings, b: FullNotificationSettings) {
-  return a.enabled === b.enabled && a.sound === b.sound && a.mutedRoles.join('\n') === b.mutedRoles.join('\n') &&
+  return a.enabled === b.enabled && a.sound === b.sound && a.mutedRoles.length === b.mutedRoles.length && a.mutedRoles.every((id, i) => id === b.mutedRoles[i]) &&
     (Object.keys(b.events) as (keyof NotificationEvents)[]).every(event => a.events[event] === b.events[event]);
 }
 

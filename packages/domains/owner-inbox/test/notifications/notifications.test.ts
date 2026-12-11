@@ -8,17 +8,18 @@ const reader = (value?: Record<string, unknown>) => ({ world, readRow: () => val
 
 it('sorts inbox kinds into events, and leaves organization notices out', () => {
   expect(['question', 'material', 'execution.permissionPending', 'budget.alert', 'execution.ACCOUNT_QUOTA_EXHAUSTED',
-    'execution.accountMissing', 'runtime.failed', 'organization.changed'].map(kind => notificationEvent(kind) ?? null))
-    .toEqual(['ownerAction', 'ownerAction', 'ownerAction', 'problems', 'problems', 'problems', 'system', null]);
+    'execution.accountMissing', 'runtime.failed', 'runtime.buildFailed', 'organization.changed'].map(kind => notificationEvent(kind) ?? null))
+    .toEqual(['ownerAction', 'ownerAction', 'ownerAction', 'problems', 'problems', 'problems', 'system', 'system', null]);
 });
 
-it('classifies every inbox item kind from the owner contract except non-notifying organization notices', () => {
-  const contractKinds = ownerSchema.definitions.InboxItem.properties.kind.examples;
+it('classifies every inbox item and system message kind from the owner contract except non-notifying organization notices', () => {
+  const contractKinds = [...new Set([...ownerSchema.definitions.InboxItem.properties.kind.examples, ...ownerSchema.definitions.SystemMessageKind.enum])];
   const nonNotifying = ['organization.changed'];
   const classified = Object.values(notificationKinds).flat();
   expect(new Set(classified).size).toBe(classified.length);
   expect([...classified, ...nonNotifying].sort()).toEqual([...contractKinds].sort());
-  for (const kind of classified) expect(agentItem({ kind } as Parameters<typeof agentItem>[0])).toBe(notificationEvent(kind) === 'ownerAction');
+  for (const kind of classified.filter(kind => ownerSchema.definitions.InboxItem.properties.kind.examples.includes(kind)))
+    expect(agentItem({ kind } as Parameters<typeof agentItem>[0])).toBe(notificationEvent(kind) === 'ownerAction');
   for (const kind of nonNotifying) expect(notificationEvent(kind)).toBeUndefined();
 });
 
