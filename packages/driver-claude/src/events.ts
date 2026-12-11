@@ -29,6 +29,10 @@ export function usageEpoch(sessionId: string, generation: number) {
 export interface ClaudeRound {
   streamMessageId?: string;
   streamDrafts?: Record<string, string>;
+  // When the main loop's current thinking block started streaming; set by content_block_start, cleared by the next content_block_stop.
+  thinkingStartedAtMs?: number;
+  // How long each finished thinking block took, oldest first; the assistant message that carries the block takes its duration.
+  thinkingMs?: number[];
   live: D.LiveRound;
   openRequestId: string;
   promptId: string;
@@ -217,6 +221,9 @@ export function translateMessage(round: ClaudeRound, config: AppliedConfig, msg:
       if (!Object.keys(round.streamDrafts).length) delete round.streamDrafts;
     }
     round.streamMessageId = msg.event.message.id;
+    // A new API message: durations left from the last one belong to blocks that never arrived.
+    delete round.thinkingStartedAtMs;
+    delete round.thinkingMs;
   }
   if (msg.type === 'stream_event' && !msg.parent_tool_use_id && msg.event.type === 'content_block_delta' &&
       msg.event.delta.type === 'text_delta' && msg.event.delta.text) {
@@ -225,10 +232,19 @@ export function translateMessage(round: ClaudeRound, config: AppliedConfig, msg:
     reports.push({ kind: 'driver.speechDraft', target, segmentId,
       delta: msg.event.delta.text, sequence, observedAtMs });
   }
+  if (msg.type === 'stream_event' && !msg.parent_tool_use_id && msg.event.type === 'content_block_start' &&
+      (msg.event.content_block.type === 'thinking' || msg.event.content_block.type === 'redacted_thinking')) {
+    round.thinkingStartedAtMs = observedAtMs;
+  }
+  if (msg.type === 'stream_event' && !msg.parent_tool_use_id && msg.event.type === 'content_block_stop' &&
+      round.thinkingStartedAtMs !== undefined) {
+    (round.thinkingMs ??= []).push(Math.max(0, observedAtMs - round.thinkingStartedAtMs));
+    delete round.thinkingStartedAtMs;
+  }
   if (msg.type === 'stream_event' && !msg.parent_tool_use_id && msg.event.type === 'message_stop') {
     delete round.streamMessageId;
   }
-  reports.push(...observeActivity(msg, sequence, target, owners));
+  reports.push(...observeActivity(msg, sequence, target, owners, msg.type === 'assistant' && !msg.parent_tool_use_id ? round : undefined));
   if (msg.type === 'assistant') {
     if (msg.parent_tool_use_id == null) {
       if (msg.error) round.assistantFailure = { reason: msg.error, ...(msg.request_id && { requestId: msg.request_id }) };

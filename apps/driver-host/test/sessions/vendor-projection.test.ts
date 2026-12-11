@@ -204,6 +204,42 @@ it('publishes only Codex message deltas and completed nonempty speech', async ()
     { kind: 'driver.activity', activity: { kind: 'speech' }, body: 'heard' }]);
 });
 
+it('records Codex reasoning as one thinking record with its summary and how long it took', async () => {
+  const h = replay('codex');
+  await h.ready();
+  await h.submit();
+  const params = { threadId: 'session-A', turnId: 'parent-turn' };
+  const count = h.reports.length;
+  h.receive({ method: 'item/started', params: { ...params, item: { type: 'reasoning', id: 'think', summary: [], content: [] } } });
+  h.receive({ method: 'item/started', params: { ...params, item: { type: 'agentMessage', id: 'other', text: '' } } });
+  h.receive({ method: 'item/completed', params: { ...params,
+    item: { type: 'reasoning', id: 'think', summary: ['Look at git first', 'then the tests'], content: [] } } });
+  const thinking = h.reports.slice(count).filter(r => r.kind === 'driver.activity');
+  // Started at wire time n, completed two frames later: the host stamps each frame with its sequence.
+  expect(thinking).toMatchObject([{ activity: { kind: 'thinking', durationMs: 2 }, body: 'Look at git first\n\nthen the tests' }]);
+  expect(thinking.every(report => getValidator()(report))).toBe(true);
+});
+
+it('folds a run of ACP thought chunks into one thinking record when the agent moves on', async () => {
+  const h = replay('agy');
+  await h.ready();
+  const id = await h.submit();
+  const update = (sessionUpdate: string, text: string) => h.receive({ jsonrpc: '2.0', method: 'session/update',
+    params: { sessionId: 'session-A', update: { sessionUpdate, messageId: 'm', content: { type: 'text', text } } } });
+  update('agent_thought_chunk', 'Check the ');
+  update('agent_thought_chunk', 'config');
+  update('agent_message_chunk', 'Found it.');
+  update('agent_thought_chunk', 'Done?');
+  h.receive({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
+  const records = h.reports.filter(r => r.kind === 'driver.activity' && r.activity.kind !== 'vendorEvent');
+  expect(records).toMatchObject([
+    { activity: { kind: 'thinking', durationMs: 2 }, body: 'Check the config' },
+    { activity: { kind: 'speech' }, body: 'Found it.' },
+    { activity: { kind: 'thinking' }, body: 'Done?' },
+  ]);
+  expect(records.every(report => getValidator()(report))).toBe(true);
+});
+
 it.each(['end_turn', 'cancelled', 'error'])('records every spoken ACP paragraph before the %s terminal', async reason => {
   const h = replay('agy');
   await h.ready();

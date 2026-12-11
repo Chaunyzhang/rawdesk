@@ -126,7 +126,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
       const { target, header } = report;
       const { vendorRequestId, messageIds } = opening;
       const executing = report.kind === 'driver.speechDraft' || report.kind === 'driver.toolResult' || report.kind === 'driver.approvalPending' || report.kind === 'driver.formPending' ||
-        (report.kind === 'driver.activity' && (modelActivity || ['speech', 'command', 'fileChange', 'subagent', 'toolCall'].includes(report.activity.kind)));
+        (report.kind === 'driver.activity' && (modelActivity || ['speech', 'thinking', 'command', 'fileChange', 'subagent', 'toolCall'].includes(report.activity.kind)));
       if (executing && !opening.consumed) {
         batch.push({ kind: 'driver.consumed', target, header, vendorRequestId, messageIds,
           evidenceRef: report.kind === 'driver.speechDraft' ? header.requestId : report.sourceRef });

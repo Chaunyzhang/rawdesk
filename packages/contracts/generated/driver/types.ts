@@ -430,9 +430,16 @@ export type RoundActivity = {
 
 /**
  * Classification and correlations from this fact. Files name observed changes; vendorResult
- * preserves the optional structured tool result as JSON.
+ * preserves the optional structured tool result as JSON. A thinking fact carries the
+ * reasoning text the vendor showed as its body, empty when the vendor withheld it.
  */
 export type ActivityDetail = {
+    /**
+     * For thinking: how long the vendor spent on this block, measured by the driver from the
+     * block's first and last streamed events. Absent when the driver did not see the block
+     * stream.
+     */
+    durationMs?:       number;
     files?:            string[];
     isError?:          boolean;
     kind:              ActivityKind;
@@ -449,7 +456,7 @@ export type ActivityDetail = {
     vendorResult?: string;
 }
 
-export type ActivityKind = "speech" | "toolCall" | "command" | "toolResult" | "fileChange" | "subagent" | "backgroundTask" | "approval" | "intervention" | "interrupt" | "message" | "terminal" | "vendorEvent";
+export type ActivityKind = "speech" | "thinking" | "toolCall" | "command" | "toolResult" | "fileChange" | "subagent" | "backgroundTask" | "approval" | "intervention" | "interrupt" | "message" | "terminal" | "vendorEvent";
 
 /**
  * In the round view, message identifies an explicit outgoing letter. A reply is the final

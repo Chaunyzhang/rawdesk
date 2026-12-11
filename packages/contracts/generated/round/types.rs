@@ -19,10 +19,17 @@ pub struct ToolProgressReading {
 }
 
 /// Classification and correlations from this fact. Files name observed changes; vendorResult
-/// preserves the optional structured tool result as JSON.
+/// preserves the optional structured tool result as JSON. A thinking fact carries the
+/// reasoning text the vendor showed as its body, empty when the vendor withheld it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActivityDetail {
+    /// For thinking: how long the vendor spent on this block, measured by the driver from the
+    /// block's first and last streamed events. Absent when the driver did not see the block
+    /// stream.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<i64>,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files: Option<Vec<String>>,
 
@@ -77,6 +84,8 @@ pub enum ActivityDetailKind {
     Subagent,
 
     Terminal,
+
+    Thinking,
 
     #[serde(rename = "toolCall")]
     ToolCall,
