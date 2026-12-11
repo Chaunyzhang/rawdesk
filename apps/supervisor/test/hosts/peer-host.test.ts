@@ -1,13 +1,21 @@
 import { EventEmitter } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { Duplex } from 'node:stream';
+import { afterEach, expect, it, vi } from 'vitest';
 import { executionDigest, type ExecutionIntent } from '@rawdesk/contracts/harness';
+import { localFailure, socketDirectory } from '@rawdesk/device-transport/local';
+import { hostDispatch } from '../../src/host-dispatch.js';
 import { officialPeerHost } from '../../src/peer-host.js';
 import { peerDecisions } from '../../src/peer-decisions.js';
-import type { Host } from '../../src/host-session.js';
+import type { Host, HostPeer } from '../../src/host-session.js';
+import { SharedTreePeer } from '../../src/shared-tree-peer.js';
+import * as startTreeMod from '../../src/start-tree.js';
+import * as vendorHostsMod from '../../src/vendor-hosts.js';
 import { originalRound } from '../support/original-round.js';
+
+afterEach(() => { vi.restoreAllMocks(); });
 
 it('routes interventions on the current generation and binds permission replies to the original one', async () => {
   const { frame: { launch, inputs }, link } = originalRound();
@@ -50,4 +58,153 @@ it.each([true, false])('preserves the live child permission in either report ord
     decisions.reported(host, { ...child, event: 'terminal' });
     expect(await observe()).not.toHaveProperty('native');
   } finally { controller.abort(); await rm(dir, { recursive: true, force: true }); }
+});
+
+it.each(['disconnect', 'kill-false', 'kill-throws'] as const)('retires a SharedTreePeer cleanly on %s without leaking listeners or timing out', async mode => {
+  const scratch = await realpath(await mkdtemp(join(tmpdir(), 'rd-peer-retire-')));
+  const { frame, link, context } = originalRound();
+  const root = join(scratch, 'instance');
+  const versionRoot = join(scratch, 'version');
+  const work = join(scratch, 'work');
+  const executable = join(scratch, 'claude');
+  await mkdir(join(root, 'cfg'), { recursive: true });
+  await mkdir(join(versionRoot, 'bin'), { recursive: true });
+  await mkdir(work, { recursive: true });
+  const sockets = socketDirectory({ instanceId: link.execution.instanceId, instanceRoot: root });
+  await writeFile(executable, '');
+  await writeFile(join(versionRoot, 'bin', 'cli.js'), '');
+  await writeFile(join(root, 'workspace-roots.json'), JSON.stringify([
+    { rootId: frame.launch.workspace.rootId, ownerDeviceId: link.execution.deviceId, localPath: work },
+  ]));
+  await writeFile(join(root, 'execution.json'), JSON.stringify({
+    accounts: {
+      [context.account.registration.configRef]: {
+        driverId: context.account.registration.driverId,
+        configDir: join(root, 'cfg'),
+        executable,
+        driverVersion: frame.launch.permit.binding.driverVersion,
+        estimatedMicros: 1,
+        windows: [],
+        authMode: context.account.registration.authMode,
+      },
+    },
+  }));
+
+  let sharedPeer: SharedTreePeer | undefined;
+  vi.spyOn(vendorHostsMod, 'vendorHosts').mockImplementation((() => {
+    const rawEmitter = new EventEmitter();
+    const raw = Object.assign(rawEmitter, {
+      connected: true,
+      disconnect() { this.connected = false; rawEmitter.emit('disconnect'); },
+      send(msg: { method?: string }) {
+        if (msg.method === 'open') queueMicrotask(() => sharedPeer!.emit('message', { method: 'opened' }));
+        return true;
+      },
+      kill() {
+        if (mode === 'kill-false') return false;
+        if (mode === 'kill-throws') throw new Error('IPC channel closed');
+        raw.connected = false;
+        queueMicrotask(() => rawEmitter.emit('disconnect'));
+        return true;
+      },
+    }) as unknown as HostPeer;
+    sharedPeer = new SharedTreePeer(raw);
+    const allocate = async () => ({
+      peer: sharedPeer!,
+      hostLaunchId: 'host-1',
+      beforeOpen: async () => {},
+      onRecycle() {},
+      resume: async () => {},
+      start: async () => { throw Error('unexpected start'); },
+      models: async () => {},
+      milestone: async () => {},
+      sample: async () => {},
+      release: async () => {},
+    });
+    return Object.assign(allocate, {
+      capacityFor: async () => ({ pool: { read: async () => undefined, release: async () => {} } }),
+      capacityStatus: async () => ({ availableBytes: 1, queuedLaunchIds: [] }),
+      detach() {},
+    });
+  }) as never);
+
+  const host = officialPeerHost(root, link.execution, versionRoot, sockets);
+  try {
+    await host.run(frame, context, new AbortController().signal, async () => ({}));
+    const exitsBefore = sharedPeer!.listenerCount('exit');
+    const disconnectsBefore = sharedPeer!.listenerCount('disconnect');
+    if (mode === 'kill-throws') {
+      await expect(host.retire(frame.launch)).rejects.toThrow('IPC channel closed');
+    } else {
+      await host.retire(frame.launch);
+    }
+    expect(sharedPeer!.listenerCount('exit')).toBe(exitsBefore);
+    expect(sharedPeer!.listenerCount('disconnect')).toBe(mode === 'disconnect' ? 0 : disconnectsBefore);
+  } finally {
+    host.detach();
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+it('formats structured unconfirmed reasons and skips writing to destroyed sockets in hostDispatch', async () => {
+  const scratch = await mkdtemp(join(tmpdir(), 'rd-dispatch-reason-'));
+  const { frame, link, context } = originalRound();
+  const local = link.execution;
+  const open = {
+    ...frame.launch,
+    header: { ...frame.launch.header, sender: local, receiver: local, engineLaunchId: 'eng-1' },
+    permit: { ...frame.launch.permit, binding: { ...frame.launch.permit.binding, execution: local } },
+  };
+  const serve = hostDispatch({
+    key: 'token',
+    local,
+    hosts: new Map(),
+    resolvingSeats: new Set(),
+    stopping: () => false,
+    releaseSeatTree: async () => {},
+    serveHost: (() => {}) as never,
+    handlers: new Map(),
+    instanceRoot: scratch,
+    sockets: join(scratch, 'sockets'),
+    supervisor: { endpointFor: () => ({ engineLaunchId: 'eng-1' }) } as never,
+  });
+
+  async function dispatchOnce(destroySocket: boolean, failure: unknown) {
+    let reply = '';
+    const writes: string[] = [];
+    const socket = new Duplex({
+      read() {},
+      write(chunk, _enc, done) {
+        const text = String(chunk);
+        writes.push(text);
+        reply += text;
+        done();
+      },
+    });
+    vi.spyOn(startTreeMod, 'resolveWorkspace').mockImplementationOnce(async () => {
+      if (destroySocket) socket.destroy();
+      throw failure;
+    });
+    socket.push(JSON.stringify({
+      token: 'token',
+      open,
+      challenge: { kind: 'tree.challenge', tree: open.tree, challenge: 'c', header: open.header },
+      config: { account: context.account },
+      enginePid: process.pid,
+    }) + '\n');
+    socket.push(null);
+    await serve(socket as never, scratch, 'eng-1');
+    return { reply, writes, destroyed: socket.destroyed || socket.writableEnded };
+  }
+
+  try {
+    const structured = await dispatchOnce(false, localFailure('HOST_OFFLINE', undefined, 'local'));
+    expect(JSON.parse(structured.reply.trim())).toEqual({ method: 'unconfirmed', params: { reason: 'HOST_OFFLINE (local)' } });
+    expect(structured.destroyed).toBe(true);
+
+    const destroyedResult = await dispatchOnce(true, { error: { code: 'HOST_OFFLINE', location: 'ignored' } });
+    expect(destroyedResult.writes).toEqual([]);
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
 });

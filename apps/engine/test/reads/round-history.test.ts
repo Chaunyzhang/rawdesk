@@ -4,10 +4,10 @@ import type { TransactionReader } from '@rawdesk/command-runtime/ports';
 import type { ReadRoundsParams } from '@rawdesk/contracts/original';
 import type { RoundActivity, ToolResult } from '@rawdesk/contracts/driver';
 import type { ActivityDetail, ToolProgressReading } from '@rawdesk/contracts/round';
-import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { readRoundActivity } from '../../src/execution/round-activity.js';
 import { ingestReport } from '../../src/execution/ingest.js';
 import { roleWorkspace } from '../../src/execution/wake.js';
+import { borrowMemoryWorldDb } from '../support/db-pool.js';
 import { ceo, fixture, global, host, office, owner as fixtureOwner } from '../support/world.js';
 
 const holder = { deviceId: 'mac', instanceId: 'instance' };
@@ -69,7 +69,7 @@ it('returns the original recorded tool input and result for each provider', () =
 });
 
 it('pages stable history while deltas hydrate only the changed rounds, including older attempts', () => {
-  const db = openWorldDatabase({ path: ':memory:', world });
+  const db = borrowMemoryWorldDb(world, false).db;
   try {
     const read = (params: ReadRoundsParams = {}) => readRoundActivity(db, { target: role, params, protocolMajor: 1,
       method: 'conversation.readRounds', commandId: 'read' }, owner);
@@ -103,7 +103,7 @@ it('pages stable history while deltas hydrate only the changed rounds, including
 });
 
 it('keeps background launch progress until notification and hides tools with final results', () => {
-  const db = openWorldDatabase({ path: ':memory:', world });
+  const db = borrowMemoryWorldDb(world, false).db;
   try {
     const round = { role, attemptId: 'a1', sessionId: 's', roundId: 'r1', occupancyGeneration: 1 };
     const read = (params: ReadRoundsParams = {}) => readRoundActivity(db, { target: role, params, protocolMajor: 1,
@@ -149,7 +149,7 @@ it('keeps background launch progress until notification and hides tools with fin
 });
 
 it('uses a permanent seat’s registered worktree or business root even after it received a dispatch elsewhere', () => {
-  const db = openWorldDatabase({ path: ':memory:', world });
+  const db = borrowMemoryWorldDb(world, false).db;
   try {
     const put = db.prepare('INSERT INTO current_rows VALUES(?,?,1,?,1)');
     const workspace = (relativePath: string) => ({ ownerDeviceId: 'mac', rootId: 'root', relativePath });
@@ -181,7 +181,7 @@ it('uses a permanent seat’s registered worktree or business root even after it
 });
 
 it('folds long UTF-8 output, pages the complete view, and reads both originals of one tool call', () => {
-  const db = openWorldDatabase({ path: ':memory:', world });
+  const db = borrowMemoryWorldDb(world, false).db;
   try {
     const round = { role, attemptId: 'attempt', sessionId: 's', roundId: 'r', occupancyGeneration: 1 };
     const read = (params: ReadRoundsParams) => readRoundActivity(db, { target: role, params, protocolMajor: 1,
@@ -232,7 +232,7 @@ it('folds long UTF-8 output, pages the complete view, and reads both originals o
 });
 
 it('continues after the last delivered source across unrelated writes and new round activity', () => {
-  const db = openWorldDatabase({ path: ':memory:', world });
+  const db = borrowMemoryWorldDb(world, false).db;
   try {
     const round = { role, attemptId: 'active', sessionId: 's', roundId: 'r', occupancyGeneration: 1 };
     const read = (params: ReadRoundsParams) => readRoundActivity(db, { target: role, params, protocolMajor: 1,
@@ -286,7 +286,7 @@ it('continues after the last delivered source across unrelated writes and new ro
 });
 
 it('continues progress chunks until that same reading gets a new sourceSequence', () => {
-  const db = openWorldDatabase({ path: ':memory:', world });
+  const db = borrowMemoryWorldDb(world, false).db;
   try {
     const round = { role, attemptId: 'progress', sessionId: 's', roundId: 'r', occupancyGeneration: 1 };
     const sourceId = JSON.stringify([round.attemptId, 'tool', 'running']);

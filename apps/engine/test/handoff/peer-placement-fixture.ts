@@ -1,21 +1,120 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, onTestFinished } from 'vitest';
+import { refreshExecutionConfig } from '../../src/execution/account-config.js';
 
-let cachedSeedDbBytes: Buffer | undefined;
-function seedDbBytes() {
-  if (cachedSeedDbBytes) return cachedSeedDbBytes;
-  const seedDir = mkdtempSync(join(tmpdir(), 'rawdesk-s3-placement-seed-'));
+type SeedRow = { domain: string; id: string; version: number; value: Record<string, unknown> };
+let cachedSeedRows: SeedRow[] | undefined;
+function getSeedRows(): SeedRow[] {
+  if (cachedSeedRows) return cachedSeedRows;
+  const seed = fixture();
   try {
-    const flatPath = join(seedDir, 'flat.db');
-    const seed = fixture();
-    try { seed.db.prepare('VACUUM INTO ?').run(flatPath); } finally { seed.db.close(); }
-    cachedSeedDbBytes = readFileSync(flatPath);
-    return cachedSeedDbBytes;
-  } finally { rmSync(seedDir, { recursive: true, force: true }); }
+    cachedSeedRows = (seed.db.prepare(
+      'SELECT domain, id, version, value_json FROM current_rows ORDER BY commit_sequence, rowid',
+    ).all() as Array<{ domain: string; id: string; version: number; value_json: string }>).map(row => ({
+      domain: row.domain,
+      id: row.id,
+      version: Number(row.version),
+      value: JSON.parse(row.value_json) as Record<string, unknown>,
+    }));
+    return cachedSeedRows;
+  } finally { seed.db.close(); }
+}
+
+interface PlacementSlot {
+  root: string;
+  hostRoot: string;
+  peerRoot: string;
+  path: string;
+  db: DatabaseSync;
+  reader: DatabaseSync;
+  rawPrepare: DatabaseSync['prepare'];
+  rawExec: DatabaseSync['exec'];
+  resetSql: string;
+}
+
+const placementPool: PlacementSlot[] = [];
+const allPlacementRoots = new Set<string>();
+const allPlacementSlots = new Set<PlacementSlot>();
+
+function destroyPlacementSlot(slot: PlacementSlot): void {
+  allPlacementSlots.delete(slot);
+  try { if (slot.reader.isOpen) slot.reader.close(); } catch {}
+  try { if (slot.db.isOpen) slot.db.close(); } catch {}
+  allPlacementRoots.delete(slot.root);
+  try { rmSync(slot.root, { recursive: true, force: true }); } catch {}
+}
+
+export function drainPlacementPool(): void {
+  for (const slot of placementPool.splice(0)) destroyPlacementSlot(slot);
+  for (const slot of [...allPlacementSlots]) destroyPlacementSlot(slot);
+  for (const dir of [...allPlacementRoots]) {
+    allPlacementRoots.delete(dir);
+    try { rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+}
+
+const g = globalThis as Record<symbol, Set<() => unknown> | undefined>;
+(g[Symbol.for('rawdesk.testPoolCleanups')] ??= new Set()).add(drainPlacementPool);
+
+function acquirePlacementSlot(): { slot: PlacementSlot; release: () => void } {
+  let slot: PlacementSlot | undefined;
+  while (placementPool.length > 0 && !slot) {
+    const candidate = placementPool.pop()!;
+    if (!candidate.db.isOpen || !candidate.reader.isOpen ||
+        candidate.db.prepare !== candidate.rawPrepare || candidate.db.exec !== candidate.rawExec ||
+        !existsSync(candidate.path)) {
+      destroyPlacementSlot(candidate);
+      continue;
+    }
+    try {
+      rmSync(candidate.peerRoot, { recursive: true, force: true });
+      mkdirSync(candidate.peerRoot);
+      for (const entry of readdirSync(candidate.hostRoot)) {
+        if (!entry.startsWith('world.db')) rmSync(join(candidate.hostRoot, entry), { recursive: true, force: true });
+      }
+      refreshExecutionConfig(candidate.hostRoot);
+      if (candidate.db.isTransaction) candidate.rawExec.call(candidate.db, 'ROLLBACK');
+      candidate.rawExec.call(candidate.db, candidate.resetSql);
+      slot = candidate;
+    } catch {
+      destroyPlacementSlot(candidate);
+    }
+  }
+  if (!slot) {
+    const root = mkdtempSync(join(tmpdir(), 'rawdesk-s3-placement-'));
+    allPlacementRoots.add(root);
+    const hostRoot = join(root, 'host'), peerRoot = join(root, 'executor');
+    mkdirSync(hostRoot); mkdirSync(peerRoot);
+    const path = join(hostRoot, 'world.db');
+    const db = openWorldDatabase({ path, world, testSkipSync: true });
+    const rawPrepare = db.prepare;
+    const rawExec = db.exec;
+    const tables = (rawPrepare.call(db,
+      "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'world_state'")
+      .all() as { name: string }[]).map(row => row.name);
+    const resetSql = 'BEGIN IMMEDIATE;\n' + tables.map(t => `DELETE FROM "${t}";`).join('\n') + '\nUPDATE world_state SET commit_sequence=0 WHERE singleton=1;\nCOMMIT;';
+    const reader = new DatabaseSync(path, { readOnly: true });
+    slot = { root, hostRoot, peerRoot, path, db, reader, rawPrepare, rawExec, resetSql };
+    allPlacementSlots.add(slot);
+  }
+  const active = slot;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    if (!active.db.isOpen || !active.reader.isOpen ||
+        active.db.prepare !== active.rawPrepare || active.db.exec !== active.rawExec) {
+      destroyPlacementSlot(active);
+      return;
+    }
+    placementPool.push(active);
+  };
+  onTestFinished(release);
+  return { slot: active, release };
 }
 import { wake } from '../../src/execution/open-round.js';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
@@ -43,17 +142,17 @@ export const workspace = { ownerDeviceId: execution.deviceId, rootId: 'builds', 
 export const unused = (): never => { throw Error('Unexpected service call'); };
 
 export function setup() {
-  const root = mkdtempSync(join(tmpdir(), 'rawdesk-s3-placement-'));
-  const hostRoot = join(root, 'host'), peerRoot = join(root, 'executor');
-  mkdirSync(hostRoot); mkdirSync(peerRoot);
-  const path = join(hostRoot, 'world.db');
-  writeFileSync(path, seedDbBytes());
-  const db = openWorldDatabase({ path, world, testSkipFullfsync: true });
-  const reader = new DatabaseSync(path, { readOnly: true });
-  onTestFinished(() => { reader.close(); db.close(); rmSync(root, { recursive: true, force: true }); });
+  const { slot: { hostRoot, peerRoot, db, reader } } = acquirePlacementSlot();
   const options = { instance: host, endpoint: { instanceRoot: hostRoot }, launch: 'host-process', buildId: 'engine-build' } as Start;
   const writer = worldTransactions(db, world);
   const commit = worldCommit(writer, world, owner);
+  commit('fixture.seed', tx => tx.apply({
+    rows: getSeedRows().map(row => ({
+      ref: { domain: row.domain, id: row.id },
+      expectedVersion: 0,
+      next: { version: row.version, value: row.value },
+    })),
+  }));
   const state = { active: true, closing: false, relinquished: false };
   const subject = { peer: { address: execution, fingerprint: 'a'.repeat(64), mode: 'executor' as const,
     allowedWorlds: [world] }, connectionGeneration: 1 };
@@ -143,6 +242,7 @@ export function setup() {
       driverId: 'claude', executable: 'fixture', configDir: 'local', model: 'local-model',
       driverVersion: 'local', currency: 'USD', estimatedMicros: 1, estimateSource: 'fixture', windows: [],
       contextCapacity: { model: 'local-model', contextTokens: 16000, outputReserveTokens: 256, estimateMarginTokens: 256 } } } }));
+    refreshExecutionConfig(hostRoot);
     commit('bindLocal', tx => {
       const a = registerAccount(tx, { execution: host, driverId: 'claude', authMode: 'subscription', configRef: 'local' });
       tx.apply(a.changes);

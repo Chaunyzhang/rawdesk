@@ -92,7 +92,9 @@ export async function prepareCandidate(running: Pick<RuntimeStatus, 'instance' |
   await checkSpace(database.path, space);
   const directory = await mkdtemp(join(space.temporaryDirectory, 'candidate-'));
   try {
-    const copy = { world, path: join(directory, 'world.sqlite') };
+    const copy: WorldDatabase = { world, path: join(directory, 'world.sqlite'),
+      ...(database.testSkipFullfsync && { testSkipFullfsync: true }),
+      ...(database.testSkipSync && { testSkipSync: true }) };
     // The source side only takes an online backup. In particular rollback rehearses
     // the present schema and facts, even if the first backup predates the upgrade.
     const source = new DatabaseSync(database.path, { readOnly: true });

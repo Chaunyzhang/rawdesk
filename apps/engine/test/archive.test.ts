@@ -14,6 +14,7 @@ import { checkWriterEpoch } from '@rawdesk/sqlite-store/writer-epoch';
 import { ingestReport } from '../src/execution/ingest.js';
 import { archiveRawOutput, type ArchiveSnapshot } from '../src/execution/archive.js';
 import { attemptRef, intentRef, put } from '../src/execution/wake.js';
+import { borrowMemoryWorldDb } from './support/db-pool.js';
 
 function record(sequence: number, text: string) {
   const bytes = Buffer.from(text);
@@ -30,7 +31,7 @@ it.each([{ scope: 'node', worldId: 'c', scopeId: 'b' }, { scope: 'world', worldI
   const instance = { deviceId: 'd', instanceId: 'i' };
   const world = { worldId: 'c', ...instance };
   const caller = { source: world, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
-  const db = openWorldDatabase({ path: join(temp, 'world.sqlite'), world, testSkipFullfsync: true });
+  const db = borrowMemoryWorldDb(world, false).db;
   const identity = { world, build: { buildId: 'next', artifactDigest: 'c'.repeat(64) }, engineLaunchId: 'engine', writerEpoch: 2 };
   let writer = worldTransactions(db, world);
   function write<T>(method: string, run: (tx: WriteTransaction) => T): T {

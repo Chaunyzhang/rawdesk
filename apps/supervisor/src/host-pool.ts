@@ -1,4 +1,4 @@
-import { driverDeclaration } from './driver-declaration.js';
+import * as driverDeclarationMod from './driver-declaration.js';
 import { randomUUID } from 'node:crypto';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -10,7 +10,8 @@ import {
   deviceInventoryRoot, instanceInventoryRoot, inventoryKey, processIsLive, publishRecord, readLaunch, readRecord, withInventoryLock,
 } from './inventory.js';
 import { reconnectTree } from './reconnect.js';
-import { startTree } from './start-tree.js';
+import type { startTree } from './start-tree.js';
+import * as startTreeMod from './start-tree.js';
 
 export type HostRequest = {
   tree: TreeRef;
@@ -93,6 +94,15 @@ export class HostPool {
     this.cold = new ColdStarts(local);
   }
 
+  private lock<T>(run: () => Promise<T>) {
+    return withInventoryLock(this.directory, run,
+      this.local.testInProcessLock ? { versionRoot: this.local.versionRoot, inProcess: true } : this.local.versionRoot);
+  }
+
+  private publish(file: string, entry: HostAllocation) {
+    return publishRecord(file, entry, false, Boolean(this.local.testInProcessLock));
+  }
+
   private file(execution: InstanceAddress, launchId: string) {
     return join(this.directory, inventoryKey([execution.instanceId, launchId]) + '.json');
   }
@@ -136,7 +146,7 @@ export class HostPool {
       const abandoned = !entry && allocation.supervisor && !processIsLive(processes, allocation.supervisor) &&
         !await readLaunch(root, allocation.tree.launchId);
       if (allocation.bootId !== this.local.bootId || exited || abandoned) {
-        if (release) await publishRecord(this.file(allocation.execution, allocation.tree.launchId), { ...allocation, state: 'released' });
+        if (release) await this.publish(this.file(allocation.execution, allocation.tree.launchId), { ...allocation, state: 'released' });
       } else {
         remaining.push(allocation);
       }
@@ -155,7 +165,7 @@ export class HostPool {
       this.draining.add(id);
       return true;
     }
-    return withInventoryLock(this.directory, async () => {
+    return this.lock(async () => {
       // Include incoming reservations under the same lock as reserveMove.
       const entries = await this.inventory();
       if (this.draining.has(id) || this.unmeasuredReplacements.get(id) !== build) return false;
@@ -168,7 +178,7 @@ export class HostPool {
       if (slots === 1) return false;
       this.draining.add(id);
       return true;
-    }, this.local.versionRoot);
+    });
   }
 
   forgetHost(id: string) {
@@ -199,7 +209,7 @@ export class HostPool {
     if (!isDeepStrictEqual(execution, registration.execution)) throw new Error('Account belongs to a different execution instance');
     const identity = { tree, execution, driverId, compatibilityVersion, ...(request.hostBuildRoot && { hostBuildRoot: request.hostBuildRoot }), accountRef, accountVersion, configRef, authMode };
     const measured = await this.capacity.hostSessions(driverId, compatibilityVersion, request);
-    return withInventoryLock(this.directory, async () => {
+    return this.lock(async () => {
       const file = this.file(execution, tree.launchId);
       const { entries, supervisor } = await this.reconcile(await this.inventory(), true);
       const previous = await this.read(tree.launchId);
@@ -218,12 +228,12 @@ export class HostPool {
       if (resume && previous && active(previous)) {
         if (!fits) return { ...previous, state: 'queued' };
         const opening = { ...previous, ...(openRound && { openRound }), state: 'openingRound' } as const;
-        await publishRecord(file, opening);
+        await this.publish(file, opening);
         return opening;
       }
       if (!fits) {
         const queued = { ...identity, bootId, state: 'queued' } as const;
-        await publishRecord(file, queued);
+        await this.publish(file, queued);
         return queued;
       }
 
@@ -232,9 +242,9 @@ export class HostPool {
       if (!supervisor) throw new Error('Cannot establish supervisor process identity');
       const allocation = { ...identity, bootId, supervisor, state: 'reserved', ...(cohort && { capacityCohort: cohort }), hostLaunchId,
         ...(idleTree && { idleTree }), ...(openRound && { openRound }) } as const;
-      await publishRecord(file, allocation);
+      await this.publish(file, allocation);
       return allocation;
-    }, this.local.versionRoot);
+    });
   }
 
   // The assembly uses hostLaunchId to obtain the compatible Task-7 host and
@@ -270,7 +280,7 @@ export class HostPool {
 
     let claimedCold = false;
     try {
-      const policy = await driverDeclaration(allocation.hostBuildRoot ?? this.local.versionRoot, allocation.driverId);
+      const policy = await driverDeclarationMod.driverDeclaration(allocation.hostBuildRoot ?? this.local.versionRoot, allocation.driverId);
       if (policy.singleDeviceSubscription && allocation.authMode === 'subscription') {
         if (!roots) throw Error('Missing official login root for ' + allocation.driverId);
         await bindSubscription(this.local, allocation.driverId, await directoryIdentity(roots.officialRoot));
@@ -282,7 +292,7 @@ export class HostPool {
         if (claim.launch.phase === 'exited') throw new Error('The original cold-start process exited');
         claimedCold = true;
       }
-      const identity = await startTree(request, expected, { ...host,
+      const identity = await startTreeMod.startTree(request, expected, { ...host,
         instanceRoot: this.local.instanceRoot, versionRoot: this.local.versionRoot });
       return { allocation, identity };
     } catch (error) {
@@ -296,14 +306,14 @@ export class HostPool {
   }
 
   private async returnUnstarted(allocation: HostAllocation) {
-    await withInventoryLock(this.directory, async () => {
+    await this.lock(async () => {
       const launchId = allocation.tree.launchId;
       const current = await this.read(launchId);
       if (current?.state !== 'reserved' || !isDeepStrictEqual(current, allocation) ||
           await readLaunch(this.local.instanceRoot, launchId)) return;
       const { hostLaunchId: _host, idleTree: _idle, openRound: _round, supervisor: _supervisor, ...unstarted } = current;
-      await publishRecord(this.file(allocation.execution, launchId), { ...unstarted, state: 'queued' });
-    }, this.local.versionRoot);
+      await this.publish(this.file(allocation.execution, launchId), { ...unstarted, state: 'queued' });
+    });
   }
 
   async observe(launchId: string, state: 'openingRound' | 'idle' | 'hot', proof: ReconnectProof) {
@@ -317,19 +327,19 @@ export class HostPool {
     if (!verified.agent || (state === 'hot' && !verified.activeRound)) {
       throw new Error('Vendor tree does not match its observed state');
     }
-    return withInventoryLock(this.directory, async () => {
+    return this.lock(async () => {
       const allocation = await this.read(launchId);
       if (!allocation || !active(allocation) || allocation.bootId !== bootId ||
           !isDeepStrictEqual(allocation.tree, verified.tree)) throw new Error('Vendor tree has no matching allocation');
       const updated = { ...allocation, state };
-      await publishRecord(this.file(execution, launchId), updated);
+      await this.publish(this.file(execution, launchId), updated);
       return updated;
-    }, this.local.versionRoot);
+    });
   }
 
   async reserveMove(request: HostRequest, previous: string) {
     const measured = await this.capacity.hostSessions(request.account.registration.driverId, request.compatibilityVersion, request);
-    return withInventoryLock(this.directory, async () => {
+    return this.lock(async () => {
       const entry = await this.read(request.tree.launchId);
       if (!entry || !active(entry) || entry.hostLaunchId !== previous || !isDeepStrictEqual(entry.tree, request.tree))
         throw Error('Host allocation changed before recycle');
@@ -338,32 +348,32 @@ export class HostPool {
       const cohort = typeof measured === 'object' ? measured.cohort : undefined;
       const replacement = entry.movingTo ?? (entry.capacityCohort === cohort
         ? this.selectHost(await this.inventory(), request, measured, cohort, previous) : randomUUID());
-      await publishRecord(this.file(entry.execution, entry.tree.launchId), { ...entry, movingTo: replacement });
+      await this.publish(this.file(entry.execution, entry.tree.launchId), { ...entry, movingTo: replacement });
       if (measured === undefined && entry.capacityCohort === undefined) this.unmeasuredReplacements.set(replacement, this.buildKey(request));
       return replacement;
-    }, this.local.versionRoot);
+    });
   }
 
   async moveSession(tree: TreeRef, previous: string, replacement: string, cancel = false) {
-    await withInventoryLock(this.directory, async () => {
+    await this.lock(async () => {
       const entry = await this.read(tree.launchId);
       if (!entry || !active(entry) || entry.hostLaunchId !== previous || entry.movingTo !== replacement || !isDeepStrictEqual(entry.tree, tree)) {
         if (cancel) return;
         throw Error('Host allocation changed during recycle');
       }
       const { movingTo: _move, ...rest } = entry;
-      await publishRecord(this.file(entry.execution, tree.launchId), { ...rest, hostLaunchId: cancel ? previous : replacement });
-    }, this.local.versionRoot);
+      await this.publish(this.file(entry.execution, tree.launchId), { ...rest, hostLaunchId: cancel ? previous : replacement });
+    });
   }
 
   async release(tree: TreeRef) {
-    return withInventoryLock(this.directory, async () => {
+    return this.lock(async () => {
       const allocation = await this.read(tree.launchId);
       if (!allocation || !isDeepStrictEqual(allocation.tree, tree)) throw new Error('Unknown host allocation');
       const { movingTo: _move, ...rest } = allocation;
       const released = { ...rest, state: 'released' } as const;
-      await publishRecord(this.file(allocation.execution, tree.launchId), released);
+      await this.publish(this.file(allocation.execution, tree.launchId), released);
       return released;
-    }, this.local.versionRoot);
+    });
   }
 }

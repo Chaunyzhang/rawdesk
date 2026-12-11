@@ -1,20 +1,11 @@
 import { linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-
-const rawDatabaseExec = DatabaseSync.prototype.exec;
-beforeAll(() => {
-  DatabaseSync.prototype.exec = function (sql: string) {
-    return rawDatabaseExec.call(this, sql.replaceAll('PRAGMA fullfsync=ON', 'PRAGMA fullfsync=OFF'));
-  };
-});
-afterAll(() => {
-  DatabaseSync.prototype.exec = rawDatabaseExec;
-});
+import { afterAll, expect, it, vi } from 'vitest';
 import type { WriteWorkspaceParams } from '@rawdesk/contracts/work';
 import { nativePublish } from '../../src/files/conditional.js';
-import { holder, loc, encode, directory, platform, versionRoot, fixture } from './file-fixture.js';
+import { drainFileFixture, holder, loc, encode, directory, platform, versionRoot, fixture } from './file-fixture.js';
+
+afterAll(() => { drainFileFixture(); });
 
 it('omits all three protected objects and their aliases from browsing, content search and file operations', () => fixture(async ctx => {
   const { wide, data, keys, vault } = ctx;

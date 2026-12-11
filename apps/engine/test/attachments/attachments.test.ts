@@ -94,7 +94,7 @@ describe('peer attachment filing, reading, and copy authority', () => {
     await targetPair.a.mail.kick();
     const manifest = letterByMessage(targetPair.b, messageId).manifests[0]!;
     const { chunks, ...ref } = manifest;
-    const receiver = createChunkReceiver(targetPair.dirB);
+    const receiver = createChunkReceiver(targetPair.dirB, { syncDirectory: async () => {}, syncFile: async () => {} });
     await receiver.open(manifest);
     let offset = 0;
     for (const chunk of chunks) {
@@ -160,7 +160,7 @@ describe('peer attachment filing, reading, and copy authority', () => {
     const manifest = letterByMessage(b, 'brief-multi').manifests[0]!;
     const { chunks, ...ref } = manifest;
     expect(chunks).toHaveLength(2);
-    const receiver = createChunkReceiver(pair.dirB);
+    const receiver = createChunkReceiver(pair.dirB, { syncDirectory: async () => {}, syncFile: async () => {} });
     await receiver.open(manifest);
     await expect(receiver.write({ transfer: ref, chunk: chunks[0]! }, Buffer.from('bad'))).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     await receiver.write({ transfer: ref, chunk: chunks[0]! }, bytes.subarray(0, chunks[0]!.length));
@@ -204,7 +204,7 @@ describe('peer attachment filing, reading, and copy authority', () => {
 
     const received = letterByMessage(a, 'revision').manifests[0]!;
     const { chunks: blocks, ...returnedRef } = received;
-    const receiverA = createChunkReceiver(pair.dirA);
+    const receiverA = createChunkReceiver(pair.dirA, { syncDirectory: async () => {}, syncFile: async () => {} });
     await receiverA.open(received);
     await receiverA.write({ transfer: returnedRef, chunk: blocks[0]! }, returned);
     await receiverA.finish(returnedRef);

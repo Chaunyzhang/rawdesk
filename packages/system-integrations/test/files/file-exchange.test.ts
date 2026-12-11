@@ -1,21 +1,11 @@
 import { readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, expect, it } from 'vitest';
 import type { WriteWorkspaceParams } from '@rawdesk/contracts/work';
 import { nativePublish } from '../../src/files/conditional.js';
-import { loc, encode, platform, versionRoot, fixture } from './file-fixture.js';
+import { drainFileFixture, loc, encode, platform, versionRoot, fixture } from './file-fixture.js';
 
-const origExec = DatabaseSync.prototype.exec;
-beforeAll(() => {
-  DatabaseSync.prototype.exec = function (sql: string) {
-    return origExec.call(
-      this,
-      sql.replace(/PRAGMA synchronous=FULL/g, 'PRAGMA synchronous=NORMAL').replace(/PRAGMA fullfsync=ON/g, 'PRAGMA fullfsync=OFF'),
-    );
-  };
-});
-afterAll(() => { DatabaseSync.prototype.exec = origExec; });
+afterAll(() => { drainFileFixture(); });
 
 // These cases exercise an atomic inode exchange. NTFS retains independent conflict copies.
 it.skipIf(process.platform === 'win32')('publishes through an alias and returns two immutable versions for concurrent edits on one base', () => fixture(async ({ wide, openFiles }) => {

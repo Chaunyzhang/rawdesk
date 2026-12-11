@@ -14,6 +14,7 @@ import { mailSchedule } from '../../src/execution/schedule.js';
 import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
 
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { runWithTestCredentials } from '../../src/execution/peer-grants.js';
 import { grantRef } from '@rawdesk/privacy/grant';
 import type { ExecutionFrame } from '@rawdesk/contracts/harness';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
@@ -93,29 +94,29 @@ it('sends the remote form and resolves only its selected credential while the or
     put(tx, intentRef(round.attemptId), { ...tx.readRow(intentRef(round.attemptId))!.value, credentials: [['form-key', 1]] });
   });
   const key = createHash('sha256').update(JSON.stringify(['node', world.worldId, 'a', execution.deviceId, execution.instanceId, 'form-key'])).digest('hex');
-  vi.stubEnv('RAWDESK_CREDENTIAL_' + key, 'fxa-test-secret');
-  onTestFinished(() => { vi.unstubAllEnvs(); });
-  report({ kind: 'driver.formPending', header: header('form'), session, target, vendorRequestId: 'original-form',
-    sourceRef: 'raw/form', parameterDigest: 'fields', fields: [{ kind: 'secret', fieldId: 'field', label: 'key' }] });
-  const replies: unknown[] = [];
-  broker.mockImplementation(async (_options, payload) => {
-    const { peerExecution } = payload as { peerExecution: { frame: ExecutionFrame } };
-    expect(peerExecution).toMatchObject({ tree: session.tree, round, action: 'execute', link: { execution, connectionGeneration: 1 } });
-    const lookup = () => f.write(tx => peerRoundAction(tx, f.db, peer, launch, 'issuedIntervention',
-      { id: { requestId: peerExecution.frame.header.requestId, credentialRef: 'form-key', resolveFormCredentials: true } }));
-    replies.push(lookup());
-    f.write(tx => put(tx, grant, { granted: false }));
-    replies.push(lookup());
-    return { state: 'vendorAccepted', sourceRef: 'form/provider' };
+  await runWithTestCredentials({ ['RAWDESK_CREDENTIAL_' + key]: 'fxa-test-secret' }, async () => {
+    report({ kind: 'driver.formPending', header: header('form'), session, target, vendorRequestId: 'original-form',
+      sourceRef: 'raw/form', parameterDigest: 'fields', fields: [{ kind: 'secret', fieldId: 'field', label: 'key' }] });
+    const replies: unknown[] = [];
+    broker.mockImplementation(async (_options, payload) => {
+      const { peerExecution } = payload as { peerExecution: { frame: ExecutionFrame } };
+      expect(peerExecution).toMatchObject({ tree: session.tree, round, action: 'execute', link: { execution, connectionGeneration: 1 } });
+      const lookup = () => f.write(tx => peerRoundAction(tx, f.db, peer, launch, 'issuedIntervention',
+        { id: { requestId: peerExecution.frame.header.requestId, credentialRef: 'form-key', resolveFormCredentials: true } }));
+      replies.push(lookup());
+      f.write(tx => put(tx, grant, { granted: false }));
+      replies.push(lookup());
+      return { state: 'vendorAccepted', sourceRef: 'form/provider' };
+    });
+    const form = inboxFormReplies(deps.options, world, f.db, f.writer, deps.commit, deps.committed);
+    const itemId = JSON.stringify(['execution.formPending', JSON.stringify([round.attemptId, 'original-form'])]);
+    const receipt = await form({ method: 'inbox.reply', protocolMajor: 1, target: world, commandId: 'reply',
+      params: { itemId, kind: 'answer', causeKind: 'action', causeId: 'raw/form', body: JSON.stringify([{ fieldId: 'field', credentialRef: 'form-key' }]) } },
+      owner, { decide() { throw Error('unexpected ordinary reply'); } });
+    expect(receipt?.status).toBe('received');
+    expect(replies).toMatchObject([{ credentials: [['form-key', 'fxa-test-secret']] }, undefined]);
+    expect(f.db.prepare("SELECT id FROM current_rows WHERE instr(value_json,'fxa-test-secret')>0").get()).toBeUndefined();
   });
-  const form = inboxFormReplies(deps.options, world, f.db, f.writer, deps.commit, deps.committed);
-  const itemId = JSON.stringify(['execution.formPending', JSON.stringify([round.attemptId, 'original-form'])]);
-  const receipt = await form({ method: 'inbox.reply', protocolMajor: 1, target: world, commandId: 'reply',
-    params: { itemId, kind: 'answer', causeKind: 'action', causeId: 'raw/form', body: JSON.stringify([{ fieldId: 'field', credentialRef: 'form-key' }]) } },
-    owner, { decide() { throw Error('unexpected ordinary reply'); } });
-  expect(receipt?.status).toBe('received');
-  expect(replies).toMatchObject([{ credentials: [['form-key', 'fxa-test-secret']] }, undefined]);
-  expect(f.db.prepare("SELECT id FROM current_rows WHERE instr(value_json,'fxa-test-secret')>0").get()).toBeUndefined();
 });
 
 it('reads stop capability from the opened executor and leaves it unknown when measurement fails', async () => {

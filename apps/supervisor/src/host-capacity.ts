@@ -1,21 +1,20 @@
 import { randomUUID } from 'node:crypto';
-import { execFile } from 'node:child_process';
 import { readHostCapacity } from '@rawdesk/diagnostics/host-capacity';
 import { existsSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { freemem } from 'node:os';
 import { join } from 'node:path';
-import { isDeepStrictEqual, promisify } from 'node:util';
+import { isDeepStrictEqual } from 'node:util';
 import type { ProcessIdentity, TreeChallenge, TreeIdentityReport } from '@rawdesk/contracts/tree';
-import { readProcessSamples, readProcessSnapshot, sameProcess, verifyTreeIdentity } from '@rawdesk/process-platform/process-identity';
+import * as processIdentity from '@rawdesk/process-platform/process-identity';
 import type { HostRequest, Resources } from './host-pool.js';
 import type { Host } from './host-session.js';
-import { challengeTree } from './control.js';
+import * as control from './control.js';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { hostSystemEnvironment } from './host-platform.js';
 import { inventoryKey, processIsLive, publishRecord, readLaunch, readRecord, recordedIdentity } from './inventory.js';
+import * as probeProcess from './probe-process.js';
 
-const exec = promisify(execFile);
 type Sample = ProcessIdentity & { rssBytes: number | null; threads?: number | null; fileDescriptors?: number | null };
 
 export function cliVersionProbe(executable: string, platform: NodeJS.Platform, environment: NodeJS.ProcessEnv = {}) {
@@ -47,11 +46,11 @@ export function holderCapacity(instanceRoot: string, versionRoot: string,
   const sampleFile = (driver: string, version: string) => join(directory, inventoryKey([driver, version]) + '.json');
   async function usage(tree: TreeIdentityReport): Promise<Resources | undefined> {
     const rows: Sample[] = platform === 'darwin'
-      ? JSON.parse((await exec(helper, ['--usage'], { maxBuffer: Infinity })).stdout)
-      : [...(await readProcessSamples(versionRoot)).values()];
+      ? JSON.parse((await probeProcess.runExecFile(helper, ['--usage'], { maxBuffer: Infinity })).stdout)
+      : [...(await processIdentity.readProcessSamples(versionRoot)).values()];
     const members = new Set<number>();
     for (const identity of [tree.proxy, tree.agent]) {
-      if (!identity || !rows.some(row => sameProcess(row, identity))) throw Error('Vendor tree changed during resource sampling');
+      if (!identity || !rows.some(row => processIdentity.sameProcess(row, identity))) throw Error('Vendor tree changed during resource sampling');
       members.add(identity.pid);
     }
     // Windows uses 1 when a process has no identifiable tree Job.
@@ -89,14 +88,14 @@ export function holderCapacity(instanceRoot: string, versionRoot: string,
       if (!request.sessionConfiguration || !request.executable || !existsSync(file)) return;
       try {
         const driver = await cached(declarations, driverId, async () => {
-          const installed = await exec(process.execPath, [join(versionRoot, 'bin/driver-host.js'), '--session-version', driverId],
+          const installed = await probeProcess.runExecFile(process.execPath, [join(versionRoot, 'bin/driver-host.js'), '--session-version', driverId],
             { env: hostSystemEnvironment(platform), timeout: 5000, windowsHide: true });
           return JSON.parse(installed.stdout);
         });
         if (!driver.actualHostBuild || !driver.actualDriverVersion || !driver.sdkVersion) return;
         const cliVersion = await cached(cliVersions, await executableKey(request), async () => {
           const probe = cliVersionProbe(request.executable!, platform, driver.environment);
-          const cli = await exec(probe.program, probe.args, probe.options);
+          const cli = await probeProcess.runExecFile(probe.program, probe.args, probe.options);
           return cli.stdout.trim().split(/\s+/).find(part => /^\d+[.]/.test(part)) ?? cli.stdout.trim();
         });
         const build = { source: 'realSdk' as const, driverId, compatibilityVersion, sdkVersion: driver.sdkVersion,
@@ -130,8 +129,8 @@ export function holderCapacity(instanceRoot: string, versionRoot: string,
   async function availableKernelResources() {
     if (platform !== 'darwin') return {};
     const [limits, count] = await Promise.all([
-      exec('/usr/sbin/sysctl', ['-n', 'kern.maxproc', 'kern.maxfiles', 'kern.num_files']),
-      exec(helper, ['--count']),
+      probeProcess.runExecFile('/usr/sbin/sysctl', ['-n', 'kern.maxproc', 'kern.maxfiles', 'kern.num_files']),
+      probeProcess.runExecFile(helper, ['--count']),
     ]);
     const [maxProc, maxFiles, usedFiles] = limits.stdout.trim().split(/\s+/).map(Number);
     return { processes: maxProc! - Number(count.stdout), fileDescriptors: maxFiles! - usedFiles! };
@@ -147,16 +146,16 @@ export async function sampleActiveTrees(hosts: ReadonlyMap<string, Host>, instan
     const request: TreeChallenge = { tree: host.tree, kind: 'tree.challenge', challenge: randomUUID(),
       header: { ...host.header, requestId: randomUUID() } };
     const reply = entry?.proxy && current(host)
-      ? await challengeTree(entry.controlSocket, request).catch(() => undefined) : undefined;
+      ? await control.challengeTree(entry.controlSocket, request).catch(() => undefined) : undefined;
     return { host, entry, request, reply };
   }));
   // Sample after the challenges so a CLI that exited during its probe can be identified.
-  const processes = await readProcessSnapshot(versionRoot);
+  const processes = await processIdentity.readProcessSnapshot(versionRoot);
   return samples.flatMap(({ host, entry, request, reply }) => {
     if (!current(host)) return [];
     if (!entry?.proxy || !isDeepStrictEqual(entry.tree, host.tree)) throw localFailure('EFFECT_UNKNOWN');
     if (!processIsLive(processes, entry.proxy) || (entry.agent && !processIsLive(processes, entry.agent))) return [];
-    const identity = reply && verifyTreeIdentity(processes, recordedIdentity(entry), request, reply);
+    const identity = reply && processIdentity.verifyTreeIdentity(processes, recordedIdentity(entry), request, reply);
     if (!identity) throw localFailure('EFFECT_UNKNOWN');
     return [identity];
   });

@@ -3,17 +3,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { modelUsageDifferences } from '@rawdesk/contracts/round';
 import type { TreeIdentityReport, TreeOutput } from '@rawdesk/contracts/tree';
-import { attachClaude } from '@rawdesk/driver-claude/reattach';
+import * as claudeReattach from '@rawdesk/driver-claude/reattach';
 import { expect, it, vi } from 'vitest';
 import { CheckpointFile } from '../../src/checkpoint.js';
 import { childToolLive } from '../../src/child-observations.js';
 import { ClaudePermissions, type ClaudeAdmission, type ClaudeToolAction } from '../../src/permission.js';
 import { reattachSession } from '../../src/reattach.js';
 
-vi.mock('@rawdesk/driver-claude/reattach', async importOriginal => ({
-  ...await importOriginal<typeof import('@rawdesk/driver-claude/reattach')>(),
-  attachClaude: vi.fn(() => ({})),
-}));
+const attachSpy = vi.fn();
 
 const site = { deviceId: 'desk', instanceId: 'instance' };
 const role = { ...site, worldId: 'world', roleId: 'editor' };
@@ -28,13 +25,14 @@ type AdmissionOption = ClaudeAdmission | ((action: ClaudeToolAction, signal: Abo
 async function withHost(admission: AdmissionOption, work: (h: Awaited<ReturnType<typeof fixture>>) => Promise<void>,
   bindWrapperDispatch?: () => string) {
   const dir = await mkdtemp(join(tmpdir(), 'i27-claude-'));
+  const spy = vi.spyOn(claudeReattach, 'attachClaude').mockImplementation((...args) => { attachSpy(...args); return {} as never; });
   try { await work(await fixture(dir, admission, bindWrapperDispatch)); }
-  finally { vi.mocked(attachClaude).mockClear(); await rm(dir, { recursive: true, force: true }); }
+  finally { spy.mockRestore(); attachSpy.mockClear(); await rm(dir, { recursive: true, force: true }); }
 }
 
 async function fixture(dir: string, admission: AdmissionOption, bindWrapperDispatch?: () => string) {
   const tree = { launchId: 'launch', treeId: 'tree', treeGeneration: 1 };
-  const store = await CheckpointFile.load(join(dir, 'checkpoint'), tree, 1);
+  const store = await CheckpointFile.load(join(dir, 'checkpoint'), tree, 1, undefined, { testSkipSync: true });
   const vendorSessionId = store.snapshot().vendorSessionId;
   const target = { round, vendorSessionId, vendorConnectionGeneration: 1 };
   await store.update(state => {
@@ -59,7 +57,7 @@ async function fixture(dir: string, admission: AdmissionOption, bindWrapperDispa
     }, { tree, header, output: (async function* () {})(), write: async () => {}, acknowledge: async () => {},
       hasUnreadOutput: () => false, detach: async () => {},
     }, { hooks: permissions.hooks, decide, modelUsageDifferences, flush });
-    return vi.mocked(attachClaude).mock.lastCall![3];
+    return attachSpy.mock.lastCall![3];
   }
   let callbacks = attach();
   let sequence = 0;

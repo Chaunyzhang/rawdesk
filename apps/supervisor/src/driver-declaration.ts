@@ -1,7 +1,6 @@
-import { execFile } from 'node:child_process';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
-import { hostSystemEnvironment } from './host-platform.js';
+import * as hostPlatform from './host-platform.js';
+import * as probeProcess from './probe-process.js';
 
 export interface DeclaredModelCapacity {
   contextTokens: number;
@@ -21,11 +20,10 @@ interface Declaration {
   modelCapacities?: Record<string, DeclaredModelCapacity>;
 }
 
-const exec = promisify(execFile);
 const declarations = new Map<string, Promise<Declaration>>();
 function query(program: string, driverId: string, signal?: AbortSignal) {
-  const run = () => exec(process.execPath, [program, '--session-version', driverId], {
-    env: hostSystemEnvironment(), windowsHide: true, timeout: 5000, ...(signal && { signal, killSignal: 'SIGKILL' as const }),
+  const run = () => probeProcess.runExecFile(process.execPath, [program, '--session-version', driverId], {
+    env: hostPlatform.hostSystemEnvironment(), windowsHide: true, timeout: 5000, ...(signal && { signal, killSignal: 'SIGKILL' as const }),
   }).then(({ stdout }) => {
     const parsed = JSON.parse(stdout) as Declaration;
     if (!parsed || typeof parsed !== 'object' || typeof parsed.sharedHost !== 'boolean') {

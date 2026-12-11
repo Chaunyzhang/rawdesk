@@ -5,30 +5,35 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { duplexPair, type Duplex } from 'node:stream';
-import { expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { platformLayout, type InstanceAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { trustChallengeRequest, type PeerIdentity, type TrustSubject } from '@rawdesk/contracts/devices';
 import { ownerChallengeBytes, type DeviceOwnerChallenge, type OwnerChallenge } from '@rawdesk/contracts/owner';
 import { connectPortPreview, socketDirectory, type PortPreviewSession } from '@rawdesk/device-transport/local';
 import { spkiFingerprint } from '@rawdesk/device-transport/pair-channel';
 import type { createLanNode, Exchange } from '@rawdesk/device-transport/lan';
+import * as portPreviewMod from '@rawdesk/device-transport/port-preview';
 import type { ListenerReader } from '@rawdesk/device-transport/port-preview';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
-import { installLocalIdentity, startSupervisor } from '../../src/start.js';
+import * as listeners from '@rawdesk/system-integrations/ports/listeners';
+import { installLocalIdentity, runWithTestSupervisorEnv, startSupervisor } from '../../src/start.js';
 import type { PairOptions } from '../../src/pairing.js';
 
-const native = vi.hoisted(() => ({
+const realPortPreviewHost = portPreviewMod.portPreviewHost;
+const native = {
   read: vi.fn<ListenerReader>(),
   dial: vi.fn<(address: string, port: number, signal: AbortSignal) => Promise<Duplex>>(),
-}));
+};
 
-vi.mock('@rawdesk/system-integrations/ports/listeners', () => ({ listenerReader: () => native.read }));
-vi.mock('@rawdesk/device-transport/port-preview', async importOriginal => {
-  const real = await importOriginal<typeof import('@rawdesk/device-transport/port-preview')>();
-  return { ...real, portPreviewHost: (holder: InstanceAddress, read: ListenerReader) => real.portPreviewHost(holder, read, native.dial) };
+beforeEach(() => {
+  vi.spyOn(listeners, 'listenerReader').mockImplementation(() => native.read);
+  vi.spyOn(portPreviewMod, 'portPreviewHost').mockImplementation((holder: InstanceAddress, read: ListenerReader) =>
+    realPortPreviewHost(holder, read, native.dial));
 });
+
+afterEach(() => { vi.restoreAllMocks(); });
 
 const engine = createRequire(new URL('../../../engine/package.json', import.meta.url));
 const { deviceWriter } = engine('./target/src/runtime/device-routes.js');
@@ -83,10 +88,6 @@ async function setup(run: (root: string, start: (local: ReturnType<typeof instan
     for await (const chunk of incoming) chunks.push(chunk as Buffer);
     reply.end('target:' + Buffer.concat(chunks).toString());
   });
-  vi.stubEnv('RAWDESK_NOFILE', '65536');
-  vi.stubEnv('RAWDESK_HANDLE_CAPACITY', '65536');
-  vi.stubEnv('RAWDESK_SUPERVISOR_LOCK_FD', undefined);
-  vi.stubEnv('RAWDESK_INSTANCE_MODE', undefined);
   native.read.mockImplementation(async (holder, generation) => ({
     holder, listeners: [listener], observedAtMs: 123, position: {
       connectionGeneration: generation, target: holder, filter: {}, complete: true, watermark: 0, snapshotId: randomUUID(),
@@ -104,14 +105,19 @@ async function setup(run: (root: string, start: (local: ReturnType<typeof instan
   });
   const unexpected = async () => { throw new Error('Unexpected update runtime call'); };
   try {
-    await run(root, async (local, options) => {
+    await runWithTestSupervisorEnv({
+      RAWDESK_NOFILE: '65536',
+      RAWDESK_HANDLE_CAPACITY: '65536',
+      RAWDESK_SUPERVISOR_LOCK_FD: undefined,
+      RAWDESK_INSTANCE_MODE: undefined,
+    }, () => run(root, async (local, options) => {
       const directory = socketDirectory(local.endpoint);
       const supervisor = await startSupervisor(local.endpoint, root, Promise.resolve({
         handle: unexpected, status: unexpected, restartDesktop: unexpected,
       }), 'preview-test', undefined, options);
       guards.push({ supervisor, directory });
       return supervisor;
-    }, () => closed);
+    }, () => closed));
   } finally {
     try {
       for (const socket of sockets) socket.destroy();
@@ -121,7 +127,6 @@ async function setup(run: (root: string, start: (local: ReturnType<typeof instan
       rmSync(root, { recursive: true, force: true });
       native.dial.mockReset();
       native.read.mockReset();
-      vi.unstubAllEnvs();
     }
   }
 }
@@ -163,7 +168,7 @@ it.each(['revocation', 'supervisor shutdown'] as const)(
         return source;
       },
     });
-    const db = openWorldDatabase({ path: join(host.endpoint.instanceRoot, 'world.sqlite'), world, testSkipFullfsync: true });
+    const db = openWorldDatabase({ path: join(host.endpoint.instanceRoot, 'world.sqlite'), world, testSkipSync: true });
     try {
       const caller = { principal: 'owner' as const, source: host.address, sourceGeneration: 1, subjectId: 'owner' };
       const writer = worldTransactions(db, world);

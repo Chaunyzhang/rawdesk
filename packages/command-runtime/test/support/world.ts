@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { onTestFinished } from 'vitest';
 import { getValidator } from '@rawdesk/contracts/accounting/validate';
 import type { PublishedPriceTable, ReadAccountingParams } from '@rawdesk/contracts/accounting';
 import type { WorldAddress } from '@rawdesk/contracts/base';
@@ -27,6 +28,7 @@ const { openWorldDatabase, watermark } = engine('@rawdesk/sqlite-store/world-db'
 const { worldTransactions } = engine('@rawdesk/sqlite-store/writer') as {
   worldTransactions(db: DatabaseSync, world: WorldAddress): TransactionPort;
 };
+export { watermark, worldTransactions };
 export const device = { deviceId: 'host', instanceId: 'test' };
 export const world = { ...device, worldId: 'studio' };
 export const boss: AuthenticatedCaller = { source: device, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
@@ -47,11 +49,90 @@ export const global: LedgerScope = { kind: 'world', scopeId: world.worldId, curr
 export const business: LedgerScope = { kind: 'node', scopeId: 'books', currency: 'USD' };
 const env = { target: world, protocolMajor: 1 };
 const validSnapshot = getValidator('#/definitions/AccountingSnapshot');
+const fixtureKeyPair = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+
+interface MemorySlot {
+  db: DatabaseSync;
+  rawClose: DatabaseSync['close'];
+  rawPrepare: DatabaseSync['prepare'];
+  rawExec: DatabaseSync['exec'];
+  schemaCount: number;
+  resetSql: string;
+}
+
+const memoryPool: MemorySlot[] = [];
+
+export function borrowMemoryDb(targetWorld: WorldAddress): DatabaseSync {
+  let slot = memoryPool.pop();
+  while (slot) {
+    const { db, rawPrepare, rawExec, schemaCount } = slot;
+    let valid = db.isOpen && db.prepare === rawPrepare && db.exec === rawExec;
+    if (valid) {
+      try {
+        if (db.isTransaction) rawExec.call(db, 'ROLLBACK');
+        const perm = rawPrepare.call(db, 'SELECT count(*) AS c FROM sqlite_master').get() as { c: number } | undefined;
+        valid = perm?.c === schemaCount;
+        if (valid) {
+          rawExec.call(db, slot.resetSql);
+          rawPrepare.call(db, 'UPDATE world_state SET device_id=?, instance_id=?, world_id=?, commit_sequence=0 WHERE singleton=1')
+            .run(targetWorld.deviceId, targetWorld.instanceId, targetWorld.worldId);
+          break;
+        }
+      } catch {
+        valid = false;
+      }
+    }
+    try { if (slot.db.isOpen) slot.rawClose.call(slot.db); } catch {}
+    slot = memoryPool.pop();
+  }
+  if (!slot) {
+    const db = openWorldDatabase({ path: ':memory:', world: targetWorld });
+    const rawPrepare = db.prepare;
+    const rawExec = db.exec;
+    const tables = (rawPrepare.call(db,
+      "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'world_state'")
+      .all() as { name: string }[]).map(row => row.name);
+    const schemaCount = Number((rawPrepare.call(db, 'SELECT count(*) AS c FROM sqlite_master').get() as { c: number }).c);
+    slot = {
+      db,
+      rawClose: db.close,
+      rawPrepare,
+      rawExec,
+      schemaCount,
+      resetSql: 'BEGIN IMMEDIATE;\n' + tables.map(t => `DELETE FROM "${t}";`).join('\n') + '\nCOMMIT;',
+    };
+  }
+  const current = slot;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    const { db, rawPrepare, rawExec, rawClose, schemaCount } = current;
+    if (!db.isOpen || db.prepare !== rawPrepare || db.exec !== rawExec) {
+      try { if (db.isOpen) rawClose.call(db); } catch {}
+      return;
+    }
+    try {
+      if (db.isTransaction) rawExec.call(db, 'ROLLBACK');
+      const perm = rawPrepare.call(db, 'SELECT count(*) AS c FROM sqlite_master').get() as { c: number } | undefined;
+      if (perm?.c !== schemaCount) {
+        rawClose.call(db);
+        return;
+      }
+      memoryPool.push(current);
+    } catch {
+      try { if (db.isOpen) rawClose.call(db); } catch {}
+    }
+  };
+  Object.defineProperty(current.db, 'close', { configurable: true, writable: true, value: release });
+  try { onTestFinished(release); } catch {}
+  return current.db;
+}
 
 export function fixture() {
-  const db = openWorldDatabase({ path: ':memory:', world });
+  const db = borrowMemoryDb(world);
   const writer = worldTransactions(db, world);
-  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const { privateKey, publicKey } = fixtureKeyPair;
   const control = { address: device, controlId: 'proof', publicKey };
   let n = 0;
   function write<T>(run: (tx: WriteTransaction) => T) {

@@ -64,7 +64,7 @@ function createWorldHarness(commandId = 'create-world') {
   };
   const world = worldAddressFor(createRequest, owner);
   const dbPath = join(dir, 'world.sqlite');
-  let db = openWorldDatabase({ path: dbPath, world, testSkipFullfsync: true });
+  let db = openWorldDatabase({ path: dbPath, world, testSkipSync: true });
   cleanup.push(() => {
     try {
       db.close();
@@ -110,7 +110,7 @@ function createWorldHarness(commandId = 'create-world') {
 
   const reopen = () => {
     db.close();
-    db = openWorldDatabase({ path: dbPath, world, testSkipFullfsync: true });
+    db = openWorldDatabase({ path: dbPath, world, testSkipSync: true });
     writer = worldTransactions(db, world);
   };
 

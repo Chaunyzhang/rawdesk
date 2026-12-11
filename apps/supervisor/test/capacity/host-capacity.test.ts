@@ -4,35 +4,31 @@ import { join } from 'node:path';
 import { deviceInventoryRoot, inventoryKey, publishRecord, readRecord, saveEntry } from '../../src/inventory.js';
 import { Duplex } from 'node:stream';
 import type { Socket } from 'node:net';
-import { expect, it, vi } from 'vitest';
-import { hostDispatch } from '../../src/host-dispatch.js';
-
 import type { CapacityStatus } from '@rawdesk/contracts/harness';
 import { getValidator } from '@rawdesk/contracts/harness/validate';
 import type { ProcessIdentity, TreeChallenge } from '@rawdesk/contracts/tree';
-import type { Host } from '../../src/host-session.js';
+import * as processIdentity from '@rawdesk/process-platform/process-identity';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import * as control from '../../src/control.js';
 import { replyHeader } from '../../src/control.js';
+import { hostDispatch } from '../../src/host-dispatch.js';
+import type { Host } from '../../src/host-session.js';
 
-const challenge = vi.hoisted(() => vi.fn());
-vi.mock('../../src/control.js', async original =>
-  ({ ...await original<typeof import('../../src/control.js')>(), challengeTree: challenge }));
+const challenge = vi.fn();
 const processes = new Map<number, ProcessIdentity>();
-vi.mock('@rawdesk/process-platform/darwin/process-identity', async original => ({
-  ...await original<typeof import('@rawdesk/process-platform/darwin/process-identity')>(),
-  readProcessSnapshot: async () => new Map(processes),
-}));
 const processRow = (pid: number, parentPid = 1) => ({ pid, parentPid, processGroupId: pid, startedAtUnixMicros: 1 });
 const tree = (launchId: string) => ({ launchId, treeId: launchId, treeGeneration: 1 });
 const local = { deviceId: 'device', instanceId: 'prod' };
-vi.mock('node:child_process', async original => {
-  const actual = await original<typeof import('node:child_process')>();
-  const { promisify } = await import('node:util');
-  const execFile = Object.assign(vi.fn(), { [promisify.custom]: async (program: string, args: string[]) => {
-    if (program === '/usr/sbin/sysctl' && args.includes('kern.bootsessionuuid')) return { stdout: 'boot' };
-    throw Error('Unexpected kernel query');
-  } });
-  return { ...actual, execFile };
+
+beforeEach(() => {
+  challenge.mockReset();
+  processes.clear();
+  vi.spyOn(control, 'challengeTree').mockImplementation(challenge);
+  vi.spyOn(processIdentity, 'readProcessSnapshot').mockImplementation(async () => new Map(processes));
+  vi.spyOn(processIdentity, 'bootId').mockResolvedValue('boot');
 });
+
+afterEach(() => { vi.restoreAllMocks(); });
 type Reply = { value: CapacityStatus; error?: undefined } | { value?: undefined; error: { code: string } };
 async function fixture(run: (root: string, hosts: Map<string, Host>, read: () => Promise<Reply>) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), 'rd-ov1-capacity-'));

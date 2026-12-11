@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { expect, it } from 'vitest';
+import { afterAll, expect, it } from 'vitest';
 import { rejectRound } from '@rawdesk/command-runtime/admit-round';
 import { checkInboundHeader } from '@rawdesk/command-runtime/round-ports';
 import type { OpenRoundRejected } from '@rawdesk/contracts/driver';
@@ -7,7 +7,9 @@ import type { PendingOriginal, PendingRecovery } from '../../src/execution/pendi
 import { authenticated, launchRef, type Launch, type PeerExecutionPort, type PeerLink } from '../../src/execution/peer-placement.js';
 import { attemptRef } from '../../src/execution/wake.js';
 import { editor, world } from '../support/world.js';
-import { setup } from '../handoff/peer-placement-fixture.js';
+import { drainPlacementPool, setup } from '../handoff/peer-placement-fixture.js';
+
+afterAll(() => { drainPlacementPool(); });
 
 type Opening = PendingOriginal<'openRound', Launch>;
 

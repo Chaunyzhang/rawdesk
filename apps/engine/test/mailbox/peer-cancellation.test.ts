@@ -22,6 +22,7 @@ import { createSessionIdentity } from '../../src/mcp/identity.js';
 import { mailHandlers } from '../../src/server.js';
 import { interventionMailHandler } from '../../src/execution/intervene.js';
 import { worldPeerMail } from '../../src/execution/peer-receive.js';
+import { borrowMemoryWorldDb } from '../support/db-pool.js';
 import { readWorldView } from '../../src/runtime/world-views.js';
 import { publicGroups } from '../../src/runtime/operation-groups.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
@@ -43,7 +44,7 @@ function result<T>(receipt: Receipt): T {
 function open(root: string, world: WorldAddress) {
   const instanceRoot = join(root, world.instanceId);
   mkdirSync(instanceRoot);
-  const db = openWorldDatabase({ path: join(instanceRoot, 'world.sqlite'), world, testSkipFullfsync: true });
+  const db = borrowMemoryWorldDb(world, false).db;
   const writer = worldTransactions(db, world);
   const caller: AuthenticatedCaller = { source: world, principal: 'role', subjectId: 'author', sourceGeneration: 1 };
   const owner: AuthenticatedCaller = { ...caller, principal: 'owner', subjectId: 'owner' };

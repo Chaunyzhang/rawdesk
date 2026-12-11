@@ -13,7 +13,7 @@ it('reports unknown after publication when the opened parent has moved, then rec
   try {
     mkdirSync(work);
     const parent = identity(statSync(work, { bigint: true }));
-    files = createWorkspaceFiles({ instanceRoot: data, holder,
+    files = createWorkspaceFiles({ instanceRoot: data, holder, testSkipSync: true,
       resolve: async workspace => ({ realPath: work, identity: { workspace, ...parent } }),
       platform: { async syncDirectory() {}, async exchangeFile() { throw Error('unexpected exchange'); } },
       async publish({ stage, name }) {

@@ -20,7 +20,7 @@ async function openWithError(error: Error) {
   const dir = await mkdtemp(join(tmpdir(), 'rd-res1-sessions-'));
   const { seat, tree, open, permit } = setup('codex-mismatch', claudeDriverVersion);
   try {
-    const store = await CheckpointFile.load(join(dir, 'checkpoint.json'), tree, 1, 'orig-thread');
+    const store = await CheckpointFile.load(join(dir, 'checkpoint.json'), tree, 1, 'orig-thread', { testSkipSync: true });
     let connection: EngineConnection = {
       local: device, peer: device, generation: 1, engineLaunchId: 'engine',
       async deliver() { return undefined; },
@@ -127,7 +127,7 @@ it('does not reset previousResultUsage on resumed Claude queries so cumulative h
   const dir = await mkdtemp(join(tmpdir(), 'rd-res-usage-'));
   const { tree, round } = setup('claude-resume-usage', claudeDriverVersion);
   try {
-    const resumed = await CheckpointFile.load(join(dir, 'resumed.json'), tree, 2, 'orig-vs');
+    const resumed = await CheckpointFile.load(join(dir, 'resumed.json'), tree, 2, 'orig-vs', { testSkipSync: true });
     expect(resumed.snapshot().previousResultUsage).toBeUndefined();
     const target = { round, vendorSessionId: 'orig-vs', vendorConnectionGeneration: 2 };
     const snap1 = resultUsageSnapshot({

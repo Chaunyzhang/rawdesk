@@ -36,7 +36,7 @@ function clearMailRows(db: DatabaseSync) {
 
 function setupPeerMailboxFixture() {
   const dir = mkdtempSync(join(tmpdir(), 'rd-g08-peer-'));
-  const db = openWorldDatabase({ path: join(dir, 'world.db'), world, testSkipFullfsync: true });
+  const db = openWorldDatabase({ path: join(dir, 'world.db'), world, testSkipSync: true });
   onTestFinished(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
   const writer = worldTransactions(db, world);
 
@@ -261,7 +261,7 @@ it('acknowledges peer mail from peerSentLetter after outbox clear and rejects mi
 
 it('recovers pre-cut pending originals into carry handoff after mail clear while excluding post-cut entries', () => {
   const dir = mkdtempSync(join(tmpdir(), 'rd-g08-late-'));
-  const db = openWorldDatabase({ path: join(dir, 'world.db'), world, testSkipFullfsync: true });
+  const db = openWorldDatabase({ path: join(dir, 'world.db'), world, testSkipSync: true });
   onTestFinished(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
   let failOrigin = true;
   const writer = worldTransactions(db, world, undefined, {

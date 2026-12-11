@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { open, readFile, rm } from 'node:fs/promises';
+import { open, readFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual as same } from 'node:util';
 import { platformLayout } from '@rawdesk/contracts/base';
@@ -80,14 +80,15 @@ export async function readJournal(root: string): Promise<Journal> {
 
 // The fixed launcher's exclusive supervisor lock and the supervisor's single
 // mutation queue serialize replacement. Readers see one complete generation.
-export async function saveJournal(root: string, journal: Journal) {
+export async function saveJournal(root: string, journal: Journal, options?: { testSkipSync?: boolean }) {
+  const skipSync = Boolean(options?.testSkipSync);
   const file = join(root, 'supervisor-updates.json');
   const temp = file + '.' + randomUUID();
   const fd = await open(temp, 'wx', 0o600);
   try {
-    try { await fd.writeFile(JSON.stringify(journal)); await fd.sync(); }
+    try { await fd.writeFile(JSON.stringify(journal)); if (!skipSync) await fd.sync(); }
     finally { await fd.close(); }
-    await replaceFile(temp, file);
+    await (skipSync ? rename(temp, file) : replaceFile(temp, file));
   } finally { await rm(temp, { force: true }); }
 }
 
@@ -171,11 +172,11 @@ async function beforeDeadline<T>(expires: number, call: () => Promise<T>): Promi
 // Called with the instance mutation queue held. A resumed attempt always reads
 // the original update before crossing the next durable boundary.
 export async function selectWriter(root: string, journal: Journal, record: UpdateRecord,
-  ports: RuntimePorts, timeoutMs: number) {
+  ports: RuntimePorts, timeoutMs: number, options?: { testSkipSync?: boolean }) {
   const { attempt, updateId } = record;
   const { previousWriter, nextBuild, nextEngineLaunchId } = attempt;
   const savedSelection = record.selection?.writer.engineLaunchId === nextEngineLaunchId ? record.selection : undefined;
-  const save = () => saveJournal(root, journal);
+  const save = () => saveJournal(root, journal, options);
   let state = await readExecution(ports.activation, record);
   if (isActivated(savedSelection, state)) {
     if (await selectedDirectory(root) !== versionDirectory(nextBuild)) throw new Error('Activated version pointer differs');
@@ -221,7 +222,7 @@ export async function selectWriter(root: string, journal: Journal, record: Updat
     await ports.cut?.('selectionRecorded');
   }
   if (current !== versionDirectory(nextBuild)) {
-    await selectDirectory(root, nextBuild);
+    await selectDirectory(root, nextBuild, options);
     await ports.cut?.('pointerSelected');
   }
   if (!same(state.activation?.writer, selection.writer)) {

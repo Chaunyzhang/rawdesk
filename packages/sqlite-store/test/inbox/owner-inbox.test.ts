@@ -46,16 +46,62 @@ function change(domain: string, id: string, value: Record<string, unknown>) {
   return { ref: { domain, id }, expectedVersion: 0, next: { version: 1, value } };
 }
 
-async function withInbox(run: (fixture: ReturnType<typeof setup>) => void | Promise<void>, { inMemory = false } = {}) {
-  const directory = inMemory ? undefined : mkdtempSync(join(tmpdir(), 'rawdesk-inbox-'));
-  let db: ReturnType<typeof openWorldDatabase> | undefined;
+interface InboxMemSlot {
+  db: ReturnType<typeof openWorldDatabase>;
+  rawClose: ReturnType<typeof openWorldDatabase>['close'];
+  rawPrepare: ReturnType<typeof openWorldDatabase>['prepare'];
+  rawExec: ReturnType<typeof openWorldDatabase>['exec'];
+  resetSql: string;
+}
+const inboxMemPool: InboxMemSlot[] = [];
+
+async function withInbox(run: (fixture: ReturnType<typeof setup>) => void | Promise<void>, { inMemory = true } = {}) {
+  if (!inMemory) {
+    const directory = mkdtempSync(join(tmpdir(), 'rawdesk-inbox-'));
+    let db: ReturnType<typeof openWorldDatabase> | undefined;
+    try {
+      const path = join(directory, 'world.sqlite');
+      db = openWorldDatabase({ path, world, testSkipSync: true });
+      await run(setup(db, path));
+    } finally {
+      db?.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+    return;
+  }
+  let slot: InboxMemSlot | undefined;
+  while (inboxMemPool.length > 0 && !slot) {
+    const c = inboxMemPool.pop()!;
+    if (!c.db.isOpen || c.db.prepare !== c.rawPrepare || c.db.exec !== c.rawExec) {
+      try { if (c.db.isOpen) c.rawClose.call(c.db); } catch {}
+      continue;
+    }
+    try {
+      if (c.db.isTransaction) c.rawExec.call(c.db, 'ROLLBACK');
+      c.rawExec.call(c.db, c.resetSql);
+      slot = c;
+    } catch {
+      try { if (c.db.isOpen) c.rawClose.call(c.db); } catch {}
+    }
+  }
+  if (!slot) {
+    const db = openWorldDatabase({ path: ':memory:', world, testSkipFullfsync: true });
+    const rawClose = db.close, rawPrepare = db.prepare, rawExec = db.exec;
+    const tables = (rawPrepare.call(db,
+      "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'world_state'")
+      .all() as { name: string }[]).map(r => r.name);
+    const resetSql = 'BEGIN IMMEDIATE;\n' + tables.map(t => `DELETE FROM "${t}";`).join('\n') +
+      '\nUPDATE world_state SET commit_sequence=0 WHERE singleton=1;\nCOMMIT;';
+    slot = { db, rawClose, rawPrepare, rawExec, resetSql };
+  }
   try {
-    const path = directory ? join(directory, 'world.sqlite') : ':memory:';
-    db = openWorldDatabase({ path, world, testSkipFullfsync: true });
-    await run(setup(db, path));
+    await run(setup(slot.db, ':memory:'));
   } finally {
-    db?.close();
-    if (directory) rmSync(directory, { recursive: true, force: true });
+    if (slot.db.isOpen && slot.db.prepare === slot.rawPrepare && slot.db.exec === slot.rawExec) {
+      inboxMemPool.push(slot);
+    } else {
+      try { if (slot.db.isOpen) slot.rawClose.call(slot.db); } catch {}
+    }
   }
 }
 
@@ -196,7 +242,7 @@ it('answers a material request in the original chat with one mail, one wake and 
   expect(stored('owner.decision')).toEqual([]);
   expect(stored('owner.audit')).toEqual([]);
   expect(views(boss, read => read.notificationStatus())).toEqual({ version: 1, settings: { enabled: false, sound: true } });
-}));
+}, { inMemory: false }));
 
 it.each(['decision', 'question', 'material'] as const)('keeps an invited opinion on the same %s and accepts the final decision from the trusted owner', kind =>
   withInbox(({ command, stored, events, views, tx }) => {

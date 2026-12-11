@@ -1,7 +1,7 @@
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { createRequire } from 'node:module';
 import type { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterAll, beforeEach, expect, it } from 'vitest';
 import type { WorldAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { ChallengeRequest, OwnerChallenge, ScopeGrant } from '@rawdesk/contracts/owner';
 import { grantRef, grantTargetId, setGrant } from '@rawdesk/privacy/grant';
@@ -30,10 +30,20 @@ const change = {
   expectedVersion: 0, params: { grant },
 };
 const now = () => 10_000;
-let db: DatabaseSync;
+let db: DatabaseSync | undefined;
+let resetSql = '';
 let writer: TransactionPort;
 beforeEach(() => {
-  db = openWorldDatabase({ path: ':memory:', world });
+  if (!db || !db.isOpen) {
+    db = openWorldDatabase({ path: ':memory:', world });
+    const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'world_state'")
+      .all() as { name: string }[]).map(r => r.name);
+    resetSql = 'BEGIN IMMEDIATE;\n' + tables.map(t => `DELETE FROM "${t}";`).join('\n') +
+      '\nUPDATE world_state SET commit_sequence=0 WHERE singleton=1;\nCOMMIT;';
+  } else {
+    if (db.isTransaction) db.exec('ROLLBACK');
+    db.exec(resetSql);
+  }
   const putOrgRow = db.prepare('INSERT INTO current_rows (domain, id, version, value_json, commit_sequence) VALUES (?, ?, 1, ?, 0)');
   putOrgRow.run('organization.world', world.worldId, JSON.stringify({
     world, organization: { archived: false, values: { executionScope: { scope: 'world', worldId: world.worldId }, relations: [] } },
@@ -44,10 +54,10 @@ beforeEach(() => {
   }));
   writer = worldTransactions(db, world);
 });
-afterEach(() => db.close());
+afterAll(() => { db?.close(); db = undefined; });
 
 function rows(domain: string) {
-  return db.prepare('SELECT value_json FROM current_rows WHERE domain=? ORDER BY commit_sequence').all(domain)
+  return db!.prepare('SELECT value_json FROM current_rows WHERE domain=? ORDER BY commit_sequence').all(domain)
     .map(row => JSON.parse(String(row.value_json)) as Record<string, unknown>);
 }
 
@@ -86,7 +96,7 @@ it('commits one verified decision with the grant, retains the original receipt a
     { result: 'denied', authorizationVersion: 1 },
   ]);
   expect(JSON.stringify(rows('owner.audit'))).not.toContain(proof.signature);
-  const record = db.prepare('SELECT request_json FROM command_receipts WHERE command_id=?').get('grant');
+  const record = db!.prepare('SELECT request_json FROM command_receipts WHERE command_id=?').get('grant');
   expect(String(record?.request_json)).not.toContain(proof.signature);
 });
 
@@ -130,7 +140,7 @@ it('commits only a denial audit on a returned or thrown business refusal and lea
   expect(rows('owner.audit').map(row => row.result)).toEqual(['denied', 'denied']);
   expect(rows('owner.decision')).toEqual([]);
   expect(rows('privacy.grant')).toEqual([]);
-  expect(db.prepare('SELECT 1 FROM command_receipts WHERE command_id=?').get(command.commandId)).toBeUndefined();
+  expect(db!.prepare('SELECT 1 FROM command_receipts WHERE command_id=?').get(command.commandId)).toBeUndefined();
   expect(executeSetGrant(writer, command, caller, control, now)).toMatchObject({ status: 'applied', result: { version: 1 } });
 });
 
@@ -141,8 +151,8 @@ it('returns only the wire grant and its SQLite row version to the trusted reader
     params: { scope: 'node' as const, worldId: world.worldId, scopeId: 'a' } };
   const read = async ({ domains }: { domains: string[] }) => {
     expect(domains).toEqual(['privacy.grant', 'privacy.browserIdentityGrant']);
-    const rows = db.prepare('SELECT domain, version, value_json FROM current_rows WHERE domain IN (SELECT value FROM json_each(?))').all(JSON.stringify(domains));
-    const watermark = Number(db.prepare('SELECT commit_sequence FROM world_state WHERE singleton=1').get()?.commit_sequence);
+    const rows = db!.prepare('SELECT domain, version, value_json FROM current_rows WHERE domain IN (SELECT value FROM json_each(?))').all(JSON.stringify(domains));
+    const watermark = Number(db!.prepare('SELECT commit_sequence FROM world_state WHERE singleton=1').get()?.commit_sequence);
     return { watermark, rows: rows.map(({ domain, version, value_json }) => ({
       ref: { domain: String(domain) }, row: { version: Number(version), value: JSON.parse(String(value_json)) },
     })) };

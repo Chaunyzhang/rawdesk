@@ -1,25 +1,8 @@
-import { copyFile, mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, expect, it, vi } from 'vitest';
-
-vi.mock('node:fs/promises', async original => {
-  const actual = await original<typeof import('node:fs/promises')>();
-  return {
-    ...actual,
-    open: async (...args: Parameters<typeof actual.open>) => {
-      const fd = await actual.open(...args);
-      fd.sync = async () => {};
-      return fd;
-    },
-  };
-});
-vi.mock('@rawdesk/process-platform/files', async original => ({
-  ...(await original<typeof import('@rawdesk/process-platform/files')>()),
-  replaceFile: (from: string, to: string) => rename(from, to),
-  syncDirectory: async () => {},
-}));
 import type { Activation, BuildTarget, ExecutionState, SignedBuild, UpdateTicket, WriterIdentity } from '@rawdesk/contracts/update';
 import { nativeProgram } from '@rawdesk/process-platform/process-identity';
 import { RuntimeSupervisor } from '../src/runtime/rollback.js';
@@ -63,7 +46,7 @@ async function setup(interrupt?: Cut, loseReply = false) {
       await copyFile(nativeProgram(), nativeProgram(version));
     }
   }
-  await selectDirectory(root, old);
+  await selectDirectory(root, old, { testSkipSync: true });
   db.exec('CREATE TABLE execution (snapshot TEXT); CREATE TABLE mail (message TEXT); CREATE TABLE prepared (launch TEXT PRIMARY KEY)');
   db.prepare('INSERT INTO execution VALUES (?)').run(JSON.stringify({ writer: previousWriter, updateId }));
   const read = (): ExecutionState => JSON.parse(String(db.prepare('SELECT snapshot FROM execution').get()!.snapshot));
@@ -130,7 +113,7 @@ async function setup(interrupt?: Cut, loseReply = false) {
     },
   };
   const supervisor = (handoffMs = 5000) => new RuntimeSupervisor(root, instance, ports,
-    { observationMs: 0, probeIntervalMs: 1, handoffMs });
+    { observationMs: 0, probeIntervalMs: 1, handoffMs }, { testSkipSync: true });
   return { supervisor, root, db, ports, committed, failures, rollbackEvents, prepareRollback, read, save };
 }
 

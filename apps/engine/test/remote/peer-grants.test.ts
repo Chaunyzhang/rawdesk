@@ -21,8 +21,9 @@ import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { canReadEvidence, readWorldView } from '../../src/runtime/world-views.js';
-import { freezePeerGrants, injectPeerGrants, scopedCredentialValue, type PeerGrantPort } from '../../src/execution/peer-grants.js';
+import { freezePeerGrants, injectPeerGrants, runWithTestCredentials, scopedCredentialValue, type PeerGrantPort } from '../../src/execution/peer-grants.js';
 import { attemptRef, intentRef, put, type MailIntent } from '../../src/execution/wake.js';
+import { borrowMemoryWorldDb } from '../support/db-pool.js';
 
 const source = { deviceId: 'A', instanceId: 'host' };
 const world = { ...source, worldId: 'studio' };
@@ -40,7 +41,7 @@ const channels = new Set<MessageChannel>();
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'rawdesk-peer-grants-'));
   mkdirSync(join(root, 'host'));
-  db = openWorldDatabase({ path: join(root, 'host', 'world.db'), world, testSkipFullfsync: true });
+  db = borrowMemoryWorldDb(world, false).db;
   const putOrgRow = db.prepare('INSERT INTO current_rows (domain, id, version, value_json, commit_sequence) VALUES (?, ?, 1, ?, 0)');
   putOrgRow.run('organization.world', world.worldId, JSON.stringify({
     world, organization: { archived: false, values: { executionScope: { scope: 'world', worldId: world.worldId }, relations: [] } },
@@ -58,7 +59,7 @@ afterEach(() => {
     for (const channel of channels) { channel.port1.close(); channel.port2.close(); }
     channels.clear();
     db?.close();
-  } finally { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); }
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 function command<M extends string, P extends Record<string, unknown>>(method: M, params: P, expectedVersion = 0) {
@@ -164,10 +165,10 @@ function bind(device: ReturnType<typeof pair>, businessId: string | undefined, r
 
 function deliver(port: PeerGrantPort) { return transact(tx => injectPeerGrants(tx, port)); }
 
-function marker(businessId: string, execution: InstanceAddress) {
+function marker(businessId: string, execution: InstanceAddress, vars: Record<string, string>) {
   const value = 'SECRET-' + randomUUID();
   const hash = createHash('sha256').update(JSON.stringify(['node', world.worldId, businessId, execution.deviceId, execution.instanceId, name])).digest('hex');
-  vi.stubEnv('RAWDESK_CREDENTIAL_' + hash, value);
+  vars['RAWDESK_CREDENTIAL_' + hash] = value;
   return value;
 }
 
@@ -176,51 +177,54 @@ function items() {
 }
 
 it('delivers exactly one scoped value, keeps missing rounds ready, and closes the same chat and inbox decisions', () => {
-  const b = pair(first), c = pair(second);
-  const marks = [marker('edit', first), marker('sales', first), marker('edit', second)];
-  decide({ ...credential, scope: 'node', worldId: world.worldId, scopeId: 'edit', execution: first, granted: true });
-  const authorized = bind(b, 'edit', 'editor');
-  const sales = bind(b, 'sales', 'seller'), other = bind(c, 'edit', 'reviewer'), colleague = bind(b, 'sales', 'manager');
-  expect(deliver(authorized.port)).toEqual({ status: 'ready', missing: [] });
-  expect([...authorized.environment]).toEqual([[name, marks[0]]]);
-  for (const target of [sales, other, colleague]) {
-    const result = deliver(target.port);
-    expect(result).toMatchObject({ status: 'ready', missing: [{ credentialRef: name, reason: 'notGranted', itemId: expect.any(String) }] });
-    expect(deliver(target.port)).toEqual(result);
-    expect(target.environment.size).toBe(0);
-    transact(tx => {
-      const read = (method: string, params: Record<string, unknown>, target = world) =>
-        readWorldView(db, tx, { request: { protocolMajor: 1, commandId: randomUUID(), method, target, params },
-          caller, trustedOwner: true });
-      const itemId = result.missing[0]!.itemId!;
-      const item = read('inbox.read', { itemId });
-      expect(item).toMatchObject({ status: 'open', kind: 'decision', origin: { conversationId: target.conversationId }, recipient: owner });
-      const filter = target.port.scope === 'node'
-        ? { scope: 'node', worldId: target.port.worldId, scopeId: target.port.scopeId }
-        : { scope: 'world', worldId: target.port.worldId };
-      expect(read('inbox.list', filter)).toMatchObject({ items: expect.arrayContaining([item]) });
-      expect(read('inbox.subscribe', { ...filter, afterSequence: 0 })).toMatchObject({ items: expect.arrayContaining([item]) });
-      expect(read('conversation.read', { conversationId: target.conversationId }, target.port.round.role)).toMatchObject({
-        entries: expect.arrayContaining([expect.objectContaining({ kind: 'ownerItem', key: expect.objectContaining({ itemId }) })]),
+  const vars: Record<string, string> = {};
+  return runWithTestCredentials(vars, () => {
+    const b = pair(first), c = pair(second);
+    const marks = [marker('edit', first, vars), marker('sales', first, vars), marker('edit', second, vars)];
+    decide({ ...credential, scope: 'node', worldId: world.worldId, scopeId: 'edit', execution: first, granted: true });
+    const authorized = bind(b, 'edit', 'editor');
+    const sales = bind(b, 'sales', 'seller'), other = bind(c, 'edit', 'reviewer'), colleague = bind(b, 'sales', 'manager');
+    expect(deliver(authorized.port)).toEqual({ status: 'ready', missing: [] });
+    expect([...authorized.environment]).toEqual([[name, marks[0]]]);
+    for (const target of [sales, other, colleague]) {
+      const result = deliver(target.port);
+      expect(result).toMatchObject({ status: 'ready', missing: [{ credentialRef: name, reason: 'notGranted', itemId: expect.any(String) }] });
+      expect(deliver(target.port)).toEqual(result);
+      expect(target.environment.size).toBe(0);
+      transact(tx => {
+        const read = (method: string, params: Record<string, unknown>, target = world) =>
+          readWorldView(db, tx, { request: { protocolMajor: 1, commandId: randomUUID(), method, target, params },
+            caller, trustedOwner: true });
+        const itemId = result.missing[0]!.itemId!;
+        const item = read('inbox.read', { itemId });
+        expect(item).toMatchObject({ status: 'open', kind: 'decision', origin: { conversationId: target.conversationId }, recipient: owner });
+        const filter = target.port.scope === 'node'
+          ? { scope: 'node', worldId: target.port.worldId, scopeId: target.port.scopeId }
+          : { scope: 'world', worldId: target.port.worldId };
+        expect(read('inbox.list', filter)).toMatchObject({ items: expect.arrayContaining([item]) });
+        expect(read('inbox.subscribe', { ...filter, afterSequence: 0 })).toMatchObject({ items: expect.arrayContaining([item]) });
+        expect(read('conversation.read', { conversationId: target.conversationId }, target.port.round.role)).toMatchObject({
+          entries: expect.arrayContaining([expect.objectContaining({ kind: 'ownerItem', key: expect.objectContaining({ itemId }) })]),
+        });
       });
-    });
-  }
-  expect(items()).toHaveLength(3);
-  decide({ ...credential, scope: 'node', worldId: world.worldId, scopeId: 'sales', execution: first, granted: true });
-  expect(items().filter(i => i.scope === 'node' && i.scopeId === 'sales').map(i => i.status)).toEqual(['resolved', 'resolved']);
-  decide({ ...credential, scope: 'node', worldId: world.worldId, scopeId: 'edit', execution: second, granted: false });
-  expect(items().every(i => i.status === 'resolved')).toBe(true);
-  // A replay retains the original zero version. Only a new attempt can use the new grant.
-  transact(tx => freezePeerGrants(tx, sales.port.round, []));
-  expect(deliver(sales.port).missing[0]?.reason).toBe('grantChanged');
-  expect(sales.environment.size).toBe(0);
-  const next = bind(b, 'sales', 'sales-next');
-  expect(deliver(next.port).missing).toEqual([]);
-  expect([...next.environment.values()]).toEqual([marks[1]]);
-  for (const path of readdirSync(root, { recursive: true, withFileTypes: true }).filter(p => p.isFile())) {
-    const contents = readFileSync(join(path.parentPath, path.name));
-    for (const value of marks) expect(contents.includes(value)).toBe(false);
-  }
+    }
+    expect(items()).toHaveLength(3);
+    decide({ ...credential, scope: 'node', worldId: world.worldId, scopeId: 'sales', execution: first, granted: true });
+    expect(items().filter(i => i.scope === 'node' && i.scopeId === 'sales').map(i => i.status)).toEqual(['resolved', 'resolved']);
+    decide({ ...credential, scope: 'node', worldId: world.worldId, scopeId: 'edit', execution: second, granted: false });
+    expect(items().every(i => i.status === 'resolved')).toBe(true);
+    // A replay retains the original zero version. Only a new attempt can use the new grant.
+    transact(tx => freezePeerGrants(tx, sales.port.round, []));
+    expect(deliver(sales.port).missing[0]?.reason).toBe('grantChanged');
+    expect(sales.environment.size).toBe(0);
+    const next = bind(b, 'sales', 'sales-next');
+    expect(deliver(next.port).missing).toEqual([]);
+    expect([...next.environment.values()]).toEqual([marks[1]]);
+    for (const path of readdirSync(root, { recursive: true, withFileTypes: true }).filter(p => p.isFile())) {
+      const contents = readFileSync(join(path.parentPath, path.name));
+      for (const value of marks) expect(contents.includes(value)).toBe(false);
+    }
+  });
 });
 
 // Exercise the installed CLI signing path. The test control independently verifies
@@ -246,74 +250,80 @@ async function cliGrant(params: Record<string, unknown>, version: number) {
 }
 
 it('keeps same-name browser consent separate and never resolves it as a credential', async () => {
-  const b = pair(first);
-  const scope = { scope: 'node' as const, worldId: world.worldId, scopeId: 'edit', execution: first, credentialRef: name };
-  marker('edit', first);
-  decide({ ...scope, granted: true });
-  const absent = bind(b, 'edit', 'before-browser', [browser]);
-  expect(deliver(absent.port).missing[0]?.itemId).toBeTruthy();
-  const grant = { ...scope, ...browser, granted: true };
-  await expect(cliGrant({ grant, extra: true }, 0)).rejects.toBeDefined();
-  expect(await cliGrant({ grant }, 0)).toMatchObject({ status: 'applied', result: { version: 1 } });
-  expect(items()[0]?.status).toBe('resolved');
-  const target = bind(b, 'edit', 'both', [browser, credential]);
-  const resolver = vi.fn(() => 'only-credential');
-  const result = transact(tx => injectPeerGrants(tx, target.port, resolver));
-  const reason = '本构建尚无浏览实例运行时（Stage-5 交付）';
-  expect(result).toEqual({ status: 'ready', missing: [{ ...browser, reason }] });
-  expect(resolver.mock.calls).toHaveLength(1);
-  expect(resolver).toHaveBeenCalledWith(scope);
-  transact(tx => {
-    const attempt = tx.readRow(attemptRef(target.port.round.attemptId))!.value as RoundAttempt;
-    const sink = vi.fn();
-    expect(() => injectNamedCredential(tx, attempt, { round: target.port.round, scope, peer: first, inject: sink }, browser, 1, resolver))
-      .toThrow('privacy.inject.resourceKind');
-    expect(resolver).toHaveBeenCalledTimes(1);
-    expect(sink).not.toHaveBeenCalled();
+  const vars: Record<string, string> = {};
+  return runWithTestCredentials(vars, async () => {
+    const b = pair(first);
+    const scope = { scope: 'node' as const, worldId: world.worldId, scopeId: 'edit', execution: first, credentialRef: name };
+    marker('edit', first, vars);
+    decide({ ...scope, granted: true });
+    const absent = bind(b, 'edit', 'before-browser', [browser]);
+    expect(deliver(absent.port).missing[0]?.itemId).toBeTruthy();
+    const grant = { ...scope, ...browser, granted: true };
+    await expect(cliGrant({ grant, extra: true }, 0)).rejects.toBeDefined();
+    expect(await cliGrant({ grant }, 0)).toMatchObject({ status: 'applied', result: { version: 1 } });
+    expect(items()[0]?.status).toBe('resolved');
+    const target = bind(b, 'edit', 'both', [browser, credential]);
+    const resolver = vi.fn(() => 'only-credential');
+    const result = transact(tx => injectPeerGrants(tx, target.port, resolver));
+    const reason = '本构建尚无浏览实例运行时（Stage-5 交付）';
+    expect(result).toEqual({ status: 'ready', missing: [{ ...browser, reason }] });
+    expect(resolver.mock.calls).toHaveLength(1);
+    expect(resolver).toHaveBeenCalledWith(scope);
+    transact(tx => {
+      const attempt = tx.readRow(attemptRef(target.port.round.attemptId))!.value as RoundAttempt;
+      const sink = vi.fn();
+      expect(() => injectNamedCredential(tx, attempt, { round: target.port.round, scope, peer: first, inject: sink }, browser, 1, resolver))
+        .toThrow('privacy.inject.resourceKind');
+      expect(resolver).toHaveBeenCalledTimes(1);
+      expect(sink).not.toHaveBeenCalled();
+    });
+    expect([...target.environment]).toEqual([[name, 'only-credential']]);
+    expect(scopedCredentialValue(world.worldId, { ...scope, ...browser })).toBeUndefined();
+    const read = () => readOwnerGrants(world, { protocolMajor: 1, commandId: randomUUID(),
+      method: 'privacy.listGrants', target: world, params: { scope: 'node', worldId: world.worldId, scopeId: 'edit' } }, caller, control, 1,
+      async query => snapshotReader(db)(query));
+    expect((await read()).grants).toEqual([{ grant: { ...scope, granted: true }, version: 1 },
+      { grant: { ...scope, ...browser, granted: true }, version: 1, runtimeAvailability: { available: false, reason } }]);
+    decide({ ...scope, ...browser, granted: false }, 1);
+    expect((await read()).grants.map(row => [row.grant.granted, row.version])).toEqual([[true, 1], [false, 2]]);
+    expect(() => grantRef({ ...scope, resourceKind: 'other' as never })).toThrow('grant.resourceKind');
   });
-  expect([...target.environment]).toEqual([[name, 'only-credential']]);
-  expect(scopedCredentialValue(world.worldId, { ...scope, ...browser })).toBeUndefined();
-  const read = () => readOwnerGrants(world, { protocolMajor: 1, commandId: randomUUID(),
-    method: 'privacy.listGrants', target: world, params: { scope: 'node', worldId: world.worldId, scopeId: 'edit' } }, caller, control, 1,
-    async query => snapshotReader(db)(query));
-  expect((await read()).grants).toEqual([{ grant: { ...scope, granted: true }, version: 1 },
-    { grant: { ...scope, ...browser, granted: true }, version: 1, runtimeAvailability: { available: false, reason } }]);
-  decide({ ...scope, ...browser, granted: false }, 1);
-  expect((await read()).grants.map(row => [row.grant.granted, row.version])).toEqual([[true, 1], [false, 2]]);
-  expect(() => grantRef({ ...scope, resourceKind: 'other' as never })).toThrow('grant.resourceKind');
 });
 
 it('rejects a different holder or stale link and retires a prewarmed process after signed revocation', () => {
-  const b = pair(first);
-  const scope = { ...credential, execution: first, scope: 'node' as const, worldId: world.worldId, scopeId: 'edit' };
-  decide({ ...scope, granted: true });
-  const target = bind(b, 'edit', 'editor');
-  const { port } = target;
-  for (const change of [{ encrypted: false }, { signal: AbortSignal.abort() }, { processKind: 'subsession' as const },
-    { execution: { ...first, instanceId: 'other' } }, { scopeId: 'sales' }, { world: { ...world, worldId: 'other' } },
-    { tree: { ...port.tree, launchId: 'other' } }, { round: { ...port.round, sessionId: 'other' } },
-    { subject: { ...port.subject, peer: { ...port.subject.peer, fingerprint: 'f'.repeat(64) } } }]) {
-    expect(() => deliver({ ...port, ...change })).toThrow();
-  }
-  const secret = marker('edit', first);
-  expect(deliver(port).status).toBe('ready');
-  expect(target.environment.get(name)).toBe(secret);
-  decide({ ...scope, granted: false }, 1);
-  const subject = { ...b.subject, connectionGeneration: 2 };
-  transact(tx => tx.apply(reconnectWorldPeer(tx, subject, world)));
-  expect(() => deliver(port)).toThrow('devices.connectionGeneration');
-  const restored = target.connect(subject);
-  const resolve = vi.fn(() => secret);
-  expect(transact(tx => injectPeerGrants(tx, restored, resolve))).toEqual({ status: 'replaceProcess', missing: [] });
-  transact(tx => {
-    const ref = attemptRef(port.round.attemptId);
-    put(tx, ref, { ...tx.readRow(ref)!.value, state: 'released' });
+  const vars: Record<string, string> = {};
+  return runWithTestCredentials(vars, () => {
+    const b = pair(first);
+    const scope = { ...credential, execution: first, scope: 'node' as const, worldId: world.worldId, scopeId: 'edit' };
+    decide({ ...scope, granted: true });
+    const target = bind(b, 'edit', 'editor');
+    const { port } = target;
+    for (const change of [{ encrypted: false }, { signal: AbortSignal.abort() }, { processKind: 'subsession' as const },
+      { execution: { ...first, instanceId: 'other' } }, { scopeId: 'sales' }, { world: { ...world, worldId: 'other' } },
+      { tree: { ...port.tree, launchId: 'other' } }, { round: { ...port.round, sessionId: 'other' } },
+      { subject: { ...port.subject, peer: { ...port.subject.peer, fingerprint: 'f'.repeat(64) } } }]) {
+      expect(() => deliver({ ...port, ...change })).toThrow();
+    }
+    const secret = marker('edit', first, vars);
+    expect(deliver(port).status).toBe('ready');
+    expect(target.environment.get(name)).toBe(secret);
+    decide({ ...scope, granted: false }, 1);
+    const subject = { ...b.subject, connectionGeneration: 2 };
+    transact(tx => tx.apply(reconnectWorldPeer(tx, subject, world)));
+    expect(() => deliver(port)).toThrow('devices.connectionGeneration');
+    const restored = target.connect(subject);
+    const resolve = vi.fn(() => secret);
+    expect(transact(tx => injectPeerGrants(tx, restored, resolve))).toEqual({ status: 'replaceProcess', missing: [] });
+    transact(tx => {
+      const ref = attemptRef(port.round.attemptId);
+      put(tx, ref, { ...tx.readRow(ref)!.value, state: 'released' });
+    });
+    const fresh = bind({ ...b, subject }, 'edit', 'editor');
+    expect(transact(tx => injectPeerGrants(tx, fresh.port, resolve))).toMatchObject({ status: 'ready', missing: [
+      { ...credential, resourceKind: 'credential', reason: 'notGranted', itemId: expect.any(String) }] });
+    expect(resolve).not.toHaveBeenCalled();
+    expect(fresh.environment.size).toBe(0);
   });
-  const fresh = bind({ ...b, subject }, 'edit', 'editor');
-  expect(transact(tx => injectPeerGrants(tx, fresh.port, resolve))).toMatchObject({ status: 'ready', missing: [
-    { ...credential, resourceKind: 'credential', reason: 'notGranted', itemId: expect.any(String) }] });
-  expect(resolve).not.toHaveBeenCalled();
-  expect(fresh.environment.size).toBe(0);
 });
 
 function refuse(item: InboxItem) {

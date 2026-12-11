@@ -20,9 +20,12 @@ import { worldReaders, sessionReadContext } from '../../src/runtime/readers.js';
 import { controls as ownerControls } from '../../src/runtime/owner-control.js';
 import { worldFile, type Start } from '../../src/runtime/writer-config.js';
 import { world, host, owner } from './world.js';
+import { borrowMemoryWorldDb } from './db-pool.js';
 
 export function approvalWorld(root: string, inProcess = false, controls = new Map()) {
-  const db = openWorldDatabase({ world, path: join(root, 'world.sqlite'), testSkipFullfsync: true });
+  const db = inProcess
+    ? borrowMemoryWorldDb(world, false).db
+    : openWorldDatabase({ world, path: join(root, 'world.sqlite'), testSkipSync: true });
   const writer = worldTransactions(db, world);
   const commit = worldCommit(writer, world, owner);
   const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });

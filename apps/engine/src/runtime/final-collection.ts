@@ -162,7 +162,7 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
   function start() {
     if (started || stopped.signal.aborted) return;
     started = true;
-    collect();
+    if (hasPendingStmt.get()) collect();
     completeLetters();
   }
 

@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it, onTestFinished } from 'vitest';
+import { afterAll, expect, it, onTestFinished } from 'vitest';
 import { createBudgetPort } from '@rawdesk/command-runtime/admit-round';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
@@ -19,6 +19,9 @@ import { ingestInterventionReport, interventionMailHandler, takeInterventionMail
 import { deliveryRef, prepareMailWake, put, roleWorkspace } from '../../src/execution/wake.js';
 import { readWorldView } from '../../src/runtime/world-views.js';
 import { mailHandlers } from '../../src/server.js';
+import { borrowDiskWorldDb, drainDbPools } from '../support/db-pool.js';
+
+afterAll(() => { drainDbPools(); });
 
 const local = { deviceId: 'desk', instanceId: 'test' };
 const world = { ...local, worldId: 'studio' };
@@ -38,15 +41,13 @@ const vendorTarget = (round: RoundRef) => ({ round, vendorSessionId: round.sessi
 const messageRef = (id: string) => ({ domain: 'conversations.message', id });
 
 function fixture() {
-  const directory = mkdtempSync(join(tmpdir(), 's4fix-'));
-  const options = { world, path: join(directory, 'world.sqlite'), testSkipFullfsync: true as const };
-  const db = openWorldDatabase(options);
+  const { path, db, release } = borrowDiskWorldDb('terminal-reply:' + world.worldId, world, 'world.sqlite', [], false);
+  const options = { world, path, testSkipSync: true as const };
   const writer = worldTransactions(db, world);
   const reader = startWorldReader(options);
   onTestFinished(async () => {
     await reader.close();
-    db.close();
-    rmSync(directory, { recursive: true });
+    release();
   });
   const budget = createBudgetPort();
   function write<T>(run: (tx: WriteTransaction) => T): T {

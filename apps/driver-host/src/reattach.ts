@@ -9,7 +9,8 @@ import type { FrameHeader, TreeIdentityReport, TreeOutput } from '@rawdesk/contr
 import { translateClaudeControlLine } from '@rawdesk/driver-claude/control';
 import { claudeAsksOwner, parameterDigest, withdrawRequest, type AppliedConfig } from '@rawdesk/driver-claude/events';
 import { denyPreToolUse, type PreToolRound, type PreToolUseHooks } from '@rawdesk/driver-claude/pre-tool';
-import { attachClaude, listedPermissions, type AttachedPipe } from '@rawdesk/driver-claude/reattach';
+import * as claudeReattach from '@rawdesk/driver-claude/reattach';
+import type { AttachedPipe } from '@rawdesk/driver-claude/reattach';
 import { claudeDriverVersion, type PermissionCall, type PermissionDecision, type SessionConfig } from '@rawdesk/driver-claude/sdk';
 import { CheckpointFile, childRequestKey, claudeRequests, dropApprovedPreToolUse, dropOwnerAnswer, enqueueHarnessReport, enqueue,
   hasApprovedPreToolUse, reconcileResultUsage, waitingClaudeHook, type ModelUsageDifferences, type SessionCheckpoint } from './checkpoint.js';
@@ -177,7 +178,7 @@ export function reattachSession(store: CheckpointFile, verified: TreeIdentityRep
     return live.target;
   }
   let thisInitialize: string | undefined;
-  const sdk = attachClaude(config, initial.vendorSessionId, pipe, {
+  const sdk = claudeReattach.attachClaude(config, initial.vendorSessionId, pipe, {
     hooks: { PreToolUse: [{ ...ports.hooks.PreToolUse[0], hooks: ports.hooks.PreToolUse[0].hooks.map(hook =>
       async (input, toolId, context) => {
         try {
@@ -246,7 +247,7 @@ export function reattachSession(store: CheckpointFile, verified: TreeIdentityRep
           if (reports.some(report => report.kind === 'driver.terminal')) delete state.active;
           if (!round) claudeSelfWake(state, line, turn, frame.sequence, observedAtMs, ports.modelUsageDifferences, opening?.session);
           if (msg.type === 'control_response') {
-            const listed = listedPermissions(msg, initializeId);
+            const listed = claudeReattach.listedPermissions(msg, initializeId);
             if (listed && initializeId) {
               // Only the old host's callbacks. The CLI lists only can_use_tool, so an inherited one stays
               // while it is listed. An unanswered PreToolUse ended with the old host. An answered (admitted)

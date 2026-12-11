@@ -11,7 +11,7 @@ import type { RegisteredWorkspaceRoot, WorkspaceRef } from '@rawdesk/contracts/b
 import { getValidator as baseValidator } from '@rawdesk/contracts/base/validate';
 import type { ResolvedWorkspace } from '@rawdesk/contracts/driver';
 import type { FrameHeader, InstanceAddress, TreeChallenge, TreeIdentityReport, TreeInput } from '@rawdesk/contracts/tree';
-import { bootId, readProcessSnapshot, readProcessStates, socketPeerPid, spawnProxy, verifyTreeProcessIdentity } from '@rawdesk/process-platform/process-identity';
+import * as processIdentity from '@rawdesk/process-platform/process-identity';
 import { challengeTree } from './control.js';
 import { recordedIdentity, reserveLaunch, saveEntry } from './inventory.js';
 
@@ -39,7 +39,7 @@ export async function challengeProxy(versionRoot: string, pid: number, path: str
   try {
     socket.on('error', () => socket.destroy());
     await once(socket, 'connect');
-    if (await socketPeerPid(versionRoot, socket) !== pid) throw new Error('Wrong tree control endpoint');
+    if (await processIdentity.socketPeerPid(versionRoot, socket) !== pid) throw new Error('Wrong tree control endpoint');
     if (socket.destroyed || socket.readableEnded) throw socket.errored ?? new Error('Proxy disconnected during identity check');
     const lines = createInterface({ input: socket });
     try {
@@ -63,7 +63,7 @@ export async function startTree(request: TreeChallenge, expected: FrameHeader, h
   proxyHeader(requestId: string): FrameHeader;
 }): Promise<TreeIdentityReport> {
   if (!isDeepStrictEqual(request.header, expected) || expected.protocolMajor !== 1) throw new Error('Wrong supervisor link');
-  const boot = await bootId(host.versionRoot);
+  const boot = await processIdentity.bootId(host.versionRoot);
   const executable = process.platform === 'win32' && !host.executable.toLowerCase().endsWith('.exe')
     ? host.executable + '.exe' : host.executable;
   const reservation = await reserveLaunch(host.instanceRoot, {
@@ -72,8 +72,8 @@ export async function startTree(request: TreeChallenge, expected: FrameHeader, h
   }, executable);
   const entry = reservation.entry;
   if (reservation.created) {
-    const pid = await spawnProxy(host.versionRoot, executable, host.args, host.environment);
-    const processes = await readProcessSnapshot(host.versionRoot);
+    const pid = await processIdentity.spawnProxy(host.versionRoot, executable, host.args, host.environment);
+    const processes = await processIdentity.readProcessSnapshot(host.versionRoot);
     const proxy = processes.get(pid);
     if (!proxy || proxy.processGroupId !== pid) throw new Error('Cannot establish proxy process identity');
     entry.proxy = proxy;
@@ -84,8 +84,8 @@ export async function startTree(request: TreeChallenge, expected: FrameHeader, h
   const challenge: TreeChallenge = { kind: 'tree.challenge', tree: entry.tree, challenge: randomUUID(),
     header: host.proxyHeader(randomUUID()) };
   const reply = await challengeProxy(host.versionRoot, inventory.proxy.pid, entry.controlSocket, challenge);
-  const states = await readProcessStates(host.versionRoot);
-  const verified = verifyTreeProcessIdentity(states, inventory, challenge, reply)?.report;
+  const states = await processIdentity.readProcessStates(host.versionRoot);
+  const verified = processIdentity.verifyTreeProcessIdentity(states, inventory, challenge, reply)?.report;
   if (!verified) throw new Error('Proxy challenge or kernel process identity mismatch');
   if (verified.agent && !entry.agent) await saveEntry(host.instanceRoot, { ...entry, agent: verified.agent }, false);
   return { ...verified, challenge: request.challenge, header: { ...expected, sender: expected.receiver, receiver: expected.sender } };

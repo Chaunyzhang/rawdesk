@@ -30,6 +30,9 @@ export const wire = (method: string, target: WireCommandEnvelope['target'], para
   ({ protocolMajor: 1, method, target, params, commandId });
 const unused = (): never => { throw new Error('Unexpected fixture service'); };
 
+const builtMain = new URL('../../target/src/main.js', import.meta.url);
+const readerEntry = existsSync(builtMain) ? builtMain : new URL('../../src/main.js', import.meta.url);
+
 export function office(root: string, world: WorldAddress, other: PeerIdentity, transport: ArtifactTransport & PeerMailTransport) {
   const store = proofWorld(root, world);
   const { options, db, owner, workspace } = store;
@@ -61,7 +64,7 @@ export function office(root: string, world: WorldAddress, other: PeerIdentity, t
   const identity = { workspace, volumeId: String(resolved.dev), fileId: String(resolved.ino) };
   const head = 'a'.repeat(40);
   const artifactStore = createDeliveryStore({ holder: options.instance, root: join(options.endpoint.instanceRoot, 'worlds',
-    'world-' + world.worldId, 'artifacts'), worktrees: {
+    'world-' + world.worldId, 'artifacts'), testSkipSync: true, worktrees: {
     async identify(tree) {
       const st = statSync(sourceRoot, { bigint: true });
       if (tree.checkout.volumeId !== String(st.dev) || tree.checkout.fileId !== String(st.ino) || tree.baseCommit !== head) unused();
@@ -80,8 +83,7 @@ export function office(root: string, world: WorldAddress, other: PeerIdentity, t
   const context = sessionReadContext(world, async q => snapshotReader(db)(q));
   const getQueries = () => {
     if (queries) return queries;
-    const built = new URL('../../target/src/main.js', import.meta.url);
-    readers = createFinalReaders(existsSync(built) ? built : new URL('../../src/main.js', import.meta.url));
+    readers ??= createFinalReaders(readerEntry);
     queries = worldReaders(options, controls(options, new SharedArrayBuffer(256)), readers);
     return queries;
   };

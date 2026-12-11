@@ -5,9 +5,10 @@ import { randomUUID } from 'node:crypto';
 
 // Discovery carries only a location. Selection and trust always go through the same TLS handshake as manual entry.
 const group = '239.255.82.68', port = 45836;
-export async function announcePairing(host: string, servicePort: number) {
+export async function announcePairing(host: string, servicePort: number,
+  options?: { testCreateSocket?: typeof createSocket }) {
   if (!isIPv4(host) || host === '0.0.0.0') throw new Error('Pairing announcements require an IPv4 interface address');
-  const socket = createSocket({ type: 'udp4', reuseAddr: true });
+  const socket = (options?.testCreateSocket ?? createSocket)({ type: 'udp4', reuseAddr: true });
   const searches = new Map<string, Set<string>>();
   const stopped = new AbortController();
   socket.on('error', () => stopped.abort());

@@ -50,7 +50,7 @@ it('enforces MCP HTTP session tokens and returns live delivery status over a rea
     const createCmd = { protocolMajor: 1 as const, commandId: 'c1', method: 'organization.create' as const, target: host,
       params: { workspace } };
     const realWorld = worldAddressFor(createCmd, realOwner);
-    dbA = openWorldDatabase({ path: dbPath, world: realWorld, testSkipFullfsync: true });
+    dbA = openWorldDatabase({ path: dbPath, world: realWorld, testSkipSync: true });
     const realWriter = worldTransactions(dbA, realWorld);
     const realScope = { scope: 'world' as const, worldId: realWorld.worldId };
     const mail = mailHandlers(realWorld, dir);

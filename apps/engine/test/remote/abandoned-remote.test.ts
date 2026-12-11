@@ -11,10 +11,11 @@ import { put } from '../../src/execution/wake.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { world, editor, fixture, host, owner } from '../support/world.js';
 import { opened, execution, route } from '../support/remote-route.js';
+import { borrowMemoryWorldDb } from '../support/db-pool.js';
 
 it.each(['terminal', 'usage', 'meterReading', 'subagent', 'empty terminal', 'empty tokens'])('keeps abandoned %s replays on the original ledger', async kind => {
   const f = fixture(), second = { ...world, worldId: 'second' };
-  const other = openWorldDatabase({ path: ':memory:', world: second });
+  const other = borrowMemoryWorldDb(second, false).db;
   try {
     const { round, tree, permit, launch, budget } = opened(f);
     const target = { round, vendorSessionId: round.sessionId, vendorConnectionGeneration: 1 };

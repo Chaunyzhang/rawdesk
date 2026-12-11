@@ -26,12 +26,13 @@ import { prepareAdoption } from '../../src/execution/vendor-turn.js';
 import { clearRetiredWorkerWakes, prepareMailWake, put, seatWorkspace, type MailIntent, type WakeRequest } from '../../src/execution/wake.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { account, editor, fixture, host, owner, repo, studio, world } from '../support/world.js';
+import { borrowMemoryWorldDb } from '../support/db-pool.js';
 import { header, link, scope } from '../support/role-commands.js';
 
 const reminderId = unsentReminderId(editor.roleId);
 const backoffStepsMs = [60_000, 300_000, 1_800_000, 3_600_000, 3_600_000] as const;
 
-function failing(initialClockMs = Date.parse('2026-12-09T10:00:00Z'), db = openWorldDatabase({ path: ':memory:', world })) {
+function failing(initialClockMs = Date.parse('2026-12-09T10:00:00Z'), db = borrowMemoryWorldDb(world, false).db) {
   const f = fixture(db);
   onTestFinished(() => f.db.close());
   f.post(scope, 'new', repo, editor);
@@ -198,7 +199,7 @@ it('persists backoff deadlines in storage and resumes the remaining wait after a
   const dir = mkdtempSync(join(tmpdir(), 'rawdesk-unsent-restart-'));
   const dbPath = join(dir, 'world.sqlite');
   let clockMs = Date.parse('2026-12-09T11:00:00Z');
-  const firstDb = openWorldDatabase({ path: dbPath, world, testSkipFullfsync: true });
+  const firstDb = openWorldDatabase({ path: dbPath, world, testSkipSync: true });
   const first = fixture(firstDb);
   let closedFirst = false;
   let reopenDb: ReturnType<typeof openWorldDatabase> | undefined;
@@ -238,7 +239,7 @@ it('persists backoff deadlines in storage and resumes the remaining wait after a
   closedFirst = true;
 
   const restartAt = clockMs + 20_000;
-  reopenDb = openWorldDatabase({ path: dbPath, world, testSkipFullfsync: true });
+  reopenDb = openWorldDatabase({ path: dbPath, world, testSkipSync: true });
   expect(recoverWakeWork(reopenDb, restartAt)).toMatchObject({ mail: [], nextSchedule: clockMs + 60_000 });
 
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setImmediate', 'clearImmediate', 'Date'], now: restartAt });

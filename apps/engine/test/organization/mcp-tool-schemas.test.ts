@@ -12,6 +12,7 @@ import { callCli, createSessionTools, sessionHttpReply } from '../../src/mcp/ser
 import { groups, worldSessions } from '../../src/runtime/readers.js';
 import { readWorldView } from '../../src/runtime/world-views.js';
 import { mailHandlers } from '../../src/server.js';
+import { borrowMemoryWorldDb } from '../support/db-pool.js';
 
 type ListedTool = {
   name: string;
@@ -72,7 +73,7 @@ function createMcpHarness() {
   const pm = role('pm');
   const worker = role('temp-worker');
 
-  const db = openWorldDatabase({ path: ':memory:', world });
+  const db = borrowMemoryWorldDb(world).db;
   const writer = worldTransactions(db, world, checkSessionWrite);
   const mail = mailHandlers(world);
   expect(execute(writer, seed, owner, mail('organization.create')).status).toBe('applied');

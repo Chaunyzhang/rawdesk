@@ -20,7 +20,7 @@ it('publishes contract-valid devices.changed for a signed first pairing at gener
   const root = mkdtempSync(join(tmpdir(), 'rd-pair-event-'));
   const address = { deviceId: 'a', instanceId: 'host' }, world = { ...address, worldId: 'studio' };
   try {
-    const db = openWorldDatabase({ path: join(root, 'world.sqlite'), world, testSkipFullfsync: true });
+    const db = openWorldDatabase({ path: join(root, 'world.sqlite'), world, testSkipSync: true });
     try {
       const caller = { principal: 'owner' as const, source: address, sourceGeneration: 1, subjectId: 'owner' };
       const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });

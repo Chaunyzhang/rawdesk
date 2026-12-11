@@ -2,8 +2,11 @@ import { EventEmitter } from 'node:events';
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import * as processIdentity from '@rawdesk/process-platform/process-identity';
 import { nativeProgram } from '@rawdesk/process-platform/process-identity';
+import * as hostPlatform from '../../src/host-platform.js';
+import * as probeProcess from '../../src/probe-process.js';
 import { vendorHosts } from '../../src/vendor-hosts.js';
 
 const carrier = Object.assign(new EventEmitter(), {
@@ -12,25 +15,30 @@ const carrier = Object.assign(new EventEmitter(), {
   send: vi.fn(),
   disconnect() { this.connected = false; carrier.emit('disconnect'); },
 });
-vi.mock('node:child_process', async original => {
-  const { promisify } = await import('node:util');
-  return {
-    ...await original<typeof import('node:child_process')>(),
-    fork: () => carrier,
-    execFile: Object.assign(vi.fn(), {
-      [promisify.custom]: async (program: string, argsOrOpts: readonly string[] | object = []) => {
-        const args = Array.isArray(argsOrOpts) ? argsOrOpts : [];
-        if (program === '/usr/sbin/sysctl') return { stdout: args.includes('-n') ? '1024 4096 100' : 'boot' };
-        if (program.endsWith('/bin/process-identity')) {
-          return { stdout: args.includes('--count') ? '10' : JSON.stringify([{
-            pid: process.pid, parentPid: process.ppid, processGroupId: process.pid, startedAtUnixMicros: 1, rssBytes: 1024,
-          }]) };
-        }
-        return { stdout: JSON.stringify({ sharedSessionRecovery: true, sharedHost: true }) };
-      },
-    }),
-  };
+
+beforeEach(() => {
+  carrier.connected = true;
+  carrier.removeAllListeners();
+  carrier.unref.mockReset();
+  carrier.send.mockReset();
+  vi.spyOn(hostPlatform, 'forkDriverHost').mockImplementation(() => carrier as never);
+  vi.spyOn(probeProcess, 'runExecFile').mockImplementation((async (program: string, argsOrOpts: readonly string[] | object = []) => {
+    const args = Array.isArray(argsOrOpts) ? argsOrOpts : [];
+    if (program === '/usr/sbin/sysctl') return { stdout: args.includes('-n') ? '1024 4096 100' : 'boot', stderr: '' };
+    if (program.endsWith('/bin/process-identity')) {
+      return { stdout: args.includes('--count') ? '10' : JSON.stringify([{
+        pid: process.pid, parentPid: process.ppid, processGroupId: process.pid, startedAtUnixMicros: 1, rssBytes: 1024,
+      }]), stderr: '' };
+    }
+    return { stdout: JSON.stringify({ sharedSessionRecovery: true, sharedHost: true }), stderr: '' };
+  }) as never);
+  vi.spyOn(processIdentity, 'bootId').mockResolvedValue('boot');
+  vi.spyOn(processIdentity, 'readProcessSnapshot').mockResolvedValue(new Map([[process.pid, {
+    pid: process.pid, parentPid: process.ppid, processGroupId: process.pid, startedAtUnixMicros: 1,
+  }]]));
 });
+
+afterEach(() => { vi.restoreAllMocks(); });
 
 // Stage-2 shipped on macOS. The fixture stubs the Darwin kernel probes and fork-based host carrier.
 it.runIf(process.platform === 'darwin')('guardian shutdown disconnects the carrier without releasing either bound session', async () => {

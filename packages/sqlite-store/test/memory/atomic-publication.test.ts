@@ -66,7 +66,7 @@ function seedWorldRoles(db: DatabaseSync, timings: WriterTxSample[] = [], nowMs 
 it('publishes memory originals, relations, message map, and entries atomically on commit without background collection', () => {
   const dir = mkdtempSync(join(tmpdir(), 'rd-g06-atomic-'));
   const dbPath = join(dir, 'world.sqlite');
-  const writeDb = openWorldDatabase({ path: dbPath, world, testSkipFullfsync: true });
+  const writeDb = openWorldDatabase({ path: dbPath, world, testSkipSync: true });
   const readDb = new DatabaseSync(dbPath, { readOnly: true });
   try {
     expect(writeDb.prepare("SELECT name FROM sqlite_schema WHERE name='conversations_blind_reply'").get()).toBeUndefined();
@@ -292,7 +292,7 @@ it('publishes zero-local-role mail as world-owned original without fabricating r
   const paths = baselinePaths(updateId);
   const baseDbPath = join(dir, paths.database);
   mkdirSync(dirname(baseDbPath), { recursive: true });
-  const db = openWorldDatabase({ path: baseDbPath, world, testSkipFullfsync: true });
+  const db = openWorldDatabase({ path: baseDbPath, world, testSkipSync: true });
   try {
     const writer = seedWorldRoles(db);
     const roundRef = { role: roleA, attemptId: 'att-appr', sessionId: 's-appr', occupancyGeneration: 1, roundId: 'r-appr' };

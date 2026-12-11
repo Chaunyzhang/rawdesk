@@ -18,7 +18,7 @@ it('timestamps inbox items written without optional times across read, reopen an
   const path = join(directory, 'world.sqlite');
   let db: DatabaseSync | undefined;
   try {
-    db = openWorldDatabase({ path, world, testSkipFullfsync: true });
+    db = openWorldDatabase({ path, world, testSkipSync: true });
     expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(worldSchemaVersion);
 
     const untimed: InboxItem = { itemId: 'new', kind: 'runtime.failed', sourceId: 'new',

@@ -14,7 +14,7 @@ it('finds a closed handoff receipt through the action index', () => {
   const dir = mkdtempSync(join(tmpdir(), 'rd-g18-index-'));
   try {
     const path = join(dir, 'world.sqlite');
-    openWorldDatabase({ path, world, testSkipFullfsync: true }).close();
+    openWorldDatabase({ path, world, testSkipSync: true }).close();
     const statements: string[] = [], opened = new Set<DatabaseSync>();
     const prepare = DatabaseSync.prototype.prepare;
     const spy = vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function (this: DatabaseSync, sql: string) {

@@ -1,6 +1,6 @@
 import { hostSystemEnvironment, vendorDescendants } from './host-platform.js';
-import { driverDeclaration } from './driver-declaration.js';
-import { probeOutput } from './probe-process.js';
+import * as driverDeclarationMod from './driver-declaration.js';
+import * as probeProcess from './probe-process.js';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { isDeepStrictEqual as equal } from 'node:util';
@@ -9,8 +9,8 @@ import { sameWorld, sameInstance } from '@rawdesk/contracts/devices';
 import type { InstanceAddress, WorldAddress } from '@rawdesk/contracts/base';
 import { loginObservationFor, type AccountProbeResult, type AgentModel, type AgentPermissionMode, type RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { TreeRef, VendorRoundRef } from '@rawdesk/contracts/driver';
-import { bootId, sameProcess, readProcessSnapshot, verifyTreeIdentity } from '@rawdesk/process-platform/process-identity';
-import { challengeTree } from './control.js';
+import * as processIdentity from '@rawdesk/process-platform/process-identity';
+import * as control from './control.js';
 import type { Host } from './host-session.js';
 import { ColdStarts, directoryIdentity, subscriptionDirectory } from './cold-start.js';
 import { readRecord, readLaunch, recordedIdentity } from './inventory.js';
@@ -18,7 +18,7 @@ import { readRecord, readLaunch, recordedIdentity } from './inventory.js';
 export async function installedAccountStatus(instanceRoot: string, versionRoot: string, config: {
   driverId: string; accountRef: string; executable: string; configDir: string;
 }, signal?: AbortSignal, home?: string) {
-  const stdout = await probeOutput(process.execPath,
+  const stdout = await probeProcess.probeOutput(process.execPath,
     [join(versionRoot, 'bin/driver-host.js'), '--account-status', JSON.stringify(config)],
     { cwd: instanceRoot, env: { ...hostSystemEnvironment(), PATH: process.env.PATH, ...(home && { HOME: home, USERPROFILE: home }) }, signal, timeout: 7500 });
   return JSON.parse(stdout) as AccountProbeResult | null;
@@ -32,14 +32,14 @@ export async function installedModels(instanceRoot: string, versionRoot: string,
   signal?.throwIfAborted();
   const run = async () => {
     // The same home as discovery, so the owner's default Claude directory is recognised the same way.
-    const stdout = await probeOutput(process.execPath,
+    const stdout = await probeProcess.probeOutput(process.execPath,
       [join(versionRoot, 'bin/driver-host.js'), '--models', JSON.stringify(config)],
       { cwd: instanceRoot, env: { ...hostSystemEnvironment(), PATH: process.env.PATH, HOME: home, USERPROFILE: home }, signal, timeout: 10000 });
     return JSON.parse(stdout) as { models: AgentModel[]; permissionModes?: AgentPermissionMode[]; observedAtMs: number; sourceRef: string };
   };
   if (config.driverId !== 'agy') return run();
   if (!options?.execution) throw new Error('Missing execution identity for agy model probe');
-  const gate = new ColdStarts({ instanceRoot, versionRoot, execution: options.execution, bootId: await bootId(versionRoot) });
+  const gate = new ColdStarts({ instanceRoot, versionRoot, execution: options.execution, bootId: await processIdentity.bootId(versionRoot) });
   return gate.withProbe(config.configDir, config.driverId, run, signal);
 }
 
@@ -52,14 +52,14 @@ export async function probeHostAccount(instanceRoot: string, versionRoot: string
       (remote ? !sameWorld(remote, session.round.role) || sameInstance(remote, execution) : !sameInstance(execution, session.round.role))) return;
   const entry = await readLaunch(instanceRoot, tree.launchId);
   if (!entry?.proxy || !entry.agent || !equal(entry.tree, tree) || !equal(entry.execution, execution) || (remote && !sameInstance(entry.controller, remote))) return;
-  const processes = await readProcessSnapshot(versionRoot);
-  const alive = (p: NonNullable<typeof entry.agent>) => processes.has(p.pid) && sameProcess(processes.get(p.pid)!, p);
+  const processes = await processIdentity.readProcessSnapshot(versionRoot);
+  const alive = (p: NonNullable<typeof entry.agent>) => processes.has(p.pid) && processIdentity.sameProcess(processes.get(p.pid)!, p);
   const treeExited = !alive(entry.agent) && !alive(entry.proxy);
   const current = () => host && hosts.get(tree.launchId) === host && !host.closing && host.verified && !signal.aborted;
   let sample: (AccountProbeResult & Record<string, unknown>) | undefined;
   const installed = await readRecord<{ accounts?: Record<string, { executable: string; configDir: string; driverId: string; authMode?: string }> }>(
     join(instanceRoot, 'execution.json'));
-  const policy = await driverDeclaration(host?.versionRoot ?? versionRoot, driverId);
+  const policy = await driverDeclarationMod.driverDeclaration(host?.versionRoot ?? versionRoot, driverId);
   const configVersion = String(account.version);
   const profile = installed?.accounts && Object.hasOwn(installed.accounts, configRef) ? installed.accounts[configRef] : undefined;
   if (!profile?.executable || !profile.configDir || profile.driverId !== driverId || (profile.authMode && profile.authMode !== authMode)) return;
@@ -91,8 +91,8 @@ export async function probeHostAccount(instanceRoot: string, versionRoot: string
         host.open.permit.binding.accountRef !== account.accountRef || host.open.permit.binding.accountConfigVersion !== configVersion ||
         !equal(host.open.permit.binding.execution, execution)) return;
     const challenge = { kind: 'tree.challenge' as const, tree, challenge: randomUUID(), header: { ...host.header, requestId: randomUUID() } };
-    const reply = await challengeTree(entry.controlSocket, challenge);
-    const verified = verifyTreeIdentity(processes, recordedIdentity(entry), challenge, reply);
+    const reply = await control.challengeTree(entry.controlSocket, challenge);
+    const verified = processIdentity.verifyTreeIdentity(processes, recordedIdentity(entry), challenge, reply);
     if (!verified?.agent || !equal(verified.activeRound, session.round) || !current()) return;
     const id = randomUUID();
     sample = await new Promise<Record<string, unknown> | undefined>(resolve => {

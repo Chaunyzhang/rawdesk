@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type {
   FrameHeader, InstanceAddress, ProcessIdentity, RoundRef, TreeChallenge, TreeIdentityReport, TreeRef,
 } from '@rawdesk/contracts/tree';
-import { bootId, readProcessSnapshot, socketPeerPid, verifyTreeIdentity } from '@rawdesk/process-platform/process-identity';
+import * as processIdentity from '@rawdesk/process-platform/process-identity';
 import { challengeProxy } from './start-tree.js';
 import { challengeTree, replyHeader } from './control.js';
 import { readInventory, recordedIdentity, type InventoryEntry } from './inventory.js';
@@ -29,7 +29,7 @@ export async function registerTreeController(versionRoot: string, entry: Invento
   try {
     socket.on('error', () => socket.destroy());
     await once(socket, 'connect');
-    if (await socketPeerPid(versionRoot, socket) !== entry.proxy?.pid) throw new Error('Wrong registration endpoint');
+    if (await processIdentity.socketPeerPid(versionRoot, socket) !== entry.proxy?.pid) throw new Error('Wrong registration endpoint');
     if (socket.destroyed || socket.readableEnded) throw socket.errored ?? new Error('Proxy disconnected during identity check');
     signal?.throwIfAborted();
     socket.end(JSON.stringify({ tree: entry.tree, header }) + '\n');
@@ -63,7 +63,7 @@ export async function reconnectTree(entry: InventoryEntry, device: DeviceSnapsho
     kind: 'tree.challenge', tree: entry.tree, challenge: randomUUID(), header: proxyHeader,
   };
   const response = await challengeOriginal(entry.controlSocket, challenge);
-  const identity = verifyTreeIdentity(device.processes, inventory, challenge, response);
+  const identity = processIdentity.verifyTreeIdentity(device.processes, inventory, challenge, response);
   if (!identity || !isDeepStrictEqual(identity.activeRound, expectedRound) ||
       (expectedRound && !identity.agent)) {
     throw new Error('Original process tree or round could not be confirmed');
@@ -83,8 +83,8 @@ export async function reconnectInventory(instanceRoot: string, versionRoot: stri
   const entries = await readInventory(instanceRoot);
   if (!entries.length) return [];
   const [processes, boot] = await Promise.all([
-    readProcessSnapshot(versionRoot),
-    bootId(versionRoot),
+    processIdentity.readProcessSnapshot(versionRoot),
+    processIdentity.bootId(versionRoot),
   ]);
   const device = { execution, bootId: boot, processes };
   return Promise.all(entries.map(async entry => {

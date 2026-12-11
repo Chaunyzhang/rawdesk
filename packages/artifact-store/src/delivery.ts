@@ -113,7 +113,7 @@ export function nativeStoreError(error: Error & { code?: number | string }): nev
 }
 
 // Hash exactly the bytes being published. Only complete, synced files become visible by digest.
-async function storeFile(root: string, ownerDirectory: string, source: string, checkout: string) {
+async function storeFile(root: string, ownerDirectory: string, source: string, checkout: string, skipSync = false) {
   const directory = join(root, ownerDirectory);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const temporary = join(directory, randomUUID() + '.tmp');
@@ -140,13 +140,13 @@ async function storeFile(root: string, ownerDirectory: string, source: string, c
         }
         const after = await input.stat({ bigint: true });
         if (BigInt(byteLength) !== before.size || after.ctimeNs !== before.ctimeNs) conflict('params.file');
-        await output.sync();
+        if (!skipSync) await output.sync();
       } finally { await output.close(); }
       const digest = hash.digest('hex');
       const contentRef = posix.join(ownerDirectory, digest);
       try { await link(temporary, join(root, contentRef)); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-      await syncPublishedDirectories(directory, root);
+      if (!skipSync) await syncPublishedDirectories(directory, root);
       return { digest, contentRef, byteLength };
     } finally { await unlink(temporary); }
   } finally { await input.close(); }
@@ -161,6 +161,8 @@ export interface DeliveryServices {
   // Receiver supplies the addressed world's committed snapshot and current read authority.
   readWorld<T>(world: WorldAddress, read: (tx: WorldReader) => T): Promise<T>;
   canRead(tx: WorldReader, caller: AuthenticatedCaller, assignment: Assignment): boolean;
+  /** Test-only flag to bypass fsync during disposable tmpdir runs. Production callers leave this unset. */
+  testSkipSync?: boolean;
 }
 
 export function createDeliveryStore(services: DeliveryServices): ArtifactPort {
@@ -191,7 +193,7 @@ export function createDeliveryStore(services: DeliveryServices): ArtifactPort {
         source = await realpath(source).catch(sourceError);
         if (!inside(top, source)) conflict('params.file');
       }
-      const { digest, contentRef, byteLength } = await storeFile(root, ownerDirectory, source, top);
+      const { digest, contentRef, byteLength } = await storeFile(root, ownerDirectory, source, top, Boolean(services.testSkipSync));
       if ((await worktrees.identify(tree)).head !== commit) conflict('params.commit');
       return { ref: { holder, artifactId, version, digest }, assignmentId, worktreeId, commit, tests,
         ...(pullRequest && { pullRequest }), contentRef, byteLength };

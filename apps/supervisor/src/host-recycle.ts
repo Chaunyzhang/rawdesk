@@ -4,7 +4,7 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import type { InstanceAddress } from '@rawdesk/contracts/base';
 import type { TreeChallenge } from '@rawdesk/contracts/tree';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
-import { readProcessSnapshot, verifyTreeIdentity } from '@rawdesk/process-platform/process-identity';
+import * as processIdentity from '@rawdesk/process-platform/process-identity';
 import { challengeTree, replyHeader } from './control.js';
 import { attachDriver } from './host-reconnect.js';
 import { hostObservationRequest, hostRequest, type Host, type HostMessage, type HostSession, type OriginalDispatch } from './host-session.js';
@@ -31,7 +31,7 @@ export function transferLiveTree(current: Host, original: OriginalDispatch, port
       if (!ports.owns() || !equal(request.tree, tree) || !equal(request.header, { ...header, requestId: request.header.requestId }))
         throw Error('Original control binding changed');
       const reply = await challengeTree(entry.controlSocket, request);
-      const verified = verifyTreeIdentity(await readProcessSnapshot(ports.directory), inventory, request, reply);
+      const verified = processIdentity.verifyTreeIdentity(await processIdentity.readProcessSnapshot(ports.directory), inventory, request, reply);
       if (!verified?.agent || !equal(verified.activeRound, round)) throw Error('Original native process or round changed');
       return verified;
     };

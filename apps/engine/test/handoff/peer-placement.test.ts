@@ -1,9 +1,11 @@
-import { setup, execution, workspace, unused } from './peer-placement-fixture.js';
+import { drainPlacementPool, setup, execution, workspace, unused } from './peer-placement-fixture.js';
 import { randomUUID } from 'node:crypto';
 import { BroadcastChannel } from 'node:worker_threads';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, it, vi } from 'vitest';
+import { afterAll, expect, it, vi } from 'vitest';
+
+afterAll(() => { drainPlacementPool(); });
 import { limitTargetId, setLimit, ledgerId } from '@rawdesk/budget/limits';
 import * as brokerPort from '../../src/execution/broker.js';
 import * as roleInput from '../../src/execution/role-input.js';

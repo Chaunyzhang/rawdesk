@@ -1,25 +1,8 @@
 import { EventEmitter } from 'node:events';
-import { mkdtemp, rename, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
-
-vi.mock('node:fs/promises', async original => {
-  const actual = await original<typeof import('node:fs/promises')>();
-  return {
-    ...actual,
-    open: async (...args: Parameters<typeof actual.open>) => {
-      const fd = await actual.open(...args);
-      fd.sync = async () => {};
-      return fd;
-    },
-  };
-});
-vi.mock('@rawdesk/process-platform/files', async original => ({
-  ...(await original<typeof import('@rawdesk/process-platform/files')>()),
-  replaceFile: (from: string, to: string) => rename(from, to),
-  syncDirectory: async () => {},
-}));
 import type { ApprovalPending, HostSession, VendorRoundRef } from '@rawdesk/contracts/driver';
 import { adoptDigest, openRoundDigest, type AdoptVendorTurn, type ExecutionFrame, type LiveExecution } from '@rawdesk/contracts/harness';
 import type { TreeIdentityReport, TreeOutput } from '@rawdesk/contracts/tree';
@@ -49,7 +32,7 @@ async function hosted(options: { permissionMode?: string; permitPermissionMode?:
   const dir = await mkdtemp(join(tmpdir(), 'rd-pm-claude-host-'));
   const { seat, tree, open, workspace, permit } = setup('A', sdk.claudeDriverVersion);
   const checkpointPath = join(dir, 'state');
-  const store = await CheckpointFile.load(checkpointPath, tree, 1, 'vendor-A');
+  const store = await CheckpointFile.load(checkpointPath, tree, 1, 'vendor-A', { testSkipSync: true });
   const ended = Promise.withResolvers<void>();
   onTestFinished(async () => {
     startHandlers.delete(dir);
@@ -336,7 +319,7 @@ it('persists ownerAnswer in checkpoint across host restart and delivers both pre
   await h.store.release();
 
   // New host loads the same checkpoint and reattaches.
-  const store2 = await CheckpointFile.load(h.checkpointPath, h.tree, 1, 'vendor-A');
+  const store2 = await CheckpointFile.load(h.checkpointPath, h.tree, 1, 'vendor-A', { testSkipSync: true });
   onTestFinished(async () => { await store2.release(); });
   let reattachCallbacks!: Parameters<typeof claudeReattach.attachClaude>[3];
   vi.spyOn(claudeReattach, 'attachClaude').mockImplementation((_cfg, _id, _pipe, cb) => {
@@ -412,7 +395,7 @@ it('rejects ownerAnswer for non-ownerAsk requests, verifies permit permissionMod
   // reattach rejects when resolved config.permissionMode !== admission.permit.binding.permissionMode.
   await openRound1(ask);
   await ask.store.release();
-  const storeRe = await CheckpointFile.load(ask.checkpointPath, ask.tree, 1, 'vendor-A');
+  const storeRe = await CheckpointFile.load(ask.checkpointPath, ask.tree, 1, 'vendor-A', { testSkipSync: true });
   onTestFinished(async () => { await storeRe.release(); });
   const sessionRe = new HostedSession(storeRe, {
     proxy: { tree: ask.tree, header, launch: vi.fn() as never, write: vi.fn(), acknowledge: vi.fn() },

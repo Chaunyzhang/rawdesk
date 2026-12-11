@@ -60,6 +60,8 @@ export interface BaselinePreparation {
   configurationFile(version: ConfigurationVersion): Promise<{ file: string; digest: string }>;
   pinReferences(files: readonly (BaselineReference & { file: string; bytes?: number })[], directory: string): Promise<BaselineReference[]>;
   updater: Pick<UpdaterPort, 'signBaseline'>;
+  /** Test-only override for directory rename (e.g. simulating Windows EPERM). Production callers leave unset. */
+  testRename?: typeof rename;
 }
 
 async function syncFile(path: string) {
@@ -76,6 +78,8 @@ async function readSignedFile(directory: string): Promise<SignedBaseline | undef
 
 async function prepareSignedCandidate(options: BaselinePreparation, updateId: string, directory: string) {
   const { database } = options;
+  const skipSync = Boolean(database.testSkipSync);
+  const skipFullfsync = Boolean(database.testSkipSync || database.testSkipFullfsync);
   const filename = basename(baselinePaths(updateId).database);
   const parent = dirname(directory);
   await mkdir(parent, { recursive: true, mode: 0o700 });
@@ -102,8 +106,10 @@ async function prepareSignedCandidate(options: BaselinePreparation, updateId: st
 
     // A standalone reader must be able to open page one without a WAL or shared-memory file.
     const standalone = new DatabaseSync(destination);
-    try { standalone.exec('PRAGMA synchronous=FULL; PRAGMA fullfsync=ON; PRAGMA journal_mode=DELETE'); }
-    finally { standalone.close(); }
+    try {
+      standalone.exec(skipSync ? 'PRAGMA synchronous=OFF; PRAGMA fullfsync=OFF; PRAGMA journal_mode=MEMORY'
+        : `PRAGMA synchronous=FULL; PRAGMA fullfsync=${skipFullfsync ? 'OFF' : 'ON'}; PRAGMA journal_mode=DELETE`);
+    } finally { standalone.close(); }
 
     const copy = openBaselineCopy(destination);
     let pinned;
@@ -121,13 +127,16 @@ async function prepareSignedCandidate(options: BaselinePreparation, updateId: st
       }
       pinned = await options.pinReferences(files, temporary);
     } finally { copy.close(); }
-    await syncFile(destination);
-    await syncDirectory(temporary);
+    if (!skipSync) {
+      await syncFile(destination);
+      await syncDirectory(temporary);
+    }
 
+    const move = options.testRename ?? rename;
     // Only an unsigned candidate can be left here by an interrupted attempt.
     // The exclusive world claim covers candidate replacement through publication.
     try {
-      await rename(temporary, directory);
+      await move(temporary, directory);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (process.platform === 'win32' && code === 'EPERM') {
@@ -137,12 +146,14 @@ async function prepareSignedCandidate(options: BaselinePreparation, updateId: st
       const old = openBaselineCopy(join(directory, filename));
       try { verifyWorld(old, database.world); } finally { old.close(); }
       if (await readSignedFile(directory)) throw new Error('Baseline already signed');
-      await rename(directory, join(workspace, 'discarded'));
-      await rename(temporary, directory);
+      await move(directory, join(workspace, 'discarded'));
+      await move(temporary, directory);
     }
     installedUnsigned = true;
-    await syncDirectory(parent);
-    await syncDirectory(dirname(parent));
+    if (!skipSync) {
+      await syncDirectory(parent);
+      await syncDirectory(dirname(parent));
+    }
     const manifest = await inspectBaseline(options.instanceRoot, database.world, updateId);
     if (manifest.commitSequence !== cut.commitSequence || !isDeepStrictEqual(manifest.references, pinned)) {
       throw new Error('Prepared baseline differs from the fixed cut or pinned files');
@@ -152,8 +163,8 @@ async function prepareSignedCandidate(options: BaselinePreparation, updateId: st
     const signed = await verifyBaseline(options.instanceRoot, database.world, updateId, reply);
     const destinationEnvelope = join(directory, baselineManifestFile);
     const envelope = process.platform === 'win32' ? destinationEnvelope + '.tmp' : join(workspace, baselineManifestFile);
-    await writeFile(envelope, JSON.stringify(signed), { flag: 'wx', mode: 0o600, flush: true });
-    if (process.platform === 'win32') await replaceFile(envelope, destinationEnvelope);
+    await writeFile(envelope, JSON.stringify(signed), { flag: 'wx', mode: 0o600, flush: !skipSync });
+    if (process.platform === 'win32') await (skipSync ? rename(envelope, destinationEnvelope) : replaceFile(envelope, destinationEnvelope));
     else await rename(envelope, destinationEnvelope);
     installedUnsigned = false; // A failed world commit can now resume from this envelope.
     await rm(workspace, { recursive: true });
@@ -185,7 +196,7 @@ export async function prepareBaseline(options: BaselinePreparation, updateId: st
     } else {
       await verifyBaseline(instanceRoot, database.world, updateId, signed);
     }
-    await syncDirectory(directory);
+    if (!database.testSkipSync) await syncDirectory(directory);
     const result = await write({ operation: 'publish', job, baseline: signed });
     if (result.state !== 'published' || !isDeepStrictEqual(result.baseline, signed)) throw new Error('Baseline publication mismatch');
     return result;

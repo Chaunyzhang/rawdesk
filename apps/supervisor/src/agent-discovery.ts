@@ -1,4 +1,4 @@
-import { probeOutput } from './probe-process.js';
+import * as probeProcess from './probe-process.js';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access, mkdir, stat } from 'node:fs/promises';
@@ -9,8 +9,8 @@ import { homedir } from 'node:os';
 import { join, posix, win32 } from 'node:path';
 import type { InstanceAddress } from '@rawdesk/contracts/base';
 import { loginObservationFor, prepareAgentEnvironment, type LoginObservationCapabilities, localAgentNames as names, type LocalAgent } from '@rawdesk/contracts/harness';
-import { installedAccountStatus } from './account-probe.js';
-import { driverDeclaration } from './driver-declaration.js';
+import * as accountProbe from './account-probe.js';
+import * as driverDeclarationMod from './driver-declaration.js';
 import { hostSystemEnvironment } from './host-platform.js';
 
 type Driver = keyof typeof names;
@@ -107,16 +107,16 @@ export async function discoverAgents(root: string, versionRoot: string, executio
       ...(location.platform === 'win32' && { USERPROFILE: location.env.USERPROFILE ?? location.home }),
       ...(pathEnv !== undefined && { PATH: pathEnv }), ...prepared };
     const [version, declaration] = await Promise.all([
-      probeOutput(executable, ['--version'], { cwd: root, timeout: 3000, env, signal })
+      probeProcess.probeOutput(executable, ['--version'], { cwd: root, timeout: 3000, env, signal })
         .then(stdout => /\b\d+\.\d+\.\d+(?:[-+][\w.-]+)?\b/.exec(stdout)?.[0]).catch(() => undefined),
-      driverDeclaration(versionRoot, driverId, signal).catch(() => undefined),
+      driverDeclarationMod.driverDeclaration(versionRoot, driverId, signal).catch(() => undefined),
     ]);
     if (signal.aborted) return;
     if (version) agent.version = version;
     if (declaration && 'actualDriverVersion' in declaration && typeof declaration.actualDriverVersion === 'string') {
       agent.driverVersion = declaration.actualDriverVersion;
     }
-    let balance: Pick<NonNullable<Awaited<ReturnType<typeof installedAccountStatus>>>, 'ordinaryUsageAllowed' | 'credits'> | undefined;
+    let balance: Pick<NonNullable<Awaited<ReturnType<typeof accountProbe.installedAccountStatus>>>, 'ordinaryUsageAllowed' | 'credits'> | undefined;
     let loginObservation: LoginObservationCapabilities | undefined;
     let windowIds: string[] | undefined;
     let subject: { subjectId: string; sourceRef: string } | undefined;
@@ -126,7 +126,7 @@ export async function discoverAgents(root: string, versionRoot: string, executio
       modelCapacities = undefined;
       agent.reason = !selected ? '这台设备已有 Antigravity 登录，但找不到原来的配置目录。' : !version ? '找到程序了，但读不到它的版本。' : '当前版本的工作台无法启动这个 Agent。';
     } else {
-      const reading = environmentError ? undefined : await installedAccountStatus(root, versionRoot, { driverId, configDir, executable, accountRef: configRef }, signal, location.home)
+      const reading = environmentError ? undefined : await accountProbe.installedAccountStatus(root, versionRoot, { driverId, configDir, executable, accountRef: configRef }, signal, location.home)
         .catch(error => {
           if (!signal.aborted) console.error('Agent account status', driverId, error);
           return undefined;

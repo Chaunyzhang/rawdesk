@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { expect, it } from 'vitest';
+import { afterAll, expect, it, onTestFinished } from 'vitest';
 import { fileBlindReply, revealDeliveryRef } from '@rawdesk/command-runtime/collaboration-ports';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { groupHandlers } from '@rawdesk/command-runtime/group-commands';
@@ -32,6 +32,40 @@ function wire(method: string, commandId: string, params: Record<string, unknown>
   return { protocolMajor: 1, target: world, method, commandId, params };
 }
 
+interface PooledWal {
+  dir: string;
+  db: DatabaseSync;
+  reader: DatabaseSync;
+  rawPrepare: DatabaseSync['prepare'];
+  rawExec: DatabaseSync['exec'];
+  rawReaderPrepare: DatabaseSync['prepare'];
+  rawClose: DatabaseSync['close'];
+  rawReaderClose: DatabaseSync['close'];
+  schemaCount: number;
+  resetSql: string;
+}
+
+const walPool: PooledWal[] = [];
+const activeSlots = new Set<PooledWal>();
+const allocatedDirs = new Set<string>();
+
+function destroySlot(slot: PooledWal): void {
+  activeSlots.delete(slot);
+  try { if (slot.reader.isOpen) slot.rawReaderClose.call(slot.reader); } catch {}
+  try { if (slot.db.isOpen) slot.rawClose.call(slot.db); } catch {}
+  allocatedDirs.delete(slot.dir);
+  try { rmSync(slot.dir, { recursive: true, force: true }); } catch {}
+}
+
+afterAll(() => {
+  for (const slot of walPool.splice(0)) destroySlot(slot);
+  for (const slot of [...activeSlots]) destroySlot(slot);
+  for (const dir of [...allocatedDirs]) {
+    allocatedDirs.delete(dir);
+    try { rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+});
+
 function withDb(run: (ctx: {
   db: DatabaseSync;
   reader: DatabaseSync;
@@ -39,13 +73,68 @@ function withDb(run: (ctx: {
   groups: ReturnType<typeof groupHandlers>;
   commit: (id: string, fn: (tx: Parameters<Parameters<ReturnType<typeof worldTransactions>['commit']>[2]>[0]) => void) => number;
 }) => void) {
-  const dir = mkdtempSync(join(tmpdir(), 'rd-perf3-unit-'));
-  try {
-    const dbPath = join(dir, 'world.sqlite');
-    const db = openWorldDatabase({ path: dbPath, world, testSkipFullfsync: true });
-    try {
-      const reader = new DatabaseSync(dbPath, { readOnly: true });
+  let slot = walPool.pop();
+  if (slot) {
+    if (!slot.db.isOpen || !slot.reader.isOpen || slot.db.prepare !== slot.rawPrepare || slot.db.exec !== slot.rawExec || slot.reader.prepare !== slot.rawReaderPrepare) {
+      try { if (slot.reader.isOpen) slot.rawReaderClose.call(slot.reader); } catch {}
+      try { if (slot.db.isOpen) slot.rawClose.call(slot.db); } catch {}
+      rmSync(slot.dir, { recursive: true, force: true });
+      slot = undefined;
+    } else {
       try {
+        if (slot.db.isTransaction) slot.rawExec.call(slot.db, 'ROLLBACK');
+        slot.rawExec.call(slot.db, slot.resetSql);
+        slot.rawPrepare.call(slot.db, 'UPDATE world_state SET device_id=?, instance_id=?, world_id=?, commit_sequence=0 WHERE singleton=1')
+          .run(world.deviceId, world.instanceId, world.worldId);
+      } catch {
+        try { if (slot.reader.isOpen) slot.rawReaderClose.call(slot.reader); } catch {}
+        try { if (slot.db.isOpen) slot.rawClose.call(slot.db); } catch {}
+        rmSync(slot.dir, { recursive: true, force: true });
+        slot = undefined;
+      }
+    }
+  }
+  if (!slot) {
+    const dir = mkdtempSync(join(tmpdir(), 'rd-perf3-unit-'));
+    allocatedDirs.add(dir);
+    const dbPath = join(dir, 'world.sqlite');
+    const db = openWorldDatabase({ path: dbPath, world, testSkipSync: true });
+    const reader = new DatabaseSync(dbPath, { readOnly: true });
+    const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'world_state'")
+      .all() as { name: string }[]).map(row => row.name);
+    const schemaCount = Number((db.prepare('SELECT count(*) AS c FROM sqlite_master').get() as { c: number }).c);
+    slot = {
+      dir,
+      db,
+      reader,
+      rawPrepare: db.prepare,
+      rawExec: db.exec,
+      rawReaderPrepare: reader.prepare,
+      rawClose: db.close,
+      rawReaderClose: reader.close,
+      schemaCount,
+      resetSql: 'BEGIN IMMEDIATE;\n' + tables.map(t => `DELETE FROM "${t}";`).join('\n') + '\nCOMMIT;',
+    };
+    activeSlots.add(slot);
+  }
+  const current = slot;
+  const { db, reader } = current;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    const perm = current.db.isOpen ? current.rawPrepare.call(current.db, 'SELECT count(*) AS c FROM sqlite_master').get() as { c: number } : undefined;
+    if (!current.db.isOpen || !current.reader.isOpen || current.db.prepare !== current.rawPrepare || current.db.exec !== current.rawExec ||
+        current.reader.prepare !== current.rawReaderPrepare || perm?.c !== current.schemaCount) {
+      try { if (current.reader.isOpen) current.rawReaderClose.call(current.reader); } catch {}
+      try { if (current.db.isOpen) current.rawClose.call(current.db); } catch {}
+      rmSync(current.dir, { recursive: true, force: true });
+      return;
+    }
+    walPool.push(current);
+  };
+  try { onTestFinished(release); } catch {}
+  try {
         const writer = worldTransactions(db, world, undefined, { now: () => 20_000 });
         const groups = groupHandlers({ trustedOwner: c => c.principal === 'owner', readBlindReply: (v, c, r) => readBlindReply(db, v, c, r), now: () => 20_000 });
         const commit = (id: string, fn: (tx: Parameters<Parameters<typeof writer.commit>[2]>[0]) => void) => {
@@ -57,9 +146,7 @@ function withDb(run: (ctx: {
           return watermark(db);
         };
         run({ db, reader, writer, groups, commit });
-      } finally { reader.close(); }
-    } finally { db.close(); }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { release(); }
 }
 
 function instrumentReads(db: DatabaseSync) {

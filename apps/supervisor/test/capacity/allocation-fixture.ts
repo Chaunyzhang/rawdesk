@@ -11,13 +11,17 @@ export const tree = (launchId: string) => ({ launchId, treeId: 'tree-' + launchI
 export const usage = (bytes: number) => ({ bytes, threads: 1, processes: 1, fileDescriptors: 1 });
 export const ownProcess = (pid: number) => ({ pid, startedAtUnixMicros: 9, processGroupId: pid, parentPid: 1 });
 
-export async function fixture(run: (root: string, a: LocalInventory, b: LocalInventory, processes: Map<number, ProcessIdentity>) => Promise<void>) {
+export async function fixture(
+  run: (root: string, a: LocalInventory, b: LocalInventory, processes: Map<number, ProcessIdentity>) => Promise<void>,
+  options: { testInProcessLock?: boolean } = {},
+) {
   // Keep the fixture socket below macOS's 104-byte limit.
   const root = await mkdtemp(join(tmpdir(), 'rd22-'));
   const processes = new Map([[process.pid, ownProcess(process.pid)]]);
   const local = (instanceId: string): LocalInventory => ({
     execution: { deviceId: 'device', instanceId }, instanceRoot: join(root, 'instances', instanceId),
     versionRoot: root, bootId: 'boot', processes: async () => processes,
+    ...(options.testInProcessLock && { testInProcessLock: true }),
   });
   try {
     // The inventory lock runs the installed tree proxy from the version root.

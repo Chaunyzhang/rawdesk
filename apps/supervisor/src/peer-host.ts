@@ -1,10 +1,10 @@
-import { driverDeclaration } from './driver-declaration.js';
+import * as driverDeclarationMod from './driver-declaration.js';
 import { hostSystemEnvironment } from './host-platform.js';
 import { peerDecisions } from './peer-decisions.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { bootId, readProcessSnapshot, sameProcess, socketPeerPid } from '@rawdesk/process-platform/process-identity';
+import * as processIdentity from '@rawdesk/process-platform/process-identity';
 import type { AuthenticatedExecutionLink } from '@rawdesk/contracts/devices/execution';
-import { reconnectTree, registerTreeController } from './reconnect.js';
+import * as reconnect from './reconnect.js';
 import { challengeTree, interruptTree, stopTree } from './control.js';
 import type { TreeChallenge, TreeIdentityReport } from '@rawdesk/contracts/tree';
 import { OpenRefused, recordPeerRejection, rejection, type PeerOpenContext, type PeerReport } from './peer-executor.js';
@@ -28,7 +28,9 @@ import { holderLaunchMessages } from './host-messages.js';
 import { readChildStopMeasurement, readOriginalAdmission, type Host, type HostMessage } from './host-session.js';
 import { readInventory, readLaunch, readRecord } from './inventory.js';
 import { releaseRegisteredTree } from './release-tree.js';
-import { vendorHosts, type VendorConfig } from './vendor-hosts.js';
+import * as vendorHostsMod from './vendor-hosts.js';
+import type { VendorConfig } from './vendor-hosts.js';
+import { SharedTreePeer } from './shared-tree-peer.js';
 import { resolveWorkspace } from './start-tree.js';
 import { probeHostAccount } from './account-probe.js';
 import type { executorSessionRpc } from './peer-rpc.js';
@@ -86,7 +88,7 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
     }
     throw localFailure('PROTOCOL_UNSUPPORTED');
   }
-  const allocate = vendorHosts(root, local);
+  const allocate = vendorHostsMod.vendorHosts(root, local);
   const messages = holderLaunchMessages({ local, instanceRoot: root, stopping: () => false });
   const logins = new Map<string, { world: WorldAddress; login: NonNullable<DeviceObservation['logins']>[number] }>();
   async function profile(account: RegisteredAccount, model?: string) {
@@ -117,9 +119,33 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
       await host.vendor?.release();
       if (host.child instanceof RetainedHost) await host.child.terminate(versionRoot);
       else if (host.child.connected && host.child.kill) {
-        const exited = once(host.child, 'exit', { signal: AbortSignal.timeout(5000) });
-        host.child.kill('SIGTERM');
-        await exited;
+        const ac = new AbortController();
+        const timer = setTimeout(() => ac.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), 5000);
+        timer.unref?.();
+        try {
+          const waitEvents: ReadonlyArray<'exit' | 'disconnect'> = host.child instanceof SharedTreePeer ? ['exit', 'disconnect'] : ['exit'];
+          await new Promise<void>((resolve, reject) => {
+            const cleanups: Array<() => void> = [];
+            const finish = (err?: unknown) => {
+              for (const off of cleanups.splice(0)) off();
+              if (err !== undefined) reject(err);
+              else resolve();
+            };
+            const onAbort = () => finish(ac.signal.reason);
+            ac.signal.addEventListener('abort', onAbort, { once: true });
+            cleanups.push(() => ac.signal.removeEventListener('abort', onAbort));
+            for (const event of waitEvents) {
+              const onEvent = () => finish();
+              host.child.once(event, onEvent);
+              cleanups.push(() => host.child.off(event, onEvent));
+            }
+            try {
+              if (!host.child.kill?.('SIGTERM')) finish();
+            } catch (err) {
+              finish(err);
+            }
+          });
+        } finally { clearTimeout(timer); }
       }
       hosts.delete(tree.launchId);
     } else {
@@ -218,7 +244,7 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
         case 'launch': {
           if (!grants || message.params.cwd !== resolved.cwd) throw localFailure('ACCESS_DENIED');
           if (message.params.command !== config.executable) {
-            const declaration = await driverDeclaration(versionRoot, account.registration.driverId);
+            const declaration = await driverDeclarationMod.driverDeclaration(versionRoot, account.registration.driverId);
             message.params.command = peerScriptInterpreter(config.executable, message.params, declaration);
           }
           const delivered = Object.keys(grants.environment);
@@ -307,10 +333,10 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
     const header = { ...launch.header, connectionGeneration: link.connectionGeneration,
       engineLaunchId: link.engineLaunchId, requestId: randomUUID() };
     const request: TreeChallenge = issued ?? { kind: 'tree.challenge', tree: launch.tree, challenge: randomUUID(), header };
-    const [boot, processes] = await Promise.all([bootId(versionRoot), readProcessSnapshot(versionRoot)]);
+    const [boot, processes] = await Promise.all([processIdentity.bootId(versionRoot), processIdentity.readProcessSnapshot(versionRoot)]);
     let driverPid = 0;
-    const identity = await reconnectTree(entry, { execution: local, bootId: boot, processes }, { request, expectedRound: launch.permit.binding.round, proxyHeader: header },
-      async (entry, header) => { driverPid = await registerTreeController(versionRoot, entry, header, signal); },
+    const identity = await reconnect.reconnectTree(entry, { execution: local, bootId: boot, processes }, { request, expectedRound: launch.permit.binding.round, proxyHeader: header },
+      async (entry, header) => { driverPid = await reconnect.registerTreeController(versionRoot, entry, header, signal); },
       (socket, challenge) => challengeTree(socket, challenge, signal));
     signal?.throwIfAborted();
     const current = hosts.get(launch.tree.launchId);
@@ -325,7 +351,7 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
     const handshake = setTimeout(() => peer.destroy(), 5000).unref();
     try {
       await once(peer, 'connect', { signal });
-      if (await socketPeerPid(versionRoot, peer) !== driver.pid) throw localFailure('ACCESS_DENIED');
+      if (await processIdentity.socketPeerPid(versionRoot, peer) !== driver.pid) throw localFailure('ACCESS_DENIED');
       const first = await reader.next();
       if (first.done) throw localFailure('HOST_OFFLINE');
       const hello = JSON.parse(first.value);
@@ -357,10 +383,10 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
   async function exited(id: string) {
     const entry = await readLaunch(root, id);
     if (!entry?.proxy) return true;
-    const [boot, processes] = await Promise.all([bootId(versionRoot), readProcessSnapshot(versionRoot)]);
+    const [boot, processes] = await Promise.all([processIdentity.bootId(versionRoot), processIdentity.readProcessSnapshot(versionRoot)]);
     return entry.bootId !== boot || [entry.proxy, entry.agent].every(identity => {
       const actual = identity && processes.get(identity.pid);
-      return !actual || !sameProcess(actual, identity!);
+      return !actual || !processIdentity.sameProcess(actual, identity!);
     });
   }
   // The round that last held the vendor session ended and delivered its reports. Drain its archive
@@ -415,13 +441,13 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
         const entry = await readLaunch(root, launch.tree.launchId);
         if (!entry?.proxy || !equal(entry.tree, launch.tree) || !equal(entry.controller, launch.header.sender) ||
             !equal(entry.execution, local)) throw error;
-        const [boot, snapshot] = await Promise.all([bootId(versionRoot), readProcessSnapshot(versionRoot)]);
+        const [boot, snapshot] = await Promise.all([processIdentity.bootId(versionRoot), processIdentity.readProcessSnapshot(versionRoot)]);
         const current = snapshot.get(entry.proxy.pid);
-        if (entry.bootId === boot && current && sameProcess(current, entry.proxy)) {
+        if (entry.bootId === boot && current && processIdentity.sameProcess(current, entry.proxy)) {
           const agent = entry.agent && snapshot.get(entry.agent.pid);
-          if (entry.agent && agent && sameProcess(agent, entry.agent)) throw error;
+          if (entry.agent && agent && processIdentity.sameProcess(agent, entry.agent)) throw error;
           signal.throwIfAborted();
-          await registerTreeController(versionRoot, entry, request.header, signal);
+          await reconnect.registerTreeController(versionRoot, entry, request.header, signal);
           archive();
         } else archive(true);
         return replay();
@@ -543,11 +569,11 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
       const capacity = await allocate.capacityStatus(versionRoot).catch(() => undefined);
       const entries = await readInventory(root);
       // A guardian restart clears hosts but leaves the original processes alive.
-      const active = entries.length ? await Promise.all([bootId(versionRoot), readProcessSnapshot(versionRoot)])
+      const active = entries.length ? await Promise.all([processIdentity.bootId(versionRoot), processIdentity.readProcessSnapshot(versionRoot)])
         .then(([boot, processes]) => entries.filter(entry => entry.bootId === boot && entry.proxy && entry.agent &&
           [entry.proxy, entry.agent].every(id => {
             const actual = processes.get(id.pid);
-            return actual && sameProcess(actual, id);
+            return actual && processIdentity.sameProcess(actual, id);
           })).length).catch(() => undefined) : 0;
       return { availableMemoryBytes: capacity?.availableBytes ?? freemem(), queuedLaunchIds: capacity?.queuedLaunchIds ?? [],
         ...(active !== undefined && { activeSessions: active }), ...(capacity?.reservedBytes !== undefined && { reservedBytes: capacity.reservedBytes }),

@@ -55,10 +55,11 @@ function checkDistinctPaths(paths: string[]) {
 
 export function createWorkspaceTransfer(options: WorkspaceFilesOptions, gitPath = resolveGit) {
   const { instanceRoot, holder, platform } = options;
+  const skipSync = Boolean(options.testSkipSync);
   const files = createWorkspaceFiles(options);
-  const guard = createPathGuard(instanceRoot, options.protectedRoots);
+  const guard = createPathGuard(instanceRoot, options.protectedRoots, undefined, skipSync);
   const journal = new DatabaseSync(join(instanceRoot, 'workspace-files', 'workspace-revisions.sqlite'));
-  journal.exec(`PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL; PRAGMA fullfsync=ON;
+  journal.exec(`PRAGMA busy_timeout=5000; ${skipSync ? 'PRAGMA synchronous=OFF; PRAGMA journal_mode=MEMORY;' : 'PRAGMA synchronous=FULL; PRAGMA fullfsync=ON;'}
     CREATE TABLE IF NOT EXISTS revisions (version INTEGER PRIMARY KEY, location TEXT NOT NULL, object TEXT NOT NULL, oid TEXT);`);
   const token = (obj: OpenObject) => canonicalJson([obj.id, String(obj.info.birthtimeNs)]);
   const pin = (location: WorkspaceLocation, obj: OpenObject, commit?: string): WorkspaceRevision => {

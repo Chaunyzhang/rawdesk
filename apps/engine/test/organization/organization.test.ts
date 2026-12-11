@@ -26,6 +26,7 @@ import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
 import { startWorldReader } from '@rawdesk/sqlite-store/read-worker';
 import { worldTransactions, startWorldWriter } from '@rawdesk/sqlite-store/writer';
 import { readWorldView } from '../../src/runtime/world-views.js';
+import { borrowMemoryWorldDb } from '../support/db-pool.js';
 
 const instance = { deviceId: 'host', instanceId: 'proof' };
 const owner: AuthenticatedCaller = { source: instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
@@ -76,7 +77,7 @@ async function withFlatOrganization(
     worldScope: { scope: 'world'; worldId: string };
     businessScope: { scope: 'node'; worldId: string; scopeId: string };
     role: (id: string) => { deviceId: string; instanceId: string; worldId: string; roleId: string };
-    dbOptions: { world: ReturnType<typeof worldAddressFor>; path: string; testSkipFullfsync: true };
+    dbOptions: { world: ReturnType<typeof worldAddressFor>; path: string; testSkipSync: true };
     db: ReturnType<typeof openWorldDatabase>;
     writer: ReturnType<typeof worldTransactions>;
     reader: {
@@ -109,7 +110,7 @@ async function withFlatOrganization(
     const worldScope = { scope: 'world' as const, worldId: world.worldId };
     const businessScope = { scope: 'node' as const, worldId: world.worldId, scopeId: businessId };
     const role = (id: string) => ({ ...world, roleId: id });
-    const dbOptions = { world, path: join(directory, 'flat.sqlite'), testSkipFullfsync: true as const };
+    const dbOptions = { world, path: join(directory, 'flat.sqlite'), testSkipSync: true as const };
     const db = openWorldDatabase(dbOptions);
     try {
       const writer = worldTransactions(db, world, checkSessionWrite);
@@ -307,7 +308,7 @@ it('updates office and multi-root node configuration with revision restore prese
     assert.equal(organizationObject(reader, node)!.settingsVersion, 4);
   }));
 
-function withDefaultWorld(use: (fixture: ReturnType<typeof organizationFixture>) => void, { inMemory = false } = {}) {
+function withDefaultWorld(use: (fixture: ReturnType<typeof organizationFixture>) => void, { inMemory = true } = {}) {
   const directory = inMemory ? undefined : mkdtempSync(join(tmpdir(), 'task-2-organization-'));
   try {
     const fixture = organizationFixture(directory ? join(directory, 'world.sqlite') : ':memory:');
@@ -338,7 +339,9 @@ function organizationFixture(path: string) {
     worker: ids.executorId,
   };
   const roleId = (key: string) => key === BUILTIN_RAW_ROLE_ID ? BUILTIN_RAW_ROLE_ID : (keyMap[key] ?? key);
-  const db = openWorldDatabase({ world, path, testSkipFullfsync: true });
+  const db = path === ':memory:'
+    ? borrowMemoryWorldDb(world, false).db
+    : openWorldDatabase({ world, path, testSkipSync: true });
   const tx = worldTransactions(db, world);
   const handlers = organizationHandlers();
   const readRow = db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?');

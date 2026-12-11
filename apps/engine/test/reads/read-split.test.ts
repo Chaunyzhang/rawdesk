@@ -68,7 +68,7 @@ function seedWorld() {
     ...world, kind, subjectId: kind === 'role' ? roleIdFor(subjectId) : subjectId,
   });
 
-  const db = openWorldDatabase({ path: join(dir, 'world.sqlite'), world, testSkipFullfsync: true });
+  const db = openWorldDatabase({ path: join(dir, 'world.sqlite'), world, testSkipSync: true });
   dbs.push(db);
   const writer = worldTransactions(db, world);
   const mail = mailHandlers(world, workspaceRoot);

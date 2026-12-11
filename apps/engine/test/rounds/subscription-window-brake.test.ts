@@ -35,12 +35,13 @@ import { sessionReadContext, worldReaders } from '../../src/runtime/readers.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { mailHandlers } from '../../src/server.js';
 import { host, office, owner, repo } from '../support/world.js';
+import { borrowMemoryWorldDb } from '../support/db-pool.js';
 
 function claudeEnv() {
   const root = mkdtempSync(join(tmpdir(), 'rd-win-brake-'));
   const create = { method: 'organization.create', protocolMajor: 1, commandId: 'create-world', target: host, params: { workspace: office } } as const;
   const worldAddr = worldAddressFor(create, owner);
-  const db = openWorldDatabase({ world: worldAddr, path: join(root, 'world.sqlite'), testSkipFullfsync: true });
+  const db = borrowMemoryWorldDb(worldAddr, false).db;
   onTestFinished(() => {
     try { db.close(); } finally { rmSync(root, { recursive: true, force: true }); }
   });

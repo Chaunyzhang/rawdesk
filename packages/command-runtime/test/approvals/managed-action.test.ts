@@ -48,10 +48,103 @@ const original: LiveManagedAction = {
   parameters: { number: 21, strategy: 'squash' }, credential: { credentialRef: scope.credentialRef, version: 4 }, coverage: [],
 };
 const header = { protocolMajor: 1, target: world };
-let dir: string, path: string, db: DatabaseSync, writer: TransactionPort;
+let dir: string | undefined, path: string, db: DatabaseSync, writer: TransactionPort;
 let live: LiveManagedAction | undefined, nowMs: number;
+let releaseDb: (() => void) | undefined;
 const lookup = (_tx: unknown, id: string) => live?.binding.actionId === id ? live : undefined;
 const now = () => nowMs;
+
+interface ManagedPoolSlot {
+  db: DatabaseSync;
+  rawClose: DatabaseSync['close'];
+  rawPrepare: DatabaseSync['prepare'];
+  rawExec: DatabaseSync['exec'];
+  resetSql: string;
+}
+const managedMemPool: ManagedPoolSlot[] = [];
+
+function seedDatabase(targetDb: DatabaseSync) {
+  const seedWriter = worldTransactions(targetDb, world);
+  const command = { ...header, method: 'fixture', commandId: randomUUID(), params: {} };
+  seedWriter.commit(command, owner, tx => {
+    put(tx, 'organization.world', world.worldId, { office: workspace });
+    put(tx, 'organization.role', role.roleId, { scope: 'node', worldId: world.worldId, scopeId: scope.scopeId });
+    const nodeRoots = { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] };
+    put(tx, 'organization.node', scope.scopeId, {
+      roots: nodeRoots,
+      organization: { archived: false, kind: 'node', carriesBudget: true, carriesCredentials: true,
+        values: { executionScope: scope, roots: nodeRoots } },
+    });
+    put(tx, 'occupancy.current', role.roleId, { role, sessionId: round.sessionId, occupancyGeneration: 3, attemptId: round.attemptId });
+    put(tx, 'occupancy.attempt', round.attemptId, { binding: roundBinding, state: 'waitingOwner' });
+    put(tx, 'privacy.grant', grantRef(scope).id, { ...scope, granted: true }, 4);
+    return { status: 'applied', commandId: command.commandId, commitSequence: tx.commitSequence, result: {} };
+  });
+}
+
+function borrowManagedMemDb(): { db: DatabaseSync; release: () => void } {
+  let slot: ManagedPoolSlot | undefined;
+  while (managedMemPool.length > 0 && !slot) {
+    const c = managedMemPool.pop()!;
+    if (!c.db.isOpen || c.db.prepare !== c.rawPrepare || c.db.exec !== c.rawExec) {
+      try { if (c.db.isOpen) c.rawClose.call(c.db); } catch {}
+      continue;
+    }
+    try {
+      if (c.db.isTransaction) c.rawExec.call(c.db, 'ROLLBACK');
+      c.rawExec.call(c.db, c.resetSql);
+      slot = c;
+    } catch {
+      try { if (c.db.isOpen) c.rawClose.call(c.db); } catch {}
+    }
+  }
+  if (!slot) {
+    const d = openWorldDatabase({ world, path: ':memory:', testSkipFullfsync: true });
+    const rawClose = d.close, rawPrepare = d.prepare, rawExec = d.exec;
+    const tables = (rawPrepare.call(d,
+      "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'world_state'")
+      .all() as { name: string }[]).map(r => r.name);
+    const resetSql = 'BEGIN IMMEDIATE;\n' + tables.map(t => `DELETE FROM "${t}";`).join('\n') +
+      '\nUPDATE world_state SET commit_sequence=0 WHERE singleton=1;\nCOMMIT;';
+    slot = { db: d, rawClose, rawPrepare, rawExec, resetSql };
+  }
+  const active = slot;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    if (!active.db.isOpen || active.db.prepare !== active.rawPrepare || active.db.exec !== active.rawExec) {
+      try { if (active.db.isOpen) active.rawClose.call(active.db); } catch {}
+      return;
+    }
+    managedMemPool.push(active);
+  };
+  return { db: active.db, release };
+}
+
+beforeEach(() => {
+  dir = undefined;
+  path = ':memory:';
+  const borrowed = borrowManagedMemDb();
+  db = borrowed.db;
+  releaseDb = borrowed.release;
+  seedDatabase(db);
+  writer = worldTransactions(db, world);
+  nowMs = 10_000;
+  live = structuredClone(original);
+});
+afterEach(() => {
+  try {
+    for (const audit of rows('owner.audit')) {
+      const valid = validateOwnerAudit(audit);
+      expect(valid, JSON.stringify(validateOwnerAudit.errors)).toBe(true);
+    }
+  } finally {
+    if (releaseDb) releaseDb();
+    else db.close();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 function applied<T extends Record<string, unknown>>(receipt: Receipt<T>): T {
   if ('error' in receipt) throw Error(JSON.stringify(receipt.error));
@@ -104,26 +197,20 @@ function getSeedWorldBytes() {
   } finally { rmSync(seedDir, { recursive: true, force: true }); }
 }
 
-beforeEach(() => {
+function useDiskDatabaseForThread() {
+  if (dir) return;
+  if (releaseDb) {
+    releaseDb();
+    releaseDb = undefined;
+  } else {
+    db.close();
+  }
   dir = mkdtempSync(join(tmpdir(), 'rawdesk-approval-'));
   path = join(dir, 'world.sqlite');
   writeFileSync(path, getSeedWorldBytes());
   db = openWorldDatabase({ world, path, testSkipFullfsync: true });
   writer = worldTransactions(db, world);
-  nowMs = 10_000;
-  live = structuredClone(original);
-});
-afterEach(() => {
-  try {
-    for (const audit of rows('owner.audit')) {
-      const valid = validateOwnerAudit(audit);
-      expect(valid, JSON.stringify(validateOwnerAudit.errors)).toBe(true);
-    }
-  } finally {
-    db.close();
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
+}
 
 function proofFor(command: WireCommandEnvelope, targetId: string) {
   const challenge = applied(issueOwnerChallenge(writer, { ...header, method: 'owner.challenge', commandId: randomUUID(),
@@ -259,6 +346,7 @@ it.each(['request', 'intercept'] as const)('commits the original role message wi
 });
 
 it.each(['vendor', 'session'] as const)('shares the %s action and gives exactly one competing consumer authority to dispatch', async kind => {
+  useDiskDatabaseForThread();
   if (kind === 'session') live!.binding.request = { kind, requestId: 'request', connectionId: 'session-connection' };
   setRules([rule], 0);
   const intercepted = interceptApproval();

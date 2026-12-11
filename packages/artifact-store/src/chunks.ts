@@ -49,19 +49,25 @@ async function ifPresent<T>(read: Promise<T>): Promise<T | undefined> {
 export interface ChunkDurability {
   syncDirectory(directory: string): Promise<void>;
   rename(temporary: string, destination: string): Promise<void>;
+  syncFile?(fd: { sync(): Promise<void> }): Promise<void>;
 }
 
 const durabilityByPlatform: ChunkDurability = {
   syncDirectory,
   rename: process.platform === 'win32' ? replaceFile : rename,
+  syncFile: fd => fd.sync(),
 };
 
-async function writeTemporary(path: string, bytes: string | Uint8Array | AsyncIterable<Uint8Array>) {
+async function writeTemporary(
+  path: string,
+  bytes: string | Uint8Array | AsyncIterable<Uint8Array>,
+  syncFile: (fd: { sync(): Promise<void> }) => Promise<void> = fd => fd.sync(),
+) {
   const fd = await open(path, 'wx', 0o600);
   try {
     if (typeof bytes === 'string' || bytes instanceof Uint8Array) await fd.writeFile(bytes);
     else for await (const chunk of bytes) await fd.writeFile(chunk);
-    await fd.sync();
+    await syncFile(fd);
   } finally { await fd.close(); }
 }
 
@@ -122,8 +128,9 @@ export interface ChunkReceiver extends ChunkChannel {
 
 // The adapter checks the caller's identity and grant before invoking this port.
 // root is an existing, private directory for this holder's received content.
-export function createChunkReceiver(root: string, durability?: ChunkDurability): ChunkReceiver {
-  const disk = durability ?? durabilityByPlatform;
+export function createChunkReceiver(root: string, durability?: Partial<ChunkDurability>): ChunkReceiver {
+  const disk: ChunkDurability = { ...durabilityByPlatform, ...durability };
+  const syncFile = disk.syncFile ?? (fd => fd.sync());
   root = resolve(root);
 
   async function publish(temporary: string, path: string, parent: string) {
@@ -139,7 +146,7 @@ export function createChunkReceiver(root: string, durability?: ChunkDurability):
     const temporary = path + '.tmp';
     await rm(temporary, { force: true });
     try {
-      await writeTemporary(temporary, bytes);
+      await writeTemporary(temporary, bytes, syncFile);
       await publish(temporary, path, parent);
     } finally { await rm(temporary, { force: true }); }
   }
@@ -238,7 +245,7 @@ export function createChunkReceiver(root: string, durability?: ChunkDurability):
         if (current.missing.length) return current;
         if (!current.ready) {
           try {
-            await writeTemporary(job.temporary, stagedBytes(job, manifest, signal));
+            await writeTemporary(job.temporary, stagedBytes(job, manifest, signal), syncFile);
             const hash = createHash('sha256');
             let length = 0;
             // Read the assembled file independently of reception and assembly.

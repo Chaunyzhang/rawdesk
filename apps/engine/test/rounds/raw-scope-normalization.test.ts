@@ -41,7 +41,7 @@ function createRawScopeEnv(agentState: 'available' | 'loginRequired' = 'availabl
     params: { workspace: office },
   } as const;
   const worldAddr = worldAddressFor(create, owner);
-  const db = openWorldDatabase({ world: worldAddr, path: join(root, 'world.sqlite'), testSkipFullfsync: true });
+  const db = openWorldDatabase({ world: worldAddr, path: join(root, 'world.sqlite'), testSkipSync: true });
   onTestFinished(() => {
     try { db.close(); } finally { rmSync(root, { recursive: true, force: true }); }
   });

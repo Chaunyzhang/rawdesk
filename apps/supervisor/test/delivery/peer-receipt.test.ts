@@ -5,13 +5,11 @@ import { expect, it, vi } from 'vitest';
 import { officialPeerHost } from '../../src/peer-host.js';
 import { peerExecutor } from '../../src/peer-executor.js';
 import { publishRecord, readRecord, saveEntry } from '../../src/inventory.js';
+import * as processIdentity from '@rawdesk/process-platform/process-identity';
 import { originalRound } from '../support/original-round.js';
 
-vi.mock(import('@rawdesk/process-platform/process-identity'), async original => ({
-  ...await original(), bootId: async () => 'executor-boot',
-}));
-
 it('a restarted executor returns its original durable refusal after the native host exits', async () => {
+  const boot = vi.spyOn(processIdentity, 'bootId').mockResolvedValue('executor-boot');
   const scratch = await mkdtemp(join(tmpdir(), 'rd-g13-executor-'));
   const { frame, link, context } = originalRound(), { launch } = frame;
   const root = join(scratch, 'instances', link.execution.instanceId);
@@ -65,5 +63,5 @@ it('a restarted executor returns its original durable refusal after the native h
     }
     expect(consume).toHaveBeenCalledOnce();
     expect(run).toHaveBeenCalledOnce();
-  } finally { host.detach(); await rm(scratch, { recursive: true, force: true }); }
+  } finally { boot.mockRestore(); host.detach(); await rm(scratch, { recursive: true, force: true }); }
 });

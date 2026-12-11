@@ -29,13 +29,14 @@ export interface Intent {
 export class FileJournal {
   private db: DatabaseSync;
   private versions: DatabaseSync;
-  constructor(directory: string) {
+  constructor(directory: string, skipSync = false) {
+    const durability = skipSync ? 'PRAGMA synchronous=OFF; PRAGMA journal_mode=MEMORY;' : 'PRAGMA synchronous=FULL; PRAGMA fullfsync=ON;';
     this.db = new DatabaseSync(join(directory, 'actions.sqlite'));
-    this.db.exec(`PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL; PRAGMA fullfsync=ON;
+    this.db.exec(`PRAGMA busy_timeout=5000; ${durability}
       CREATE TABLE IF NOT EXISTS actions(id TEXT PRIMARY KEY, intent TEXT NOT NULL, receipt TEXT);
       CREATE TABLE IF NOT EXISTS staging(volume TEXT, directory TEXT, name TEXT, PRIMARY KEY(volume,directory,name));`);
     this.versions = new DatabaseSync(join(directory, 'versions.sqlite'));
-    this.versions.exec(`PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL; PRAGMA fullfsync=ON;
+    this.versions.exec(`PRAGMA busy_timeout=5000; ${durability}
       CREATE TABLE IF NOT EXISTS contents(digest TEXT PRIMARY KEY, bytes BLOB NOT NULL);
       CREATE TABLE IF NOT EXISTS revisions(version INTEGER PRIMARY KEY, location TEXT NOT NULL,
         identity TEXT NOT NULL, parent TEXT NOT NULL, digest TEXT NOT NULL, stamp TEXT NOT NULL, UNIQUE(location, identity, parent, digest, stamp));`);

@@ -4,11 +4,20 @@ import { posix, win32 } from 'node:path';
 
 export const wrapperMarker = '.rawdesk-wrapper';
 export type GitTools = Readonly<{ git: string; gh: string }>;
-type ToolSearch = { platform?: NodeJS.Platform; pathExt?: string };
+export type ToolSearch = {
+  platform?: NodeJS.Platform;
+  pathExt?: string;
+  testFs?: {
+    access(path: string, mode?: number): Promise<void>;
+    lstat(path: string): Promise<unknown>;
+    realpath(path: string): Promise<string>;
+    stat(path: string): Promise<{ isFile(): boolean }>;
+  };
+};
 
-async function marked(marker: string) {
+async function marked(marker: string, lstatFn: (path: string) => Promise<unknown>) {
   try {
-    await lstat(marker);
+    await lstatFn(marker);
     return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
@@ -16,7 +25,9 @@ async function marked(marker: string) {
   }
 }
 
-async function executable(name: 'git' | 'gh', searchPath: string, { platform = process.platform, pathExt = process.env.PATHEXT }: ToolSearch) {
+async function executable(name: 'git' | 'gh', searchPath: string,
+  { platform = process.platform, pathExt = process.env.PATHEXT, testFs }: ToolSearch) {
+  const fs = testFs ?? { access, lstat, realpath, stat };
   const windows = platform === 'win32';
   const path = windows ? win32 : posix;
   const extensions = windows ? (pathExt || '.COM;.EXE').toLowerCase().split(';').filter(ext => ext === '.exe' || ext === '.com') : [''];
@@ -24,7 +35,7 @@ async function executable(name: 'git' | 'gh', searchPath: string, { platform = p
     const directory = windows ? element.replace(/^"(.*)"$/, '$1') : element;
     if (!path.isAbsolute(directory)) continue;
     try {
-      if (await marked(path.join(directory, wrapperMarker))) continue;
+      if (await marked(path.join(directory, wrapperMarker), fs.lstat)) continue;
     } catch (error) {
       if (unusable(error)) continue;
       throw error;
@@ -33,9 +44,9 @@ async function executable(name: 'git' | 'gh', searchPath: string, { platform = p
       const candidate = name + extension;
       const entry = path.join(directory, candidate);
       try {
-        const file = await realpath(entry);
-        if (await marked(path.join(path.dirname(file), wrapperMarker)) || !(await stat(file)).isFile()) continue;
-        await access(file, constants.X_OK);
+        const file = await fs.realpath(entry);
+        if (await marked(path.join(path.dirname(file), wrapperMarker), fs.lstat) || !(await fs.stat(file)).isFile()) continue;
+        await fs.access(file, constants.X_OK);
         // A multicall shim selects its tool by the entry name it was invoked with.
         const basename = path.basename(file);
         return (windows ? basename.toLowerCase() : basename) === candidate ? file : entry;

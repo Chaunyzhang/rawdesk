@@ -4,12 +4,8 @@ import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { expect, it, vi } from 'vitest';
 import { workspaceCommands, workspaceReaders } from '../../src/execution/peer-workspaces.js';
-import { broker } from '../../src/execution/broker.js';
 
-vi.mock('../../src/execution/broker.js', async original => ({
-  ...await original<typeof import('../../src/execution/broker.js')>(),
-  broker: vi.fn(),
-}));
+const mockBroker = vi.fn();
 
 const local = { deviceId: 'desk', instanceId: 'station' };
 const remote = { deviceId: 'remote', instanceId: 'holder' };
@@ -20,7 +16,7 @@ const seat = { ...world, roleId: 'editor' };
 const role = { principal: 'role' as const, source: local, sourceGeneration: 4, subjectId: 'editor',
   session: { role: seat, execution: local, occupancyGeneration: 4 } as SessionToken };
 const signal = new AbortController().signal;
-const options = { instance: local } as Parameters<typeof workspaceReaders>[0];
+const options = { instance: local, testBroker: mockBroker } as unknown as Parameters<typeof workspaceReaders>[0];
 
 function request(method: string, params: Record<string, unknown>, commandId = 'call'): WireCommandEnvelope {
   return { method, params, commandId, target: remote, protocolMajor: 1 };
@@ -30,7 +26,7 @@ it('binds Git graph to the unique owner world and an H-26 read to the authentica
   const readers = workspaceReaders(options);
   const selected = vi.fn();
   const position = { snapshotId: 'snapshot', target: remote, filter: {}, watermark: 1, connectionGeneration: 3, complete: true };
-  vi.mocked(broker).mockReset().mockResolvedValueOnce({ position, repository: location, commits: [] })
+  mockBroker.mockReset().mockResolvedValueOnce({ position, repository: location, commits: [] })
     .mockResolvedValueOnce({ position, directory: { volumeId: '1', fileId: '2' }, entries: [] });
   const graph = request('workspaces.gitGraph', location);
   const find = request('workspaces.find', { under: location, query: 'draft', match: 'name' });
@@ -38,11 +34,11 @@ it('binds Git graph to the unique owner world and an H-26 read to the authentica
     (await readers[wire.method]!(wire, { caller, signal, worldIds, world: selected })[Symbol.asyncIterator]().next()).value;
   await expect(query(graph, owner, ['studio', 'another']))
     .rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'workspace.world' } });
-  expect(broker).not.toHaveBeenCalled();
+  expect(mockBroker).not.toHaveBeenCalled();
   expect(await query(graph, owner, ['studio'])).toMatchObject({ repository: location });
   expect(await query(find, role, ['studio', 'another'])).toMatchObject({ position });
   expect(selected.mock.calls).toEqual([['studio'], ['studio']]);
-  expect(vi.mocked(broker).mock.calls.map(([, payload]) => payload)).toEqual([
+  expect(mockBroker.mock.calls.map(([, payload]) => payload)).toEqual([
     { workspaces: { worldId: 'studio', wire: graph, occurrence: undefined } },
     { workspaces: { worldId: 'studio', wire: find, occurrence: undefined } },
   ]);
@@ -61,7 +57,7 @@ it('records a role write intent before dispatch and reconciles unknown into a du
   const action = (domain: string) => db.prepare('SELECT version,value_json FROM current_rows WHERE domain=?').get(domain);
   const occurrences: string[] = [];
   try {
-    vi.mocked(broker).mockReset().mockImplementation(async (_options, payload) => {
+    mockBroker.mockReset().mockImplementation(async (_options, payload) => {
       const route = (payload as { workspaces: { wire: WireCommandEnvelope; worldId: string; occurrence: string } }).workspaces;
       expect(route.wire).toEqual(wire);
       expect(route.worldId).toBe(world.worldId);

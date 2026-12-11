@@ -237,7 +237,7 @@ const lazy = (db: DatabaseSync, sql: string): (() => StatementSync) => {
   return () => (compiled ??= db.prepare(sql));
 };
 
-const statementCache = new WeakMap<DatabaseSync, ReturnType<typeof buildStatements>>();
+const statementCache = new WeakMap<DatabaseSync, { prepare: DatabaseSync['prepare']; stmts: ReturnType<typeof buildStatements> }>();
 
 function buildStatements(db: DatabaseSync) {
   const putRow = db.prepare(`INSERT INTO current_rows (domain, id, version, value_json, commit_sequence)
@@ -335,12 +335,11 @@ function buildStatements(db: DatabaseSync) {
 export type MemoryStatements = ReturnType<typeof buildStatements>;
 
 export function memoryStatements(db: DatabaseSync): MemoryStatements {
-  let cached = statementCache.get(db);
-  if (!cached) {
-    cached = buildStatements(db);
-    statementCache.set(db, cached);
-  }
-  return cached;
+  const cached = statementCache.get(db);
+  if (cached && cached.prepare === db.prepare) return cached.stmts;
+  const stmts = buildStatements(db);
+  statementCache.set(db, { prepare: db.prepare, stmts });
+  return stmts;
 }
 
 export function writeEntryWithRoles(

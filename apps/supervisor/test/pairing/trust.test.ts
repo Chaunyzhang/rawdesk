@@ -50,13 +50,13 @@ function fixture(root: string) {
   const now = () => time;
   const path = macOSLayout.worldDatabase(host.endpoint.instanceRoot, world.worldId);
   mkdirSync(dirname(path), { recursive: true });
-  const db = openWorldDatabase({ path, world, testSkipFullfsync: true });
+  const db = openWorldDatabase({ path, world, testSkipSync: true });
   const writer = worldTransactions(db, world);
   const caller = { principal: 'owner' as const, source: host.control.address, sourceGeneration: 1, subjectId: 'boss' };
   const registered = controls({ endpoint: host.endpoint, instance: host.control.address },
     new SharedArrayBuffer(4 + maxControlIdBytes + 65)).forCaller(caller);
   const pairings = worldPairings(world, now);
-  const device = { port: openDeviceTrust(executor.endpoint, now) };
+  const device = { port: openDeviceTrust(executor.endpoint, now, { testSkipSync: true }) };
   const captured = device.port.exchange(device.port.issueCode(), hostPeer);
   const readWorld = { world, readRow(ref: { domain: string; id: string }) {
     const row = db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?').get(ref.domain, ref.id);
@@ -114,13 +114,10 @@ it('pairs both roots through the owner CLI, then revokes on the executor with th
   async function cli(onWorld: boolean, pair: boolean, version: number, generation = 7) {
     const local = onWorld ? host : executor;
     const subject = { ...(onWorld ? execPeer : hostPeer), connectionGeneration: generation };
-    vi.stubEnv('RAWDESK_INSTANCE_ROOT', local.endpoint.instanceRoot);
-    try {
-      return await runOwnerCli(['owner', pair ? 'pair' : 'unpair', '--instance', local.endpoint.instanceId,
-        ...(onWorld ? ['--world', world.worldId] : []),
-        '--params', JSON.stringify({ subject, ...(pair && { pairingId: r.captured.pairingId }) }), '--expected-version', String(version)],
-      (id: string) => expect(id).toBe(local.endpoint.instanceId), services);
-    } finally { vi.unstubAllEnvs(); }
+    return await runOwnerCli(['owner', pair ? 'pair' : 'unpair', '--instance', local.endpoint.instanceId,
+      ...(onWorld ? ['--world', world.worldId] : []),
+      '--params', JSON.stringify({ subject, ...(pair && { pairingId: r.captured.pairingId }) }), '--expected-version', String(version)],
+    (id: string) => expect(id).toBe(local.endpoint.instanceId), { ...services, instanceRoot: local.endpoint.instanceRoot });
   }
   const first = await cli(true, true, 0), second = await cli(false, true, 0);
   expect(r.pairings.current(world, execPeer.peer.address)).toBeUndefined();
@@ -158,14 +155,14 @@ it('pairs both roots through the owner CLI, then revokes on the executor with th
   const file = join(executor.endpoint.instanceRoot, 'device-trust.jsonl');
   const committed = readFileSync(file);
   appendFileSync(file, '{"entry":');
-  device.port = openDeviceTrust(executor.endpoint, r.now);
+  device.port = openDeviceTrust(executor.endpoint, r.now, { testSkipSync: true });
   expect(readFileSync(file)).toEqual(committed);
   expect(device.port.read(host.control.address)).toMatchObject({ paired: true, version: 1, subject: { connectionGeneration: 8 } });
   const offline = await cli(false, false, 1, 8);
   expect(connected).toEqual(['world', 'device', 'world', 'device', 'world', 'device']);
   expect(offline.result.version).toBe(2);
   device.port.close();
-  device.port = openDeviceTrust(executor.endpoint, r.now);
+  device.port = openDeviceTrust(executor.endpoint, r.now, { testSkipSync: true });
   expect(device.port.read(host.control.address)).toMatchObject({ version: 2, paired: false, decisionId: offline.result.decisionId });
   for (const generation of [7, 8]) {
     expect(() => device.port.requirePeer({ ...hostPeer, connectionGeneration: generation }, world, { ...live, connectionGeneration: generation }))
@@ -278,7 +275,7 @@ it('attributes local denials to the caller and pins the first valid registration
   const original = readFileSync(file);
   device.port.close();
   rmSync(file);
-  device.port = openDeviceTrust(executor.endpoint, r.now);
+  device.port = openDeviceTrust(executor.endpoint, r.now, { testSkipSync: true });
   const pair = { protocolMajor: 1 as const, expectedVersion: 0, method: 'devices.pair' as const, commandId: 'pair',
     target: executor.control.address, params: { subject: hostPeer, pairingId: r.captured.pairingId } };
   const issue = { protocolMajor: 1 as const, method: 'owner.challenge' as const, commandId: 'issue',
@@ -316,7 +313,7 @@ it('attributes local denials to the caller and pins the first valid registration
     expect(deviceAudits(root).at(-1)).toMatchObject({ commandId: expect.any(String), targetRef: 'devices.trust', result: 'denied' });
   }
   device.port.close();
-  device.port = openDeviceTrust(executor.endpoint, r.now);
+  device.port = openDeviceTrust(executor.endpoint, r.now, { testSkipSync: true });
   expect(device.port.localControl(deviceCaller)?.controlId).toBe(host.control.controlId);
 }));
 
@@ -350,22 +347,20 @@ it('checks executor world scope and replaces expired exchanges without reviving 
 
 it('rejects a different challenge class, target or digest before calling the signer', () => withRoots(async r => {
   const signOwnerChallenge = vi.fn();
-  vi.stubEnv('RAWDESK_INSTANCE_ROOT', r.host.endpoint.instanceRoot);
-  try {
-    for (const change of ['class', 'target', 'digest']) {
-      const command = (wire: WireCommandEnvelope) => {
-        const issued = r.worldCommand(wire);
-        const { world, ...rest } = issued.result;
-        const result = change === 'class' ? { ...rest, kind: 'device', device: r.host.control.address }
-          : change === 'target' ? { ...rest, world: { ...world, worldId: 'elsewhere' } }
-          : { ...issued.result, request: { ...rest.request, operationDigest: '0'.repeat(64) } };
-        return { ...issued, result };
-      };
-      await expect(runOwnerCli(['owner', 'pair', '--instance', r.host.endpoint.instanceId, '--world', r.world.worldId,
-        '--params', JSON.stringify({ subject: r.execPeer, pairingId: r.captured.pairingId }), '--expected-version', '0'],
-      () => {}, { ensureOwnerRegistration, signOwnerChallenge, connectLocal: async () => ({ instance: r.host.control.address, command }) }))
-        .rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
-    }
-    expect(signOwnerChallenge).not.toHaveBeenCalled();
-  } finally { vi.unstubAllEnvs(); }
+  for (const change of ['class', 'target', 'digest']) {
+    const command = (wire: WireCommandEnvelope) => {
+      const issued = r.worldCommand(wire);
+      const { world, ...rest } = issued.result;
+      const result = change === 'class' ? { ...rest, kind: 'device', device: r.host.control.address }
+        : change === 'target' ? { ...rest, world: { ...world, worldId: 'elsewhere' } }
+        : { ...issued.result, request: { ...rest.request, operationDigest: '0'.repeat(64) } };
+      return { ...issued, result };
+    };
+    await expect(runOwnerCli(['owner', 'pair', '--instance', r.host.endpoint.instanceId, '--world', r.world.worldId,
+      '--params', JSON.stringify({ subject: r.execPeer, pairingId: r.captured.pairingId }), '--expected-version', '0'],
+    () => {}, { ensureOwnerRegistration, signOwnerChallenge, instanceRoot: r.host.endpoint.instanceRoot,
+      connectLocal: async () => ({ instance: r.host.control.address, command }) }))
+      .rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
+  }
+  expect(signOwnerChallenge).not.toHaveBeenCalled();
 }));

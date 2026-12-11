@@ -3,21 +3,24 @@ import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { InstanceConfiguration } from '@rawdesk/contracts/base';
-import { expect, it, vi } from 'vitest';
-import { installLocalIdentity, startSupervisor } from '../../src/start.js';
+import * as localTransport from '@rawdesk/device-transport/local';
+import * as nativeOwnerService from '@rawdesk/system-integrations/native-owner/service';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { installLocalIdentity, runWithTestSupervisorEnv, startSupervisor } from '../../src/start.js';
 
-const { device } = vi.hoisted(() => ({ device: vi.fn() }));
-vi.mock('@rawdesk/system-integrations/native-owner/service', async importOriginal => {
-  const native = await importOriginal<typeof import('@rawdesk/system-integrations/native-owner/service')>();
-  const unexpected = () => { throw new Error('Transport asked for owner control'); };
-  return { ...native, bindDeviceIdentity: (instance: InstanceConfiguration, root: string) =>
-    native.bindDeviceIdentity(instance, root, { device, enroll: unexpected, confirm: unexpected }) };
-});
-vi.mock('@rawdesk/device-transport/local', async importOriginal => ({
-  ...await importOriginal<typeof import('@rawdesk/device-transport/local')>(),
+const realBindDeviceIdentity = nativeOwnerService.bindDeviceIdentity;
+const device = vi.fn();
+const unexpectedControl = () => { throw new Error('Transport asked for owner control'); };
+
+beforeEach(() => {
+  device.mockReset();
+  vi.spyOn(nativeOwnerService, 'bindDeviceIdentity').mockImplementation((instance: InstanceConfiguration, root: string) =>
+    realBindDeviceIdentity(instance, root, { device, enroll: unexpectedControl, confirm: unexpectedControl }));
   // The local named pipe is an OS boundary. Production pairing still builds its real TLS node.
-  listenLocal: async () => ({ close: async () => {} }),
-}));
+  vi.spyOn(localTransport, 'listenLocal').mockImplementation(async () => ({ close: async () => {} }) as never);
+});
+
+afterEach(() => { vi.restoreAllMocks(); });
 
 it('registers the platform device key with the real pairing transport for two independent roots', async () => {
   const root = await mkdtemp(join(tmpdir(), 'rd-2t-identity-'));
@@ -26,9 +29,8 @@ it('registers the platform device key with the real pairing transport for two in
   const unexpected = async () => { throw new Error('Unexpected operation'); };
   const runtime = Promise.resolve({ handle: unexpected, status: unexpected, restartDesktop: unexpected });
   const fingerprints = new Set<string>();
-  vi.stubEnv('RAWDESK_NOFILE', '65536');
-  vi.stubEnv('RAWDESK_HANDLE_CAPACITY', '65536');
   try {
+    await runWithTestSupervisorEnv({ RAWDESK_NOFILE: '65536', RAWDESK_HANDLE_CAPACITY: '65536' }, async () => {
     for (const [platform, mode] of [['win32', 'world'], ['linux', 'executor']] as const) {
       const endpoint = { instanceId: 'prod', instanceRoot: join(root, platform, 'instances', 'prod') };
       const address = installLocalIdentity(endpoint);
@@ -57,9 +59,9 @@ it('registers the platform device key with the real pairing transport for two in
     }
     expect(device).toHaveBeenCalledTimes(2);
     expect(fingerprints.size).toBe(2);
+    });
   } finally {
     Object.defineProperty(process, 'platform', descriptor);
-    vi.unstubAllEnvs();
     try { await Promise.all(guards.map(guard => guard.close())); }
     finally { await rm(root, { recursive: true, force: true }); }
   }

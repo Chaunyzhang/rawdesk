@@ -1,44 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { afterAll, beforeAll, it, vi } from 'vitest';
-
-vi.mock('node:fs/promises', async original => {
-  const actual = await original<typeof import('node:fs/promises')>();
-  return {
-    ...actual,
-    open: async (...args: Parameters<typeof actual.open>) => {
-      const fd = await actual.open(...args);
-      fd.sync = async () => {};
-      return fd;
-    },
-  };
-});
-vi.mock('@rawdesk/process-platform/files', async original => {
-  const { rename } = await import('node:fs/promises');
-  return {
-    ...(await original<typeof import('@rawdesk/process-platform/files')>()),
-    replaceFile: (from: string, to: string) => rename(from, to),
-    syncDirectory: async () => {},
-  };
-});
-
-const rawDatabaseExec = DatabaseSync.prototype.exec;
-beforeAll(() => {
-  DatabaseSync.prototype.exec = function (sql: string) {
-    return rawDatabaseExec.call(this, sql.replaceAll('PRAGMA fullfsync=ON', 'PRAGMA fullfsync=OFF'));
-  };
-});
-afterAll(() => {
-  DatabaseSync.prototype.exec = rawDatabaseExec;
-});
+import { it, vi } from 'vitest';
 import { platformLayout, type Receipt } from '@rawdesk/contracts/base';
 import type { BuildManifest, BuildTarget, ManifestSignature, ProxyWatermark, UpdateTicket, VersionSelection, WriterIdentity } from '@rawdesk/contracts/update';
 import { admitRound, createBudgetPort } from '@rawdesk/command-runtime/admit-round';
@@ -142,14 +112,14 @@ it.each(rollbackCuts)('keeps mail across same-build restart and retries rollback
   const dataHome = join(temp, 'data');
   const instanceRoot = platformLayout().instanceRoot(temp, instance.instanceId, dataHome);
   mkdirSync(instanceRoot, { recursive: true });
-  const database = { path: join(instanceRoot, 'world.sqlite'), world, testSkipFullfsync: true as const };
+  const database = { path: join(instanceRoot, 'world.sqlite'), world, testSkipSync: true as const };
   openWorldDatabase(database).close();
   const connections: DatabaseSync[] = [];
   const listeners: Awaited<ReturnType<typeof listenLocal>>[] = [];
   const local = { instanceId: instance.instanceId, instanceRoot };
   const journal = join(instanceRoot, 'supervisor-updates.json');
   function select(selection?: VersionSelection) {
-    writeFileSync(journal, JSON.stringify({ updates: selection ? [{ updateId, selection }] : [], commands: [] }), { flush: true });
+    writeFileSync(journal, JSON.stringify({ updates: selection ? [{ updateId, selection }] : [], commands: [] }));
   }
   select();
   function launch(identity: WriterIdentity) {

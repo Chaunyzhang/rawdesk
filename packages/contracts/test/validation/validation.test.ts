@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Ajv } from 'ajv';
 import { expect, test, vi } from 'vitest';
 import { getValidator } from '@rawdesk/contracts/base/validate';
@@ -58,4 +61,20 @@ test('defers compilation and matches eager Ajv for requests, branches and refere
     [{ ...member, executionScope: {} }, { ...member, selection: {} }]);
   compare('#/definitions/Kind', ['owner'], ['unknown']);
   expect(() => getValidator('#/definitions/Missing')).toThrow('Expected a synchronous schema at base.json#/definitions/Missing');
+});
+
+test('validates all contract schemas against Ajv meta-schema', () => {
+  const schemaDir = fileURLToPath(new URL('../../schema', import.meta.url));
+  const files = readdirSync(schemaDir).filter(file => file.endsWith('.json')).sort();
+  expect(files).toHaveLength(15);
+  const schemas = files.map(file => JSON.parse(readFileSync(join(schemaDir, file), 'utf8')) as Record<string, unknown>);
+  const metaCheck = new Ajv({
+    schemas,
+    keywords: ['x-error', 'x-kind', 'x-owner', 'x-callers', 'x-result'],
+    strictTypes: false,
+  });
+  for (const [index, schema] of schemas.entries()) {
+    expect(metaCheck.validateSchema(schema), files[index]).toBe(true);
+    expect(metaCheck.errors, files[index]).toBeNull();
+  }
 });

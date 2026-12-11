@@ -47,7 +47,8 @@ export function worldForPeer(root: string, executor: PeerIdentity, generation: n
   const execution = executor.address;
   const path = join(root, 'world.sqlite');
   writeFileSync(path, getPeerWorldSeed());
-  const db = openWorldDatabase({ path, world, testSkipFullfsync: true }), writer = worldTransactions(db, world);
+  const db = openWorldDatabase({ path, world, testSkipFullfsync: true, testSkipSync: true });
+  const writer = worldTransactions(db, world);
   const commit = worldCommit(writer, world, owner);
   const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId }, launch: 'host-process', buildId: 'engine-build' } as Start;
   const registration = { execution, driverId, authMode: 'subscription' as const, configRef: 'official' };

@@ -22,6 +22,7 @@ export function schemaCompiler(Compiler: typeof Ajv, schemas: readonly AnySchema
     schemas: [...schemas],
     keywords: ['x-error', 'x-kind', 'x-owner', 'x-callers', 'x-result'],
     strictTypes: false, // Operation branches inherit object constraints through allOf.
+    validateSchema: false, // Contracts are checked at generation time; skip redundant JSON meta-schema checks at runtime.
   });
 }
 
@@ -56,7 +57,8 @@ export function validatorGroup(rootId: string, files: readonly string[], read: S
       }
     }
     if (!metadata) {
-      const document = known && extra === undefined && read(file!);
+      if (!known) throw new Error('Expected a synchronous schema at ' + id);
+      const document = extra === undefined && read(file!);
       const schema = document ? catalogSchema(document, pointer) : undefined;
       if (schema === undefined || (typeof schema === 'object' && (schema.$ref || schema.$async))) return compile(id);
       metadata = () => schema;

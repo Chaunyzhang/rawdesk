@@ -38,7 +38,9 @@ const validateBlock = devicesValidator('#/definitions/ChunkWriteHeader');
 const validWire = baseValidator('#/definitions/CommandEnvelope');
 const validRevision = workValidator('#/definitions/WorkspaceRevision');
 const occurrenceId = /^[a-f0-9]{64}$/;
-export function workspaceFilesHost(endpoint: LocalEndpoint, versionRoot: string, pairing: () => Pairing | undefined) {
+export function workspaceFilesHost(endpoint: LocalEndpoint, versionRoot: string, pairing: () => Pairing | undefined,
+  options?: { testSkipSync?: boolean }) {
+  const skipSync = Boolean(options?.testSkipSync);
   let workspace: ReturnType<typeof attach> | undefined;
   function attach(holder: InstanceAddress) {
     const root = join(endpoint.instanceRoot, 'workspace-files');
@@ -49,14 +51,16 @@ export function workspaceFilesHost(endpoint: LocalEndpoint, versionRoot: string,
     mkdirSync(chunksRoot, { recursive: true, mode: 0o700 });
     if (realpathSync.native(chunksRoot) !== join(realpathSync.native(root), 'workspace-chunks'))
       throw localFailure('ACCESS_DENIED');
-    const chunks = createChunkReceiver(chunksRoot);
+    const chunks = createChunkReceiver(chunksRoot, skipSync ? { syncDirectory: async () => {}, syncFile: async () => {} } : undefined);
     const db = new DatabaseSync(join(root, 'transfers.sqlite'));
-    db.exec(`PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL; PRAGMA fullfsync=ON;
+    db.exec(`PRAGMA busy_timeout=5000; ${skipSync ? 'PRAGMA synchronous=OFF; PRAGMA journal_mode=MEMORY;' : 'PRAGMA synchronous=FULL; PRAGMA fullfsync=ON;'}
       CREATE TABLE IF NOT EXISTS outgoing(id TEXT PRIMARY KEY, binding TEXT NOT NULL, manifests TEXT NOT NULL, receipt TEXT);
       CREATE TABLE IF NOT EXISTS incoming(id TEXT PRIMARY KEY, binding TEXT NOT NULL, receipt TEXT);
       CREATE TABLE IF NOT EXISTS readable(id TEXT PRIMARY KEY, transfer TEXT NOT NULL);`);
     const copy = createWorkspaceTransfer({
-      holder, instanceRoot: endpoint.instanceRoot, platform: { exchangeFile, syncDirectory }, versionRoot,
+      holder, instanceRoot: endpoint.instanceRoot,
+      platform: skipSync ? { exchangeFile, syncDirectory: async () => {} } : { exchangeFile, syncDirectory },
+      versionRoot, testSkipSync: skipSync,
       async resolve(ref) {
         const config = await readFile(join(endpoint.instanceRoot, 'workspace-roots.json'), 'utf8').catch(error => {
           if (errorCode(error) === 'ENOENT') throw localFailure('ACCESS_DENIED');
@@ -197,12 +201,16 @@ export function workspaceFilesHost(endpoint: LocalEndpoint, versionRoot: string,
             manifests = [];
             for (let i = 0; i < params.files.length + extra; i++) {
               const file = join(directory, String(i));
-              const fd = await open(file, 'r+');
-              try { await fd.sync(); } finally { await fd.close(); }
+              if (!skipSync) {
+                const fd = await open(file, 'r+');
+                try { await fd.sync(); } finally { await fd.close(); }
+              }
               manifests.push(await manifest(file, upload, i, holder, transportWorld));
             }
-            await syncDirectory(directory);
-            await syncDirectory(root);
+            if (!skipSync) {
+              await syncDirectory(directory);
+              await syncDirectory(root);
+            }
             db.prepare('INSERT INTO outgoing(id,binding,manifests) VALUES (?,?,?)').run(key, binding, JSON.stringify(manifests));
             keep = true;
           } finally { if (!keep) await rm(directory, { recursive: true, force: true }); }

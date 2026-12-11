@@ -195,7 +195,7 @@ it('resumes the original handoff from disk after release loses its reply, and pu
   const path = join(dir, 'world.sqlite');
   let db: ReturnType<typeof openWorldDatabase> | undefined;
   try {
-    const open = () => openWorldDatabase({ path, world, testSkipFullfsync: true });
+    const open = () => openWorldDatabase({ path, world, testSkipSync: true });
     db = open();
     let p = proof(db, async seat => {
       expect(seat).toEqual({ role: editor, occupancyGeneration: 1, execution: host, trees: [] });

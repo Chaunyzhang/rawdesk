@@ -43,7 +43,7 @@ describe('small-DB query determinism and missing-index scan detection', () => {
     DatabaseSync.prototype.exec = function (sql: string) {
       return origExec.call(
         this,
-        sql.replace(/PRAGMA synchronous=FULL/g, 'PRAGMA synchronous=NORMAL').replace(/PRAGMA fullfsync=ON/g, 'PRAGMA fullfsync=OFF'),
+        sql.replace(/PRAGMA synchronous=FULL/g, 'PRAGMA synchronous=OFF').replace(/PRAGMA fullfsync=ON/g, 'PRAGMA fullfsync=OFF'),
       );
     };
     [lib, seedDbs, workerMod, explainMod] = await Promise.all([

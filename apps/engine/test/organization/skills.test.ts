@@ -20,6 +20,7 @@ import { BUILTIN_RAW_ROLE_ID, createEmptyWorld, worldAddressFor } from '@rawdesk
 import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { localSkillPackages } from '@rawdesk/system-integrations/skills/local-package';
+import { borrowMemoryWorldDb } from '../support/db-pool.js';
 
 const validate = getValidator('#');
 const instance = { deviceId: 'mac', instanceId: 'proof' };
@@ -70,19 +71,20 @@ async function makePackage(path: string, version: string, content: string) {
 function setup(
   path: string, commandId: string,
   resolver: (workspace: WorkspaceRef) => Promise<string>,
+  disk = false,
 ) {
   const creation: CreateWorldRequest = { protocolMajor: 1, commandId, method: 'organization.create', target: instance,
     params: { workspace: ref('source') } };
   const world = worldAddressFor(creation, owner);
   const dbPath = join(path, 'world.sqlite');
-  const db = openWorldDatabase({ world, path: dbPath, testSkipFullfsync: true });
+  const db = disk ? openWorldDatabase({ world, path: dbPath, testSkipSync: true }) : borrowMemoryWorldDb(world, false).db;
   try {
     const writer = worldTransactions(db, world, checkSessionWrite);
     const seeded = execute(writer, creation, owner, {
       decide: () => ({ ...createEmptyWorld(creation, owner), status: 'applied' }),
     });
     assert.equal(seeded.status, 'applied');
-    const commands = skillCommands(writer, localSkillPackages(path, resolver));
+    const commands = skillCommands(writer, localSkillPackages(path, resolver, { testSkipSync: true }));
     const command = <Method extends SkillMethod>(
       method: Method, commandId: string, params: OrganizationRequest<Method>['params'], expectedVersion?: number,
     ) => ({ protocolMajor: 1, method, commandId, target: world, params,
@@ -107,7 +109,7 @@ function setup(
 }
 
 type Site = ReturnType<typeof setup>;
-async function withWorkspace(run: (workspace: { firstRoot: string; input: string; output: string; a: Site; b: Site }) => Promise<void>) {
+async function withWorkspace(run: (workspace: { firstRoot: string; input: string; output: string; a: Site; b: Site }) => Promise<void>, firstDisk = false) {
   const scratch = await mkdtemp(join(tmpdir(), 'rawdesk-skill-'));
   const databases: Site['db'][] = [];
   try {
@@ -124,9 +126,9 @@ async function withWorkspace(run: (workspace: { firstRoot: string; input: string
       assert.ok(root);
       return realpath(join(root, relativePath));
     };
-    const a = setup(firstRoot, 'create-a', resolver);
+    const a = setup(firstRoot, 'create-a', resolver, firstDisk);
     databases.push(a.db);
-    const b = setup(secondRoot, 'create-b', resolver);
+    const b = setup(secondRoot, 'create-b', resolver, false);
     databases.push(b.db);
     await run({ firstRoot, input, output, a, b });
   } finally {
@@ -219,12 +221,12 @@ it('installs, updates, shares, and reimports pinned versions with durable comman
     a.db.close();
     const child = fileURLToPath(new URL('../../target/test/organization/unchanged-mail.js', import.meta.url));
     execFileSync(process.execPath, [child, a.dbPath, JSON.stringify(a.world), JSON.stringify(ref('source'))], { stdio: 'pipe' });
-    const reopened = openWorldDatabase({ world: a.world, path: a.dbPath, testSkipFullfsync: true });
+    const reopened = openWorldDatabase({ world: a.world, path: a.dbPath, testSkipSync: true });
     try {
       assert.ok(reopened.prepare("SELECT 1 FROM current_rows WHERE domain='conversations.message' AND id=?").get('previous-version-letter'));
       assert.equal(reopened.prepare("SELECT count(*) AS count FROM current_rows WHERE domain='extensions.skillVersion'").get()?.count, 2);
     } finally { reopened.close(); }
-  }), 30_000);
+  }, true), 30_000);
 
 it('fills in a minimal manifest and exports the complete computed manifest', () =>
   withWorkspace(async ({ input, output, a, b }) => {

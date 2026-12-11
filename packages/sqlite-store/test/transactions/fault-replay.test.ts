@@ -9,7 +9,7 @@ import { caller, world, letter, letterHandler } from '../letter.js';
 
 it('preserves each committed letter and its receipt across 28 fixed-seed faults and retries', () => {
   const dir = mkdtempSync(join(tmpdir(), 'rawdesk-fault-replay-'));
-  const options = { world, path: join(dir, 'world.sqlite'), testSkipFullfsync: true as const };
+  const options = { world, path: join(dir, 'world.sqlite'), testSkipSync: true as const };
   let db: ReturnType<typeof openWorldDatabase> | undefined;
   let dirty = false;
   function open() {

@@ -22,6 +22,56 @@ const world = { deviceId: 'mac', instanceId: 'dev', worldId: 'studio' };
 const workspace = { ownerDeviceId: 'mac', rootId: 'books', relativePath: '.' };
 const caller = { source: world, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 } as const;
 const owner: MessageAuthor = { ...world, kind: 'owner', subjectId: 'owner' };
+
+interface CollabPoolSlot {
+  db: DatabaseSync;
+  rawClose: DatabaseSync['close'];
+  rawPrepare: DatabaseSync['prepare'];
+  rawExec: DatabaseSync['exec'];
+  resetSql: string;
+}
+const collabMemPool: CollabPoolSlot[] = [];
+
+function openMemDb(): DatabaseSync {
+  let slot: CollabPoolSlot | undefined;
+  while (collabMemPool.length > 0 && !slot) {
+    const c = collabMemPool.pop()!;
+    if (!c.db.isOpen || c.db.prepare !== c.rawPrepare || c.db.exec !== c.rawExec) {
+      try { if (c.db.isOpen) c.rawClose.call(c.db); } catch {}
+      continue;
+    }
+    try {
+      if (c.db.isTransaction) c.rawExec.call(c.db, 'ROLLBACK');
+      c.rawExec.call(c.db, c.resetSql);
+      slot = c;
+    } catch {
+      try { if (c.db.isOpen) c.rawClose.call(c.db); } catch {}
+    }
+  }
+  if (!slot) {
+    const db = openWorldDatabase({ world, path: ':memory:' });
+    const rawClose = db.close, rawPrepare = db.prepare, rawExec = db.exec;
+    const tables = (rawPrepare.call(db,
+      "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'world_state'")
+      .all() as { name: string }[]).map(r => r.name);
+    const resetSql = 'BEGIN IMMEDIATE;\n' + tables.map(t => `DELETE FROM "${t}";`).join('\n') +
+      '\nUPDATE world_state SET commit_sequence=0 WHERE singleton=1;\nCOMMIT;';
+    slot = { db, rawClose, rawPrepare, rawExec, resetSql };
+  }
+  const active = slot;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    if (!active.db.isOpen || active.db.prepare !== active.rawPrepare || active.db.exec !== active.rawExec) {
+      try { if (active.db.isOpen) active.rawClose.call(active.db); } catch {}
+      return;
+    }
+    collabMemPool.push(active);
+  };
+  Object.defineProperty(active.db, 'close', { configurable: true, writable: true, value: release });
+  return active.db;
+}
 const editor = { ...world, roleId: 'editor' }, artist = { ...world, roleId: 'artist' }, reviewer = { ...world, roleId: 'reviewer' };
 const member = (r: RoleAddress): MessageAuthor => ({ ...world, kind: 'role', subjectId: r.roleId });
 
@@ -116,7 +166,7 @@ it('retains claim, chat and inbox evidence, and archives membership snapshots on
   let db: DatabaseSync | undefined;
   let reader: ReturnType<typeof startWorldReader> | undefined;
   try {
-    db = openWorldDatabase({ path, world });
+    db = openWorldDatabase({ path, world, testSkipSync: true });
     seedClaim(db);
     const item = {
       itemId: 'question', kind: 'question', sourceId: 'ask', sourceRole: editor, visibility: 'node',
@@ -171,7 +221,7 @@ it('retains claim, chat and inbox evidence, and archives membership snapshots on
 }, 15000);
 
 it('archives the pointer once and rolls back a handler that also tries to insert its snapshot', () => {
-  const db = openWorldDatabase({ world, path: ':memory:' });
+  const db = openMemDb();
   try {
     seedOrganization(db);
     const group = 'members', pointer = 'conversations.membership';
@@ -192,7 +242,7 @@ it('archives the pointer once and rolls back a handler that also tries to insert
 });
 
 it('returns definite receipts for duplicate blind reply IDs and for blind replies to ordinary chats', () => {
-  const db = openWorldDatabase({ world, path: ':memory:' });
+  const db = openMemDb();
   try {
     seedOrganization(db);
     const writer = worldTransactions(db, world);
@@ -225,7 +275,7 @@ it('keeps an unpublished blind reply hidden until revealed and returns the origi
   let db: DatabaseSync | undefined;
   let reader: ReturnType<typeof startWorldReader> | undefined;
   try {
-    db = openWorldDatabase({ world, path });
+    db = openWorldDatabase({ world, path, testSkipSync: true });
     seedOrganization(db);
     const writer = worldTransactions(db, world);
     const conversationId = 'panel', replyId = 'reply-1';
@@ -291,7 +341,7 @@ it('keeps an unpublished blind reply hidden until revealed and returns the origi
 }, 15000);
 
 it('replays transfers by action ID through execute and accepts versioned delivery after transfer', () => {
-  const db = openWorldDatabase({ world, path: ':memory:' });
+  const db = openMemDb();
   try {
     seedClaim(db);
     const state = { assignmentId: 'order', status: 'claimed', assignee: artist, version: 2 };
@@ -354,7 +404,7 @@ it('replays transfers by action ID through execute and accepts versioned deliver
 });
 
 it('withdraws an assignment at its original version and reconciles the stable action after the state advances', () => {
-  const db = openWorldDatabase({ world, path: ':memory:' });
+  const db = openMemDb();
   try {
     seedClaim(db);
     const writer = worldTransactions(db, world);
@@ -377,7 +427,7 @@ it('withdraws an assignment at its original version and reconciles the stable ac
 });
 
 it('advances one source cursor with its uniquely receipted events and outbox, including overlap, stale polls and rollback', () => {
-  const db = openWorldDatabase({ world, path: ':memory:' });
+  const db = openMemDb();
   try {
     const registration: SourceRegistration = {
       source: {

@@ -261,7 +261,7 @@ it('keeps wakeup pending across database reopen and waits for terminal and safe-
   const id = waitOccurrenceId('durable');
   try {
     f.db.prepare('VACUUM INTO ?').run(path);
-    const db = openWorldDatabase({ path, world, testSkipFullfsync: true });
+    const db = openWorldDatabase({ path, world, testSkipSync: true });
     try {
       const persisted = waitServices(db, () => 110);
       const writer = worldTransactions(db, world);
@@ -274,7 +274,7 @@ it('keeps wakeup pending across database reopen and waits for terminal and safe-
       });
     } finally { db.close(); }
 
-    const dbAgain = openWorldDatabase({ path, world, testSkipFullfsync: true });
+    const dbAgain = openWorldDatabase({ path, world, testSkipSync: true });
     try {
       const writer = worldTransactions(dbAgain, world);
       const persisted = waitServices(dbAgain, () => 150);

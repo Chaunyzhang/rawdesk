@@ -1,4 +1,4 @@
-import { forkDriverHost } from './host-platform.js';
+import * as hostPlatform from './host-platform.js';
 import { probeHostAccount } from './account-probe.js';
 import { wakeHost } from './wake-host.js';
 import { vendorHosts, type VendorAllocation, type VendorConfig } from './vendor-hosts.js';
@@ -17,7 +17,7 @@ import { installManagedTools } from '@rawdesk/system-integrations/git/managed-to
 import { readChildStopMeasurement, type OpenRound, type WorkerSeat, type Host, type hostSessions } from './host-session.js';
 import type { hostTrees } from './host-trees.js';
 import type { WriterCall } from './runtime/engine-control.js';
-import { resolveWorkspace } from './start-tree.js';
+import * as startTreeMod from './start-tree.js';
 import type { startSupervisor } from './start.js';
 
 export type DispatchHandler = (request: any, socket: Socket, engineLaunchId: string) => void | Promise<void>;
@@ -69,6 +69,19 @@ export function dispatchControls(deps: {
       host.send({ ...message, id }, error => { if (error) closed(); });
     },
   } satisfies Record<string, DispatchHandler>;
+}
+
+function unconfirmedReason(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (error && typeof error === 'object' && 'error' in error && error.error && typeof error.error === 'object') {
+    const detail = error.error as { code?: unknown; location?: unknown; message?: unknown };
+    if (typeof detail.message === 'string' && detail.message) return detail.message;
+    const code = typeof detail.code === 'string' ? detail.code : undefined;
+    const location = typeof detail.location === 'string' ? detail.location : undefined;
+    if (code) return location ? `${code} (${location})` : code;
+    return JSON.stringify(error.error);
+  }
+  return typeof error === 'string' ? error : String(error);
 }
 
 export function hostDispatch(deps: {
@@ -123,7 +136,7 @@ export function hostDispatch(deps: {
         const probe = initial.wakeHost.accountProbe;
         if (probe && probe.session.round.role.worldId !== world.worldId) throw localFailure('INSTANCE_MISMATCH');
         const value = probe ? await probeHostAccount(instanceRoot, versionRoot, hosts, probe, abort.signal) : wait ? await triggers.releaseWait(wait.target, wait.session, versionRoot) : source ? await triggers.page(source, cursor, cwd, env, abort.signal)
-          : resolve ? await resolveWorkspace(instanceRoot, local, resolve) : await triggers.observe(world, versionRoot);
+          : resolve ? await startTreeMod.resolveWorkspace(instanceRoot, local, resolve) : await triggers.observe(world, versionRoot);
         socket.end(JSON.stringify({ value }) + '\n');
       } catch { socket.end(JSON.stringify(localFailure('EFFECT_UNKNOWN')) + '\n'); }
       return;
@@ -158,14 +171,14 @@ export function hostDispatch(deps: {
     const dir = join(sockets, launchId);
     const previous = hosts.get(launchId);
     resolvingSeats.add(seat);
-    let workspace: Awaited<ReturnType<typeof resolveWorkspace>>;
+    let workspace: Awaited<ReturnType<typeof startTreeMod.resolveWorkspace>>;
     let wrapperPath: string;
     let vendor: VendorAllocation | undefined;
     let reserving = true;
     const cancelled = () => stopping() || socket.destroyed || hosts.get(launchId)?.closing === true;
     try {
       await previous?.vendor?.beforeOpen();
-      workspace = await resolveWorkspace(instanceRoot, local, open.workspace);
+      workspace = await startTreeMod.resolveWorkspace(instanceRoot, local, open.workspace);
       if (!previous) mkdirSync(dir, { mode: 0o700 });
       wrapperPath = previous?.environment.PATH ?? await installManagedTools(join(instanceRoot, 'trees', launchId, 'bin'),
         [process.execPath, join(versionRoot, 'bin/cli.js'), '--managed-tool', localIpcPath(dir, 'git.sock')], process.env.PATH);
@@ -180,11 +193,13 @@ export function hostDispatch(deps: {
       }
       if (previous && isDeepStrictEqual(previous.seat, seat) && isDeepStrictEqual(previous.tree, open.tree))
         await releaseSeatTree({ ...seat, tree: open.tree });
-      send({ method: 'unconfirmed', params: { reason: error instanceof Error ? error.message : String(error) } });
-      socket.end();
+      if (!socket.destroyed) {
+        send({ method: 'unconfirmed', params: { reason: unconfirmedReason(error) } });
+        socket.end();
+      }
       return;
     } finally { reserving = false; resolvingSeats.delete(seat); }
-    const host = previous?.child ?? vendor?.peer ?? forkDriverHost(join(versionRoot, 'bin/driver-host.js'), [],
+    const host = previous?.child ?? vendor?.peer ?? hostPlatform.forkDriverHost(join(versionRoot, 'bin/driver-host.js'), [],
       { PATH: process.env.PATH, RAWDESK_INSTANCE_ID: local.instanceId });
     previous?.socket?.end();
     const current: Host = { versionRoot: previous?.versionRoot ?? versionRoot, child: host, ...(vendor && { vendor }), socket, header: previous?.header ?? challenge.header, seat,

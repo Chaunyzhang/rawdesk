@@ -1,11 +1,15 @@
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { directoryIdentity, subscriptionDirectory } from '../../src/cold-start.js';
-import { installedAccountStatus } from '../../src/account-probe.js';
+import * as accountProbe from '../../src/account-probe.js';
+import * as driverDeclarationMod from '../../src/driver-declaration.js';
+import * as probeProcess from '../../src/probe-process.js';
 import { agentPaths, discoverAgents } from '../../src/agent-discovery.js';
 import { startAgentInventory } from '../../src/agent-inventory.js';
+
+afterEach(() => vi.restoreAllMocks());
 
 it('keeps drive letters, quoted Path entries and the official Windows native payloads', () => {
   const { candidates, configDir } = agentPaths('codex', { platform: 'win32', home: 'C:\\Users\\Agent',
@@ -39,11 +43,10 @@ it('retries an unsuccessful initial scan on the next list and logs its original 
   } finally { log.mockRestore(); }
 });
 
-vi.mock('../../src/probe-process.js', () => ({ probeOutput: async () => '1.5.22' }));
-vi.mock('../../src/driver-declaration.js', () => ({ driverDeclaration: async () => ({ actualDriverVersion: '1' }) }));
-vi.mock('../../src/account-probe.js', () => ({ installedAccountStatus: vi.fn() }));
-
 it('retains the pinned agy directory, publishes subject and balance changes, and reports a lost pin', async () => {
+  vi.spyOn(probeProcess, 'probeOutput').mockResolvedValue('1.5.22');
+  vi.spyOn(driverDeclarationMod, 'driverDeclaration').mockResolvedValue({ actualDriverVersion: '1' } as never);
+  const installedAccountStatus = vi.spyOn(accountProbe, 'installedAccountStatus');
   const dir = mkdtempSync(join(tmpdir(), 'rawdesk-i17-pin-'));
   const root = join(dir, 'instances', 'main');
   const execution = { deviceId: 'device', instanceId: 'main' };
@@ -62,15 +65,15 @@ it('retains the pinned agy directory, publishes subject and balance changes, and
     writeFileSync(join(pin, 'source.json'), JSON.stringify(await directoryIdentity(original)));
     writeFileSync(join(root, 'execution.json'), JSON.stringify({ accounts: { manual: { driverId: 'agy', configDir: original } } }));
     const discover = () => discoverAgents(root, dir, execution, signal, { platform: process.platform, home: dir, env: { PATH: bin } });
-    vi.mocked(installedAccountStatus).mockResolvedValue({ authenticated: true, subjectId: 'first', identitySource: 'one', ordinaryUsageAllowed: true });
+    installedAccountStatus.mockResolvedValue({ authenticated: true, subjectId: 'first', identitySource: 'one', ordinaryUsageAllowed: true });
     const inventory = startAgentInventory(root, dir, execution, signal, discover);
     const agy = (await inventory.list()).agents.find(a => a.registration.driverId === 'agy')!;
     expect(agy.configDir).toBe(original);
     const ref = agy.registration.configRef;
-    vi.mocked(installedAccountStatus).mockResolvedValue({ authenticated: true, subjectId: 'second', identitySource: 'two', ordinaryUsageAllowed: true });
+    installedAccountStatus.mockResolvedValue({ authenticated: true, subjectId: 'second', identitySource: 'two', ordinaryUsageAllowed: true });
     await inventory.rescan();
     expect(record().agentSubjects[ref].subjectId).toBe('second');
-    vi.mocked(installedAccountStatus).mockResolvedValue({ authenticated: true, subjectId: 'second', identitySource: 'two', ordinaryUsageAllowed: false });
+    installedAccountStatus.mockResolvedValue({ authenticated: true, subjectId: 'second', identitySource: 'two', ordinaryUsageAllowed: false });
     await inventory.rescan();
     expect(record().agentBalances[ref].ordinaryUsageAllowed).toBe(false);
     rmSync(original, { recursive: true });

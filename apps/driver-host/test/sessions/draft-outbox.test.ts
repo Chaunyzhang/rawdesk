@@ -34,7 +34,7 @@ it('orders two deltas in one stdout frame and retains only the complete speech a
   const dir = await mkdtemp(join(tmpdir(), 'rawdesk-i16-checkpoint-'));
   try {
     const file = join(dir, 'checkpoint.json');
-    const store = await CheckpointFile.load(file, tree, 1, 'vendor');
+    const store = await CheckpointFile.load(file, tree, 1, 'vendor', { testSkipSync: true });
     const delivered: Record<string, unknown>[] = [];
     const firstPass = await attach(store, tree, 1, report => { delivered.push(report as Record<string, unknown>); });
     await firstPass.drained;
@@ -54,13 +54,13 @@ it('orders two deltas in one stdout frame and retains only the complete speech a
     expect(await readFile(file, 'utf8')).not.toContain('driver.speechDraft');
 
     // Simulate a second process restarting from disk while complete speech had not been persisted away.
-    const store2 = await CheckpointFile.load(file, tree, 1, 'vendor');
+    const store2 = await CheckpointFile.load(file, tree, 1, 'vendor', { testSkipSync: true });
     const replayed: Record<string, unknown>[] = [];
-    const storePending = await CheckpointFile.load(join(dir, 'pending.json'), tree, 1, 'vendor');
+    const storePending = await CheckpointFile.load(join(dir, 'pending.json'), tree, 1, 'vendor', { testSkipSync: true });
     await storePending.record({ tree, header: header('output'), kind: 'tree.output', sequence: 1, stream: 'stdout', continued: false, bytesBase64: '' }, state => {
       enqueue(state, [report, { kind: 'driver.activity', target, sourceRef: 'speech', body: 'finished', activity: { kind: 'speech' } }]);
     }, () => {});
-    const restarted = await attach(await CheckpointFile.load(join(dir, 'pending.json'), tree, 1, 'vendor'), tree, 2,
+    const restarted = await attach(await CheckpointFile.load(join(dir, 'pending.json'), tree, 1, 'vendor', { testSkipSync: true }), tree, 2,
       report => { replayed.push(report as Record<string, unknown>); });
     await restarted.drained;
     expect(replayed).toMatchObject([{ kind: 'driver.activity', body: 'finished' }]);
@@ -74,7 +74,7 @@ it('replays an acknowledged opening receipt under its original ID until the next
   try {
     const file = join(dir, 'checkpoint.json');
     const target = { round, vendorConnectionGeneration: 1, vendorSessionId: 'vendor' };
-    const store = await CheckpointFile.load(file, tree, 1, 'vendor');
+    const store = await CheckpointFile.load(file, tree, 1, 'vendor', { testSkipSync: true });
     await store.update(state => enqueue(state, [
       { kind: 'driver.accepted', target, messageIds: ['mail'], vendorRequestId: 'request', evidenceRef: 'echo' },
       { kind: 'driver.cancelReady', target, evidenceRef: 'running' },
@@ -93,7 +93,7 @@ it('replays an acknowledged opening receipt under its original ID until the next
 
     // Reload before another durable write: driver.accepted stays persisted and replays with its original requestId.
     const replayed: { kind: string; header: { requestId: string } }[] = [];
-    const second = await attach(await CheckpointFile.load(file, tree, 1, 'vendor'), tree, 2, report => {
+    const second = await attach(await CheckpointFile.load(file, tree, 1, 'vendor', { testSkipSync: true }), tree, 2, report => {
       replayed.push(report as { kind: string; header: { requestId: string } });
     });
     await second.drained;
@@ -102,7 +102,7 @@ it('replays an acknowledged opening receipt under its original ID until the next
 
     // Once cancelReady is also durably flushed, a fresh process sees no remaining reports.
     const thirdReports: unknown[] = [];
-    const third = await attach(await CheckpointFile.load(file, tree, 1, 'vendor'), tree, 3, report => {
+    const third = await attach(await CheckpointFile.load(file, tree, 1, 'vendor', { testSkipSync: true }), tree, 3, report => {
       thirdReports.push(report);
     });
     await third.drained;

@@ -139,3 +139,23 @@ it('keeps active budget recovery, account recovery, and agent binding projection
     db.close();
   }
 });
+
+it('keeps synchronous=FULL and fullfsync=ON by default while honoring opt-in testSkipFullfsync and testSkipSync', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rawdesk-sync-modes-'));
+  try {
+    const cases: Array<{ name: string; opts: { testSkipFullfsync?: true; testSkipSync?: true }; expected: { synchronous: number; fullfsync: number } }> = [
+      { name: 'default.sqlite', opts: {}, expected: { synchronous: 2, fullfsync: 1 } },
+      { name: 'skip-fullfsync.sqlite', opts: { testSkipFullfsync: true }, expected: { synchronous: 2, fullfsync: 0 } },
+      { name: 'skip-sync.sqlite', opts: { testSkipSync: true }, expected: { synchronous: 0, fullfsync: 0 } },
+    ];
+    for (const c of cases) {
+      const db = openWorldDatabase({ path: join(dir, c.name), world, ...c.opts });
+      try {
+        expect(db.prepare('PRAGMA synchronous').get()).toEqual({ synchronous: c.expected.synchronous });
+        if (process.platform === 'darwin') expect(db.prepare('PRAGMA fullfsync').get()).toEqual({ fullfsync: c.expected.fullfsync });
+      } finally { db.close(); }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
@@ -26,6 +26,7 @@ import { deliveryRef, put } from '../../src/execution/wake.js';
 import { mailCommands, mailHandlers } from '../../src/runtime/mail-routes.js';
 import { createFinalReaders } from '../../src/runtime/final-reader.js';
 import { worldMutations } from '../../src/execution/world-commands.js';
+import { borrowDiskWorldDb, drainDbPools } from '../support/db-pool.js';
 import { worldFile, type Start } from '../../src/runtime/writer-config.js';
 
 const host = { deviceId: 'mac', instanceId: 'dsp1-reader' };
@@ -50,13 +51,27 @@ const roleSettings = {
   selectedConfiguration: 'daily',
 };
 
+let sharedFinalReaders: ReturnType<typeof createFinalReaders> | undefined;
 const asyncCleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
   while (asyncCleanups.length) await asyncCleanups.pop()!();
 });
+afterAll(async () => {
+  const readers = sharedFinalReaders;
+  sharedFinalReaders = undefined;
+  try { await readers?.closeFinalReaders(); } finally { drainDbPools(); }
+});
 
 function createDiskWorld() {
-  const root = mkdtempSync(join(tmpdir(), 'rawdesk-dsp1-reader-'));
+  const subPath = worldFile({
+    instance: host,
+    endpoint: { instanceRoot: '.', instanceId: host.instanceId },
+    launch: 'engine-reader',
+    buildId: 'build-dsp1',
+    build: { buildId: 'build-dsp1', artifactDigest: 'a'.repeat(64) },
+    previous: [],
+  } as Start, world.worldId);
+  const { root, db, release } = borrowDiskWorldDb('final-reader-wiring:' + world.worldId, world, subPath, [], false);
   const engineOptions = {
     instance: host,
     endpoint: { instanceRoot: root, instanceId: host.instanceId },
@@ -66,17 +81,10 @@ function createDiskWorld() {
     previous: [],
   } as Start;
 
-  const dbPath = worldFile(engineOptions, world.worldId);
-  mkdirSync(dirname(dbPath), { recursive: true });
-  const db = openWorldDatabase({ path: dbPath, world, testSkipFullfsync: true });
   const writer = worldTransactions(db, world);
-  const finalReaders = createFinalReaders(workerEntry);
+  const finalReaders = (sharedFinalReaders ??= createFinalReaders(workerEntry));
 
-  asyncCleanups.push(async () => {
-    try { await finalReaders.closeFinalReaders(); } finally {
-      try { db.close(); } finally { rmSync(root, { recursive: true, force: true }); }
-    }
-  });
+  asyncCleanups.push(() => { release(); });
 
   const editorConfigDir = join(root, '.codex-editor');
   mkdirSync(editorConfigDir, { recursive: true });

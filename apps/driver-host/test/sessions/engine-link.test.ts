@@ -23,7 +23,7 @@ it('replays unacknowledged reports across reconnect with all fields preserved', 
       { ...common, kind: 'driver.approvalPending', vendorRequestId: 'approval', parameterDigest: 'hash', toolName: 'Read', input: { path: 'a' } },
       { kind: 'driver.terminal', target, sourceRef: 'sdk/end', state: 'completed', activityVersion: 1, finalText: 'done' },
     ];
-    const store = await CheckpointFile.load(join(dir, 'checkpoint'), tree, 1);
+    const store = await CheckpointFile.load(join(dir, 'checkpoint'), tree, 1, undefined, { testSkipSync: true });
     await store.update(state => enqueue(state, rich));
     const queued = store.snapshot().reports;
     expect(queued).toHaveLength(5);

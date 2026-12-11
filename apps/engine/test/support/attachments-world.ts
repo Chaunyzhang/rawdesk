@@ -28,7 +28,7 @@ function proofWorldSeedBytes(world: WorldAddress) {
     const workspace = { ownerDeviceId: world.deviceId, rootId: 'office', relativePath: '.' };
     const source = { deviceId: world.deviceId, instanceId: world.instanceId };
     const owner = { source, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
-    const db = openWorldDatabase({ world, path: seedPath, testSkipFullfsync: true });
+    const db = openWorldDatabase({ world, path: seedPath, testSkipFullfsync: true, testSkipSync: true });
     try {
       const seed = worldCommit(worldTransactions(db, world), world, owner);
       seed('fixture.organization', tx => tx.apply({ rows: [
@@ -49,14 +49,14 @@ function proofWorldSeedBytes(world: WorldAddress) {
 
 export function proofWorld(root: string, world: WorldAddress) {
   const instanceRoot = join(root, world.instanceId);
-  mkdirSync(instanceRoot);
+  mkdirSync(instanceRoot, { recursive: true });
   const { deviceId, instanceId } = world;
   const source = { deviceId, instanceId };
   const options = { launch: randomUUID(), instance: source, endpoint: { instanceId, instanceRoot } } as Start;
   const path = worldFile(options, world.worldId);
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, proofWorldSeedBytes(world));
-  const db = openWorldDatabase({ world, path, testSkipFullfsync: true });
+  const db = openWorldDatabase({ world, path, testSkipFullfsync: true, testSkipSync: true });
   const transactions = worldTransactions(db, world);
   const owner = { source, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
   const workspace = { ownerDeviceId: world.deviceId, rootId: 'office', relativePath: '.' };
