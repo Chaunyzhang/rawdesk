@@ -97,7 +97,7 @@ macTest('resumes Claude session across round boundary with updated prompt, soul,
   });
 }, 20_000);
 
-macTest('keeps active Codex turn untouched during mid-round edits and resumes thread/resume with updated baseInstructions and delta billing', async () => {
+macTest('keeps active Codex turn untouched during mid-round edits and resumes thread/resume with updated developerInstructions and delta billing', async () => {
   await withRealStack(['codex'], async f => {
     expect(await f.cmd('organization.apply', f.world, {
       requestId: 'codex-resume-org', steps: companyLikeApplySteps({ rules: '初始单元规则' }),
@@ -141,8 +141,8 @@ macTest('keeps active Codex turn untouched during mid-round edits and resumes th
     });
     const vr1 = JSON.parse(String((f.db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.vendorRound' AND id=?").get(r1.round.attemptId) as { value_json: string }).value_json));
     const start1 = f.frames('codex').find(m => m.kind === 'thread/start')!;
-    expect((start1.params as any).baseInstructions).toContain('初始单元规则');
-    expect((start1.params as any).baseInstructions).not.toContain('新版统筹提示词');
+    expect((start1.params as any).developerInstructions).toContain('初始单元规则');
+    expect((start1.params as any).developerInstructions).not.toContain('新版统筹提示词');
 
     await sendTo('l-r2');
     const r2 = await f.waitUntil('Codex round 2 resumed', async () => {
@@ -162,7 +162,7 @@ macTest('keeps active Codex turn untouched during mid-round edits and resumes th
     expect(resume.pid).toBe(launches[1]!.pid);
     expect((resume.params as any).threadId).toBe(vr1.vendorSessionId);
     for (const s of ['新版统筹提示词', '新版统筹人设', '新版单元规则', '新版统筹职责']) {
-      expect((resume.params as any).baseInstructions).toContain(s);
+      expect((resume.params as any).developerInstructions).toContain(s);
     }
     const turns = f.frames('codex').filter(m => m.kind === 'turn/start');
     expect((turns[1]!.params as any).effort).toBe('medium');

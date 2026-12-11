@@ -300,28 +300,46 @@ export type InputConsumed = {
 export type InputConsumedKind = "driver.consumed";
 
 export type ApprovalPending = {
+    blockedPath?: string;
     /**
      * An earlier callback of this same call already checked the owner's irreversible list
      * (Claude's can_use_tool after PreToolUse).
      */
     brakeChecked?: boolean;
+    description?:  string;
     header:        FrameHeader;
     input?:        { [key: string]: unknown };
     kind:          ApprovalPendingKind;
+    options?:      [ApprovalOption, ...ApprovalOption[]];
     /**
      * The Agent asks the user about this call under the permission mode the role chose. An
      * unlisted call then waits for the owner's answer instead of being allowed.
      */
-    ownerAsk?:       boolean;
-    parameterDigest: string;
-    sourceRef:       string;
-    target:          VendorRoundRef;
-    toolCallId:      string;
-    toolName?:       string;
-    vendorRequestId: string;
+    ownerAsk?:        boolean;
+    parameterDigest:  string;
+    sourceRef:        string;
+    supportsMessage?: boolean;
+    target:           VendorRoundRef;
+    title?:           string;
+    toolCallId:       string;
+    toolName?:        string;
+    vendorRequestId:  string;
 }
 
 export type ApprovalPendingKind = "driver.approvalPending";
+
+/**
+ * Verbatim approval choice offered by a vendor for an approval request.
+ */
+export type ApprovalOption = {
+    description?: string;
+    kind:         ApprovalOptionKind;
+    label:        string;
+    optionId:     string;
+    payload?:     { [key: string]: unknown };
+}
+
+export type ApprovalOptionKind = "allow_once" | "allow_always" | "reject_once" | "reject_always" | "cancel";
 
 export type ApprovalAnswer = {
     decision:        Decision;

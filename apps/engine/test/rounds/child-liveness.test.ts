@@ -1,7 +1,8 @@
 import { expect, it } from 'vitest';
 import type * as D from '@rawdesk/contracts/driver';
 import type { TreeIdentityReport } from '@rawdesk/contracts/tree';
-import { childRequestLiveness, executeApprovalOwnerChange } from '@rawdesk/command-runtime/managed-action';
+import { placementRef } from '@rawdesk/occupancy/attempt';
+import { childRequestLiveness, executeApprovalOwnerChange, retainedRequestLiveness } from '@rawdesk/command-runtime/managed-action';
 import { reportWithApprovals } from '../../src/execution/approval-commands.js';
 import { beginRoundReconnect, confirmRoundReconnect, requireReconnectedReport } from '../../src/execution/dispatch.js';
 import { closeProviderRequests, liveChildRequest } from '../../src/execution/provider-requests.js';
@@ -140,4 +141,29 @@ it('accepts the ended round\'s meter reading from a host handshaken for the next
   const stranger = { ...meter, header: { ...meter.header, requestId: 'stranger' }, session: { ...session, driverLaunchId: 'host-3' },
     usage: { ...meter.usage, reading: { ...meter.usage.reading, sourceId: 'stranger-turn' } } };
   expect(() => f.write(tx => reportWithApprovals(f.db, tx, f.budget, resumed, f.session.tree, stranger))).toThrow('Wrong provider session');
+});
+
+it('keeps non-blocked self-wake requests live post-terminal via retainedRequestLiveness, closing on roleChanged or pendingHandoff', () => {
+  const f = running();
+  f.report({ kind: 'driver.terminal', target: f.target, header: header('end-A'), state: 'completed', sourceRef: 'end-A' });
+  // Report arrives post-terminal (self-wake turn), so providerRequest is marked selfWake: true.
+  f.report(f.permission);
+  f.write(tx => put(tx, { domain: 'approvals.rules', id: 'world' }, { version: 1,
+    rules: [{ ruleId: 'publish', operation: f.action.binding.operation }] }));
+
+  // Open self-wake approval request stays retained after parent terminal when seat/session/tree match.
+  expect(f.write(tx => retainedRequestLiveness(tx, f.target, f.permission.vendorRequestId))).toMatchObject({
+    attempt: { binding: { round: f.round } },
+  });
+
+  // pendingHandoff blocks retained request with roleChanged.
+  const current = f.row('occupancy.current', editor.roleId)!;
+  const placement = f.row('occupancy.placement', editor.roleId) ?? {};
+  f.write(tx => put(tx, placementRef(editor), { ...placement, state: 'pendingHandoff' }));
+  expect(f.write(tx => retainedRequestLiveness(tx, f.target, f.permission.vendorRequestId))).toEqual({ denied: 'roleChanged' });
+
+  // Restoring placement and changing treeId on occupancy.current / mailIntent denies with roleChanged.
+  f.write(tx => put(tx, placementRef(editor), placement));
+  f.write(tx => put(tx, { domain: 'occupancy.current', id: editor.roleId }, { ...current, sessionId: 'other-session' }));
+  expect(f.write(tx => retainedRequestLiveness(tx, f.target, f.permission.vendorRequestId))).toEqual({ denied: 'roleChanged' });
 });

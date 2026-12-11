@@ -199,8 +199,8 @@ macTest('preserves session and resumes across engine restart, scope change, and 
     const codexResume = f.frames('codex').filter(m => m.kind === 'thread/resume').at(-1)!;
     expect(isAlive(f.frames('codex').find(m => m.kind === 'thread/start')!.pid)).toBe(false);
     expect((codexResume.params as any)).toMatchObject({ threadId: vrC1.vendorSessionId, cwd: f.repoDir });
-    expect(String((codexResume.params as any).baseInstructions)).toContain('RestartedCodexPrompt');
-    expect(String((codexResume.params as any).baseInstructions)).toContain('UnitBRule');
+    expect(String((codexResume.params as any).developerInstructions)).toContain('RestartedCodexPrompt');
+    expect(String((codexResume.params as any).developerInstructions)).toContain('UnitBRule');
 
     // 4. agy receives workspace repo change in scopeA after restart -> keeps sessionId and calls session/resume with new cwd & updated system prompt
     await send(worker, scopeA, f.repo, 'agy-2');

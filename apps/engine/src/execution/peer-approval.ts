@@ -93,8 +93,9 @@ export function checkIssuedPermission(tx: WriteTransaction, launch: Launch, peer
   } else {
     const { binding, parameters } = pending.action;
     if (live.permission?.basis === 'ownerAnswer' && !pending.request.ownerAsk) throw localFailure('ACCESS_DENIED');
+    const skipExpiry = live.permission?.basis === 'ownerAnswer';
     const skipRule = live.permission?.basis === 'ownerAnswer' && pending.request.ownerAsk && pending.request.brakeChecked;
-    if (Date.now() >= binding.expiresAtMs || (!skipRule && rules(tx).rules.some(rule => matchesRule(rule, binding.operation, binding.target, parameters))))
+    if ((!skipExpiry && Date.now() >= binding.expiresAtMs) || (!skipRule && rules(tx).rules.some(rule => matchesRule(rule, binding.operation, binding.target, parameters))))
       throw localFailure('WRITE_CONFLICT');
   }
 }

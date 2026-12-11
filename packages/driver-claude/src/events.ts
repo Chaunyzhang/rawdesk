@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { SDKAssistantMessageError, SDKControlRequest, SDKMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { PermissionUpdate, SDKAssistantMessageError, SDKControlRequest, SDKMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
 import type * as D from '@rawdesk/contracts/driver';
 import { observeActivity, type ActivityOwners } from './activity.js';
 import { claudeOpened, type ClaudeOpeningContext, type ClaudeWindow, type ClaudeWindowUnit } from './capabilities.js';
@@ -306,9 +306,56 @@ export function withdrawRequest(round: ClaudeRound, id: string, outcome: D.Outco
     sourceRef: round.live.target.vendorSessionId + '/' + id + '/' + outcome }];
 }
 
-// A chosen mode that asks puts Claude's own questions to the owner. With no mode chosen RawDesk answers them.
 export function claudeAsksOwner(mode: string | undefined): boolean {
-  return mode !== undefined && claudePermissionModes.find(row => row.mode === mode)?.asks !== false;
+  return claudePermissionModes.find(row => row.mode === mode)?.asks !== false;
+}
+
+function suggestionLabel(suggestion: PermissionUpdate): string {
+  if (suggestion.type === 'setMode') return `Approve and set mode: ${suggestion.mode}`;
+  if ('rules' in suggestion && suggestion.rules.length) {
+    const scope = suggestion.rules.map(r => r.ruleContent ? `${r.toolName}(${r.ruleContent})` : r.toolName).join(', ');
+    const verb = suggestion.type === 'removeRules' ? 'Remove rule'
+      : suggestion.behavior === 'deny' ? 'Always deny' : suggestion.behavior === 'ask' ? 'Always ask' : 'Always allow';
+    return `${verb}: ${scope} (${suggestion.destination})`;
+  }
+  if ('directories' in suggestion && suggestion.directories.length) {
+    return `${suggestion.type === 'removeDirectories' ? 'Remove directory' : 'Allow directory'}: ${suggestion.directories.join(', ')} (${suggestion.destination})`;
+  }
+  return `${suggestion.type} (${suggestion.destination})`;
+}
+
+export function claudeApprovalPresentation(req: {
+  tool_name: string;
+  permission_suggestions?: PermissionUpdate[];
+  blocked_path?: string;
+  decision_reason?: string;
+  title?: string;
+  display_name?: string;
+  description?: string;
+}) {
+  const options: [D.ApprovalOption, ...D.ApprovalOption[]] = [
+    { optionId: 'allow', label: req.tool_name === 'ExitPlanMode' ? 'Approve plan' : 'Allow', kind: 'allow_once' },
+  ];
+  const seen = new Set<string>(['allow', 'deny']);
+  for (let i = 0; i < (req.permission_suggestions?.length ?? 0); i++) {
+    const suggestion = req.permission_suggestions![i]!;
+    const baseId = suggestion.type === 'setMode' ? `setMode:${suggestion.mode}`
+      : 'behavior' in suggestion && suggestion.behavior === 'deny' ? `deny_suggestion:${i}` : `allow_suggestion:${i}`;
+    const optionId = seen.has(baseId) ? `${baseId}:${i}` : baseId;
+    seen.add(optionId);
+    const kind: D.ApprovalOption['kind'] = 'behavior' in suggestion && suggestion.behavior === 'deny' ? 'reject_always' : 'allow_always';
+    options.push({ optionId, label: suggestionLabel(suggestion), kind, payload: { updatedPermissions: [suggestion] } });
+  }
+  options.push({ optionId: 'deny', label: 'Deny', kind: 'reject_once' });
+  const title = req.title ?? req.display_name;
+  const description = req.description ?? req.decision_reason;
+  return {
+    options,
+    supportsMessage: true,
+    ...(typeof title === 'string' && title && { title }),
+    ...(typeof description === 'string' && description && { description }),
+    ...(typeof req.blocked_path === 'string' && req.blocked_path && { blockedPath: req.blocked_path }),
+  };
 }
 
 export type ClaudeOutputRecord = SDKMessage | SDKControlRequest | { type: 'control_cancel_request'; request_id: string };
@@ -331,5 +378,6 @@ export function translateLine(round: ClaudeRound, config: AppliedConfig, line: s
   const ask = claudeAsksOwner(config.permissionMode) && !config.ownerApproved?.(toolCallId, digest);
   return [{ kind: 'driver.approvalPending', target: round.live.target, vendorRequestId, toolCallId,
     parameterDigest: digest, toolName: req.tool_name, input: req.input, sourceRef: round.live.target.vendorSessionId + '/' + vendorRequestId,
+    ...claudeApprovalPresentation(req),
     ...(ask && { ownerAsk: true, brakeChecked: true }) }];
 }

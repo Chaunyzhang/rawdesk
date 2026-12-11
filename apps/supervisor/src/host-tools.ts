@@ -325,7 +325,7 @@ export function toolSessions({ sockets, hosts, gitTools, ledger, signalFor }: {
       const binding = { actionId: JSON.stringify([round.attemptId, 'action', host.tree.launchId, requestId]),
         request: { kind: 'session' as const, connectionId: host.tree.launchId, requestId },
         parameterDigest: createHash('sha256').update(JSON.stringify(invocation)).digest('hex'),
-        expiresAtMs: Date.now() + 10_800_000 };
+        expiresAtMs: Number.MAX_SAFE_INTEGER };
       const observed = await observeManagedTool(programs, invocation, environment);
       signalFor?.(host).throwIfAborted();
       const source: ManagedToolSource = { binding, tree: host.tree, round, coverage: [], observed };

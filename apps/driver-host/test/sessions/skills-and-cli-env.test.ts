@@ -172,7 +172,7 @@ it('stages built-in and role skills inside tree dir only, keeps Claude configura
   };
   await openCodexThread(codexIo, {
     cwd: workspaceDir,
-    baseInstructions: 'role prompt',
+    developerInstructions: 'role prompt',
     skillPaths: staged1.skillPaths,
     skillRoots: [staged1.skillsRoot],
     shellEnv,
@@ -181,7 +181,7 @@ it('stages built-in and role skills inside tree dir only, keeps Claude configura
   rejectExtraRoots = true;
   await openCodexThread(codexIo, {
     cwd: workspaceDir,
-    baseInstructions: 'role prompt',
+    developerInstructions: 'role prompt',
     skillPaths: staged1.skillPaths,
     skillRoots: [staged1.skillsRoot],
     shellEnv,

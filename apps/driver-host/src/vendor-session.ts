@@ -96,6 +96,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
   });
   const executions = new Map<string, LiveExecution>();
   let buffered: SessionObservation[] | undefined;
+  const permissionChildren = new Map<string, string>();
   let sampling: Promise<unknown> | undefined;
   const fail = (error: unknown) => {
     adapter?.fail(error);
@@ -123,7 +124,10 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     if (buffered) buffered.push(...reports);
     else void store.update(next => { for (const item of reports) endpoint.observe(next, item); }).then(() => engine.flush()).catch(fail);
   }
-  function received(report: SessionObservation, modelActivity = false) {
+  function received(report: SessionObservation, modelActivity = false, childTaskId?: string) {
+    if (report.kind === 'driver.approvalPending' && childTaskId) {
+      permissionChildren.set(report.vendorRequestId, childTaskId);
+    }
     const batch: SessionObservation[] = [];
     if (opening && 'target' in report && opening.attemptId === report.target.round.attemptId) {
       const { target, header } = report;
@@ -167,8 +171,9 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
       ...(managedCli && { RAWDESK_CLI: managedCli }),
       ...(process.platform === 'win32' && { RAWDESK_MANAGED_NODE: process.execPath }),
     } : undefined;
+    const agyFullAccess = config.permissionMode === undefined || config.permissionMode === 'full-access';
     const args = driver === 'codex' ? await codexLaunchArgs(config.configDir, ['rawdesk']) :
-      [...agyArguments, ...agyDataArguments(env, config.configDir)];
+      [...agyArguments, ...(agyFullAccess ? ['--dangerously-skip-permissions'] : []), ...agyDataArguments(env, config.configDir)];
     const url = await call<string>('launch', { command: config.executable, args, cwd: boot.cwd,
       env: { ...credentials, ...env } });
     input = createConnection(localIpcPath(boot.sockets, 'input-ack.sock'));
@@ -234,8 +239,18 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
             const meter = adapter!.meterCheckpoint();
             if (meter) next.codexMeter = meter;
             for (const report of buffered) {
-              if (driver === 'agy' && report.kind === 'driver.approvalPending') {
-                const child = childForTool(next, report.target.vendorSessionId, report.toolCallId);
+              if (report.kind === 'driver.approvalPending') {
+                const agyChildId = permissionChildren.get(report.vendorRequestId);
+                permissionChildren.delete(report.vendorRequestId);
+                const liveChildById = (id: string) => {
+                  const found = next.children?.[JSON.stringify([next.vendorSessionId, next.vendorConnectionGeneration, id])];
+                  return found && !found.ended ? found : undefined;
+                };
+                const child = driver === 'agy'
+                  ? (agyChildId ? liveChildById(agyChildId) : undefined) ?? childForTool(next, report.target.vendorSessionId, report.toolCallId)
+                  : typeof report.input?.threadId === 'string' && report.input.threadId !== next.vendorSessionId
+                    ? liveChildById(report.input.threadId)
+                    : undefined;
                 if (child?.permit && isDeepStrictEqual(child.target.round, report.target.round)) {
                   const key = JSON.stringify([child.target.round.attemptId, report.vendorRequestId]);
                   (next.childPermissions ??= {})[key] = { child: child.child, target: child.target, permit: child.permit,

@@ -78,8 +78,8 @@ it('offers the modes that keep the owner in charge, and one that never asks', ()
   expect(claudePermissionModes.filter(row => row.isDefault).map(row => row.mode)).toEqual(['default']);
 });
 
-it('puts can_use_tool to the owner only under a chosen mode that asks', () => {
-  expect(claudeAsksOwner(undefined)).toBe(false);
+it('puts can_use_tool to the owner by default and in asking modes, skipping only under bypassPermissions', () => {
+  expect(claudeAsksOwner(undefined)).toBe(true);
   expect(claudeAsksOwner('bypassPermissions')).toBe(false);
   expect(claudeAsksOwner('default')).toBe(true);
   expect(claudeAsksOwner('acceptEdits')).toBe(true);
@@ -87,7 +87,7 @@ it('puts can_use_tool to the owner only under a chosen mode that asks', () => {
   expect(claudeAsksOwner('someNewMode')).toBe(true);
 });
 
-it('marks the question for the owner unless already owner-approved in PreToolUse', () => {
+it('marks the question for the owner unless already owner-approved in PreToolUse or running bypassPermissions', () => {
   const [asked] = translateClaudeControlLine(active(), { ...config, permissionMode: 'default' }, ask, 1, 1000);
   expect(asked).toMatchObject({ kind: 'driver.approvalPending', vendorRequestId: 'ask', toolCallId: 'tool-call',
     toolName: 'Write', ownerAsk: true, brakeChecked: true });
@@ -96,18 +96,22 @@ it('marks the question for the owner unless already owner-approved in PreToolUse
   expect(alreadyApproved).toMatchObject({ kind: 'driver.approvalPending', vendorRequestId: 'ask' });
   expect(alreadyApproved).not.toHaveProperty('ownerAsk');
   expect(alreadyApproved).not.toHaveProperty('brakeChecked');
-  const [legacy] = translateClaudeControlLine(active(), config, ask, 1, 1000);
-  expect(legacy).toMatchObject({ kind: 'driver.approvalPending', vendorRequestId: 'ask' });
-  expect(legacy).not.toHaveProperty('ownerAsk');
-  expect(legacy).not.toHaveProperty('brakeChecked');
+  const [omittedMode] = translateClaudeControlLine(active(), config, ask, 1, 1000);
+  expect(omittedMode).toMatchObject({ kind: 'driver.approvalPending', vendorRequestId: 'ask',
+    toolName: 'Write', ownerAsk: true, brakeChecked: true });
+  const [bypassAsk] = translateClaudeControlLine(active(), { ...config, permissionMode: 'bypassPermissions' }, ask, 1, 1000);
+  expect(bypassAsk).toMatchObject({ kind: 'driver.approvalPending', vendorRequestId: 'ask' });
+  expect(bypassAsk).not.toHaveProperty('ownerAsk');
+  expect(bypassAsk).not.toHaveProperty('brakeChecked');
 });
 
-it('passes --permission-mode and opt-in only when chosen, keeps PreToolUse under bypassPermissions, and stays unchanged without a mode', async () => {
+it('launches omitted permissionMode and bypassPermissions in real Full Access with PreToolUse enabled, and forwards explicit asking modes', async () => {
   const none = await launchClaude(undefined);
-  expect(none.argv.some(arg => arg.startsWith('--permission-mode'))).toBe(false);
-  expect(none.argv).not.toContain('--allow-dangerously-skip-permissions');
-  expect(none.evidence.some(arg => arg.startsWith('--permission-mode'))).toBe(false);
-  expect(none.evidence).not.toContain('--allow-dangerously-skip-permissions');
+  expect(none.argv.join(' ')).toMatch(/--permission-mode[= ]bypassPermissions/);
+  expect(none.argv).toContain('--allow-dangerously-skip-permissions');
+  expect(none.evidence.join(' ')).toMatch(/--permission-mode[= ]bypassPermissions/);
+  expect(none.evidence).toContain('--allow-dangerously-skip-permissions');
+  expect((none.init.hooks as { PreToolUse?: unknown[] } | undefined)?.PreToolUse?.length).toBeGreaterThan(0);
 
   const askMode = await launchClaude('default');
   expect(askMode.argv.join(' ')).toMatch(/--permission-mode[= ]default/);

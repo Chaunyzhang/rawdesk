@@ -532,10 +532,16 @@ pub enum InputConsumedKind {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalPending {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked_path: Option<String>,
+
     /// An earlier callback of this same call already checked the owner's irreversible list
     /// (Claude's can_use_tool after PreToolUse).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub brake_checked: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 
     pub header: FrameHeader,
 
@@ -543,6 +549,9 @@ pub struct ApprovalPending {
     pub input: Option<HashMap<String, Option<serde_json::Value>>>,
 
     pub kind: ApprovalPendingKind,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<ApprovalOption>>,
 
     /// The Agent asks the user about this call under the permission mode the role chose. An
     /// unlisted call then waits for the owner's answer instead of being allowed.
@@ -553,7 +562,13 @@ pub struct ApprovalPending {
 
     pub source_ref: String,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supports_message: Option<bool>,
+
     pub target: VendorRoundRef,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 
     pub tool_call_id: String,
 
@@ -567,6 +582,41 @@ pub struct ApprovalPending {
 pub enum ApprovalPendingKind {
     #[serde(rename = "driver.approvalPending")]
     DriverApprovalPending,
+}
+
+/// Verbatim approval choice offered by a vendor for an approval request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalOption {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+
+    pub kind: ApprovalOptionKind,
+
+    pub label: String,
+
+    pub option_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub payload: Option<HashMap<String, Option<serde_json::Value>>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalOptionKind {
+    #[serde(rename = "allow_always")]
+    AllowAlways,
+
+    #[serde(rename = "allow_once")]
+    AllowOnce,
+
+    Cancel,
+
+    #[serde(rename = "reject_always")]
+    RejectAlways,
+
+    #[serde(rename = "reject_once")]
+    RejectOnce,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

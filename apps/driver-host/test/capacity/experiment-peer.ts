@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
-import { appendFileSync, fstatSync } from 'node:fs';
+import { appendFileSync, existsSync, fstatSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { stat, writeFile } from 'node:fs/promises';
 import { createConnection, createServer, type Socket } from 'node:net';
 import { join } from 'node:path';
@@ -13,6 +13,7 @@ import type { ActionBinding, VendorInvocation } from '@rawdesk/contracts/approva
 import type { VendorRoundRef } from '@rawdesk/contracts/driver';
 import { modelUsageDifferences } from '@rawdesk/contracts/round';
 import type { StreamACK, TreeChallenge, TreeIdentityReport, TreeInput, TreeOutput } from '@rawdesk/contracts/tree';
+import type { ExecutionFrame, LiveExecution, SessionObservation } from '@rawdesk/contracts/harness';
 import { controlClockMs } from '@rawdesk/diagnostics/control-timing';
 import { claudeDriverVersion } from '@rawdesk/driver-claude/sdk';
 import { readProcessSnapshot } from '@rawdesk/process-platform/darwin/process-identity';
@@ -45,7 +46,7 @@ type HostContext = {
   endpoint: SessionEndpoint;
   requests: Map<string, Pick<Request, 'deadlineAtMs' | 'target'>>;
   actions: Map<string, { request: VendorInvocation; approved: boolean }>;
-  permissionGate(id: string): PromiseWithResolvers<void>;
+  replyOwnerAsk(id: string, decision: 'allow' | 'deny'): Promise<void>;
   holder: HostedSession;
   connection: EngineConnection;
   generations: number;
@@ -97,12 +98,8 @@ function runFixtureHost(root: string, launch: string) {
         workspaceIdentity: { workspace, volumeId: String(cwd.dev), fileId: String(cwd.ino) },
       };
       const requests: HostContext['requests'] = new Map(), actions: HostContext['actions'] = new Map();
-      const decisions = new Map<string, PromiseWithResolvers<void>>();
-      function permissionGate(id: string) {
-        let gate = decisions.get(id);
-        if (!gate) { gate = Promise.withResolvers<void>(); decisions.set(id, gate); }
-        return gate;
-      }
+      const ownerAsks = new Map<string, Extract<SessionObservation, { kind: 'driver.approvalPending' }>>();
+      const executions = new Map<string, LiveExecution>();
       const holder = new HostedSession(store, {
         proxy: { ...tracedPipe, launch: () => ({
           events: new EventEmitter(), output: pipe.output, killed: false, exitCode: null,
@@ -112,19 +109,6 @@ function runFixtureHost(root: string, launch: string) {
         rawdeskMcpUrl: async () => 'http://127.0.0.1/fixture',
         registration: async () => ({ ...device, engineLaunchId: 'engine' }), resolve: async () => config,
         consumePermit: async () => 'consumed',
-        async decide(target, call) {
-          requests.set(call.requestId, { target, deadlineAtMs: null });
-          process.send?.({ event: 'changed', name });
-          if (!call.requestId.startsWith('load-')) {
-            const denied = Promise.withResolvers<never>();
-            const abort = () => denied.reject(call.signal.reason);
-            call.signal.throwIfAborted();
-            call.signal.addEventListener('abort', abort, { once: true });
-            try { await Promise.race([permissionGate(call.requestId).promise, denied.promise]); }
-            finally { call.signal.removeEventListener('abort', abort); decisions.delete(call.requestId); }
-          }
-          return { behavior: 'allow' };
-        },
         async admit(action: ClaudeToolAction) {
           const { actionId, request, parameterDigest, tool } = action;
           const id = request.vendorRequestId;
@@ -158,15 +142,46 @@ function runFixtureHost(root: string, launch: string) {
       const endpoint = await sessions.bind(store, seat, generation, claudeProtocol(holder), {
         issuedOpen: async id => id === open.header.requestId ?
           { ...open, kind: 'driver.openRoundV2', originalRequestId: id } : undefined,
-        consumePermit: async () => 'consumed', execution: () => undefined,
+        consumePermit: async () => 'consumed', execution: id => executions.get(id),
       }, generation === 1 ? undefined : {
         inventory: identity, header: header('recover'), processes: () => readProcessSnapshot(root),
         challenge: request => guardianChallenge(name, request), attach: verified => holder.reattach(verified, config, tracedPipe),
       });
+      const ownerAskFile = (id: string) => join(directory, 'owner-ask-' + id + '.json');
+      async function replyOwnerAsk(id: string, decision: 'allow' | 'deny') {
+        const file = ownerAskFile(id);
+        const fact = ownerAsks.get(id) ?? (existsSync(file)
+          ? JSON.parse(readFileSync(file, 'utf8')) as Extract<SessionObservation, { kind: 'driver.approvalPending' }>
+          : undefined);
+        if (!fact) throw new Error('Missing pending ownerAsk: ' + id);
+        ownerAsks.delete(id);
+        if (existsSync(file)) unlinkSync(file);
+        const frame: ExecutionFrame = {
+          kind: 'harness.execute',
+          header: header(randomUUID(), generation),
+          originalRequestId: fact.vendorRequestId,
+          parameterDigest: fact.parameterDigest,
+          permit: store.snapshot().admission!.permit,
+          session: { tree, driverLaunchId: launch, vendorInstanceId: seat.vendorInstanceId },
+          target: fact.target,
+          intent: { kind: 'permissionReply', actionId: 'owner-' + id, toolCallId: fact.toolCallId, decision, basis: 'ownerAnswer' },
+        };
+        executions.set(frame.header.requestId, { ...frame, permission: { basis: 'ownerAnswer', request: fact } });
+        await endpoint.execute(connection, frame);
+      }
       const connection: EngineConnection = {
         peer: device, local: device, engineLaunchId: 'engine', generation,
         async deliver(fact) {
           if (fact.kind === 'driver.checkpoint') return {};
+          if (fact.kind === 'driver.approvalPending' && fact.ownerAsk) {
+            ownerAsks.set(fact.vendorRequestId, fact);
+            writeFileSync(ownerAskFile(fact.vendorRequestId), JSON.stringify(fact));
+            if (fact.vendorRequestId.startsWith('load-')) queueMicrotask(() => void replyOwnerAsk(fact.vendorRequestId, 'allow'));
+            else {
+              requests.set(fact.vendorRequestId, { target: fact.target, deadlineAtMs: null });
+              process.send?.({ event: 'changed', name });
+            }
+          }
           if (fact.kind === 'driver.vendorReply' && fact.outcome === 'timedOut') {
             appendFileSync(join(directory, 'expired'), fact.vendorRequestId + '\n');
             process.send?.({ event: 'changed', name });
@@ -181,7 +196,7 @@ function runFixtureHost(root: string, launch: string) {
           }
         },
       };
-      const context: HostContext = { endpoint, connection, requests, actions, permissionGate, holder, generations: generation, resultBytes: 0 };
+      const context: HostContext = { endpoint, connection, requests, actions, replyOwnerAsk, holder, generations: generation, resultBytes: 0 };
       contexts.set(name, context);
       await endpoint.handshake(connection, { kind: 'driver.handshake', header: header(randomUUID(), generation), tree, challenge: randomUUID() });
       if (generation === 1) await endpoint.open(connection, open);
@@ -195,7 +210,7 @@ function runFixtureHost(root: string, launch: string) {
     if (command.method === 'release') return context.endpoint.releaseAtSafePoint();
     if (command.method === 'approve') {
       const action = context.actions.get(command.id);
-      if (!action) return context.permissionGate(command.id).resolve();
+      if (!action) return context.replyOwnerAsk(command.id, 'allow');
       action.approved = true;
       context.endpoint.approvalChanged(context.connection, header(randomUUID(), generation), action.request);
       return;

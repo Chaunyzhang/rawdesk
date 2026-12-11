@@ -376,7 +376,7 @@ export function mailSchedule(deps: {
       FROM current_rows p JOIN current_rows a ON a.domain='occupancy.attempt' AND a.id=p.value_json->>'$.attemptId'
       JOIN current_rows i ON i.domain='execution.mailIntent' AND i.id=a.id
       JOIN current_rows h ON h.domain='execution.hostCommands' AND h.id=i.value_json->>'$.tree.launchId'
-      WHERE p.domain='execution.providerRequest' AND (? IS NULL OR a.id=?) AND json_type(p.value_json,'$.child')='object'
+      WHERE p.domain='execution.providerRequest' AND (? IS NULL OR a.id=?) AND (json_type(p.value_json,'$.child')='object' OR json_type(p.value_json,'$.selfWake')='true')
       AND (a.value_json->>'$.terminalSourceId' IS NOT NULL OR EXISTS (SELECT 1 FROM current_rows stop WHERE stop.domain='occupancy.interrupt' AND stop.id=a.id))
       AND p.value_json->>'$.actionId' IS NOT NULL
       AND p.value_json->>'$.closed' IS NULL AND (p.value_json->>'$.answer' IS NULL OR p.value_json->>'$.answer.receipt.state'='notSent')`);
@@ -415,10 +415,10 @@ export function mailSchedule(deps: {
         }
       } catch (error) { report(error, String(row.action)); }
     }
-    if (earliest !== undefined && (childDeadline === undefined || earliest < childDeadline)) {
+    if (earliest !== undefined && earliest < Number.MAX_SAFE_INTEGER && (childDeadline === undefined || earliest < childDeadline)) {
       clearTimeout(childExpiry);
       childDeadline = earliest;
-      childExpiry = setTimeout(schedule, Math.max(0, earliest - now())).unref();
+      childExpiry = setTimeout(schedule, Math.min(2_147_483_647, Math.max(0, earliest - now()))).unref();
     }
   }
   const handOverDeps = { db, options, state, commit: change, schedule, releaseTree: deps.releaseTree };

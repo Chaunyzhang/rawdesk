@@ -37,7 +37,7 @@ async function fixture(dir: string) {
     workspaceIdentity: { workspace, volumeId: 'v', fileId: 'f' }, apiBudget: { scope: 'query' as const, remainingUsd: 1 } };
   const hosted = new HostedSession(store, { proxy: { tree, header, launch, write: written, acknowledge: vi.fn() },
     pipe: { hasUnreadOutput: () => false, detach }, registration: async () => ({ ...device, engineLaunchId: 'engine' }),
-    resolve: async () => config, consumePermit: consume, decide: vi.fn(), admit: vi.fn(), bindWrapperDispatch: undefined,
+    resolve: async () => config, consumePermit: consume, admit: vi.fn(), bindWrapperDispatch: undefined,
     rawdeskMcpUrl: async () => 'http://localhost/test', modelUsageDifferences: vi.fn() }, 'host');
   const commands = new Map<string, LiveExecution>();
   const opens = new Map<string, typeof open>();

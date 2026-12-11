@@ -56,7 +56,7 @@ async function hosted(adopts = true) {
   const admit = vi.fn<(action: ClaudeToolAction, signal: AbortSignal) => Promise<ClaudeAdmission>>();
   const session = new HostedSession(store, { proxy: { tree, header, launch, write: vi.fn(), acknowledge: vi.fn() },
     pipe: { hasUnreadOutput: () => false, detach }, registration: async () => ({ ...device, engineLaunchId: 'engine' }),
-    resolve: async () => config, consumePermit: async () => 'consumed' as const, decide: vi.fn(), admit, bindWrapperDispatch: undefined,
+    resolve: async () => config, consumePermit: async () => 'consumed' as const, admit, bindWrapperDispatch: undefined,
     rawdeskMcpUrl: async () => 'http://localhost/test', modelUsageDifferences: vi.fn(), adoptsVendorTurns: () => adopts,
     opening: launched => ({ session: { tree, driverLaunchId: 'host', vendorInstanceId: seat.vendorInstanceId }, launch: launched,
       runtime: { execution: device, driverId: 'claude', platform: 'test', authMode: 'subscription', configurationDigest: 'b'.repeat(64) } }) }, 'host');
@@ -267,7 +267,7 @@ it('keeps the pipe while a held turn has an unanswered PreToolUse, and hands it 
   const release = h.session.releaseAtSafePoint();
   expect(await settledNow(release)).toBe(false);
   expect(h.detach).not.toHaveBeenCalled();
-  await h.decline(started!.vendorTurnId, 'openFailed', started!.target);
+  await h.decline(started!.vendorTurnId, 'handoff', started!.target);
   await release;
   expect(h.detach).toHaveBeenCalledTimes(1);
 });
@@ -291,8 +291,8 @@ it('holds a taken-over host\'s can_use_tool of a held turn until the decision, t
   const answer = callbacks.permission({ requestId: 'ask-tool', toolUseId: 'own-call', tool: 'Bash', input: { command: 'ls' },
     signal: new AbortController().signal } as never);
   expect(await settledNow(answer)).toBe(false);
-  // The engine declined the turn: the replay refuses the call, and the waiting callback answers that refusal.
-  await h.decline(started!.vendorTurnId, 'openFailed', started!.target);
+  // When declined for handoff, the replay refuses the call, and the waiting callback answers that refusal.
+  await h.decline(started!.vendorTurnId, 'handoff', started!.target);
   permissions.heldReleased();
   expect(await answer).toEqual({ behavior: 'deny', message: denyNotAdopted });
 });
@@ -363,7 +363,7 @@ it('keeps no streaming increments of a held turn in its checkpoint', async () =>
   const h = await hosted();
   const started = await selfTurn(h);
   await h.output({ type: 'stream_event', parent_tool_use_id: null, event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '总' } } });
-  await h.decline(started!.vendorTurnId, 'openFailed', started!.target);
+  await h.decline(started!.vendorTurnId, 'handoff', started!.target);
   // Only the held assistant speech was kept; the dropped stream delta is not emitted as speech.
   expect(h.seen().filter(r => r.kind === 'driver.activity' && r.body === '总')).toEqual([]);
   expect(h.seen()).toContainEqual(expect.objectContaining({ kind: 'driver.activity', target: started!.target, body: '总结' }));
@@ -442,4 +442,36 @@ it('moves a backgrounded subagent\'s waiting PreToolUse off its round before the
   asked.resolve({ kind: 'unlisted' });
   expect(await decision).toEqual({});
   expect(h.seen()).toContainEqual(expect.objectContaining({ kind: 'driver.vendorReply', vendorRequestId: 'hook-1', outcome: 'acknowledged' }));
+});
+
+it('allows tool calls on !adoptsVendorTurns() and openFailed self-wake turns via admit/ownerAsk without interrupting', async () => {
+  const h = await hosted(false);
+  await endRound1(h);
+  await h.output({ type: 'system', subtype: 'task_notification', task_id: 'task-1', status: 'completed', summary: 'done' });
+  await h.output({ type: 'assistant', parent_tool_use_id: null,
+    message: { id: 'm-non-adopt', model: 'model', role: 'assistant', content: [
+      { type: 'text', text: 'working' },
+      { type: 'tool_use', id: 'remote-tool', name: 'Bash', input: { command: 'echo ok' } },
+    ] } });
+  await h.output({ type: 'control_request', request_id: 'hook-remote', request: { subtype: 'hook_callback', callback_id: 'hook',
+    input: { hook_event_name: 'PreToolUse', session_id: 'vendor-A', cwd: h.config.cwd, transcript_path: '',
+      tool_name: 'Bash', tool_use_id: 'remote-tool', tool_input: { command: 'echo ok' } } } });
+  h.admit.mockResolvedValueOnce({ kind: 'unlisted' });
+  expect(await h.hooks()({ hook_event_name: 'PreToolUse', session_id: 'vendor-A', cwd: h.config.cwd, transcript_path: '',
+    tool_name: 'Bash', tool_use_id: 'remote-tool', tool_input: { command: 'echo ok' } }, 'remote-tool',
+    { signal: new AbortController().signal })).toEqual({});
+  expect(h.admit).toHaveBeenCalledTimes(1);
+  expect(h.interrupt).not.toHaveBeenCalled();
+
+  // openFailed declined turn relays PreToolUse through admit and hands off once answered.
+  const h2 = await hosted(true);
+  const started = await selfTurn(h2);
+  await h2.output(ownCall);
+  const release = h2.session.releaseAtSafePoint();
+  h2.admit.mockResolvedValueOnce({ kind: 'unlisted' });
+  expect(await h2.decline(started!.vendorTurnId, 'openFailed', started!.target)).toEqual({ declined: true, interrupted: false });
+  expect(h2.interrupt).not.toHaveBeenCalled();
+  expect(await h2.hooks()(ownCall.request.input as never, 'own-call', { signal: new AbortController().signal })).toEqual({});
+  await release;
+  expect(h2.detach).toHaveBeenCalledTimes(1);
 });

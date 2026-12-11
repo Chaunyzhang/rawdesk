@@ -86,7 +86,16 @@ export function attachClaude(config: Pick<SessionConfig, 'executable' | 'cwd' | 
     systemPrompt: { type: 'preset', preset: 'claude_code', append: config.systemPrompt },
     settingSources: [], strictMcpConfig: true, ...(config.plugins?.length && { plugins: [...config.plugins] }), hooks: callbacks.hooks,
     canUseTool: (tool, input, ctx) => callbacks.permission({ tool, input, toolUseId: ctx.toolUseID,
-      requestId: ctx.requestId, signal: ctx.signal }),
+      requestId: ctx.requestId,
+      ...(ctx.suggestions !== undefined && { suggestions: ctx.suggestions }),
+      ...(ctx.blockedPath !== undefined && { blockedPath: ctx.blockedPath }),
+      ...(ctx.decisionReason !== undefined && { decisionReason: ctx.decisionReason }),
+      ...(ctx.title !== undefined && { title: ctx.title }),
+      ...(ctx.displayName !== undefined && { displayName: ctx.displayName }),
+      ...(ctx.description !== undefined && { description: ctx.description }),
+      ...(ctx.suppressAlwaysAllowRule !== undefined && { suppressAlwaysAllowRule: ctx.suppressAlwaysAllowRule }),
+      ...(ctx.agentID !== undefined && { agentId: ctx.agentID }),
+      signal: ctx.signal }),
     // The proxy already owns both descriptors. SDK shutdown can release only this subscription.
     spawnClaudeCodeProcess: () => ({
       stdin: new Writable({ write(bytes: Buffer, _encoding, done) {

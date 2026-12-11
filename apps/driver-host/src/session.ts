@@ -6,15 +6,15 @@ import type * as D from '@rawdesk/contracts/driver';
 import { getValidator } from '@rawdesk/contracts/driver/validate';
 import { hostOpenDigest, type DeclineVendorTurn, type ExecutionFrame, type HostOpen, type OpenRound, type SendEvidence } from '@rawdesk/contracts/harness';
 import type { TreeIdentityReport, TreeOutput } from '@rawdesk/contracts/tree';
-import { claudeAsksOwner, parameterDigest, withdrawRequest, type AppliedConfig } from '@rawdesk/driver-claude/events';
+import { claudeApprovalPresentation, claudeAsksOwner, parameterDigest, withdrawRequest, type AppliedConfig } from '@rawdesk/driver-claude/events';
 import type { ClaudeLaunchEvidence } from '@rawdesk/driver-claude/capabilities';
 import { selfTurnCause, selfTurnStart, sendClaudeMail, translateClaudeControlLine } from '@rawdesk/driver-claude/control';
 import { claudeContent, type ClaudeContent, claudeDriverVersion, startClaude, type SessionConfig, type TreeProcessPort,
-  type PermissionCall, type PermissionDecision } from '@rawdesk/driver-claude/sdk';
+  type PermissionCall, type PermissionDecision, type PermissionUpdate } from '@rawdesk/driver-claude/sdk';
 import type { PreToolRound } from '@rawdesk/driver-claude/pre-tool';
 import type { AttachedPipe } from '@rawdesk/driver-claude/reattach';
 import { CheckpointFile, childRequestKey, claudeRequests, dropApprovedPreToolUse, dropAttemptOwnerAnswers, dropOwnerAnswer,
-  enqueue, enqueueHarnessReport, hasApprovedPreToolUse, liveRound, reconcileResultUsage, saveOwnerAnswer,
+  enqueue, enqueueHarnessReport, hasApprovedPreToolUse, liveRound, reconcileResultUsage, saveApprovalOptions, saveOwnerAnswer,
   type ClaudeOwnerAnswer, type HeldVendorTurn, type SessionCheckpoint, type ModelUsageDifferences } from './checkpoint.js';
 import { answeredClaudeRequest, claudeControlRequest, claudeSelfWake, holdVendorLine, moveBackgroundRequests, reportSession,
   withdrawClaudeRequests } from './child-observations.js';
@@ -135,8 +135,6 @@ export interface SessionPorts<Frame extends OpenRound = OpenRound> {
   // Supply Task-7's pure modelUsageDifferences. The host only emits usage frames;
   // pricing and ledger writes stay on the world writer.
   modelUsageDifferences: ModelUsageDifferences;
-  // Owned by the trusted permission path. A new engine link does not replace this call.
-  decide(target: D.VendorRoundRef, call: PermissionCall): Promise<PermissionDecision>;
   admit: ConstructorParameters<typeof ClaudePermissions>[2];
   bindWrapperDispatch: ConstructorParameters<typeof ClaudePermissions>[4];
   // A local session holds a turn the CLI starts on its own for the engine to adopt.
@@ -147,12 +145,34 @@ export interface SessionPorts<Frame extends OpenRound = OpenRound> {
 const validOpen = getValidator('#/definitions/OpenRoundV2');
 const validDecline = getValidator('#/definitions/DeclineVendorTurn');
 
-export function ownerAnswerDecision(answer: ClaudeOwnerAnswer): PermissionDecision {
-  if (answer.decision === 'allow') return { behavior: 'allow' };
+function callOptions(call: PermissionCall): readonly D.ApprovalOption[] {
+  return claudeApprovalPresentation({
+    tool_name: call.tool,
+    ...(call.suggestions && { permission_suggestions: call.suggestions }),
+    ...(call.blockedPath && { blocked_path: call.blockedPath }),
+    ...(call.decisionReason && { decision_reason: call.decisionReason }),
+    ...(call.title && { title: call.title }),
+    ...(call.displayName && { display_name: call.displayName }),
+    ...(call.description && { description: call.description }),
+  }).options;
+}
+
+function hasAdmittedChildPreToolUse(state: SessionCheckpoint, target: D.VendorRoundRef, toolCallId: string, digest: string) {
+  return claudeRequests(state).some(([, entry]) => entry.kind === 'claudePreToolUse' && entry.state === 'admitted' &&
+    isDeepStrictEqual(entry.target, target) && entry.toolCallId === toolCallId &&
+    (entry.parameterDigest === digest || entry.updatedDigest === digest));
+}
+
+export function ownerAnswerDecision(answer: ClaudeOwnerAnswer, options?: readonly D.ApprovalOption[]): PermissionDecision {
+  if (answer.decision === 'allow') {
+    const selected = answer.optionId ? options?.find(item => item.optionId === answer.optionId) : undefined;
+    const updatedPermissions = selected?.payload?.updatedPermissions as PermissionUpdate[] | undefined;
+    return { behavior: 'allow', ...(updatedPermissions?.length && { updatedPermissions }) };
+  }
   if (answer.basis === 'expired') return { behavior: 'deny', message: '等待老板答复已过期，未执行。' };
   if (answer.basis === 'cancelled') return { behavior: 'deny', message: '这次请求已取消，未执行。' };
   if (answer.basis === 'invalid') return { behavior: 'deny', message: '这次请求已失效，未执行。' };
-  return { behavior: 'deny', message: '老板没有同意这一步，未执行。' };
+  return { behavior: 'deny', message: answer.message !== undefined && answer.message.length > 0 ? answer.message : '老板没有同意这一步，未执行。' };
 }
 
 export class HostedSession<Frame extends OpenRound = OpenRound> {
@@ -181,7 +201,7 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
       });
     }
     this.permissions = new ClaudePermissions(store, this.disconnected.signal, ports.admit,
-      () => this.engine.flush(), ports.bindWrapperDispatch);
+      () => { this.engine.flush(); this.handoff?.wake(); }, ports.bindWrapperDispatch);
   }
 
   async stopTask(taskId: string, sourceRef: string) {
@@ -555,6 +575,11 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
       hasApprovedPreToolUse(state, state.active!.live.target.round.attemptId, toolCallId, digest) } : baseConfig;
     const reports = translateClaudeControlLine(state.active, config, line, sequence, observedAtMs,
       consumptionId ? snapshot => reconcileResultUsage(state, consumptionId, snapshot, this.ports.modelUsageDifferences) : undefined, state);
+    for (const report of reports) {
+      if (report.kind === 'driver.approvalPending' && report.options?.length) {
+        saveApprovalOptions(state, childRequestKey(report.target, report.vendorRequestId), report.options);
+      }
+    }
     if (reports.some(report => report.kind === 'driver.terminal')) moveBackgroundRequests(state, opening?.session, asks);
     recordClaudeReports(state, reports, line, sequence, opening?.session);
     if (reports.some(report => report.kind === 'driver.terminal')) delete state.active;
@@ -613,7 +638,7 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
       delete state.vendorTurn;
       // The turn runs on the ended round from here, even when nothing of it was kept yet (only stream increments so far):
       // later frames continue it instead of starting another, and an interrupt finds it running.
-      (state.selfWake ??= {}).turn = { id: held.vendorTurnId, keys: [...held.cause.runIds] };
+      (state.selfWake ??= {}).turn = { id: held.vendorTurnId, keys: [...held.cause.runIds], declined: frame.reason };
       enqueue(state, [{ kind: 'driver.activity', target: held.parent.target, sourceRef: held.vendorTurnId + '/selfWake',
         activity: { kind: 'vendorEvent' }, body: vendorTurnNotice(frame.reason) }]);
       this.replayHeld(state, held, { vendorTurnId: held.vendorTurnId, notice: vendorTurnNotice(frame.reason) });
@@ -644,8 +669,15 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
     const ask = claudeAsksOwner(this.permissionMode(state)) &&
       !hasApprovedPreToolUse(state, round.live.target.round.attemptId, call.toolUseId, digest);
     try {
-      const decision = ask ? await this.awaitOwner(round.live.target, call.requestId, signal)
-        : await this.raceAbort(signal, () => this.ports.decide(round.live.target, { ...call, signal }));
+      let decision: PermissionDecision;
+      if (!ask) {
+        if (!hasApprovedPreToolUse(state, round.live.target.round.attemptId, call.toolUseId, digest)) {
+          throw new Error('Unexpected Claude permission request without PreToolUse approval');
+        }
+        decision = { behavior: 'allow' };
+      } else {
+        decision = await this.awaitOwner(round.live.target, call.requestId, signal, callOptions(call));
+      }
       signal.throwIfAborted();
       const latest = this.store.snapshot();
       const live = latest.active?.live;
@@ -689,17 +721,21 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
     finally { signal.removeEventListener('abort', onAbort); }
   }
 
-  private async awaitOwner(target: D.VendorRoundRef, requestId: string, signal: AbortSignal): Promise<PermissionDecision> {
+  private async awaitOwner(target: D.VendorRoundRef, requestId: string, signal: AbortSignal,
+    options?: readonly D.ApprovalOption[]): Promise<PermissionDecision> {
     signal.throwIfAborted();
     const key = childRequestKey(target, requestId);
-    const saved = this.store.snapshot().ownerAnswers?.[key];
-    if (saved) return ownerAnswerDecision(saved);
+    const state = this.store.snapshot();
+    const resolvedOptions = state.pendingApprovalOptions?.[key] ?? options;
+    const saved = state.ownerAnswers?.[key];
+    if (saved) return ownerAnswerDecision(saved, resolvedOptions);
     try {
-      return ownerAnswerDecision(await this.raceAbort(signal, () => {
+      const answer = await this.raceAbort(signal, () => {
         let waiting = this.ownerAnswers.get(key);
         if (!waiting) this.ownerAnswers.set(key, waiting = Promise.withResolvers<ClaudeOwnerAnswer>());
         return waiting.promise;
-      }));
+      });
+      return ownerAnswerDecision(answer, this.store.snapshot().pendingApprovalOptions?.[key] ?? resolvedOptions);
     } finally {
       this.ownerAnswers.delete(key);
     }
@@ -711,9 +747,17 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
     const child = claudeRequests(state).find(([, entry]) => entry.kind === 'claudeCanUseTool' &&
       entry.state === 'waiting' && entry.vendorRequestId === call.requestId &&
       isDeepStrictEqual(entry.target, target))?.[1];
-    const ask = child ? !!child.ownerAsk : claudeAsksOwner(this.permissionMode(state, permissionMode)) &&
-      !hasApprovedPreToolUse(state, target.round.attemptId, call.toolUseId, digest);
-    return ask ? this.awaitOwner(target, call.requestId, call.signal) : this.ports.decide(target, call);
+    if (child) {
+      if (child.ownerAsk) return this.awaitOwner(target, call.requestId, call.signal, callOptions(call));
+      if (hasApprovedPreToolUse(state, target.round.attemptId, call.toolUseId, digest) ||
+          hasAdmittedChildPreToolUse(state, target, call.toolUseId, digest)) return { behavior: 'allow' };
+      throw new Error('Unexpected Claude permission request without PreToolUse approval');
+    }
+    if (hasApprovedPreToolUse(state, target.round.attemptId, call.toolUseId, digest)) return { behavior: 'allow' };
+    if (claudeAsksOwner(this.permissionMode(state, permissionMode))) {
+      return this.awaitOwner(target, call.requestId, call.signal, callOptions(call));
+    }
+    throw new Error('Unexpected Claude permission request without PreToolUse approval');
   }
 
   // The engine's ownerAnswer or closing denial (expired/invalid/cancelled) for a pending ownerAsk request.
@@ -724,9 +768,18 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
       : intent.decision === 'deny' && (intent.basis === 'expired' || intent.basis === 'invalid' || intent.basis === 'cancelled')
         ? intent.basis : undefined;
     if (!basis) throw new Error('Expected an owner answer or closing denial');
-    const answer: ClaudeOwnerAnswer = { decision: intent.decision, basis };
+    const answer: ClaudeOwnerAnswer = {
+      decision: intent.decision,
+      basis,
+      ...(intent.optionId !== undefined && { optionId: intent.optionId }),
+      ...(intent.message !== undefined && { message: intent.message }),
+    };
     const key = childRequestKey(frame.target, frame.originalRequestId);
     const outcome = await this.store.update(next => {
+      const storedOptions = next.pendingApprovalOptions?.[key];
+      if (intent.optionId !== undefined && storedOptions && !storedOptions.some(item => item.optionId === intent.optionId)) {
+        return 'denied' as const;
+      }
       const live = next.active?.live;
       const activeMatch = live && isDeepStrictEqual(live.target, frame.target) &&
         live.pendingRequests.some(item => item.vendorRequestId === frame.originalRequestId &&
@@ -758,7 +811,7 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
     return { state: 'possiblySent', sourceRef: frame.header.requestId };
   }
 
-  // can_use_tool after a background subagent's PreToolUse was allowed. Its R1 entry was admitted.
+  // can_use_tool after a background subagent's or live self-wake's PreToolUse was allowed, or direct ownerAsk.
   private async childPermission(call: PermissionCall, signal: AbortSignal): Promise<PermissionDecision> {
     const digest = parameterDigest(call.tool, call.input);
     const find = () => claudeRequests(this.store.snapshot()).find(([, entry]) =>
@@ -774,14 +827,17 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
     };
     if (!entry.ownerAsk) {
       signal.throwIfAborted();
-      const decision = await this.ports.decide(entry.target, { ...call, signal });
-      signal.throwIfAborted();
+      const snap = this.store.snapshot();
+      if (!hasApprovedPreToolUse(snap, entry.target.round.attemptId, call.toolUseId, digest) &&
+          !hasAdmittedChildPreToolUse(snap, entry.target, call.toolUseId, digest)) {
+        throw new Error('Unexpected Claude permission request without PreToolUse approval');
+      }
       if (!stillWaiting()) throw new Error('Permission request expired');
-      return decision;
+      return { behavior: 'allow' };
     }
     const key = childRequestKey(entry.target, call.requestId);
     try {
-      const decision = await this.awaitOwner(entry.target, call.requestId, signal);
+      const decision = await this.awaitOwner(entry.target, call.requestId, signal, callOptions(call));
       signal.throwIfAborted();
       if (!stillWaiting()) throw new Error('Permission request expired');
       return decision;

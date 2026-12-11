@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import type { ApprovalPending, HostSession, VendorRoundRef } from '@rawdesk/contracts/driver';
+import type { ApprovalOption, ApprovalPending, HostSession, VendorRoundRef } from '@rawdesk/contracts/driver';
+import { getValidator as driverValidator } from '@rawdesk/contracts/driver/validate';
 import { checkExecutionFrame, type ExecutionFrame, type LiveExecution } from '@rawdesk/contracts/harness';
 
 const local = { deviceId: 'executor', instanceId: 'exec' };
@@ -31,4 +32,41 @@ it('rejects ownerAnswer when the original request did not carry ownerAsk, and ac
   expect(checkExecutionFrame(link, withoutAsk.frame, withoutAsk.live)).toBe('ACCESS_DENIED');
   const withAsk = replyFrame(true);
   expect(checkExecutionFrame(link, withAsk.frame, withAsk.live)).toBeUndefined();
+});
+
+it('validates multi-option ApprovalPending fields, optionId matching, and supportsMessage in checkExecutionFrame', () => {
+  const options: [ApprovalOption, ...ApprovalOption[]] = [
+    { optionId: 'accept', label: 'Accept once', kind: 'allow_once' },
+    { optionId: 'acceptForSession', label: 'Accept for session', kind: 'allow_always' },
+    { optionId: 'decline', label: 'Decline', kind: 'reject_once' },
+    { optionId: 'cancel', label: 'Cancel', kind: 'cancel' },
+  ];
+  const request: ApprovalPending = {
+    kind: 'driver.approvalPending', header, target, vendorRequestId: 'ask-opt',
+    toolCallId: 'tool-opt', toolName: 'Bash', input: { command: 'ls' }, parameterDigest: digest, sourceRef: 'raw/opt',
+    ownerAsk: true, options, title: 'Run ls', description: 'List files', blockedPath: '/work', supportsMessage: false,
+  };
+  const validApproval = driverValidator('#/definitions/ApprovalPending');
+  expect(validApproval(request), JSON.stringify(validApproval.errors)).toBe(true);
+
+  const mkFrame = (decision: 'allow' | 'deny', optionId?: string, message?: string): { frame: ExecutionFrame; live: LiveExecution } => {
+    const intent = {
+      kind: 'permissionReply' as const, actionId: 'action-opt', toolCallId: 'tool-opt', decision, basis: 'ownerAnswer' as const,
+      ...(optionId !== undefined && { optionId }), ...(message !== undefined && { message }),
+    };
+    const frame: ExecutionFrame = { kind: 'harness.execute', header, session, target, permit,
+      originalRequestId: 'ask-opt', parameterDigest: digest, intent };
+    return { frame, live: { ...frame, permission: { basis: 'ownerAnswer', request } } };
+  };
+
+  expect(checkExecutionFrame(link, ...Object.values(mkFrame('allow', 'acceptForSession')) as [ExecutionFrame, LiveExecution])).toBeUndefined();
+  expect(checkExecutionFrame(link, ...Object.values(mkFrame('deny', 'cancel')) as [ExecutionFrame, LiveExecution])).toBeUndefined();
+  expect(checkExecutionFrame(link, ...Object.values(mkFrame('allow', 'unknown')) as [ExecutionFrame, LiveExecution])).toBe('ACCESS_DENIED');
+  expect(checkExecutionFrame(link, ...Object.values(mkFrame('allow', 'decline')) as [ExecutionFrame, LiveExecution])).toBe('ACCESS_DENIED');
+  expect(checkExecutionFrame(link, ...Object.values(mkFrame('deny', 'accept')) as [ExecutionFrame, LiveExecution])).toBe('ACCESS_DENIED');
+  expect(checkExecutionFrame(link, ...Object.values(mkFrame('deny', 'decline', 'no thanks')) as [ExecutionFrame, LiveExecution])).toBe('ACCESS_DENIED');
+
+  const withMessage = { ...request, supportsMessage: true };
+  const msgFrame = mkFrame('deny', 'decline', 'use another approach');
+  expect(checkExecutionFrame(link, msgFrame.frame, { ...msgFrame.live, permission: { basis: 'ownerAnswer', request: withMessage } })).toBeUndefined();
 });

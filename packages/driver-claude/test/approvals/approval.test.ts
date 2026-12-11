@@ -30,7 +30,7 @@ it('uses the formal PreToolUse matcher and answers explicitly deny if expiry pre
     expired.abort(new DOMException('expired', 'TimeoutError'));
     return allowPreToolUse();
   });
-  expect(hooks.PreToolUse[0].timeout).toBe(10_800);
+  expect(hooks.PreToolUse[0].timeout).toBe(2_147_483);
   const answer = await hooks.PreToolUse[0].hooks[0]!(input, 'tool-call', { signal: expired.signal });
   expect(answer).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
 });
@@ -78,4 +78,43 @@ it.each([
     });
   }
   expect(round.live.pendingRequests).toEqual([]);
+});
+
+it('preserves multi-option suggestions (including ExitPlanMode setMode), metadata, and supportsMessage on can_use_tool', () => {
+  const round = active();
+  const [pending] = output(round, {
+    type: 'control_request',
+    request_id: 'plan-req',
+    request: {
+      subtype: 'can_use_tool',
+      tool_name: 'ExitPlanMode',
+      tool_use_id: 'plan-call',
+      input: { plan: 'Step 1' },
+      title: 'Exit plan mode',
+      description: 'Ready to implement',
+      blocked_path: '/work/plan.md',
+      permission_suggestions: [
+        { type: 'setMode', mode: 'acceptEdits', destination: 'session' },
+        { type: 'setMode', mode: 'bypassPermissions', destination: 'session' },
+        { type: 'addRules', behavior: 'allow', rules: [{ toolName: 'Edit' }], destination: 'session' },
+      ],
+    },
+  });
+  expect(pending).toMatchObject({
+    kind: 'driver.approvalPending',
+    vendorRequestId: 'plan-req',
+    toolCallId: 'plan-call',
+    ownerAsk: true,
+    title: 'Exit plan mode',
+    description: 'Ready to implement',
+    blockedPath: '/work/plan.md',
+    supportsMessage: true,
+    options: [
+      { optionId: 'allow', label: 'Approve plan', kind: 'allow_once' },
+      { optionId: 'setMode:acceptEdits', kind: 'allow_always', payload: { updatedPermissions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }] } },
+      { optionId: 'setMode:bypassPermissions', kind: 'allow_always', payload: { updatedPermissions: [{ type: 'setMode', mode: 'bypassPermissions', destination: 'session' }] } },
+      { optionId: 'allow_suggestion:2', kind: 'allow_always', payload: { updatedPermissions: [{ type: 'addRules', behavior: 'allow', rules: [{ toolName: 'Edit' }], destination: 'session' }] } },
+      { optionId: 'deny', label: 'Deny', kind: 'reject_once' },
+    ],
+  });
 });

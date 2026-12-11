@@ -152,7 +152,7 @@ export class AgyConnection implements TrustedExecutionPort {
           frame.parameterDigest !== pending.report.parameterDigest) return notSent;
       if (intent.basis === 'ownerAnswer' && !pending.report.ownerAsk) throw new Error('ACCESS_DENIED');
       const cancel = ['expired', 'cancelled', 'invalid'].includes(intent.basis);
-      const result = permissionResult(pending, intent.decision, cancel);
+      const result = permissionResult(pending, intent.decision, cancel, intent.optionId);
       this.permissions.delete(frame.originalRequestId);
       this.send({ id: pending.id, result });
     } else if (intent.kind === 'submit') {
@@ -243,19 +243,23 @@ export class AgyConnection implements TrustedExecutionPort {
       }
       if (!nonEmptyString(id) && typeof id !== 'number') throw new Error('Missing ACP control request id');
       const callId = object(params.toolCall)?.toolCallId;
-      const owner = typeof callId === 'string' ? this.host.childTarget?.(sessionId, callId) ?? s?.tools.get(callId)?.target : undefined;
+      const childOwner = (typeof callId === 'string' ? this.host.childTarget?.(sessionId, callId) : undefined)
+        ?? (!s ? this.host.childSession?.(sessionId) : undefined);
+      const owner = childOwner ?? (typeof callId === 'string' ? s?.tools.get(callId)?.target : undefined);
       if (!owner && !s?.active) {
         const control: Observation = { kind: 'control', method, frame, sourceRef };
         return s?.recovery ? [control, ...this.disconnect('Live ACP control interleaved with recovery')] : [control];
       }
       if (!owner && s?.ambiguousTail) throw new Error('Ambiguous permission after interrupted prompt');
-      const req = permissionRequest(id, params, owner ?? s!.active!.target, sourceRef, this.host.ownerAsk);
+      const req = permissionRequest(id, params, owner ?? s!.active!.target, sourceRef, this.host.ownerAsk, childOwner ? true : undefined);
       if (this.permissions.has(req.report.vendorRequestId)) throw new Error('Duplicate live ACP permission id');
       this.permissions.set(req.report.vendorRequestId, req);
-      const tracked = s!.tools.get(req.report.toolCallId);
-      s!.tools.set(req.report.toolCallId, { ...tracked, target: req.report.target });
+      if (s) {
+        const tracked = s.tools.get(req.report.toolCallId);
+        s.tools.set(req.report.toolCallId, { ...tracked, target: req.report.target });
+      }
       const accepted = s?.active && equal(s.active.target, req.report.target) ? this.accept(s.active, sourceRef) : [];
-      return [...accepted, { kind: 'permission', request: req.report }];
+      return [...accepted, { kind: 'permission', request: req.report, ...(!s && childOwner && { childSessionId: sessionId }) }];
     }
     if (!nonEmptyString(id) && typeof id !== 'number') throw new Error('Missing ACP response id');
     const pending = this.requests.get(id);
@@ -267,7 +271,7 @@ export class AgyConnection implements TrustedExecutionPort {
       delete s.active;
       const event = promptTerminal(prompt, frame, sourceRef);
       if (event.outcome === 'outcome_unknown' || (event.reason === 'cancelled' && !prompt.seenUpdate)) s.ambiguousTail = true;
-      for (const [key, req] of this.permissions) if (equal(req.report.target, prompt.target) &&
+      for (const [key, req] of this.permissions) if (equal(req.report.target, prompt.target) && !req.child &&
           !equal(this.host.childTarget?.(prompt.target.vendorSessionId, req.report.toolCallId), prompt.target)) this.permissions.delete(key);
       return event.outcome === 'protocol_completed' && event.reason !== 'cancelled' ? [...this.accept(prompt, sourceRef), event] : [event];
     }

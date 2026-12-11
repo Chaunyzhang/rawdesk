@@ -2,7 +2,7 @@ import { codexAsksOwner, codexSandbox, codexThreadPolicy } from './capabilities.
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { canonicalJson } from '@rawdesk/contracts/base';
-import type { AccountReport, ApprovalPending, FormPending, HostSession, PreparedInputs, RequestedField, VendorRoundRef } from '@rawdesk/contracts/driver';
+import type { AccountReport, ApprovalOption, ApprovalPending, FormPending, HostSession, PreparedInputs, RequestedField, VendorRoundRef } from '@rawdesk/contracts/driver';
 import { checkExecutionFrame, type AuthenticatedRoundLink, type ExecutionFrame, type LiveExecution,
   type SendEvidence, type SessionObservation, type TrustedExecutionPort } from '@rawdesk/contracts/harness';
 import { accountSnapshot, CodexMeter, fields, string, turnObservations, vendorEvent, windowReadings,
@@ -29,7 +29,7 @@ export async function initializeCodex(io: CodexStdio) {
   await io.initialized();
   return response;
 }
-export type ThreadSettings = { cwd: string; model?: string; baseInstructions: string;
+export type ThreadSettings = { cwd: string; model?: string; developerInstructions: string;
   skillPaths: readonly string[]; skillRoots?: readonly string[]; roleMcp: { name: string; url: string };
   // The role's chosen preset (codexPermissionModes). Absent runs Full Access, as before.
   permissionMode?: string; shellEnv?: Record<string, string> };
@@ -49,10 +49,10 @@ export async function openCodexThread(io: CodexStdio, settings: ThreadSettings, 
     catch (error) { if (!isSkillRootsUnsupported(error)) throw error; }
   }
   const pinnedEnv = Object.fromEntries(Object.entries(shellEnv ?? {}).map(([key, value]) => [`shell_environment_policy.set.${key}`, value]));
-  const baseInstructions = [settings.baseInstructions, ...skillPaths].join('\n');
+  const developerInstructions = [settings.developerInstructions, ...skillPaths].join('\n');
   const { result, evidence } = await io.request(resumeId ? 'thread/resume' : 'thread/start', {
     ...(resumeId && { threadId: resumeId }), cwd: settings.cwd, ...(settings.model && { model: settings.model }),
-    ...codexThreadPolicy, sandbox: codexSandbox(settings.permissionMode), baseInstructions,
+    ...codexThreadPolicy, sandbox: codexSandbox(settings.permissionMode), developerInstructions,
     config: {
       ['mcp_servers.' + roleMcp.name]: { url: roleMcp.url, enabled: true },
       'features.default_mode_request_user_input': false,
@@ -90,6 +90,94 @@ export interface CodexHost {
 type Pending = { id: RpcId; method: string; params: Fields; report: ApprovalPending | FormPending;
   sent?: boolean; closed?: boolean };
 const permissionMethods = new Set(['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval']);
+
+function networkOption(amendment: unknown, index: number, rawDecision: unknown): ApprovalOption | undefined {
+  const net = amendment && typeof amendment === 'object' && !Array.isArray(amendment) ? fields(amendment) : undefined;
+  const host = net && typeof net.host === 'string' && net.host ? net.host : undefined;
+  const action = net && typeof net.action === 'string' ? net.action : undefined;
+  if (!host || (action !== 'allow' && action !== 'deny')) return;
+  return {
+    optionId: 'applyNetworkPolicyAmendment:' + index,
+    label: (action === 'deny' ? 'Deny' : 'Allow') + ' network access to ' + host + ' for session',
+    kind: action === 'deny' ? 'reject_always' : 'allow_always',
+    payload: { decision: rawDecision },
+  };
+}
+
+function commandApprovalOptions(p: Fields): [ApprovalOption, ...ApprovalOption[]] {
+  if (Array.isArray(p.availableDecisions)) {
+    const options: ApprovalOption[] = [];
+    for (let i = 0; i < p.availableDecisions.length; i++) {
+      const item = p.availableDecisions[i];
+      if (item === 'accept') options.push({ optionId: 'accept', label: 'Accept once', kind: 'allow_once' });
+      else if (item === 'acceptForSession') options.push({ optionId: 'acceptForSession', label: 'Accept for session', kind: 'allow_always' });
+      else if (item === 'decline') options.push({ optionId: 'decline', label: 'Decline', kind: 'reject_once' });
+      else if (item === 'cancel') options.push({ optionId: 'cancel', label: 'Cancel', kind: 'cancel' });
+      else if (item && typeof item === 'object' && !Array.isArray(item)) {
+        const obj = fields(item);
+        if (obj.acceptWithExecpolicyAmendment) {
+          options.push({ optionId: 'acceptWithExecpolicyAmendment', label: 'Accept & remember command rule', kind: 'allow_always',
+            payload: { decision: item } });
+        } else if (obj.applyNetworkPolicyAmendment) {
+          const opt = networkOption(fields(obj.applyNetworkPolicyAmendment).network_policy_amendment, options.length, item);
+          if (opt) options.push(opt);
+        }
+      }
+    }
+    if (options.length) return [options[0]!, ...options.slice(1)];
+  }
+  const rest: ApprovalOption[] = [
+    { optionId: 'acceptForSession', label: 'Accept for session', kind: 'allow_always' },
+  ];
+  if (Array.isArray(p.proposedExecpolicyAmendment) && p.proposedExecpolicyAmendment.length) {
+    rest.push({
+      optionId: 'acceptWithExecpolicyAmendment',
+      label: 'Accept & remember command rule',
+      kind: 'allow_always',
+      payload: { decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: p.proposedExecpolicyAmendment } } },
+    });
+  }
+  if (Array.isArray(p.proposedNetworkPolicyAmendments)) {
+    p.proposedNetworkPolicyAmendments.forEach((raw, index) => {
+      const opt = networkOption(raw, index, { applyNetworkPolicyAmendment: { network_policy_amendment: raw } });
+      if (opt) rest.push(opt);
+    });
+  }
+  rest.push(
+    { optionId: 'decline', label: 'Decline', kind: 'reject_once' },
+    { optionId: 'cancel', label: 'Cancel', kind: 'cancel' },
+  );
+  return [{ optionId: 'accept', label: 'Accept once', kind: 'allow_once' }, ...rest];
+}
+
+function codexApprovalPresentation(method: string, p: Fields) {
+  const options: [ApprovalOption, ...ApprovalOption[]] = method === 'item/permissions/requestApproval'
+    ? [
+        { optionId: 'grantTurn', label: 'Grant for turn', kind: 'allow_once', payload: { scope: 'turn' } },
+        { optionId: 'grantSession', label: 'Grant for session', kind: 'allow_always', payload: { scope: 'session' } },
+        { optionId: 'decline', label: 'Decline', kind: 'reject_once' },
+      ]
+    : method === 'item/fileChange/requestApproval'
+      ? [
+          { optionId: 'accept', label: 'Accept once', kind: 'allow_once' },
+          { optionId: 'acceptForSession', label: 'Accept for session', kind: 'allow_always' },
+          { optionId: 'decline', label: 'Decline', kind: 'reject_once' },
+          { optionId: 'cancel', label: 'Cancel', kind: 'cancel' },
+        ]
+      : commandApprovalOptions(p);
+  const title = method === 'item/commandExecution/requestApproval' && typeof p.command === 'string' && p.command
+    ? p.command
+    : typeof p.reason === 'string' && p.reason ? p.reason : undefined;
+  const description = typeof p.reason === 'string' && p.reason ? p.reason : undefined;
+  const blockedPath = typeof p.grantRoot === 'string' && p.grantRoot ? p.grantRoot : undefined;
+  return {
+    options,
+    supportsMessage: false,
+    ...(title !== undefined && { title }),
+    ...(description !== undefined && { description }),
+    ...(blockedPath !== undefined && { blockedPath }),
+  };
+}
 
 // Secret questions are still consumed via item/tool/requestUserInput; Codex's built-in non-secret UI prompt is disabled.
 function requestedFields(p: Fields): RequestedField[] {
@@ -194,15 +282,9 @@ export class CodexAppServer implements TrustedExecutionPort {
     return observations;
   }
 
-  observe(frame: Fields, evidence: Evidence): SessionObservation[] {
+  observe(frame: Fields, evidence: Evidence, foreignTarget?: VendorRoundRef): SessionObservation[] {
     const method = string(frame.method);
     const p = frame.params && typeof frame.params === 'object' && !Array.isArray(frame.params) ? fields(frame.params) : {};
-    if (p.threadId != null && p.threadId !== this.threadId) return [];
-    if (method === 'account/rateLimits/updated') {
-      this.account = accountSnapshot(this.host.accountRef, method, p, evidence, this.account);
-      const report = this.accountReport(this.account, evidence);
-      return report ? [report] : this.unsupported(frame, evidence);
-    }
     if (method === 'serverRequest/resolved') {
       const key = JSON.stringify(p.requestId);
       const request = this.pending.get(key);
@@ -211,44 +293,55 @@ export class CodexAppServer implements TrustedExecutionPort {
         return [vendorEvent(frame, request.report.target, evidence)];
       }
     }
+    const foreign = p.threadId != null && p.threadId !== this.threadId;
+    if (foreign && !foreignTarget) return [];
+    if (!foreign && method === 'account/rateLimits/updated') {
+      this.account = accountSnapshot(this.host.accountRef, method, p, evidence, this.account);
+      const report = this.accountReport(this.account, evidence);
+      return report ? [report] : this.unsupported(frame, evidence);
+    }
     const turnId = p.turnId ?? (p.turn && typeof p.turn === 'object' && !Array.isArray(p.turn) ? fields(p.turn).id : undefined);
     // Only elicitation permits a nullable turn in the official request protocol.
     if ('id' in frame && (permissionMethods.has(method) || method === 'item/tool/requestUserInput') &&
-        (p.threadId !== this.threadId || typeof turnId !== 'string')) return this.unsupported(frame, evidence);
+        ((!foreign && p.threadId !== this.threadId) || typeof turnId !== 'string')) return this.unsupported(frame, evidence, foreignTarget);
     // A resolution has only the RPC ID; it can follow a held request in the same read.
-    if (this.starting && this.awaitingBinding.length && method === 'serverRequest/resolved' && p.threadId === this.threadId) {
+    if (!foreign && this.starting && this.awaitingBinding.length && method === 'serverRequest/resolved' && p.threadId === this.threadId) {
       this.awaitingBinding.push({ frame, evidence });
       return [];
     }
-    const binding = typeof turnId === 'string' ? this.host.lookupTurn(this.threadId, turnId) : this.host.activeTurn(this.threadId);
-    if (!binding || (turnId != null && binding.target.vendorRoundId !== turnId) ||
-        binding.target.vendorSessionId !== this.threadId || binding.target.vendorConnectionGeneration !== this.host.vendorConnectionGeneration) {
-      if (this.starting && p.threadId === this.threadId && (typeof turnId === 'string' || method === 'mcpServer/elicitation/request')) {
+    const binding = foreignTarget ? undefined
+      : typeof turnId === 'string' ? this.host.lookupTurn(this.threadId, turnId) : this.host.activeTurn(this.threadId);
+    const target = foreignTarget ?? binding?.target;
+    if (!target || (!foreignTarget && turnId != null && target.vendorRoundId !== turnId) ||
+        (!foreignTarget && target.vendorSessionId !== this.threadId) ||
+        target.vendorConnectionGeneration !== this.host.vendorConnectionGeneration) {
+      if (!foreign && this.starting && p.threadId === this.threadId && (typeof turnId === 'string' || method === 'mcpServer/elicitation/request')) {
         this.awaitingBinding.push({ frame, evidence });
         return [];
       }
-      return this.unsupported(frame, evidence);
+      return this.unsupported(frame, evidence, foreignTarget);
     }
     if ('id' in frame) {
       const id = frame.id;
       if (typeof id !== 'string' && typeof id !== 'number') throw Error('Invalid Codex request id');
       const vendorRequestId = JSON.stringify(id);
       const parameterDigest = createHash('sha256').update(canonicalJson({ method, params: p })).digest('hex');
-      const base = { vendorRequestId, parameterDigest, target: binding.target, header: evidence.header, sourceRef: evidence.sourceRef };
+      const base = { vendorRequestId, parameterDigest, target, header: evidence.header, sourceRef: evidence.sourceRef };
       let report: ApprovalPending | FormPending;
       if (method === 'item/tool/requestUserInput' || method === 'mcpServer/elicitation/request') {
         let questions: RequestedField[] | undefined;
         try {
           questions = method === 'item/tool/requestUserInput' ? requestedFields(p) : elicitedFields(p);
         } catch {
-          return this.unsupported(frame, evidence, binding.target);
+          return this.unsupported(frame, evidence, target);
         }
-        if (!questions) return this.unsupported(frame, evidence, binding.target);
+        if (!questions) return this.unsupported(frame, evidence, target);
         report = { kind: 'driver.formPending', ...base, session: this.host.session, fields: questions };
       } else if (permissionMethods.has(method)) {
         report = { kind: 'driver.approvalPending', ...base, toolCallId: string(p.itemId), toolName: method, input: p,
+          ...codexApprovalPresentation(method, p),
           ...(codexAsksOwner(this.permissionMode, method, p) && { ownerAsk: true as const }) };
-      } else return this.unsupported(frame, evidence, binding.target);
+      } else return this.unsupported(frame, evidence, target);
       const prior = this.pending.get(vendorRequestId);
       if (prior && !prior.closed) {
         if (prior.report.parameterDigest !== parameterDigest) throw Error('Codex reused a live request id');
@@ -258,8 +351,9 @@ export class CodexAppServer implements TrustedExecutionPort {
       if (method !== 'mcpServer/elicitation/request') return [report];
       const activityEvidence = { ...evidence, header: { ...evidence.header,
         requestId: JSON.stringify([evidence.header.requestId, 'driver.activity']) } };
-      return [vendorEvent(frame, binding.target, activityEvidence), report];
+      return [vendorEvent(frame, target, activityEvidence), report];
     }
+    if (!binding || typeof turnId !== 'string' || p.threadId !== this.threadId) return [vendorEvent(frame, target, evidence)];
     if (typeof turnId !== 'string' || p.threadId !== this.threadId) return [vendorEvent(frame, binding.target, evidence)];
     if (method === 'model/rerouted' && typeof p.toModel === 'string') this.host.bindTurn({ ...binding, model: p.toModel });
     let drafts = this.speechDrafts.get(turnId);
@@ -325,7 +419,9 @@ export class CodexAppServer implements TrustedExecutionPort {
       return sent;
     }
     const shown = (media?.inputs ?? intent.inputs) as typeof intent.inputs;
-    const inputs = shown.map(i => 'sender' in i && i.sender.kind === 'owner' ? { ...i, priority: '老板，优先' } : i);
+    const inputs = intent.kind === 'intervene'
+      ? shown.map(i => 'sender' in i && i.sender.kind === 'owner' ? { ...i, priority: '老板，优先' } : i)
+      : shown;
     const text = intent.kind === 'submit' ? JSON.stringify({ self: target.round.role, inputs })
       : '以下为轮中来信。\n' + JSON.stringify(inputs);
     const input = [{ type: 'text', text, text_elements: [] },
@@ -369,11 +465,20 @@ export class CodexAppServer implements TrustedExecutionPort {
     if (intent.kind === 'permissionReply') {
       if (pending.report.kind !== 'driver.approvalPending' || pending.report.toolCallId !== intent.toolCallId) throw Error('Codex approval mismatch');
       if (intent.basis === 'ownerAnswer' && !pending.report.ownerAsk) throw Error('ACCESS_DENIED');
+      const selected = intent.optionId !== undefined
+        ? pending.report.options?.find(option => option.optionId === intent.optionId)
+        : undefined;
+      if (intent.optionId !== undefined && !selected) throw Error('Unknown Codex approval option');
       if (pending.method === 'item/permissions/requestApproval') {
         const permissions = fields(pending.params.permissions);
-        result = { permissions: intent.decision === 'allow'
-          ? Object.fromEntries(Object.entries(permissions).filter(([, v]) => v != null)) : {}, scope: 'turn' };
-      } else result = { decision: intent.decision === 'allow' ? 'accept' : 'decline' };
+        const granted = selected ? selected.kind === 'allow_once' || selected.kind === 'allow_always' : intent.decision === 'allow';
+        const scope = selected?.payload && typeof selected.payload.scope === 'string' ? selected.payload.scope : 'turn';
+        result = { permissions: granted ? Object.fromEntries(Object.entries(permissions).filter(([, v]) => v != null)) : {}, scope };
+      } else if (selected) {
+        result = { decision: selected.payload && 'decision' in selected.payload ? selected.payload.decision : selected.optionId };
+      } else {
+        result = { decision: intent.decision === 'allow' ? 'accept' : 'decline' };
+      }
     } else {
       if (pending.report.kind !== 'driver.formPending') throw Error('Codex form mismatch');
       const form = pending.report;

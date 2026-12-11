@@ -72,7 +72,9 @@ export function roundControls(deps: {
       });
       if (!pending) return;
       if (pending.frames.length || pending.deadline) committed.postMessage(watermark(db));
-      if (pending.deadline) expiry = setTimeout(permissions, Math.max(0, pending.deadline - Date.now())).unref();
+      if (pending.deadline !== undefined && pending.deadline < Number.MAX_SAFE_INTEGER) {
+        expiry = setTimeout(permissions, Math.min(2_147_483_647, Math.max(0, pending.deadline - Date.now()))).unref();
+      }
       for (const frame of pending.frames) {
         void broker<SendEvidence>(options, executeOnHost(frame, remote))
           .then(receipt => {

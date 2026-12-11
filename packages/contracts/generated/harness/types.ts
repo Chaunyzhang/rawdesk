@@ -521,6 +521,8 @@ export type PermissionReplyIntent = {
     decision:    Decision;
     decisionId?: string;
     kind:        PermissionReplyIntentKind;
+    message?:    string;
+    optionId?:   string;
     toolCallId:  string;
 }
 
@@ -576,6 +578,8 @@ export type ExecutionIntent = {
     basis?:      Basis;
     decision?:   Decision;
     decisionId?: string;
+    message?:    string;
+    optionId?:   string;
     toolCallId?: string;
 }
 

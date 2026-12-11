@@ -3,7 +3,7 @@ import { mkdir, open, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { replaceFile } from '@rawdesk/process-platform/files';
 import { isDeepStrictEqual } from 'node:util';
-import type { FormPending, HostSession, LiveRound, RoleAddress, RoundOpenedV2, RoundPermit, TreeRef, UsageReading } from '@rawdesk/contracts/driver';
+import type { ApprovalOption, FormPending, HostSession, LiveRound, RoleAddress, RoundOpenedV2, RoundPermit, TreeRef, UsageReading } from '@rawdesk/contracts/driver';
 import type { HarnessReport, SendEvidence } from '@rawdesk/contracts/harness';
 import type { InstanceAddress, TreeOutput } from '@rawdesk/contracts/tree';
 import { usageEpoch, type ClaudeRound, type ModelUsageSnapshot, type ResultUsage, type RoundReport } from '@rawdesk/driver-claude/events';
@@ -46,6 +46,8 @@ export interface SessionCheckpoint {
   childPermissions?: Record<string, AgyChildPermission | ClaudeChildRequest>;
   // Owner answers (and closing denials) for Claude's can_use_tool questions, kept until answered or withdrawn.
   ownerAnswers?: Record<string, ClaudeOwnerAnswer>;
+  // Verbatim vendor options offered on pending can_use_tool requests, keyed by [attemptId, vendorRequestId].
+  pendingApprovalOptions?: Record<string, ApprovalOption[]>;
   // Active-round PreToolUse calls released by a signed owner approval, so a subsequent can_use_tool skips a second card.
   approvedPreToolUses?: ClaudeApprovedPreToolUse[];
   selfWake?: SelfWake;
@@ -82,6 +84,8 @@ export interface AgyChildPermission { kind?: undefined; child: SubagentRef; targ
 export interface ClaudeOwnerAnswer {
   decision: 'allow' | 'deny';
   basis: 'ownerAnswer' | 'expired' | 'cancelled' | 'invalid';
+  optionId?: string;
+  message?: string;
 }
 export interface ClaudeApprovedPreToolUse {
   attemptId: string;
@@ -117,19 +121,35 @@ export const childRequestKey = (target: LiveRound['target'], vendorRequestId: st
 export function saveOwnerAnswer(state: Pick<SessionCheckpoint, 'ownerAnswers'>, key: string, answer: ClaudeOwnerAnswer) {
   (state.ownerAnswers ??= {})[key] = answer;
 }
-export function dropOwnerAnswer(state: Pick<SessionCheckpoint, 'ownerAnswers'>, key: string) {
-  if (!state.ownerAnswers) return;
-  delete state.ownerAnswers[key];
-  if (!Object.keys(state.ownerAnswers).length) delete state.ownerAnswers;
-}
-export function dropAttemptOwnerAnswers(state: Pick<SessionCheckpoint, 'ownerAnswers'>, attemptId: string,
-  keep?: (key: string) => boolean) {
-  if (!state.ownerAnswers) return;
-  const prefix = JSON.stringify([attemptId]).slice(0, -1) + ',';
-  for (const key of Object.keys(state.ownerAnswers)) {
-    if (key.startsWith(prefix) && !keep?.(key)) delete state.ownerAnswers[key];
+export function dropOwnerAnswer(state: Pick<SessionCheckpoint, 'ownerAnswers' | 'pendingApprovalOptions'>, key: string) {
+  if (state.ownerAnswers) {
+    delete state.ownerAnswers[key];
+    if (!Object.keys(state.ownerAnswers).length) delete state.ownerAnswers;
   }
-  if (!Object.keys(state.ownerAnswers).length) delete state.ownerAnswers;
+  if (state.pendingApprovalOptions) {
+    delete state.pendingApprovalOptions[key];
+    if (!Object.keys(state.pendingApprovalOptions).length) delete state.pendingApprovalOptions;
+  }
+}
+export function saveApprovalOptions(state: Pick<SessionCheckpoint, 'pendingApprovalOptions'>, key: string, options: readonly ApprovalOption[] | undefined) {
+  if (!options?.length) return;
+  (state.pendingApprovalOptions ??= {})[key] = options.map(o => ({ ...o }));
+}
+export function dropAttemptOwnerAnswers(state: Pick<SessionCheckpoint, 'ownerAnswers' | 'pendingApprovalOptions'>, attemptId: string,
+  keep?: (key: string) => boolean) {
+  const prefix = JSON.stringify([attemptId]).slice(0, -1) + ',';
+  if (state.ownerAnswers) {
+    for (const key of Object.keys(state.ownerAnswers)) {
+      if (key.startsWith(prefix) && !keep?.(key)) delete state.ownerAnswers[key];
+    }
+    if (!Object.keys(state.ownerAnswers).length) delete state.ownerAnswers;
+  }
+  if (state.pendingApprovalOptions) {
+    for (const key of Object.keys(state.pendingApprovalOptions)) {
+      if (key.startsWith(prefix) && !keep?.(key)) delete state.pendingApprovalOptions[key];
+    }
+    if (!Object.keys(state.pendingApprovalOptions).length) delete state.pendingApprovalOptions;
+  }
 }
 export function recordApprovedPreToolUse(state: Pick<SessionCheckpoint, 'approvedPreToolUses'>, entry: ClaudeApprovedPreToolUse) {
   const list = state.approvedPreToolUses ??= [];

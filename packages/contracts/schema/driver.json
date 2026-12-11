@@ -197,6 +197,19 @@
       },
       "required": ["kind", "header", "target", "vendorRequestId", "messageIds", "evidenceRef"]
     },
+    "ApprovalOption": {
+      "description": "Verbatim approval choice offered by a vendor for an approval request.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "optionId": {"type": "string", "minLength": 1},
+        "label": {"type": "string", "minLength": 1},
+        "kind": {"type": "string", "enum": ["allow_once", "allow_always", "reject_once", "reject_always", "cancel"]},
+        "description": {"type": "string"},
+        "payload": {"type": "object", "additionalProperties": true}
+      },
+      "required": ["optionId", "label", "kind"]
+    },
     "ApprovalPending": {
       "type": "object",
       "additionalProperties": false,
@@ -204,6 +217,11 @@
         "kind": {"type": "string", "enum": ["driver.approvalPending"]},
         "toolName": {"type": "string"},
         "input": {"type": "object", "additionalProperties": true},
+        "title": {"type": "string"},
+        "description": {"type": "string"},
+        "blockedPath": {"type": "string"},
+        "supportsMessage": {"type": "boolean"},
+        "options": {"type": "array", "items": {"$ref": "#/definitions/ApprovalOption"}, "minItems": 1},
         "header": {"$ref": "round.json#/definitions/FrameHeader"},
         "target": {"$ref": "#/definitions/VendorRoundRef"},
         "vendorRequestId": {"type": "string", "minLength": 1},

@@ -119,7 +119,7 @@ export async function provePlacement(f: Fixture) {
   await expect(f.roleCall(oldToken, 'assignments.claim', pm, { assignmentId: first }, 2)).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
   await mail(pm, 'after-carry');
   await done(pm, 'after-carry');
-  expect(lines('session-settings').at(-1).params.baseInstructions).toContain('retain-source-marker');
+  expect(lines('session-settings').at(-1).params.developerInstructions).toContain('retain-source-marker');
   async function deliver(assignmentId: string, messageId: string) {
     const result = await f.roleCall(token(pm), 'assignments.deliver', pm, { assignmentId, messageId, claimVersion: 2,
       body: messageId, artifacts: [] });

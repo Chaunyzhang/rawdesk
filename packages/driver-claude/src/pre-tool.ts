@@ -3,7 +3,8 @@ import type { HookCallbackMatcher, HookInput, HookJSONOutput, PreToolUseHookInpu
 import type { ApprovalPending } from '@rawdesk/contracts/driver';
 import { parameterDigest, type ClaudeRound } from './events.js';
 
-const matcherSeconds = 10_800;
+export const matcherSeconds = 2_147_483;
+export const claudePreToolTimeoutMs = matcherSeconds * 1000;
 
 // The SDK callback receives the tool ID but omits the envelope's request_id.
 // Keep the deadline alongside Task-9's checkpoint, outside the wire LiveRound.
@@ -31,7 +32,7 @@ export function recordPreToolUse(round: PreToolRound, frame: SDKControlRequest, 
   if (pendingIds.has(vendorRequestId)) return [];
   const digest = parameterDigest(input.tool_name, input.tool_input);
   round.preToolUse = (round.preToolUse ?? []).filter(hook => pendingIds.has(hook.vendorRequestId));
-  round.preToolUse.push({ vendorRequestId, cwd: input.cwd, deadlineMs: observedAtMs + matcherSeconds * 1000 });
+  round.preToolUse.push({ vendorRequestId, cwd: input.cwd, deadlineMs: observedAtMs + claudePreToolTimeoutMs });
   pendingRequests.push({ vendorRequestId, toolCallId, parameterDigest: digest });
   return [{ kind: 'driver.approvalPending', target, vendorRequestId, toolCallId, parameterDigest: digest, toolName: input.tool_name, input: input.tool_input,
     sourceRef: target.vendorSessionId + '/' + vendorRequestId }];
