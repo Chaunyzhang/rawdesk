@@ -6,9 +6,10 @@ import type { ApprovalCard } from '@rawdesk/contracts/approval';
 import { getValidator as approvalSchema } from '@rawdesk/contracts/approval/validate';
 import { trustChallengeRequest } from '@rawdesk/contracts/devices';
 import { getValidator as deviceSchema } from '@rawdesk/contracts/devices/validate';
-import { ownerChallengeFields, ownerOperationBytes, scopeGrantKeys, settingsChallengeRequest, type ApplySettingsParams, type BudgetLimitEdit, type DeviceOwnerChallenge, type OwnerChallenge } from '@rawdesk/contracts/owner';
+import { credentialKey, ownerChallengeFields, ownerOperationBytes, scopeGrantKeys, settingsChallengeRequest, type ApplySettingsParams, type BudgetLimitEdit, type DeviceOwnerChallenge, type OwnerChallenge } from '@rawdesk/contracts/owner';
 import { getValidator as ownerSchema } from '@rawdesk/contracts/owner/validate';
 import { localInstanceRoot, connectLocal, connectSupervisor, localFailure } from '@rawdesk/device-transport/local';
+import { credentialVault, type CredentialVault } from '@rawdesk/system-integrations/credentials/keychain';
 import { ensureOwnerRegistration, signOwnerChallenge } from './owner-service.js';
 
 type Change = { method: string; targetId: string; expectedVersion?: number; params: Record<string, unknown>; binding?: string };
@@ -71,12 +72,48 @@ async function decision(client: OwnerClient, target: WorldAddress, approvalId: s
     targetId: approvalId, params, expectedVersion: card.version, binding };
 }
 
-const ownerServices = { connectLocal, connectSupervisor, ensureOwnerRegistration, signOwnerChallenge };
+// The value of a credential being registered comes on standard input, never in arguments or the command:
+// the command is kept in receipts. One trailing line break, as an echo or a pasted line leaves, is not part of it.
+async function readSecret(input: AsyncIterable<Buffer | string> = process.stdin) {
+  const chunks: Buffer[] = [];
+  for await (const chunk of input) chunks.push(Buffer.from(chunk));
+  return Buffer.concat(chunks).toString('utf8').replace(/\r?\n$/, '');
+}
+
+const ownerServices: {
+  connectLocal: typeof connectLocal; connectSupervisor: typeof connectSupervisor;
+  ensureOwnerRegistration: typeof ensureOwnerRegistration; signOwnerChallenge: typeof signOwnerChallenge;
+  stdin?: AsyncIterable<Buffer | string>; vault?: () => CredentialVault;
+} = { connectLocal, connectSupervisor, ensureOwnerRegistration, signOwnerChallenge, vault: credentialVault };
+
+type CredentialChange = { credentialRef: string; valueVersion: number };
+
+function credentialChanges(change: Change) {
+  if (change.method !== 'owner.applySettings') return [];
+  return (change.params as ApplySettingsParams).changes.flatMap(item => item.method === 'privacy.setCredential'
+    ? [(item.params as { credential: CredentialChange }).credential] : []);
+}
+
+// After the engine committed the change, this computer's keychain gets the value, or loses it when the credential was removed.
+// The keychain is only written once the owner confirmed the save. If it fails, the saved credential has no or an old value
+// until the owner replaces it again with the next valueVersion; a value left after a removal is never read.
+function storeCredentials(vault: CredentialVault, world: WorldAddress, credentials: CredentialChange[], secret: string | undefined) {
+  try {
+    for (const { credentialRef, valueVersion } of credentials) {
+      const key = credentialKey(world, credentialRef);
+      if (valueVersion > 0) vault.write(key, secret!); else vault.remove(key);
+    }
+  } catch (error) {
+    throw localFailure((error as { code?: string }).code === 'PROTOCOL_UNSUPPORTED' ? 'PROTOCOL_UNSUPPORTED' : 'EXTERNAL_UNAVAILABLE',
+      undefined, 'credential.keychain');
+  }
+}
 
 export async function runOwnerCli(args: string[], checkInstance: (id: string) => void, services = ownerServices) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
     instance: { type: 'string' }, world: { type: 'string' }, approval: { type: 'string' }, reason: { type: 'string' },
     params: { type: 'string' }, 'expected-version': { type: 'string' }, 'command-id': { type: 'string' }, json: { type: 'boolean' },
+    'secret-stdin': { type: 'boolean' },
   } });
   const instanceId = values.instance ?? process.env.RAWDESK_INSTANCE_ID ?? process.env.RAWDESK_INSTANCE;
   const [group, command] = positionals;
@@ -96,6 +133,15 @@ export async function runOwnerCli(args: string[], checkInstance: (id: string) =>
   } else {
     if (values.reason !== undefined || values.approval !== undefined || !values.params || !command) throw invalid();
     change = settings(command, values.params, values['expected-version'], target);
+  }
+  // Exactly one value comes with --secret-stdin, for the one credential registered or replaced in this save.
+  const credentials = credentialChanges(change);
+  const valued = credentials.filter(item => item.valueVersion > 0).length;
+  if (values['secret-stdin'] ? valued !== 1 : valued !== 0) throw localFailure('INVALID_ARGUMENT', undefined, 'secret-stdin');
+  let secret: string | undefined;
+  if (values['secret-stdin']) {
+    secret = await readSecret(services.stdin);
+    if (!secret) throw localFailure('INVALID_ARGUMENT', undefined, 'secret-stdin');
   }
   const { method, params, expectedVersion } = change;
   const unsigned = { protocolMajor: 1 as const, commandId: values['command-id'] ?? randomUUID(), method, target, params,
@@ -117,5 +163,8 @@ export async function runOwnerCli(args: string[], checkInstance: (id: string) =>
         !isDeepStrictEqual('world' in challenge ? challenge.world : challenge.device, target)) throw localFailure('ACCESS_DENIED');
   }
   const proof = await services.signOwnerChallenge(endpoint, challenge, details, change.binding);
-  return publicClient.command({ ...unsigned, params: { ...params, proof } });
+  const receipt = await publicClient.command({ ...unsigned, params: { ...params, proof } });
+  if (credentials.length && !('error' in receipt) && receipt.status === 'applied')
+    storeCredentials((services.vault ?? credentialVault)(), world!, credentials, secret);
+  return receipt;
 }

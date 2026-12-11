@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { canonicalJson, type WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { LocalClient } from '@rawdesk/device-transport/local';
-import { ownerChallengeBytes, type OwnerChallenge, type SettingsChange } from '@rawdesk/contracts/owner';
+import { credentialKey, ownerChallengeBytes, type OwnerChallenge, type SettingsChange } from '@rawdesk/contracts/owner';
 import { bindOwnerClient } from '@rawdesk/system-integrations/native-owner/service';
 import { runOwnerCli } from '../../src/owner.js';
 
@@ -27,7 +27,8 @@ const changes: SettingsChange[] = [
   { method: 'notifications.configure', expectedVersion: 0, before: { enabled: true, sound: false }, params: { enabled: true, sound: true } },
 ];
 
-async function withOwnerCli(test: (run: (args: string[]) => ReturnType<typeof runOwnerCli>, methods: string[], reviews: string[]) => Promise<void>) {
+async function withOwnerCli(test: (run: (args: string[]) => ReturnType<typeof runOwnerCli>, methods: string[], reviews: string[]) => Promise<void>,
+  extra: Pick<NonNullable<Parameters<typeof runOwnerCli>[2]>, 'stdin' | 'vault'> = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'rd-i13-cli-'));
   const root = join(dir, 'test');
   const db = openWorldDatabase({ path: ':memory:', world });
@@ -73,6 +74,7 @@ async function withOwnerCli(test: (run: (args: string[]) => ReturnType<typeof ru
         expect(verify('sha256', ownerChallengeBytes(challenge), keys.publicKey, Buffer.from(proof.signature, 'base64'))).toBe(true);
         return proof;
       },
+      ...extra,
     });
     await test(run, methods, reviews);
   } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
@@ -105,4 +107,46 @@ it('clears a single world budget through owner set-limit with a signed null limi
     expect(JSON.parse(reviews[1]!)).toEqual({ method: 'budget.setLimit', target: world, expectedVersion: 1,
       params: { limit: { scope, limit: null } } });
   });
+});
+
+it('keeps a credential value from standard input in the keychain, written only after the engine saved the credential', async () => {
+  const stored = new Map<string, string>();
+  let input = 'sk-one\n';
+  let broken = false;
+  const vault = { read: (key: string) => stored.get(key), remove: (key: string) => { stored.delete(key); },
+    write(key: string, value: string) {
+      if (broken) throw Object.assign(Error('Keychain write failed'), { code: 'EXTERNAL_UNAVAILABLE' });
+      stored.set(key, value);
+    } };
+  await withOwnerCli(async (run, methods, reviews) => {
+    const named = (valueVersion: number) => ({ credential: { worldId: world.worldId, credentialRef: 'github', valueVersion } });
+    const save = (from: number, to: number, expectedVersion: number, id: string, ...flags: string[]) => run(['apply-settings',
+      '--command-id', id, ...flags, '--params', JSON.stringify({ changes: [{ method: 'privacy.setCredential', expectedVersion,
+        before: named(from), params: named(to) }] })]);
+    const key = credentialKey(world, 'github');
+    await expect(save(0, 1, 0, 'no-value')).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'secret-stdin' } });
+    expect(methods).toEqual([]);
+    expect(await save(0, 1, 0, 'register', '--secret-stdin')).toMatchObject({ status: 'applied', result: { versions: [1] } });
+    expect([...stored]).toEqual([[key, 'sk-one']]);
+    expect(reviews.join('')).not.toContain('sk-one');
+    // A save the engine refused leaves the keychain alone.
+    input = 'sk-refused';
+    expect(await save(0, 1, 0, 'stale', '--secret-stdin')).toMatchObject({ error: { location: 'params.changes[0].expectedVersion' } });
+    expect(stored.get(key)).toBe('sk-one');
+    input = '';
+    await expect(save(1, 2, 1, 'empty', '--secret-stdin')).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'secret-stdin' } });
+    input = 'sk-two\r\n';
+    broken = true;
+    // The save is kept; the keychain still has the old value until the owner replaces it again.
+    await expect(save(1, 2, 1, 'replace', '--secret-stdin'))
+      .rejects.toMatchObject({ error: { code: 'EXTERNAL_UNAVAILABLE', location: 'credential.keychain' } });
+    expect(stored.get(key)).toBe('sk-one');
+    broken = false;
+    expect(await save(2, 3, 2, 'replace-again', '--secret-stdin')).toMatchObject({ status: 'applied', result: { versions: [3] } });
+    expect(stored.get(key)).toBe('sk-two');
+    await expect(save(3, 0, 3, 'remove', '--secret-stdin')).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
+    expect(await save(3, 0, 3, 'remove')).toMatchObject({ result: { versions: [4] } });
+    expect(stored.size).toBe(0);
+    expect(methods.filter(method => method === 'owner.applySettings')).toHaveLength(5);
+  }, { stdin: { async *[Symbol.asyncIterator]() { yield Buffer.from(input); } }, vault: () => vault });
 });

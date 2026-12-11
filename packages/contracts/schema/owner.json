@@ -69,6 +69,18 @@
           "x-result": {"$ref": "#/definitions/GrantSnapshot"}
         },
         {
+          "description": "List the credentials registered in this world, with their grants that are on, from a trusted owner control. Values are never returned.",
+          "properties": {
+            "method": {"const": "privacy.listCredentials"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
+            "params": {"$ref": "#/definitions/ListCredentialsParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "privacy",
+          "x-callers": ["trustedOwner"],
+          "x-result": {"$ref": "#/definitions/CredentialSnapshot"}
+        },
+        {
           "description": "List visible Agent cards. Only a trusted owner connection may also see owner-private items.",
           "properties": {
             "method": {"const": "inbox.list"},
@@ -350,11 +362,43 @@
       "type": "object", "additionalProperties": false,
       "properties": {"grant": {"$ref": "#/definitions/ScopeGrant"}}, "required": ["grant"]
     },
+    "CredentialSetting": {
+      "description": "A credential the owner registered in this world. Its value lives in the system keychain of the world's computer, written by the owner's own client after the change commits; it never travels in a command. valueVersion counts the values: 0 is no value, the next number registers or replaces the value, and 0 again removes the credential and revokes every grant of it.",
+      "type": "object", "additionalProperties": false,
+      "properties": {"credential": {
+        "type": "object", "additionalProperties": false,
+        "properties": {
+          "worldId": {"type": "string", "minLength": 1},
+          "credentialRef": {"type": "string", "minLength": 1, "maxLength": 128},
+          "valueVersion": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+        },
+        "required": ["worldId", "credentialRef", "valueVersion"]
+      }},
+      "required": ["credential"]
+    },
+    "ListCredentialsParams": {"type": "object", "additionalProperties": false, "properties": {}},
+    "RegisteredCredential": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "credentialRef": {"type": "string", "minLength": 1},
+        "valueVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "registeredAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "updatedAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "grants": {"description": "Grants of this credential in this world that are on.", "type": "array", "items": {"$ref": "#/definitions/VersionedGrant"}}
+      },
+      "required": ["credentialRef", "valueVersion", "registeredAtMs", "updatedAtMs", "grants"]
+    },
+    "CredentialSnapshot": {
+      "description": "Registered credentials of this world by name. Values are never returned.",
+      "type": "object", "additionalProperties": false,
+      "properties": {"credentials": {"type": "array", "items": {"$ref": "#/definitions/RegisteredCredential"}}},
+      "required": ["credentials"]
+    },
     "SettingsChange": {
       "description": "before and params are settings in the same domain format for the same target. The writer checks before against the committed values.",
       "type": "object", "additionalProperties": false,
       "properties": {
-        "method": {"enum": ["budget.setLimit", "approvals.setRules", "privacy.setGrant", "notifications.configure"]},
+        "method": {"enum": ["budget.setLimit", "approvals.setRules", "privacy.setGrant", "privacy.setCredential", "notifications.configure"]},
         "expectedVersion": {"$ref": "base.json#/definitions/CommandEnvelope/properties/expectedVersion"},
         "before": {"type": "object"}, "params": {"type": "object"}
       },
@@ -363,6 +407,7 @@
         {"properties": {"method": {"const": "budget.setLimit"}, "before": {"$ref": "#/definitions/PreviousBudgetSetting"}, "params": {"$ref": "#/definitions/BudgetSetting"}}},
         {"properties": {"method": {"const": "approvals.setRules"}, "before": {"$ref": "#/definitions/RulesSetting"}, "params": {"$ref": "#/definitions/RulesSetting"}}},
         {"properties": {"method": {"const": "privacy.setGrant"}, "before": {"$ref": "#/definitions/GrantSetting"}, "params": {"$ref": "#/definitions/GrantSetting"}}},
+        {"properties": {"method": {"const": "privacy.setCredential"}, "before": {"$ref": "#/definitions/CredentialSetting"}, "params": {"$ref": "#/definitions/CredentialSetting"}}},
         {"properties": {"method": {"const": "notifications.configure"}, "before": {"$ref": "collaboration.json#/definitions/NotificationSettings"}, "params": {"$ref": "collaboration.json#/definitions/NotificationSettings"}}}
       ]
     },

@@ -8,13 +8,24 @@ import { scopeCarriesCredentials } from '@rawdesk/organization/world';
 import { requestGrantItem } from '@rawdesk/owner-inbox/item';
 import { requireWorldPeer } from '@rawdesk/privacy/device-trust';
 import { browserRuntimeReason, grantRef, isCredentialKind, type CredentialScope } from '@rawdesk/privacy/grant';
+import { credentialKey } from '@rawdesk/contracts/owner';
+import { credentialValueVersion } from '@rawdesk/privacy/credential';
 import { injectNamedCredential } from '@rawdesk/privacy/injection';
+import { credentialVault, type CredentialVault } from '@rawdesk/system-integrations/credentials/keychain';
 import { attemptRef, intentRef, put, type MailIntent } from './wake.js';
 
-// Callers first validate the frozen grant on the authenticated execution.
-export function scopedCredentialValue(worldId: string, scope: CredentialScope) {
+let keychain: CredentialVault | undefined;
+
+// Callers first validate the frozen grant on the authenticated execution. A credential the owner registered in this
+// world reads its value from the keychain; otherwise the value set for this exact grant in the engine environment is used.
+export function scopedCredentialValue(tx: Pick<TransactionReader, 'world' | 'readRow'>, scope: CredentialScope,
+  vault: CredentialVault = keychain ??= credentialVault()) {
   if (!isCredentialKind(scope.resourceKind)) return;
+  const worldId = tx.world.worldId;
   const { execution, credentialRef } = scope;
+  if (credentialValueVersion(tx, credentialRef) > 0) {
+    try { return vault.read(credentialKey(tx.world, credentialRef)); } catch { return; }
+  }
   const scopeId = scope.scope === 'node' ? scope.scopeId ?? null : null;
   const key = createHash('sha256').update(JSON.stringify([
     scope.scope, worldId, scopeId, execution.deviceId, execution.instanceId, credentialRef,
@@ -92,7 +103,7 @@ type Missing = NamedResource & { reason: 'notGranted' | 'credentialUnavailable' 
 type Delivery = { status: 'ready' | 'replaceProcess'; missing: Missing[] };
 
 export function injectPeerGrants(tx: WriteTransaction, port: PeerGrantPort,
-  resolve: (scope: CredentialScope) => string | undefined = scope => scopedCredentialValue(tx.world.worldId, scope)): Delivery {
+  resolve: (scope: CredentialScope) => string | undefined = scope => scopedCredentialValue(tx, scope)): Delivery {
   const { world, round, tree, execution } = port;
   const portScope = readExecutionScope(world.worldId, port);
   const selection = tx.readRow(selectionRef(round.attemptId))?.value as Selection | undefined;

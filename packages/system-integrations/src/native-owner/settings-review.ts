@@ -1,6 +1,6 @@
 import { canonicalJson } from '@rawdesk/contracts/base';
 import type { NotificationEvents } from '@rawdesk/contracts/collaboration';
-import { sameSettingsTarget, type BudgetLimitEdit, type IrreversibleRule, type ScopeGrant, type SettingsChange } from '@rawdesk/contracts/owner';
+import { sameSettingsTarget, type BudgetLimitEdit, type CredentialSetting, type IrreversibleRule, type ScopeGrant, type SettingsChange } from '@rawdesk/contracts/owner';
 
 export function settingsName(value: unknown): string {
   if (!(typeof value === 'string' && value.length > 0)) throw new Error('INVALID_ARGUMENT');
@@ -76,6 +76,12 @@ export function settingsReview(raw: string, details: string, detailsHash: string
     check(Array.isArray(list));
     return list.map(name).join('、') || '无';
   }
+  function valueVersion(credential: CredentialSetting['credential']) {
+    fields(credential, ['worldId', 'credentialRef', 'valueVersion']);
+    check(credential.worldId === issuer.worldId);
+    name(credential.credentialRef); version(credential.valueVersion);
+    return credential.valueVersion;
+  }
   function budget(edit: BudgetLimitEdit, previous: boolean) {
     fields(edit, ['scope', 'limit'], ['creditsEnabled']);
     const { scope, limit } = edit;
@@ -125,6 +131,14 @@ export function settingsReview(raw: string, details: string, detailsHash: string
           '在设备「' + name(grant.execution.deviceId) + '」的实例「' +
           name(grant.execution.instanceId) + '」使用' + (grant.resourceKind === 'browserIdentity' ? '浏览身份' : '凭据') +
           '「' + name(grant.credentialRef) + '」从' + from + '改为' + to;
+      }
+      case 'privacy.setCredential': {
+        fields(before, ['credential']); fields(params, ['credential']);
+        const from = valueVersion(before.credential!), to = valueVersion(params.credential!);
+        check(sameSettingsTarget(item, issuer.worldId) && (to === 0 ? from > 0 : to === from + 1));
+        const label = '凭据「' + name(params.credential!.credentialRef) + '」';
+        return to === 0 ? label + '删除：值从这台电脑的钥匙串移除，它的授权全部关闭' :
+          from === 0 ? label + '登记：值存进这台电脑的钥匙串' : label + '换成新的值';
       }
       case 'notifications.configure': {
         fields(before, ['enabled', 'sound'], ['events', 'mutedRoles']); fields(params, ['enabled', 'sound'], ['events', 'mutedRoles']);

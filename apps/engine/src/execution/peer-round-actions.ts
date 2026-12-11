@@ -167,7 +167,7 @@ export function peerRoundAction(tx: WriteTransaction, db: DatabaseSync, peer: Pe
       signal: new AbortController().signal, processKind: 'root', encrypted: true, resident: params.resident,
       inject(name, value, version) { environment[credentialNames[name]!] = value; held.push({ credentialRef: name, version }); },
       pendingAudit(name, auditId) { audits[name] = auditId; },
-    }, scope => Object.hasOwn(credentialNames, scope.credentialRef) ? scopedCredentialValue(tx.world.worldId, scope) : undefined);
+    }, scope => Object.hasOwn(credentialNames, scope.credentialRef) ? scopedCredentialValue(tx, scope) : undefined);
     if (result.status === 'replaceProcess') return { ...result };
     if (params.resident !== 'unknown') held.push(...params.resident.credentials);
     put(tx, grantRef, { audits, held, confirmed: false, driverLaunchId: checkpoint.driverLaunchId });

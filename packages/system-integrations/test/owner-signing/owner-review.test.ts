@@ -106,6 +106,9 @@ it('keeps TS, Windows/Linux review-source.h, and Swift EmbeddedSettingsReview id
     { method: 'notifications.configure', expectedVersion: 1,
       before: { enabled: true, sound: true, events: { ownerAction: true, done: true, problems: true, system: false }, mutedRoles: ['editor'] },
       params: { enabled: false, sound: true, events: { ownerAction: false, done: false, problems: false, system: false }, mutedRoles: [] } },
+    ...[[0, 1], [1, 2], [2, 0]].map(([from, to], expectedVersion) => ({ method: 'privacy.setCredential', expectedVersion,
+      before: { credential: { worldId: target.worldId, credentialRef: 'api-key', valueVersion: from } },
+      params: { credential: { worldId: target.worldId, credentialRef: 'api-key', valueVersion: to } } })),
   ];
   const batchDetails = canonicalJson({ method: 'owner.applySettings', target, params: { changes: batchChanges } });
   const batchChallenge = canonicalJson({
@@ -121,6 +124,9 @@ it('keeps TS, Windows/Linux review-source.h, and Swift EmbeddedSettingsReview id
     '需要本人批准的操作从「无」改为「合并代码，仓库 org/repo，分支 main」',
     '系统通知从开改为开，声音从关改为开，通知的事改为「要老板出面、做完了、出问题」，静音的岗位改为「writer、editor」',
     '系统通知从开改为关，声音从开改为开，通知的事从「要老板出面、做完了、出问题」改为「都不通知」，静音的岗位从「editor」改为「无」',
+    '凭据「api-key」登记：值存进这台电脑的钥匙串',
+    '凭据「api-key」换成新的值',
+    '凭据「api-key」删除：值从这台电脑的钥匙串移除，它的授权全部关闭',
   ].join('\n');
 
   const role = { ...target, roleId: 'editor' };
@@ -260,6 +266,14 @@ it('keeps TS, Windows/Linux review-source.h, and Swift EmbeddedSettingsReview id
       ...batchBad([{ ...batchChanges[0], params: { limit: { scope: { ...nodeScope, scopeId: 'other' }, limit: 1 } } }]) },
     { label: 'batch grant device replaced', error: 'INVALID_ARGUMENT',
       ...batchBad([{ ...batchChanges[1], params: { grant: { ...grantA, execution: edgeB } } }]) },
+    // What the owner reads must be a real step: registering from nothing, the next value, or removing one that has a value.
+    { label: 'batch credential skips a value version', error: 'INVALID_ARGUMENT',
+      ...batchBad([{ ...batchChanges[7], params: { credential: { worldId: target.worldId, credentialRef: 'api-key', valueVersion: 3 } } }]) },
+    { label: 'batch credential renamed between before and params', error: 'INVALID_ARGUMENT',
+      ...batchBad([{ ...batchChanges[7], params: { credential: { worldId: target.worldId, credentialRef: 'other', valueVersion: 2 } } }]) },
+    { label: 'batch credential removed twice', error: 'INVALID_ARGUMENT',
+      ...batchBad([{ ...batchChanges[6], params: { credential: { worldId: target.worldId, credentialRef: 'api-key', valueVersion: 0 } },
+        before: { credential: { worldId: target.worldId, credentialRef: 'api-key', valueVersion: 0 } } }]) },
     { label: 'standalone grant target replaced scopeId', error: 'OWNER_DIGEST_MISMATCH',
       ...single('privacy.setGrant', 'privacy.grant:node:studio:other:laptop-a:worker-1:api-key', { grant: grantA }) },
     { label: 'standalone grant target replaced deviceId', error: 'OWNER_DIGEST_MISMATCH',

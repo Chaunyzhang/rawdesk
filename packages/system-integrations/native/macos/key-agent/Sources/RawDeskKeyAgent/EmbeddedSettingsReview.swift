@@ -17,6 +17,10 @@ function sameSettingsTarget(item, worldId) {
         return canonicalJson(item.before.limit.scope) === canonicalJson(scope) &&
             (scope.kind !== 'world' || scope.scopeId === worldId);
     }
+    if (item.method === 'privacy.setCredential') {
+        const from = item.before.credential, to = item.params.credential;
+        return from.worldId === worldId && to.worldId === worldId && from.credentialRef === to.credentialRef;
+    }
     if (item.method === 'privacy.setGrant') {
         const from = item.before.grant, to = item.params.grant;
         return from.scope === to.scope && from.worldId === to.worldId && from.worldId === worldId &&
@@ -103,6 +107,13 @@ function settingsReview(raw, details, detailsHash) {
         check(Array.isArray(list));
         return list.map(name).join('、') || '无';
     }
+    function valueVersion(credential) {
+        fields(credential, ['worldId', 'credentialRef', 'valueVersion']);
+        check(credential.worldId === issuer.worldId);
+        name(credential.credentialRef);
+        version(credential.valueVersion);
+        return credential.valueVersion;
+    }
     function budget(edit, previous) {
         fields(edit, ['scope', 'limit'], ['creditsEnabled']);
         const { scope, limit } = edit;
@@ -169,6 +180,15 @@ function settingsReview(raw, details, detailsHash) {
                     '在设备「' + name(grant.execution.deviceId) + '」的实例「' +
                     name(grant.execution.instanceId) + '」使用' + (grant.resourceKind === 'browserIdentity' ? '浏览身份' : '凭据') +
                     '「' + name(grant.credentialRef) + '」从' + from + '改为' + to;
+            }
+            case 'privacy.setCredential': {
+                fields(before, ['credential']);
+                fields(params, ['credential']);
+                const from = valueVersion(before.credential), to = valueVersion(params.credential);
+                check(sameSettingsTarget(item, issuer.worldId) && (to === 0 ? from > 0 : to === from + 1));
+                const label = '凭据「' + name(params.credential.credentialRef) + '」';
+                return to === 0 ? label + '删除：值从这台电脑的钥匙串移除，它的授权全部关闭' :
+                    from === 0 ? label + '登记：值存进这台电脑的钥匙串' : label + '换成新的值';
             }
             case 'notifications.configure': {
                 fields(before, ['enabled', 'sound'], ['events', 'mutedRoles']);

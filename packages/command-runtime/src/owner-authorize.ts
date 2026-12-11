@@ -14,6 +14,7 @@ import type {
 import { changeWorldTrust, trustRef, type worldPairings } from '@rawdesk/privacy/device-trust';
 import { resolveGrantItems } from '@rawdesk/owner-inbox/item';
 import { canCarryCredentialGrant, readNodeScopeCapabilities } from '@rawdesk/organization/world';
+import { listCredentials } from '@rawdesk/privacy/credential';
 import { grantDomains, grantRef, grantTargetId, listGrants, setGrant, type GrantRowsSnapshot } from '@rawdesk/privacy/grant';
 import { execute } from './execute.js';
 import type { AuthenticatedCaller, DomainChanges, RowRef, TransactionPort, TransactionReader, WriteTransaction } from './ports.js';
@@ -424,4 +425,14 @@ export async function readOwnerGrants(
   if (command.params.worldId !== undefined && command.params.worldId !== world.worldId)
     throw failed(command.commandId, 'INVALID_ARGUMENT', 'privacy.listGrants.worldId');
   return listGrants(await read({ domains: [...grantDomains] }), world, command.params, connectionGeneration);
+}
+
+export async function readOwnerCredentials(
+  world: WorldAddress, command: RequestEnvelope<'privacy.listCredentials', WorldAddress, Record<string, never>>,
+  caller: AuthenticatedCaller, read: (query: { domains: string[] }) => Promise<GrantRowsSnapshot>,
+) {
+  if (caller.principal !== 'owner') throw failed(command.commandId, 'ACCESS_DENIED', 'owner.control');
+  if (!sameInstance(caller.source, world) || !sameInstance(command.target, world) || command.target.worldId !== world.worldId)
+    throw failed(command.commandId, 'INSTANCE_MISMATCH', 'owner.instance');
+  return listCredentials(await read({ domains: ['privacy.credential', ...grantDomains] }), world);
 }

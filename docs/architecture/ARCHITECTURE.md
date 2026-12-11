@@ -195,7 +195,7 @@ macOS 桌面主进程展示操作、目标和影响，把同一操作摘要和�
 | A-16 | 版本留存、兼容读取 | 各领域与版本化存储 | `revisions.list`、`revisions.read` | 可查 | 可查 | 可查 |
 | A-17 | 轮间空闲释放与按需恢复 | 在岗运行、守护程序 | `occupancy.status` | 可查释放或恢复状态 | 可查释放或恢复状态 | 可查释放或恢复状态 |
 | B-1 | 预算准入、提醒、提额 | 预算 | `budget.read`、`budget.setLimit` | 只读 | 只读 | 可查、改额度 |
-| B-2 | 隐私与凭据授权、设备配对 | 隐私、设备 | `privacy.setGrant`（执行机授权含设备号、业务号及具体凭据或浏览身份引用）、`devices.pair`、`devices.unpair` | 不可 | 不可 | 仅老板 |
+| B-2 | 隐私与凭据授权、设备配对 | 隐私、设备 | `privacy.setGrant`（执行机授权含设备号、业务号及具体凭据或浏览身份引用）、`privacy.setCredential`（登记、换值、删除凭据，引擎只记名字和值版本，删除时关掉它的授权）、`privacy.listCredentials`、`devices.pair`、`devices.unpair` | 不可 | 不可 | 仅老板 |
 | B-3 | 不可逆清单、一次性批准或驳回 | 审批 | `approvals.setRules`、`approvals.approve`、`approvals.reject` | 不可 | 不可 | 仅老板 |
 
 扩展管理同属公开操作目录。老板界面、MCP 和 CLI 都能调用 `extensions.install`、`extensions.enable`、`extensions.disable`、`extensions.switchVersion` 和 `extensions.uninstall`。发现新工具时 CLI 可用 `rawdesk tool call <机器键>` 调用。安装不会自动签准、注入秘密或扩大现有身份。需要改变凭据归属或批准不可逆操作时，由同一刹车处理。

@@ -272,7 +272,7 @@ it('keeps same-name browser consent separate and never resolves it as a credenti
     expect(sink).not.toHaveBeenCalled();
   });
   expect([...target.environment]).toEqual([[name, 'only-credential']]);
-  expect(scopedCredentialValue(world.worldId, { ...scope, ...browser })).toBeUndefined();
+  expect(scopedCredentialValue({ world, readRow: () => undefined }, { ...scope, ...browser })).toBeUndefined();
   const read = () => readOwnerGrants(world, { protocolMajor: 1, commandId: randomUUID(),
     method: 'privacy.listGrants', target: world, params: { scope: 'node', worldId: world.worldId, scopeId: 'edit' } }, caller, control, 1,
     async query => snapshotReader(db)(query));

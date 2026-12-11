@@ -7,7 +7,7 @@ import { desktopEnrollmentBytes, ownerChallengeBytes, ownerOperationBytes,
 import { getValidator as owner } from '@rawdesk/contracts/owner/validate';
 import { atLimit, ledgerId, readLedger } from '@rawdesk/budget/limits';
 import { createBudgetPort } from '../../src/admit-round.js';
-import { challengeRequest, issueOwnerChallenge } from '../../src/owner-authorize.js';
+import { challengeRequest, issueOwnerChallenge, readOwnerCredentials } from '../../src/owner-authorize.js';
 import { executeSettings } from '../../src/owner-settings.js';
 import { executeAccountingLimit } from '../../src/pricing-ports.js';
 import { worldTransactions, openWorldDatabase } from '../world-writer.js';
@@ -204,4 +204,47 @@ it('compares events and muted roles only when the before shown to the owner has 
   expect(executeSettings(writer, { ...batch(older), commandId: 'older' }, caller, undefined, budget, units))
     .toMatchObject({ result: { versions: [2] } });
   expect(rows('notifications.settings')).toEqual([{ enabled: false, sound: true, events, mutedRoles: ['editor'] }]);
+});
+
+it('registers, replaces and removes a credential by name only, and turns its grants off when it is removed', async () => {
+  const named = (valueVersion: number) => ({ credential: { worldId: target.worldId, credentialRef: '报价', valueVersion } });
+  const edit = (from: number, to: number, expectedVersion: number): SettingsChange =>
+    ({ method: 'privacy.setCredential', expectedVersion, before: named(from), params: named(to) });
+  const turn = (granted: boolean, expectedVersion: number): SettingsChange =>
+    ({ method: 'privacy.setGrant', expectedVersion, before: { grant: { ...grant, granted: !granted } }, params: { grant: { ...grant, granted } } });
+  // The engine reads the grants that are on from the committed rows.
+  const grantsOf = (_tx: unknown, ref: string) => rows('privacy.grant').filter(row => row.credentialRef === ref && row.granted);
+  let at = 5;
+  const save = (id: string, ...changes: ApplySettingsParams['changes']) => {
+    const command = { ...batch(...changes), commandId: id };
+    const issued = issueOwnerChallenge(writer, { ...command, commandId: 'issue-' + id, method: 'owner.challenge',
+      params: challengeRequest(command, 'owner.settings:studio') }, caller, control);
+    if ('error' in issued) throw Error(issued.error.location);
+    const proof = { challenge: issued.result, signature: sig(ownerChallengeBytes(issued.result)) };
+    return executeSettings(writer, { ...command, params: { ...command.params, proof } }, caller, control, budget, units, grantsOf, () => at);
+  };
+  const credentials = async () => (await readOwnerCredentials(target, { protocolMajor: 1, commandId: 'list', method: 'privacy.listCredentials',
+    target, params: {} }, caller, async ({ domains }) => ({ watermark: 1, rows: db.prepare(`SELECT domain, id, version, value_json
+      FROM current_rows WHERE domain IN (${domains.map(() => '?').join(',')})`).all(...domains).map(row => ({
+      ref: { domain: String(row.domain), id: String(row.id) }, row: { version: Number(row.version), value: JSON.parse(String(row.value_json)) } })) }))).credentials;
+
+  expect(executeSettings(writer, batch(edit(0, 1, 0)), caller, control, budget, units, grantsOf))
+    .toMatchObject({ error: { code: 'ACCESS_DENIED', location: 'params.changes[0].proof' } });
+  expect(save('register', edit(0, 1, 0), turn(true, 0))).toMatchObject({ status: 'applied', result: { versions: [1, 1] } });
+  expect(rows('privacy.credential')).toEqual([{ credentialRef: '报价', valueVersion: 1, registeredAtMs: 5, updatedAtMs: 5 }]);
+  expect(await credentials()).toEqual([{ credentialRef: '报价', valueVersion: 1, registeredAtMs: 5, updatedAtMs: 5,
+    grants: [{ grant, version: 1 }] }]);
+  expect(save('skip', edit(1, 3, 1))).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.changes[0].credential.valueVersion' } });
+  expect(save('stale', edit(0, 2, 1))).toMatchObject({ error: { location: 'params.changes[0].before' } });
+  at = 9;
+  expect(save('replace', edit(1, 2, 1))).toMatchObject({ result: { versions: [2] } });
+  expect(rows('privacy.credential')).toEqual([{ credentialRef: '报价', valueVersion: 2, registeredAtMs: 5, updatedAtMs: 9 }]);
+  expect(save('remove', edit(2, 0, 2))).toMatchObject({ result: { versions: [3] } });
+  expect(rows('privacy.grant')).toMatchObject([{ credentialRef: '报价', granted: false }]);
+  expect(await credentials()).toEqual([]);
+  expect(save('again', edit(0, 0, 3))).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.changes[0].credential.valueVersion' } });
+  // A grant turned on earlier in the same save is turned off with the credential.
+  expect(save('one-save', edit(0, 1, 3), turn(true, 2), edit(1, 0, 4))).toMatchObject({ result: { versions: [4, 3, 5] } });
+  expect(rows('privacy.grant')).toMatchObject([{ credentialRef: '报价', granted: false }]);
+  expect(rows('privacy.credential')).toMatchObject([{ valueVersion: 0 }]);
 });

@@ -583,7 +583,7 @@ export function resolveIssuedForm(tx: TransactionReader, id: string, round: D.Ro
   const credentials: [string, string][] = [];
   if (scope && canCarryScopeCredentials(tx, scope)) for (const ref of new Set(authority.intent.answers.map(answer => answer.credentialRef))) {
     if (!ref || (credentialRef !== undefined && ref !== credentialRef)) continue;
-    const value = scopedCredentialValue(tx.world.worldId, { ...scope, execution, credentialRef: ref });
+    const value = scopedCredentialValue(tx, { ...scope, execution, credentialRef: ref });
     if (value !== undefined) credentials.push([ref, value]);
   }
   return { authority, credentials };

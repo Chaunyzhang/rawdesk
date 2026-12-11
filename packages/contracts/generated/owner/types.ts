@@ -222,6 +222,44 @@ export type GrantSetting = {
     grant: ScopeGrant;
 }
 
+/**
+ * A credential the owner registered in this world. Its value lives in the system keychain
+ * of the world's computer, written by the owner's own client after the change commits; it
+ * never travels in a command. valueVersion counts the values: 0 is no value, the next
+ * number registers or replaces the value, and 0 again removes the credential and revokes
+ * every grant of it.
+ */
+export type CredentialSetting = {
+    credential: Credential;
+}
+
+export type Credential = {
+    credentialRef: string;
+    valueVersion:  number;
+    worldId:       string;
+}
+
+export type ListCredentialsParams = {
+}
+
+/**
+ * Registered credentials of this world by name. Values are never returned.
+ */
+export type CredentialSnapshot = {
+    credentials: RegisteredCredential[];
+}
+
+export type RegisteredCredential = {
+    credentialRef: string;
+    /**
+     * Grants of this credential in this world that are on.
+     */
+    grants:         VersionedGrant[];
+    registeredAtMs: number;
+    updatedAtMs:    number;
+    valueVersion:   number;
+}
+
 export type ApplySettingsParams = {
     changes:  [SettingsChange, ...SettingsChange[]];
     desktop?: DesktopBudgetAuth;
@@ -240,6 +278,12 @@ export type SettingsChange = {
 }
 
 /**
+ * A credential the owner registered in this world. Its value lives in the system keychain
+ * of the world's computer, written by the owner's own client after the change commits; it
+ * never travels in a command. valueVersion counts the values: 0 is no value, the next
+ * number registers or replaces the value, and 0 again removes the credential and revokes
+ * every grant of it.
+ *
  * enabled turns system notifications on, sound plays with them. events turns each kind of
  * event on or off; mutedRoles are role IDs of this world whose events never notify, while
  * their items still reach the inbox. A change that leaves events or mutedRoles out keeps
@@ -250,6 +294,7 @@ export type BeforeClass = {
     limit?:      Limit;
     rules?:      IrreversibleRule[];
     grant?:      ScopeGrant;
+    credential?: Credential;
     enabled?:    boolean;
     events?:     NotificationEvents;
     mutedRoles?: string[];
@@ -269,9 +314,15 @@ export type NotificationEvents = {
     system:      boolean;
 }
 
-export type Method = "budget.setLimit" | "approvals.setRules" | "privacy.setGrant" | "notifications.configure";
+export type Method = "budget.setLimit" | "approvals.setRules" | "privacy.setGrant" | "privacy.setCredential" | "notifications.configure";
 
 /**
+ * A credential the owner registered in this world. Its value lives in the system keychain
+ * of the world's computer, written by the owner's own client after the change commits; it
+ * never travels in a command. valueVersion counts the values: 0 is no value, the next
+ * number registers or replaces the value, and 0 again removes the credential and revokes
+ * every grant of it.
+ *
  * enabled turns system notifications on, sound plays with them. events turns each kind of
  * event on or off; mutedRoles are role IDs of this world whose events never notify, while
  * their items still reach the inbox. A change that leaves events or mutedRoles out keeps
@@ -282,6 +333,7 @@ export type ParamsClass = {
     limit?:      BudgetLimitEdit;
     rules?:      IrreversibleRule[];
     grant?:      ScopeGrant;
+    credential?: Credential;
     enabled?:    boolean;
     events?:     NotificationEvents;
     mutedRoles?: string[];
