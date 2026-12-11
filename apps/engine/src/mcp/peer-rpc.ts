@@ -159,11 +159,14 @@ export function peerRpcWriter({ commit, state, tools, sessions }: {
           path => path === begun.session.tokenDigest ? sessions.authenticate(path, link.execution) : undefined, verifyWorkspace);
       } else {
         const result = await callSessionTool(tools, frame.command!, begun.session, verifyWorkspace).then(value => ({ ok: true, value }),
-          (reason: { error?: unknown; hint?: unknown }) => ({
-            ok: false,
-            error: validError(reason?.error) ? reason.error : localFailure('EFFECT_UNKNOWN', id).error,
-            ...(typeof reason?.hint === 'string' && { hint: reason.hint }),
-          }));
+          (reason: { error?: unknown; hint?: unknown }) => {
+            const known = validError(reason?.error);
+            return {
+              ok: false,
+              error: known ? reason.error : localFailure('EFFECT_UNKNOWN', id).error,
+              ...(known && typeof reason?.hint === 'string' && { hint: reason.hint }),
+            };
+          });
         replyBase64 = Buffer.from(JSON.stringify(result)).toString('base64');
       }
       ready();

@@ -35,10 +35,20 @@ describe('scoped CLI exit codes, structured errors, and target defaults', () => 
     const syntaxOut = presentToolError(new SyntaxError('Unexpected token'), 'cmd-syntax');
     expect(syntaxOut.error).toMatchObject({ code: 'INVALID_ARGUMENT', retry: 'correctInput', location: 'local', correlationId: 'cmd-syntax' });
 
-    const unexpected = presentToolError(new Error('socket hung up'));
+    const unexpected = presentToolError(Object.assign(new Error('socket hung up'), { hint: 'internal hint' }));
     expect(unexpected.error).toMatchObject({ code: 'EFFECT_UNKNOWN', retry: 'sameCommand', location: 'local' });
     expect(validCommandError(unexpected.error)).toBe(true);
+    expect(unexpected).not.toHaveProperty('hint');
     expect(JSON.stringify(unexpected)).not.toContain('socket hung up');
+    expect(JSON.stringify(unexpected)).not.toContain('internal hint');
+
+    const parseWithHint = presentToolError(Object.assign(new TypeError('Unknown flag'), {
+      code: 'ERR_PARSE_ARGS_UNKNOWN_OPTION',
+      hint: 'internal parse hint',
+    }), 'req-parse');
+    expect(parseWithHint).toEqual({
+      error: { code: 'INVALID_ARGUMENT', retry: 'correctInput', location: 'local', correlationId: 'req-parse' },
+    });
     expect(commandIdArg(['activity', 'query', '--command-id', 'req-9'])).toBe('req-9');
   });
 

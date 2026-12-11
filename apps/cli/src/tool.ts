@@ -140,10 +140,7 @@ export function presentToolError(reason: unknown, commandId?: string): { error: 
   }
   const code = (reason as { code?: unknown })?.code;
   const parseError = reason instanceof SyntaxError || (typeof code === 'string' && code.startsWith('ERR_PARSE_ARGS_'));
-  const hint = reason !== null && typeof reason === 'object' && 'hint' in reason &&
-    typeof (reason as { hint?: unknown }).hint === 'string'
-    ? (reason as { hint: string }).hint : undefined;
-  return { ...localFailure(parseError ? 'INVALID_ARGUMENT' : 'EFFECT_UNKNOWN', commandId), ...(hint !== undefined && { hint }) };
+  return localFailure(parseError ? 'INVALID_ARGUMENT' : 'EFFECT_UNKNOWN', commandId);
 }
 
 function defaultCliTarget(method: string, opTarget: unknown, role: string, id: string): WireCommandEnvelope['target'] | undefined {

@@ -1,6 +1,5 @@
-import type { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
-import { assignmentHandlers, type PeerMailServices } from '@rawdesk/command-runtime/assignment-commands';
+import { assignmentHandlers, workViews, type PeerMailServices } from '@rawdesk/command-runtime/assignment-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import { checkSessionWrite, issueSessionToken, sessionDigest, type sessionCaller } from '@rawdesk/command-runtime/session-caller';
@@ -10,7 +9,7 @@ import type { AssignmentView, RemoteAssignmentRef } from '@rawdesk/contracts/wor
 import { asMember } from '@rawdesk/conversations/members';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
 import { worldAddressFor } from '@rawdesk/organization/world';
-import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
+import { watermark } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { worldPeerMail } from '../../src/execution/peer-receive.js';
 import { worldMutations } from '../../src/execution/world-commands.js';
@@ -20,10 +19,6 @@ import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { readWorldView } from '../../src/runtime/world-views.js';
 import { mailHandlers } from '../../src/server.js';
 import { borrowMemoryWorldDb } from '../support/db-pool.js';
-
-function countRows(db: DatabaseSync, domain: string) {
-  return Number((db.prepare('SELECT count(*) AS n FROM current_rows WHERE domain=?').get(domain) as { n: number }).n);
-}
 
 function setupMcpWorld(instance = { deviceId: 'host', instanceId: 'engine' }, peerTarget?: WorldAddress) {
   const owner: AuthenticatedCaller = { source: instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
@@ -74,10 +69,22 @@ function setupMcpWorld(instance = { deviceId: 'host', instanceId: 'engine' }, pe
       return row && { version: Number(row.version), value: JSON.parse(String(row.value_json)) };
     },
   };
-  for (const method of ['conversation.read', 'conversation.deliveryStatus', 'assignments.read']) {
+  for (const method of ['conversation.read', 'conversation.deliveryStatus', 'inbox.read']) {
     handlers.set(method, async (request, caller) =>
       readWorldView(db, reader, { request, caller, trustedOwner: false }));
   }
+  handlers.set('assignments.read', async request => {
+    const id = String((request.params as { assignmentId?: string }).assignmentId);
+    const snapshotRows = db.prepare('SELECT domain, id, version, value_json FROM current_rows ORDER BY commit_sequence, id').all()
+      .map(row => ({
+        ref: { domain: String(row.domain), id: String(row.id) },
+        row: { version: Number(row.version), value: JSON.parse(String(row.value_json)) },
+      }));
+    return workViews({ watermark: watermark(db), rows: snapshotRows }, () => undefined)['assignments.read']({
+      ...request,
+      params: { assignmentId: id },
+    } as Parameters<ReturnType<typeof workViews>['assignments.read']>[0]);
+  });
 
   function grantSession(who: RoleAddress) {
     const sessionId = who.roleId + '-session';
@@ -151,7 +158,7 @@ function setupMcpWorld(instance = { deviceId: 'host', instanceId: 'engine' }, pe
 it('returns WRITE_CONFLICT CommandError via MCP when conversation_send reuses messageId across different commandIds while same commandId stays idempotent', async () => {
   const f = setupMcpWorld();
   try {
-    const { rawSecret } = await f.seedNodeAndRoles();
+    const { rawSecret, pmSecret } = await f.seedNodeAndRoles();
     const args = { params: { messageId: 'direct-msg-1', body: '请开始核对', recipients: [f.pm] } };
 
     const first = await f.callMcp(rawSecret, 'conversation_send', args, false, 'send-cmd-1');
@@ -165,8 +172,14 @@ it('returns WRITE_CONFLICT CommandError via MCP when conversation_send reuses me
       },
     });
     const seqAfterFirst = watermark(f.db);
-    expect(countRows(f.db, 'conversations.message')).toBe(1);
-    expect(countRows(f.db, 'conversations.roundDelivery')).toBe(1);
+    const convAfterFirst = await f.callMcp(rawSecret, 'conversation_read', {
+      target: f.raw, params: { conversationId: 'direct/["lab-pm","raw"]' },
+    }) as { entries: Array<{ kind: string; value: { messageId?: string } }> };
+    expect(convAfterFirst.entries.filter(e => e.kind === 'message').map(e => e.value.messageId)).toEqual(['direct-msg-1']);
+    const deliveryAfterFirst = await f.callMcp(pmSecret, 'conversation_delivery_status', {
+      target: f.pm, params: { commandId: 'send-cmd-1' },
+    }) as { messages: Array<{ message: { messageId: string } }> };
+    expect(deliveryAfterFirst.messages.map(m => m.message.messageId)).toEqual(['direct-msg-1']);
 
     // Same commandId retry is idempotent and returns the original receipt.
     expect(await f.callMcp(rawSecret, 'conversation_send', args, false, 'send-cmd-1')).toEqual(first);
@@ -185,12 +198,14 @@ it('returns WRITE_CONFLICT CommandError via MCP when conversation_send reuses me
       },
     });
     expect(watermark(f.db)).toBe(seqAfterFirst);
-    expect(countRows(f.db, 'conversations.message')).toBe(1);
-    expect(countRows(f.db, 'conversations.roundDelivery')).toBe(1);
-    const conv = await f.callMcp(rawSecret, 'conversation_read', {
+    const convAfterRetry = await f.callMcp(rawSecret, 'conversation_read', {
       target: f.raw, params: { conversationId: 'direct/["lab-pm","raw"]' },
     }) as { entries: Array<{ kind: string; value: { messageId?: string } }> };
-    expect(conv.entries.filter(e => e.kind === 'message').map(e => e.value.messageId)).toEqual(['direct-msg-1']);
+    expect(convAfterRetry.entries.filter(e => e.kind === 'message').map(e => e.value.messageId)).toEqual(['direct-msg-1']);
+    const conflictedDelivery = await f.callMcp(pmSecret, 'conversation_delivery_status', {
+      target: f.pm, params: { commandId: 'send-cmd-2' },
+    }) as { messages: unknown[] };
+    expect(conflictedDelivery.messages).toEqual([]);
   } finally {
     f.db.close();
   }
@@ -229,6 +244,10 @@ it('returns WRITE_CONFLICT CommandError via MCP for group posts reusing messageI
       },
     });
     expect(watermark(f.db)).toBe(seqAfterFirst);
+    const crew = await f.callMcp(rawSecret, 'conversation_read', {
+      target: f.raw, params: { conversationId: 'crew' },
+    }) as { entries: Array<{ kind: string; value: { messageId?: string } }> };
+    expect(crew.entries.filter(e => e.kind === 'message').map(e => e.value.messageId)).toEqual(['group-msg-1']);
   } finally {
     f.db.close();
   }
@@ -239,7 +258,7 @@ it('returns WRITE_CONFLICT CommandError via MCP when cross-world conversation_se
   const peerRole: RoleAddress = { ...peerWorld, roleId: 'peer-pm' };
   const f = setupMcpWorld(undefined, peerWorld);
   try {
-    const { rawSecret } = await f.seedNodeAndRoles();
+    const { rawSecret, pmSecret } = await f.seedNodeAndRoles();
 
     // 1. Cross-world mail that also wakes a local participant (hits peerLetter's recordDelivery path).
     const mixedArgs = {
@@ -263,13 +282,18 @@ it('returns WRITE_CONFLICT CommandError via MCP when cross-world conversation_se
       result: { source: f.world, target: peerWorld, commandId: 'peer-cmd-1', sourceSequence: 1 },
     });
     const seqAfterMixed = watermark(f.db);
-    expect(countRows(f.db, 'devices.peerOutbox')).toBe(1);
-    expect(countRows(f.db, 'conversations.roundDelivery')).toBe(1);
+    const mixedStatus = await f.callMcp(pmSecret, 'conversation_delivery_status', {
+      target: f.pm, params: { commandId: 'peer-cmd-1' },
+    }) as { messages: unknown[]; peerDeliveries?: unknown[] };
+    expect(mixedStatus.messages).toHaveLength(1);
+    expect(mixedStatus.peerDeliveries).toHaveLength(1);
 
     // Same commandId returns original receipt without enqueuing a second outbox record.
     expect(await f.callMcp(rawSecret, 'conversation_send', mixedArgs, false, 'peer-cmd-1')).toEqual(firstMixed);
     expect(watermark(f.db)).toBe(seqAfterMixed);
-    expect(countRows(f.db, 'devices.peerOutbox')).toBe(1);
+    expect((await f.callMcp(rawSecret, 'conversation_delivery_status', {
+      target: f.raw, params: { commandId: 'peer-cmd-1' },
+    }) as { peerDeliveries: unknown[] }).peerDeliveries).toHaveLength(1);
 
     // Different commandId reusing messageId fails cleanly with WRITE_CONFLICT CommandError (not -32603).
     expect(await f.callMcp(rawSecret, 'conversation_send', mixedArgs, true, 'peer-cmd-2')).toEqual({
@@ -283,8 +307,15 @@ it('returns WRITE_CONFLICT CommandError via MCP when cross-world conversation_se
       },
     });
     expect(watermark(f.db)).toBe(seqAfterMixed);
-    expect(countRows(f.db, 'devices.peerOutbox')).toBe(1);
-    expect(countRows(f.db, 'conversations.roundDelivery')).toBe(1);
+    const conflictedMixed = await f.callMcp(pmSecret, 'conversation_delivery_status', {
+      target: f.pm, params: { commandId: 'peer-cmd-2' },
+    }) as { messages: unknown[]; peerDeliveries?: unknown[] };
+    expect(conflictedMixed.messages).toEqual([]);
+    expect(conflictedMixed.peerDeliveries).toBeUndefined();
+    const sharedCrew = await f.callMcp(rawSecret, 'conversation_read', {
+      target: f.raw, params: { conversationId: 'shared-crew' },
+    }) as { entries: Array<{ kind: string; value: { messageId?: string } }> };
+    expect(sharedCrew.entries.filter(e => e.kind === 'message').map(e => e.value.messageId)).toEqual(['peer-msg-local-wake']);
 
     // 2. Cross-world mail with remote-only recipient also rejects duplicate messageId under a new commandId.
     const remoteOnlyArgs = {
@@ -318,25 +349,25 @@ it('returns WRITE_CONFLICT CommandError via MCP when cross-world conversation_se
   }
 });
 
-it('handles duplicate messageIds cleanly across owner intervention, dispatch, delivery, and inbox reply via MCP', async () => {
-  const peerInstance = { deviceId: 'peer-host', instanceId: 'peer-engine' };
+function createPeerWorldAddress(peerInstance = { deviceId: 'peer-host', instanceId: 'peer-engine' }) {
   const peerOwner: AuthenticatedCaller = { source: peerInstance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
-  const peerWorld = worldAddressFor({
+  return worldAddressFor({
     protocolMajor: 1, method: 'organization.create', commandId: 'setup',
     target: peerInstance, params: { workspace: { ownerDeviceId: peerInstance.deviceId, rootId: 'studio', relativePath: '.' } },
   }, peerOwner);
-  const peerRole: RoleAddress = { ...peerWorld, roleId: 'peer-pm' };
-  const f = setupMcpWorld(undefined, peerWorld);
-  try {
-    const { rawSecret, pmSecret } = await f.seedNodeAndRoles();
+}
 
-    // 1. Owner intervention mail (same commandId idempotent, new commandId returns WRITE_CONFLICT).
+it('returns WRITE_CONFLICT on owner intervention reusing messageId across commandIds while staying idempotent on replay', async () => {
+  const f = setupMcpWorld();
+  try {
+    const { rawSecret } = await f.seedNodeAndRoles();
     const ownerSend = {
       protocolMajor: 1 as const, method: 'conversation.send' as const, target: f.world, commandId: 'owner-int-1',
       params: { conversationId: 'owner/raw', messageId: 'owner-msg-1', body: '老板插话', recipients: [f.raw], workspace: f.workspace },
     };
     const ownerFirst = execute(f.writer, ownerSend, f.owner, f.commands['conversation.send']);
     expect(ownerFirst).toMatchObject({ status: 'received' });
+    const seqAfterFirst = watermark(f.db);
     expect(execute(f.writer, ownerSend, f.owner, f.commands['conversation.send'])).toEqual(ownerFirst);
     expect(execute(f.writer, { ...ownerSend, commandId: 'owner-int-2' }, f.owner, f.commands['conversation.send'])).toEqual({
       commandId: 'owner-int-2',
@@ -348,19 +379,54 @@ it('handles duplicate messageIds cleanly across owner intervention, dispatch, de
         correlationId: 'owner-int-2',
       },
     });
+    expect(watermark(f.db)).toBe(seqAfterFirst);
+    const conv = await f.callMcp(rawSecret, 'conversation_read', {
+      target: f.raw, params: { conversationId: 'owner/raw' },
+    }) as { entries: Array<{ kind: string; value: { messageId?: string } }> };
+    expect(conv.entries.filter(e => e.kind === 'message').map(e => e.value.messageId)).toEqual(['owner-msg-1']);
+  } finally {
+    f.db.close();
+  }
+});
 
-    // 2. Local assignments_dispatch -> assignments_claim -> assignments_deliver via MCP.
+it('returns WRITE_CONFLICT via MCP on local assignments_dispatch reusing messageId while keeping replay idempotent', async () => {
+  const f = setupMcpWorld();
+  try {
+    const { rawSecret } = await f.seedNodeAndRoles();
     const dispatchArgs = { params: { offeredTo: f.pm, messageId: 'disp-msg-1', body: '核对稿件', workspace: f.workspace } };
     const dispatched = await f.callMcp(rawSecret, 'assignments_dispatch', dispatchArgs, false, 'disp-1') as {
       result: AssignmentView;
     };
     expect(dispatched).toMatchObject({ status: 'applied' });
+    const seqAfterFirst = watermark(f.db);
     expect(await f.callMcp(rawSecret, 'assignments_dispatch', dispatchArgs, false, 'disp-1')).toEqual(dispatched);
     expect(await f.callMcp(rawSecret, 'assignments_dispatch', dispatchArgs, true, 'disp-2')).toMatchObject({
       status: 'failed',
       error: { code: 'WRITE_CONFLICT', location: 'conversations.message/disp-msg-1', retry: 'reconcileFirst' },
     });
+    expect(watermark(f.db)).toBe(seqAfterFirst);
 
+    const view = await f.callMcp(rawSecret, 'assignments_read', {
+      target: f.raw, params: { assignmentId: dispatched.result.assignment.assignmentId },
+    }) as AssignmentView;
+    expect(view.deliveries).toEqual([]);
+    const conv = await f.callMcp(rawSecret, 'conversation_read', {
+      target: f.raw, params: { conversationId: dispatched.result.assignment.origin.conversationId },
+    }) as { entries: Array<{ kind: string; value: { messageId?: string } }> };
+    expect(conv.entries.filter(e => e.kind === 'message').map(e => e.value.messageId)).toEqual(['disp-msg-1']);
+  } finally {
+    f.db.close();
+  }
+});
+
+it('returns WRITE_CONFLICT via MCP on local assignments_deliver reusing messageId while keeping replay idempotent', async () => {
+  const f = setupMcpWorld();
+  try {
+    const { rawSecret, pmSecret } = await f.seedNodeAndRoles();
+    const dispatched = await f.callMcp(rawSecret, 'assignments_dispatch', {
+      params: { offeredTo: f.pm, messageId: 'disp-msg-local', body: '核对稿件', workspace: f.workspace },
+    }, false, 'disp-1') as { result: AssignmentView };
+    expect(dispatched).toMatchObject({ status: 'applied' });
     const assignmentId = dispatched.result.assignment.assignmentId;
     expect(await f.callMcp(pmSecret, 'assignments_claim', {
       expectedVersion: 1, params: { assignmentId },
@@ -369,13 +435,33 @@ it('handles duplicate messageIds cleanly across owner intervention, dispatch, de
     const deliverArgs = { params: { assignmentId, messageId: 'deliv-msg-1', body: '已交货', artifacts: [] } };
     const delivered = await f.callMcp(pmSecret, 'assignments_deliver', deliverArgs, false, 'deliv-1');
     expect(delivered).toMatchObject({ status: 'applied' });
+    const seqAfterFirst = watermark(f.db);
     expect(await f.callMcp(pmSecret, 'assignments_deliver', deliverArgs, false, 'deliv-1')).toEqual(delivered);
     expect(await f.callMcp(pmSecret, 'assignments_deliver', deliverArgs, true, 'deliv-2')).toMatchObject({
       status: 'failed',
       error: { code: 'WRITE_CONFLICT', location: 'conversations.message/deliv-msg-1', retry: 'reconcileFirst' },
     });
+    expect(watermark(f.db)).toBe(seqAfterFirst);
 
-    // 3. Cross-world assignments_dispatch via MCP and cross-world assignments_deliver after peer receive.
+    const view = await f.callMcp(pmSecret, 'assignments_read', {
+      target: f.pm, params: { assignmentId },
+    }) as AssignmentView;
+    expect(view.deliveries.map(d => d.delivery.mail.messageId)).toEqual(['deliv-msg-1']);
+    const conv = await f.callMcp(pmSecret, 'conversation_read', {
+      target: f.pm, params: { conversationId: dispatched.result.assignment.origin.conversationId },
+    }) as { entries: Array<{ kind: string; value: { messageId?: string } }> };
+    expect(conv.entries.filter(e => e.kind === 'message').map(e => e.value.messageId)).toEqual(['disp-msg-local', 'deliv-msg-1']);
+  } finally {
+    f.db.close();
+  }
+});
+
+it('returns WRITE_CONFLICT via MCP on cross-world assignments_dispatch reusing messageId while keeping replay idempotent', async () => {
+  const peerWorld = createPeerWorldAddress();
+  const peerRole: RoleAddress = { ...peerWorld, roleId: 'peer-pm' };
+  const f = setupMcpWorld(undefined, peerWorld);
+  try {
+    const { rawSecret } = await f.seedNodeAndRoles();
     const peerDispatchArgs = {
       params: {
         dispatch: { conversationId: 'remote-proj', offeredTo: peerRole, messageId: 'peer-disp-1', body: '跨机派单', workspace: f.workspace },
@@ -385,58 +471,108 @@ it('handles duplicate messageIds cleanly across owner intervention, dispatch, de
       result: { assignment: { assignmentId: string }; remoteOriginal: RemoteAssignmentRef };
     };
     expect(peerDispatched).toMatchObject({ status: 'received' });
+    const seqAfterFirst = watermark(f.db);
     expect(await f.callMcp(rawSecret, 'assignments_dispatch', peerDispatchArgs, false, 'pdisp-1')).toEqual(peerDispatched);
     expect(await f.callMcp(rawSecret, 'assignments_dispatch', peerDispatchArgs, true, 'pdisp-2')).toMatchObject({
       status: 'failed',
       error: { code: 'WRITE_CONFLICT', location: 'conversations.message/peer-disp-1', retry: 'reconcileFirst' },
     });
+    expect(watermark(f.db)).toBe(seqAfterFirst);
 
-    const peer = setupMcpWorld(peerInstance, f.world);
-    try {
-      const peerB = { ...peer.world, roleId: 'peer-pm' };
-      const peerNode = { kind: 'node', id: 'peer-lab' };
-      const peerScope = { scope: 'node' as const, worldId: peer.world.worldId, scopeId: 'peer-lab' };
-      const peerRawSecret = peer.grantSession({ ...peer.world, roleId: 'raw' });
-      expect(await peer.callMcp(peerRawSecret, 'organization_create', {
-        target: peer.world, expectedVersion: 0,
-        params: { ...peerNode, carriesBudget: true, carriesCredentials: true, displayName: '远端', executionScope: peerScope },
-      })).toMatchObject({ status: 'applied' });
-      expect(await peer.callMcp(peerRawSecret, 'organization_update', {
-        target: peer.world, expectedVersion: 1,
-        params: { subject: peerNode, changes: { roots: { preferredRoot: peer.workspace, roots: [{ kind: 'folder', workspace: peer.workspace }] } } },
-      })).toMatchObject({ status: 'applied' });
-      expect(await peer.callMcp(peerRawSecret, 'organization_create', {
-        target: peer.world, expectedVersion: 0,
-        params: { kind: 'role', id: 'peer-pm', displayName: 'PeerPM', executionScope: peerScope },
-      })).toMatchObject({ status: 'applied' });
-      const peerPmSecret = peer.grantSession(peerB);
-      const statusView = await f.callMcp(rawSecret, 'conversation_delivery_status', {
-        target: f.raw, params: { commandId: 'pdisp-1' },
-      }) as { peerDeliveries: [{ mail: PeerMailRecord }] };
-      const outbox = statusView.peerDeliveries[0].mail;
-      const link = { source: f.world, target: peer.world, sourceGeneration: 1, connectionGeneration: 1 };
-      const envelope = f.peerMailbox.prepare(link, peerOutboxKey(outbox))!;
-      await peer.peerMailbox.receive(link, envelope);
+    const status = await f.callMcp(rawSecret, 'conversation_delivery_status', {
+      target: f.raw, params: { commandId: 'pdisp-1' },
+    }) as { peerDeliveries: unknown[] };
+    expect(status.peerDeliveries).toHaveLength(1);
+    const conflictStatus = await f.callMcp(rawSecret, 'conversation_delivery_status', {
+      target: f.raw, params: { commandId: 'pdisp-2' },
+    }) as { peerDeliveries?: unknown[] };
+    expect(conflictStatus.peerDeliveries).toBeUndefined();
+    const conv = await f.callMcp(rawSecret, 'conversation_read', {
+      target: f.raw, params: { conversationId: 'remote-proj' },
+    }) as { entries: Array<{ kind: string; value: { messageId?: string } }> };
+    expect(conv.entries.filter(e => e.kind === 'message').map(e => e.value.messageId)).toEqual(['peer-disp-1']);
+  } finally {
+    f.db.close();
+  }
+});
 
-      const peerDeliverArgs = {
-        params: {
-          original: peerDispatched.result.remoteOriginal,
-          delivery: { assignmentId: peerDispatched.result.assignment.assignmentId, messageId: 'peer-deliv-1', body: '跨机交货', artifacts: [] },
-        },
-      };
-      const peerDelivered = await peer.callMcp(peerPmSecret, 'assignments_deliver', peerDeliverArgs, false, 'pdeliv-1');
-      expect(peerDelivered).toMatchObject({ status: 'received' });
-      expect(await peer.callMcp(peerPmSecret, 'assignments_deliver', peerDeliverArgs, false, 'pdeliv-1')).toEqual(peerDelivered);
-      expect(await peer.callMcp(peerPmSecret, 'assignments_deliver', peerDeliverArgs, true, 'pdeliv-2')).toMatchObject({
-        commandId: 'pdeliv-2',
-        status: 'failed',
-        error: { code: 'WRITE_CONFLICT', location: 'conversations.message/peer-deliv-1', retry: 'reconcileFirst', correlationId: 'pdeliv-2' },
-      });
-    } finally {
-      peer.db.close();
-    }
+it('returns WRITE_CONFLICT via MCP on cross-world assignments_deliver reusing messageId after peer receive while keeping replay idempotent', async () => {
+  const peerInstance = { deviceId: 'peer-host', instanceId: 'peer-engine' };
+  const peerWorld = createPeerWorldAddress(peerInstance);
+  const peerRole: RoleAddress = { ...peerWorld, roleId: 'peer-pm' };
+  const f = setupMcpWorld(undefined, peerWorld);
+  const peer = setupMcpWorld(peerInstance, f.world);
+  try {
+    const { rawSecret } = await f.seedNodeAndRoles();
+    const peerDispatched = await f.callMcp(rawSecret, 'assignments_dispatch', {
+      params: {
+        dispatch: { conversationId: 'remote-proj', offeredTo: peerRole, messageId: 'peer-disp-2', body: '跨机派单', workspace: f.workspace },
+      },
+    }, false, 'pdisp-recv') as {
+      result: { assignment: { assignmentId: string }; remoteOriginal: RemoteAssignmentRef };
+    };
+    expect(peerDispatched).toMatchObject({ status: 'received' });
 
-    // 4. Inbox ask & owner reply reusing messageId across different commandIds.
+    const peerB = { ...peer.world, roleId: 'peer-pm' };
+    const peerNode = { kind: 'node', id: 'peer-lab' };
+    const peerScope = { scope: 'node' as const, worldId: peer.world.worldId, scopeId: 'peer-lab' };
+    const peerRawSecret = peer.grantSession({ ...peer.world, roleId: 'raw' });
+    expect(await peer.callMcp(peerRawSecret, 'organization_create', {
+      target: peer.world, expectedVersion: 0,
+      params: { ...peerNode, carriesBudget: true, carriesCredentials: true, displayName: '远端', executionScope: peerScope },
+    })).toMatchObject({ status: 'applied' });
+    expect(await peer.callMcp(peerRawSecret, 'organization_update', {
+      target: peer.world, expectedVersion: 1,
+      params: { subject: peerNode, changes: { roots: { preferredRoot: peer.workspace, roots: [{ kind: 'folder', workspace: peer.workspace }] } } },
+    })).toMatchObject({ status: 'applied' });
+    expect(await peer.callMcp(peerRawSecret, 'organization_create', {
+      target: peer.world, expectedVersion: 0,
+      params: { kind: 'role', id: 'peer-pm', displayName: 'PeerPM', executionScope: peerScope },
+    })).toMatchObject({ status: 'applied' });
+    const peerPmSecret = peer.grantSession(peerB);
+    const statusView = await f.callMcp(rawSecret, 'conversation_delivery_status', {
+      target: f.raw, params: { commandId: 'pdisp-recv' },
+    }) as { peerDeliveries: [{ mail: PeerMailRecord }] };
+    const outbox = statusView.peerDeliveries[0].mail;
+    const link = { source: f.world, target: peer.world, sourceGeneration: 1, connectionGeneration: 1 };
+    await peer.peerMailbox.receive(link, f.peerMailbox.prepare(link, peerOutboxKey(outbox))!);
+
+    const peerDeliverArgs = {
+      params: {
+        original: peerDispatched.result.remoteOriginal,
+        delivery: { assignmentId: peerDispatched.result.assignment.assignmentId, messageId: 'peer-deliv-1', body: '跨机交货', artifacts: [] },
+      },
+    };
+    const peerDelivered = await peer.callMcp(peerPmSecret, 'assignments_deliver', peerDeliverArgs, false, 'pdeliv-1');
+    expect(peerDelivered).toMatchObject({ status: 'received' });
+    const seqAfterDeliver = watermark(peer.db);
+    expect(await peer.callMcp(peerPmSecret, 'assignments_deliver', peerDeliverArgs, false, 'pdeliv-1')).toEqual(peerDelivered);
+    expect(await peer.callMcp(peerPmSecret, 'assignments_deliver', peerDeliverArgs, true, 'pdeliv-2')).toMatchObject({
+      commandId: 'pdeliv-2',
+      status: 'failed',
+      error: { code: 'WRITE_CONFLICT', location: 'conversations.message/peer-deliv-1', retry: 'reconcileFirst', correlationId: 'pdeliv-2' },
+    });
+    expect(watermark(peer.db)).toBe(seqAfterDeliver);
+
+    const peerStatus = await peer.callMcp(peerPmSecret, 'conversation_delivery_status', {
+      target: peerB, params: { commandId: 'pdeliv-1' },
+    }) as { peerDeliveries?: Array<{ mail: { commandId: string } }> };
+    expect(peerStatus.peerDeliveries?.map(d => d.mail.commandId)).toEqual(['pdeliv-1']);
+    const conflictedStatus = await peer.callMcp(peerPmSecret, 'conversation_delivery_status', {
+      target: peerB, params: { commandId: 'pdeliv-2' },
+    }) as { messages: unknown[]; peerDeliveries?: unknown[] };
+    expect(conflictedStatus.messages).toEqual([]);
+    expect(conflictedStatus.peerDeliveries).toBeUndefined();
+  } finally {
+    peer.db.close();
+    f.db.close();
+  }
+});
+
+it('returns WRITE_CONFLICT via MCP on inbox_ask reusing messageId while keeping replay idempotent', async () => {
+  const f = setupMcpWorld();
+  try {
+    const { rawSecret } = await f.seedNodeAndRoles();
     const askArgs = {
       params: {
         itemId: 'item-1', conversationId: 'owner/raw', messageId: 'ask-msg-1', body: '请拍板',
@@ -445,6 +581,7 @@ it('handles duplicate messageIds cleanly across owner intervention, dispatch, de
     };
     const asked = await f.callMcp(rawSecret, 'inbox_ask', askArgs, false, 'ask-1');
     expect(asked).toMatchObject({ status: 'applied' });
+    const seqAfterFirst = watermark(f.db);
     expect(await f.callMcp(rawSecret, 'inbox_ask', askArgs, false, 'ask-1')).toEqual(asked);
     expect(await f.callMcp(rawSecret, 'inbox_ask', {
       params: { ...askArgs.params, itemId: 'item-2' },
@@ -452,6 +589,32 @@ it('handles duplicate messageIds cleanly across owner intervention, dispatch, de
       status: 'failed',
       error: { code: 'WRITE_CONFLICT', location: 'conversations.message/ask-msg-1', retry: 'reconcileFirst' },
     });
+    expect(watermark(f.db)).toBe(seqAfterFirst);
+
+    const item = await f.callMcp(rawSecret, 'inbox_read', { target: f.world, params: { itemId: 'item-1' } }) as { itemId: string };
+    expect(item.itemId).toBe('item-1');
+    expect(await f.callMcp(rawSecret, 'inbox_read', { target: f.world, params: { itemId: 'item-2' } }, true)).toMatchObject({
+      error: { code: 'ACCESS_DENIED' },
+    });
+    const conv = await f.callMcp(rawSecret, 'conversation_read', {
+      target: f.raw, params: { conversationId: 'owner/raw' },
+    }) as { entries: Array<{ kind: string; value: { messageId?: string } }> };
+    expect(conv.entries.filter(e => e.kind === 'message').map(e => e.value.messageId)).toEqual(['ask-msg-1']);
+  } finally {
+    f.db.close();
+  }
+});
+
+it('returns WRITE_CONFLICT on owner inbox.reply reusing messageId while keeping replay idempotent', async () => {
+  const f = setupMcpWorld();
+  try {
+    const { rawSecret } = await f.seedNodeAndRoles();
+    expect(await f.callMcp(rawSecret, 'inbox_ask', {
+      params: {
+        itemId: 'item-1', conversationId: 'owner/raw', messageId: 'ask-msg-1', body: '请拍板',
+        recipient: { ...f.world, kind: 'owner', subjectId: 'owner' }, options: ['同意', '退回'],
+      },
+    }, false, 'ask-1')).toMatchObject({ status: 'applied' });
 
     const replyCmd = {
       protocolMajor: 1 as const, method: 'inbox.reply' as const, target: f.world, commandId: 'reply-1', expectedVersion: 1,
@@ -462,8 +625,12 @@ it('handles duplicate messageIds cleanly across owner intervention, dispatch, de
     expect(execute(f.writer, replyCmd, f.owner, f.commands['inbox.reply'])).toEqual(replied);
 
     expect(await f.callMcp(rawSecret, 'inbox_ask', {
-      params: { ...askArgs.params, itemId: 'item-3', messageId: 'ask-msg-3' },
+      params: {
+        itemId: 'item-3', conversationId: 'owner/raw', messageId: 'ask-msg-3', body: '请拍板',
+        recipient: { ...f.world, kind: 'owner', subjectId: 'owner' }, options: ['同意', '退回'],
+      },
     }, false, 'ask-3')).toMatchObject({ status: 'applied' });
+    const seqBeforeConflict = watermark(f.db);
     expect(execute(f.writer, {
       ...replyCmd, commandId: 'reply-2',
       params: { ...replyCmd.params, itemId: 'item-3', causeId: 'ask-msg-3', messageId: 'reply-msg-1' },
@@ -477,6 +644,20 @@ it('handles duplicate messageIds cleanly across owner intervention, dispatch, de
         correlationId: 'reply-2',
       },
     });
+    expect(watermark(f.db)).toBe(seqBeforeConflict);
+
+    const item1 = await f.callMcp(rawSecret, 'inbox_read', { target: f.world, params: { itemId: 'item-1' } }) as {
+      responses?: Array<{ mail: { messageId: string } }>;
+    };
+    const item3 = await f.callMcp(rawSecret, 'inbox_read', { target: f.world, params: { itemId: 'item-3' } }) as {
+      responses?: unknown[];
+    };
+    expect(item1.responses?.map(r => r.mail.messageId)).toEqual(['reply-msg-1']);
+    expect(item3.responses).toBeUndefined();
+    const conv = await f.callMcp(rawSecret, 'conversation_read', {
+      target: f.raw, params: { conversationId: 'owner/raw' },
+    }) as { entries: Array<{ kind: string; value: { messageId?: string } }> };
+    expect(conv.entries.filter(e => e.kind === 'message').map(e => e.value.messageId)).toEqual(['ask-msg-1', 'reply-msg-1', 'ask-msg-3']);
   } finally {
     f.db.close();
   }

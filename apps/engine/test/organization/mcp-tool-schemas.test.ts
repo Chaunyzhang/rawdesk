@@ -71,7 +71,6 @@ function createMcpHarness() {
   const role = (roleId: string): RoleAddress => ({ ...world, roleId });
   const raw = role('raw');
   const pm = role('pm');
-  const worker = role('temp-worker');
 
   const db = borrowMemoryWorldDb(world).db;
   const writer = worldTransactions(db, world, checkSessionWrite);
@@ -162,7 +161,7 @@ function createMcpHarness() {
   }
 
   return {
-    db, instance, world, raw, pm, worker, workspace,
+    db, instance, world, raw, pm, workspace,
     tools, sessions, rawToken, rpc, callTool,
   };
 }

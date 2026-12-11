@@ -190,3 +190,79 @@ it.each(['recover', 'close'] as const)('startCollection can %s after an in-fligh
     vi.useRealTimers(); f.db.close();
   }
 });
+
+it('starts idle on empty pending state and triggers collection on subsequent writer commits', async () => {
+  const f = fixture();
+  const options = { instance: host, launch: 'engine', endpoint: { instanceRoot: '', instanceId: host.instanceId },
+    buildId: 'build', previous: [], build: { buildId: 'build', artifactDigest: '1'.repeat(64) } };
+  const scope = business('a');
+  const unexpected = (): never => { throw Error('Unexpected original source'); };
+  const evidence = { mail: mailEvidence(f.db, world.worldId), round: unexpected, approval: unexpected, owner: unexpected, event: () => [] };
+  let pendingChecks = 0;
+  let resolves = 0;
+  let readerStarts = 0;
+  const readers: FinalReaders = { worldReader: unexpected, async closeFinalReaders() { return []; }, finalReader: () => (readerStarts++, {
+    async close() {}, async request(query) {
+      if (query.kind === 'pendingWatermark') return { throughSequence: readPendingWatermark(f.db) };
+      if (query.kind === 'pendingChanges') {
+        pendingChecks++;
+        return readPendingChanges(f.db);
+      }
+      if (query.kind !== 'resolvePending') throw Error('Unexpected archive query');
+      resolves++;
+      return resolvePendingChange(f.db, query.change, evidence);
+    },
+  }) };
+  const closed = vi.spyOn(readers, 'closeFinalReaders');
+  let injectFault = false;
+  const faulty = worldTransactions(f.db, world, undefined, {
+    onMemoryStage() {
+      if (injectFault) {
+        injectFault = false;
+        throw Error('Inject memory_pub SAVEPOINT fault');
+      }
+    },
+  });
+  const collection = startCollection(readers, options, world, f.db, faulty);
+  vi.useFakeTimers();
+  try {
+    expect(readPendingChanges(f.db)).toEqual([]);
+    collection.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readerStarts).toBe(0);
+    expect(pendingChecks).toBe(0);
+    expect(resolves).toBe(0);
+
+    const before = watermark(f.db);
+    injectFault = true;
+    const receipt = collection.writer.commit(
+      { protocolMajor: 1, commandId: 'post-late', method: 'fixture.fault', target: world, params: {} },
+      { source: host, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 },
+      tx => {
+        put(tx, { domain: 'conversations.message', id: 'late-letter' }, {
+          messageId: 'late-letter', conversationId: 'desk/editor', commandId: 'post-late', body: 'late-letter',
+          ...scope, workspace: repo, memberVersion: 1, commitSequence: tx.commitSequence,
+          sender: { ...world, kind: 'owner', subjectId: 'owner' }, recipients: [editor],
+        });
+        tx.noteMemoryContext?.('late-letter', { occurredAtMs: 200 });
+        return { status: 'received', commandId: 'post-late', commitSequence: tx.commitSequence, result: {} };
+      });
+    if ('error' in receipt) throw receipt.error;
+    expect(readPendingWatermark(f.db)).toBe(before);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readerStarts).toBeGreaterThan(0);
+    expect(resolves).toBe(1);
+    expect(readPendingChanges(f.db)).toEqual([]);
+    expect(readPendingWatermark(f.db)).toBe(watermark(f.db));
+    const key = { domain: 'memory.original', id: originalId({ holder: host, sourceId: 'late-letter' }) };
+    expect(f.write(tx => tx.readRow(key)?.value.body)).toBe('late-letter');
+
+    await collection.close();
+    expect(closed).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    if (!closed.mock.calls.length) await collection.close();
+    vi.useRealTimers(); f.db.close();
+  }
+});
