@@ -7,7 +7,6 @@ import { openRoundDigest, type RoleMcpServer } from '@rawdesk/contracts/harness'
 import type { TreeOutput } from '@rawdesk/contracts/tree';
 import * as sdk from '@rawdesk/driver-claude/sdk';
 import { CheckpointFile } from '../../src/checkpoint.js';
-import { claudeEnvironment } from '../../src/claude-host.js';
 import type { EngineConnection } from '../../src/engine-link.js';
 import { HostedSession, type HolderConfig } from '../../src/session.js';
 import { claudeProtocol, HostedSessions } from '../../src/sessions.js';
@@ -24,8 +23,10 @@ async function hosted(resolved: Partial<HolderConfig>) {
     exitCode: null, kill: () => false, endInput: async () => {} }));
   let callbacks: Parameters<typeof sdk.startClaude>[3];
   const published: [string, readonly RoleMcpServer[] | undefined][] = [];
+  const started: Parameters<typeof sdk.startClaude>[0][] = [];
   const evidence = { sdkVersion: sdk.claudeDriverVersion, cwd: dir, args: [], promptDigest: 'a'.repeat(64) };
   vi.spyOn(sdk, 'startClaude').mockImplementation((config, _id, port, handlers) => {
+    started.push(config);
     callbacks = handlers;
     port.launch({ command: config.executable, args: [], cwd: dir, env: {}, signal: new AbortController().signal });
     return { finished: new Promise<void>(() => {}), launchEvidence: () => evidence, send() {},
@@ -51,7 +52,7 @@ async function hosted(resolved: Partial<HolderConfig>) {
   await endpoint.handshake(connection, { kind: 'driver.handshake', tree, header: header('connect', 1), challenge: 'q' });
   let sequence = 0;
   return {
-    published, reports,
+    published, reports, started,
     begin() {
       const body = { ...open, header: header('open-1', 1) };
       const frame = { ...body, parameterDigest: openRoundDigest(body) };
@@ -67,19 +68,16 @@ async function hosted(resolved: Partial<HolderConfig>) {
   };
 }
 
-it('a Claude round hands the planned servers to setMcpServers and reports what init says of them', async () => {
+it('a Claude round starts the CLI with its MCP variable allowlist on, hands the planned servers to setMcpServers and reports what init says of them', async () => {
   const servers: RoleMcpServer[] = [{ name: 'notes', transport: 'stdio', command: '/fixture/notes-mcp', args: [], env: { NOTES_TOKEN: 'test-value' } }];
   const withheld = [{ name: 'billing', source: 'role' as const, state: 'notConnected' as const, reason: 'notGranted' as const, detail: 'cred-billing' }];
-  const h = await hosted({ roleMcp: { servers, withheld } });
+  // A credential of the same name cannot turn the allowlist off.
+  const h = await hosted({ roleMcp: { servers, withheld }, environment: { RAWDESK_SESSION_TOKEN: 'test-token', CLAUDE_CODE_MCP_ALLOWLIST_ENV: '0' } });
   await h.begin();
+  expect(h.started.map(config => config.environment)).toEqual([{ RAWDESK_SESSION_TOKEN: 'test-token', CLAUDE_CODE_MCP_ALLOWLIST_ENV: '1' }]);
   expect(h.published).toEqual([['http://localhost/rawdesk', servers]]);
   await h.output({ type: 'system', subtype: 'init', model: 'model', mcp_servers: [{ name: 'rawdesk', status: 'connected' }, { name: 'notes', status: 'connected' }] });
   const opened = h.reports.find(report => report.kind === 'driver.roundOpenedV2');
   expect(opened).toMatchObject({ settings: { mcpServers: [withheld[0], { name: 'notes', source: 'role', state: 'connected' }] } });
   expect(JSON.stringify(opened)).not.toContain('test-value');
-});
-
-it('starts the Claude CLI so that it gives a local MCP server only the basic login variables of its environment', () => {
-  expect(claudeEnvironment('/tree/bin', '/tree/bin/rawdesk', { RAWDESK_SESSION_TOKEN: 'test-token', CLAUDE_CODE_MCP_ALLOWLIST_ENV: '0' }))
-    .toEqual({ PATH: '/tree/bin', RAWDESK_CLI: '/tree/bin/rawdesk', RAWDESK_SESSION_TOKEN: 'test-token', CLAUDE_CODE_MCP_ALLOWLIST_ENV: '1' });
 });

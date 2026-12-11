@@ -58,14 +58,6 @@ export function claudeLaunchConfig<Config extends ClaudeBootstrap['config']>(con
 }
 
 // The launch evidence tells an official-default launch (no model) from any named model.
-// The CLI's environment: the tree's PATH, the managed rawdesk CLI and the injected credentials. CLAUDE_CODE_MCP_ALLOWLIST_ENV
-// makes the CLI start each local MCP server with only HOME, LOGNAME, PATH, SHELL, TERM and USER of it instead of all of
-// it; the launcher every local server starts through (mcp-launcher.ts) keeps the rest out as well.
-export function claudeEnvironment(path: string | undefined, managedCli: string | undefined, credentials: Readonly<Record<string, string>>) {
-  return { ...(path && { PATH: path }), ...(managedCli && { RAWDESK_CLI: managedCli }), ...credentials,
-    CLAUDE_CODE_MCP_ALLOWLIST_ENV: '1' };
-}
-
 export function claudeConfigurationDigest(config: ClaudeBootstrap['config'], permitModel: string, args: readonly string[]) {
   const launched = claudeLaunchConfig(config, permitModel);
   return createHash('sha256').update(canonicalJson([config.executable, config.configDir, 'model' in launched ? launched.model : null,
@@ -268,7 +260,11 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
       return {
         ...claudeLaunchConfig(boot.config, boot.open.permit.binding.model), systemPrompt, ...((initial.resume || initial.recovery?.config?.resumeSession) && { resumeSession: true }),
         cwd: boot.cwd,
-        environment: claudeEnvironment(boot.wrapperPath || process.env.PATH, managedCli, environment),
+        environment: {
+          ...(boot.wrapperPath ? { PATH: boot.wrapperPath } : process.env.PATH ? { PATH: process.env.PATH } : {}),
+          ...(managedCli && { RAWDESK_CLI: managedCli }),
+          ...environment,
+        },
         ...(staged.claudePluginDir && { plugins: [{ type: 'local' as const, path: staged.claudePluginDir }] }),
         workspaceIdentity: boot.workspaceIdentity, roleMcp,
         tree: open.tree, driverVersion: claudeDriverVersion, grantVersion: boot.open.permit.binding.grantVersion

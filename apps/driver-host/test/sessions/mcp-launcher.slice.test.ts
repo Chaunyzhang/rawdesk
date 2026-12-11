@@ -8,9 +8,15 @@ const { roleMcpPlan } = await import(new URL('../../target/src/role-mcp.js', imp
 
 const run = promisify(execFile);
 
+// The basic variables of this platform, as the MCP SDK passes them. Windows keeps its real ones: node needs SYSTEMROOT.
+const windows = ['APPDATA', 'HOMEDRIVE', 'HOMEPATH', 'LOCALAPPDATA', 'PATH', 'PROCESSOR_ARCHITECTURE', 'SYSTEMDRIVE', 'SYSTEMROOT',
+  'TEMP', 'USERNAME', 'USERPROFILE', 'PROGRAMFILES'];
+const basic: Record<string, string> = process.platform === 'win32'
+  ? Object.fromEntries(windows.flatMap(name => process.env[name] === undefined ? [] : [[name, process.env[name]!]]))
+  : { HOME: '/test-home', LOGNAME: 'tester', PATH: '/test-bin', SHELL: '/bin/test-sh', TERM: 'test-term', USER: 'tester' };
 // What a vendor CLI may hand every local server it starts: its whole environment, which holds RawDesk's session token,
 // the account's credential and each chosen server's granted value (test values only).
-const vendor = { HOME: '/test-home', LOGNAME: 'tester', PATH: '/test-bin', SHELL: '/bin/test-sh', TERM: 'test-term', USER: 'tester',
+const vendor = { ...basic, ...process.platform !== 'win32' && { SYSTEMROOT: 'test-other-platform' },
   RAWDESK_SESSION_TOKEN: 'test-session', CLAUDE_CODE_OAUTH_TOKEN: 'test-account', MCP_SECRET_A: 'test-notes', MCP_SECRET_B: 'test-billing' };
 
 // The server as the vendor would start it from the plan: its own settings over the vendor's whole environment.
@@ -24,16 +30,16 @@ function planned(script: string) {
   return { command: server.command, args: server.args, env: { ...vendor, ...server.env } };
 }
 
-it('starts a local server with only the basic login variables and its own, never the session token or other credentials', async () => {
+it('starts a local server with only the basic variables of its platform and its own, never the session token or other credentials', async () => {
   const server = planned('process.stdout.write(JSON.stringify(process.env))');
   const { stdout } = await run(server.command, server.args, { env: server.env });
   // macOS puts this one into every process it starts.
   const { __CF_USER_TEXT_ENCODING: _, ...seen } = JSON.parse(stdout);
-  expect(seen).toEqual({ HOME: '/test-home', LOGNAME: 'tester', PATH: '/test-bin', SHELL: '/bin/test-sh', TERM: 'test-term',
-    USER: 'tester', NOTES_TOKEN: 'test-notes', MODE: 'plain' });
+  expect(seen).toEqual({ ...basic, NOTES_TOKEN: 'test-notes', MODE: 'plain' });
 });
 
-it('passes a stop on to the server and ends with it, leaving no process behind', async () => {
+// Windows has no stop signal a process can pass on: a kill ends the launcher at once.
+it.skipIf(process.platform === 'win32')('passes a stop on to the server and ends with it, leaving no process behind', async () => {
   // Like an MCP server, it reads its input until the vendor closes it.
   const server = planned('process.stdout.write(String(process.pid)); process.stdin.resume()');
   const launcher = spawn(server.command, server.args, { env: server.env, stdio: ['pipe', 'pipe', 'inherit'] });

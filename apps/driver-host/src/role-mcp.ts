@@ -1,37 +1,20 @@
-import { accessSync, constants, statSync } from 'node:fs';
-import { posix, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { MCPConnection, RoleMcpServer } from '@rawdesk/contracts/harness';
 import type { ToolServer } from '@rawdesk/contracts/organization';
+import { resolveCommand } from './mcp-launch.js';
 
 // The role's chosen MCP servers the world host handed over for this round, and those it kept out with the reason.
 export type RoleMcpConfig = { mcpServers?: readonly ToolServer[]; mcpWithheld?: readonly MCPConnection[] };
 export type RoleMcpPlan = { servers: RoleMcpServer[]; withheld: MCPConnection[] };
 type Credentials = { environment: Readonly<Record<string, string>>; names: Readonly<Record<string, string>>;
   missing?: readonly { credentialRef: string; reason: string }[] };
-// Every local server starts through this launcher with only the basic login variables and its own (mcp-launcher.ts).
+// Every local server starts through this launcher with only the basic variables of its platform and its own (mcp-launcher.ts).
 export const mcpLauncher = fileURLToPath(new URL('./mcp-launcher.js', import.meta.url));
 
-type Search = { path?: string | undefined; cwd: string; platform?: NodeJS.Platform; pathExt?: string };
+type Search = Parameters<typeof resolveCommand>[1];
 
-function usable(file: string, windows: boolean) {
-  try {
-    if (!statSync(file).isFile()) return false;
-    if (!windows) accessSync(file, constants.X_OK);
-    return true;
-  } catch { return false; }
-}
-
-// Finds a command where the vendor's own spawn would: a path as written (relative to the working directory), or a bare
-// name in each directory of PATH, on Windows also with each PATHEXT extension.
-export function findCommand(command: string, { path: searchPath = '', cwd, platform = process.platform, pathExt = process.env.PATHEXT }: Search) {
-  const windows = platform === 'win32';
-  const path = windows ? win32 : posix;
-  const extensions = windows ? ['', ...(pathExt || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)] : [''];
-  const directories = /[\\/]/.test(command) || (windows && /^[A-Za-z]:/.test(command)) ? [cwd]
-    : searchPath.split(path.delimiter).map(item => windows ? item.replace(/^"(.*)"$/, '$1') : item).filter(item => path.isAbsolute(item));
-  return directories.some(directory => extensions.some(extension => usable(path.resolve(directory, command + extension), windows)));
-}
+// Whether a command is on this computer, found as the vendor's own spawn would (resolveCommand).
+export const findCommand = (command: string, search: Search) => resolveCommand(command, search) !== undefined;
 
 function unsafeField(server: ToolServer, values: Readonly<Record<string, string>>) {
   const holds = (value: string | undefined) => value?.includes('${') ?? false;

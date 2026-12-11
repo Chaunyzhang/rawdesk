@@ -35,10 +35,13 @@ export function launchModelMismatch(config: Pick<HolderConfig, 'model' | 'offici
 // A live query can serve several permits. A query-wide SDK limit cannot
 // express their separate amounts. Each open still consumes its reservation.
 function sharedQueryConfig(config: HolderConfig) {
-  const launch = { ...config };
+  // CLAUDE_CODE_MCP_ALLOWLIST_ENV makes the CLI start each local MCP server with only the basic variables of its own
+  // environment instead of all of it. The launcher every local server starts through (mcp-launcher.ts) keeps the rest out
+  // as well. It comes after the credentials, so none of them can turn it off.
+  const environment: Record<string, string> = { ...config.environment, CLAUDE_CODE_MCP_ALLOWLIST_ENV: '1' };
   // A later mail can spell the same JSON address in a different key order.
-  if (config.environment.RAWDESK_ROLE) launch.environment = { ...config.environment,
-    RAWDESK_ROLE: canonicalJson(JSON.parse(config.environment.RAWDESK_ROLE)) };
+  if (config.environment.RAWDESK_ROLE) environment.RAWDESK_ROLE = canonicalJson(JSON.parse(config.environment.RAWDESK_ROLE));
+  const launch = { ...config, environment };
   if ('apiBudget' in launch) delete launch.apiBudget;
   return launch;
 }
