@@ -4,7 +4,7 @@ import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { localIpcPath } from '@rawdesk/device-transport/local';
+import { localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
 import { openRoundDigest, type SessionObservation } from '@rawdesk/contracts/harness';
 import { expect, it } from 'vitest';
 import { HostedSessions } from '../../src/sessions.js';
@@ -64,9 +64,10 @@ it('delivers complete Codex lines in continued output and tolerates a diagnostic
 
 it('attributes Antigravity child thinking to the invoking tool call in vendorSession', async () => {
   const root = await mkdtemp(join(tmpdir(), 'rd-vt-'));
+  const socketsDir = socketDirectory({ instanceRoot: root, instanceId: 'vt' });
   const { open, tree, workspace } = setup('editor', 'fixture');
   const { accountRef } = open.permit.binding;
-  const boot: VendorBoot = { open, registration: { ...device, engineLaunchId: 'engine' }, cwd: root, sockets: root,
+  const boot: VendorBoot = { open, registration: { ...device, engineLaunchId: 'engine' }, cwd: root, sockets: socketsDir,
     challenge: { kind: 'tree.challenge', tree, header: header('challenge'), challenge: 'nonce' },
     checkpoint: join(root, 'data', 'host', 'driver.json'),
     workspaceIdentity: { workspace, volumeId: 'device', fileId: 'test' }, config: { executable: '/fixture', configDir: root,
@@ -96,7 +97,7 @@ it('attributes Antigravity child thinking to the invoking tool call in vendorSes
       serve(s);
     });
     servers.push(server);
-    server.listen(localIpcPath(root, leaf));
+    server.listen(localIpcPath(socketsDir, leaf));
     await once(server, 'listening');
   }
   let session: Awaited<ReturnType<typeof vendorSession>> | undefined;
@@ -135,7 +136,7 @@ it('attributes Antigravity child thinking to the invoking tool call in vendorSes
     }, reason => { throw reason; });
     await session.open(boot);
     await outputReady.promise;
-    const promptId = await promptSent.promise;
+    await promptSent.promise;
     sendFrame({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'session-A',
       update: { sessionUpdate: 'tool_call', toolCallId: 'invoke-1', title: 'invoke_subagent', status: 'in_progress' } } });
     sendFrame({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'session-A',
@@ -151,11 +152,11 @@ it('attributes Antigravity child thinking to the invoking tool call in vendorSes
     expect(thinking).toMatchObject({ kind: 'driver.activity',
       activity: { kind: 'thinking', parentToolCallId: 'invoke-1', taskId: 'agy-child', durationMs: expect.any(Number) },
       body: 'Step 1 Step 2' });
-    sendFrame({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'end_turn' } });
   } finally {
     await session?.close().catch(() => {});
     for (const s of sockets) s.destroy();
-    await Promise.all(servers.map(server => new Promise<void>(resolve => server.close(() => resolve()))));
+    await Promise.all(servers.filter(server => server.listening).map(server => new Promise<void>(resolve => server.close(() => resolve()))));
+    await rm(socketsDir, { recursive: true, force: true });
     await rm(root, { recursive: true, force: true });
   }
 });
