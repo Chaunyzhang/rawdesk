@@ -63,7 +63,7 @@ export function selectLocalMail(db: DatabaseSync, tx: WriteTransaction, role: Ro
   const mailWake = unsent || trigger || summary ? undefined : nextMail(db, tx, role);
   // The summary continues the original session in the workspace of its last round.
   const last = summary && typeof currentId === 'string' ? tx.readRow(intentRef(currentId))?.value as MailIntent | undefined : undefined;
-  const selected = unsent ? { scope: unsent.scope ?? workScope(tx, prior?.binding ?? {}, role), workspace: unsent.workspace }
+  const selected = unsent ? { scope: unsent.scope ?? seatExecutionScope(tx, role), workspace: unsent.workspace }
     : summary ? { scope: summary.session.scope, workspace: last?.workspace ?? seatWorkspace(db, tx, role, summary.session.scope) }
     : trigger ? occurrenceSelection(db, tx, role, trigger) : mailWake?.selection;
   if (!selected) return;
@@ -106,7 +106,7 @@ export function admitLocalRound(deps: LocalRoundDeps, tx: WriteTransaction, { cu
   const { round } = request;
   const { role } = round;
   if (!unsent) {
-    const readiness = checkRoleReadiness(tx, role, seatExecutionScope(role, scope), {
+    const readiness = checkRoleReadiness(tx, role, seatExecutionScope(tx, role), {
       instance: deps.options.instance,
       instanceRoot: deps.options.endpoint.instanceRoot,
     });
@@ -307,8 +307,8 @@ function prepareRemote(deps: PeerWake, tx: WriteTransaction, role: RoleAddress, 
   const prepared = preparePeerInput(db, tx, role, link, seat, { ...selected, scope: selected.scope, workspace: selected.workspace }, unsent, !!summary);
   if (!prepared) return;
   const { account, profile, estimate, windows, input, round, tree } = prepared;
-  const { currency } = moneyLedgers(tx, selected.scope, seat.accountRef, account.registration.authMode === 'apiKey');
-  const seatScope = seatExecutionScope(role, selected.scope);
+  const seatScope = seatExecutionScope(tx, role);
+  const { currency } = moneyLedgers(tx, seatScope, seat.accountRef, account.registration.authMode === 'apiKey');
   const scopeKey = seatScope.scope === 'world' ? 'world' : seatScope.scopeId;
   const requested = (canCarryScopeCredentials(tx, seatScope) ? link.credentialRefs?.[scopeKey] ?? [] : []).map(item =>
     typeof item === 'string' ? { credentialRef: item, resourceKind: 'credential' as const } : item);
@@ -518,7 +518,7 @@ export async function drivePeerRound(deps: PeerWake, role: RoleAddress, unsent?:
     const selected = summary ? summary.session : unsent ?? (occurrence ? pendingOccurrenceSelection(deps.db, tx, role,
       { ...occurrence, boundary: round => safeWakeBoundary(deps.db, tx, round) }) : nextMailSelection(deps.db, tx, role));
     if (!selected?.scope) return 'handled';
-    const seatScope = seatExecutionScope(role, selected.scope);
+    const seatScope = seatExecutionScope(tx, role);
     const appointed = !summary && !unsent ? roleAgent(tx, role, seatScope, true) : undefined;
     const selection = appointed?.source === 'explicit' ? appointed.selection : undefined;
     if (selection?.accountRef === seat.accountRef) {
@@ -542,7 +542,7 @@ export async function drivePeerRound(deps: PeerWake, role: RoleAddress, unsent?:
         if (!activeWriter(deps)) return 'handled';
       }
     }
-    if (!unsent && knownPeerBrake(tx, deps.db, seat, selected.scope)) return 'handled';
+    if (!unsent && knownPeerBrake(tx, deps.db, seat, seatScope)) return 'handled';
   }
   if (placementTrustError(tx, seat.execution)) {
     if (original && attempt?.state === 'starting') publish(deps, 'execution.unconfirmedPeer', writer =>

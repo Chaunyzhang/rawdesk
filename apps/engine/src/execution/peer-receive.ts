@@ -1,10 +1,11 @@
 import { reconcilePeerMail } from '@rawdesk/command-runtime/peer-inbox';
 import { confirmPeerCancel, haltPeerSend } from '@rawdesk/command-runtime/peer-outbox';
 import type { DatabaseSync } from 'node:sqlite';
-import { acknowledgePeerMail, cancelPeerSend, lookupPeerAcknowledgement, preparePeerSend, receivePeerMail, workDirectory, workScope,
+import { acknowledgePeerMail, cancelPeerSend, lookupPeerAcknowledgement, preparePeerSend, receivePeerMail, workDirectory,
   type PeerIntent, type PeerMailIndex, type PeerRoute } from '@rawdesk/command-runtime/assignment-commands';
 import type { TransactionPort } from '@rawdesk/command-runtime/ports';
 import type { WorldAddress } from '@rawdesk/contracts/base';
+import { seatExecutionScope } from '@rawdesk/occupancy/accounts';
 import type { AuthenticatedMailLink, PeerMailAcknowledgement, PeerMailEnvelope, PeerMailRecord } from '@rawdesk/contracts/devices';
 import type { Commit } from '../runtime/writer-commands.js';
 
@@ -53,8 +54,8 @@ export function worldPeerMail(db: DatabaseSync, world: WorldAddress, writer: Tra
     lookup: (link: AuthenticatedMailLink, mail: PeerMailRecord) =>
       commit('devices.lookupMail', tx => lookupPeerAcknowledgement(tx, index, link, mail)),
     async receive(link: AuthenticatedMailLink, envelope: PeerMailEnvelope) {
-      return receivePeerMail(writer, world, index, (tx, role, original) => {
-        const owner = workScope(tx, original ?? {}, role);
+      return receivePeerMail(writer, world, index, (tx, role) => {
+        const owner = role ? seatExecutionScope(tx, role) : { scope: 'world' as const, worldId: world.worldId };
         return { owner, ...workDirectory(tx, owner, role) };
       }, link, envelope);
     },

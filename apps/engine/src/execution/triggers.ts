@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { DatabaseSync } from 'node:sqlite';
-import { type WorldAddress, type InstanceAddress, type RoleAddress, type WorkspaceRef, readExecutionScope } from '@rawdesk/contracts/base';
+import { type WorldAddress, type InstanceAddress, type RoleAddress, type WorkspaceRef } from '@rawdesk/contracts/base';
 import type { LoopRegistration, ScheduleRegistration, SourceRegistration, WaitRegistration, WakeOccurrence, WakeStatus } from '@rawdesk/contracts/collaboration';
 import type { RoundRef } from '@rawdesk/contracts/round';
 import { assertSelectableExecutionScope, workDirectory, workScope } from '@rawdesk/command-runtime/assignment-commands';
@@ -9,6 +9,7 @@ import { RowVersionConflict, type CommandHandler } from '@rawdesk/command-runtim
 import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { readyWaitOccurrence } from '@rawdesk/command-runtime/wait-commands';
 import { sameWorld } from '@rawdesk/conversations/members';
+import { seatExecutionScope } from '@rawdesk/occupancy/accounts';
 import { dispatchStatus, occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { hasRole, isClosedWorker } from '@rawdesk/organization/workers';
 import type { CredentialScope } from '@rawdesk/privacy/grant';
@@ -71,15 +72,22 @@ export function triggerHandlers(now: () => number, expand?: ExpandRecurrence) {
       const meta = { role, version: version + 1 };
       try {
         if (data && 'rule' in data && data.rule) {
-          workDirectory(tx, assertSelectableExecutionScope(tx, workScope(tx, data.rule.scope)), role);
-          const next = scheduleTimes(data.rule, prior ? now() : 0, expand).next().value;
-          result = { ...meta, ...data, ...(data.active && next && { nextDueAtMs: next.dueAtMs }) };
+          assertSelectableExecutionScope(tx, workScope(tx, data.rule.scope));
+          const seatScope = seatExecutionScope(tx, role);
+          workDirectory(tx, seatScope, role);
+          const normalized = { ...data, rule: { ...data.rule, scope: seatScope } };
+          const next = scheduleTimes(normalized.rule, prior ? now() : 0, expand).next().value;
+          result = { ...meta, ...normalized, ...(normalized.active && next && { nextDueAtMs: next.dueAtMs }) };
         } else if (data && 'source' in data && data.source) {
-          workDirectory(tx, assertSelectableExecutionScope(tx, workScope(tx, data.source.scope)), role, data.source.workspace);
-          result = { ...meta, ...data, cursor: prior && 'cursor' in prior ? prior.cursor : null };
+          assertSelectableExecutionScope(tx, workScope(tx, data.source.scope));
+          const seatScope = seatExecutionScope(tx, role);
+          workDirectory(tx, seatScope, role, data.source.workspace);
+          result = { ...meta, ...data, source: { ...data.source, scope: seatScope }, cursor: prior && 'cursor' in prior ? prior.cursor : null };
         } else if (data && 'loop' in data && data.loop) {
-          workDirectory(tx, assertSelectableExecutionScope(tx, workScope(tx, data.loop.scope)), role);
-          result = { ...meta, loop: data.loop };
+          assertSelectableExecutionScope(tx, workScope(tx, data.loop.scope));
+          const seatScope = seatExecutionScope(tx, role);
+          workDirectory(tx, seatScope, role);
+          result = { ...meta, loop: { ...data.loop, scope: seatScope } };
         } else if (prior && 'loop' in prior) {
           result = { ...meta, loop: { ...prior.loop, active: false } };
         } else if (prior && 'source' in prior) {
@@ -131,7 +139,7 @@ export function recordTerminalLoops(db: DatabaseSync, tx: WriteTransaction, role
   const terminal = tx.readRow({ domain: 'execution.finalEvidence', id: sourceId })?.value;
   const workspace = tx.readRow({ domain: 'execution.mailIntent', id: attemptId })?.value.workspace as WorkspaceRef | undefined;
   if (!workspace || typeof terminal?.occurredAtMs !== 'number' || typeof terminal.commandId !== 'string') return;
-  const scope = readExecutionScope(tx.world.worldId, attempt.binding);
+  const scope = seatExecutionScope(tx, role);
   const loops = db.prepare(`SELECT l.value_json FROM current_rows l JOIN current_rows e
     ON e.domain='execution.finalEvidence' AND e.id=? AND l.commit_sequence < e.commit_sequence
     WHERE l.domain='wakeups.loop' AND l.value_json ->> '$.loop.active'=1 AND l.value_json ->> '$.role.roleId'=?`).all(sourceId, role.roleId);
@@ -147,7 +155,7 @@ export function recordTerminalLoops(db: DatabaseSync, tx: WriteTransaction, role
 function sourceConfiguration(reader: TransactionReader, registration: SourceRegistration) {
   if (!hasRole(reader, registration.role)) throw new RowVersionConflict('target.roleId');
   const { source } = registration;
-  const scope = workScope(reader, source.scope);
+  const scope = seatExecutionScope(reader, registration.role);
   workDirectory(reader, scope, registration.role, source.workspace);
   return scope;
 }

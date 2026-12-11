@@ -5,7 +5,6 @@ import type { RoundPermit, RoundRef } from '@rawdesk/contracts/round';
 import {
   assignOccupant,
   bind,
-  bindForRound,
   bindingMatchesSeat,
   checkHolder,
   decideSessionLifetime,
@@ -164,27 +163,27 @@ describe('session lifetime single decision point', () => {
     expect(tx.readRow({ domain: 'occupancy.current', id: editor.roleId })!.value.sessionReason).toBe('resumeRefused');
   });
 
-  it('keeps RAW occupancy.current locked on world while binding round permit/attempt to initiating node scope, yet strictly rejects scope mismatch for non-RAW', () => {
+  it('keeps RAW and non-RAW round bindings strictly locked to their seat scope', () => {
     const { tx } = makeStore();
     const rawInit = assignOccupant(tx, raw, { ...baseDesired(raw), sessionId: 'raw-sess-1' }, 0, 'start', 'initial');
     tx.apply(rawInit);
 
     const rawRound: RoundRef = { role: raw, attemptId: 'raw-att-1', roundId: 'raw-rnd-1', sessionId: 'raw-sess-1', occupancyGeneration: 1 };
-    const nodeBinding = bindForRound(tx, rawRound, { scope: 'node', worldId: world.worldId, scopeId: 'biz-a' });
-    expect(nodeBinding.scope).toBe('node');
-    expect(nodeBinding.scopeId).toBe('biz-a');
+    const worldBinding = bind(tx, rawRound);
+    expect(worldBinding.scope).toBe('world');
+    expect(bindingMatchesSeat(worldBinding, { ...worldBinding, scope: 'node', scopeId: 'biz-a' })).toBe(false);
 
     const permit: RoundPermit = {
       permitId: 'p-1',
       intentId: 'i-1',
       reservationId: 'r-1',
       consumptionId: 'c-1',
-      binding: nodeBinding,
+      binding: worldBinding,
     };
     tx.apply(start(tx, permit));
     checkHolder(tx, permit.binding);
+    expect(() => checkHolder(tx, { ...permit.binding, scope: 'node', scopeId: 'biz-a' })).toThrow();
 
-    // Seat remains locked on world while attempt records initiating node scope
     expect(tx.readRow({ domain: 'occupancy.current', id: raw.roleId })!.value).toMatchObject({
       scope: 'world',
       worldId: world.worldId,
@@ -193,15 +192,14 @@ describe('session lifetime single decision point', () => {
     });
     expect(tx.readRow({ domain: 'occupancy.current', id: raw.roleId })!.value).not.toHaveProperty('scopeId');
     expect(tx.readRow({ domain: 'occupancy.attempt', id: 'raw-att-1' })!.value.binding).toMatchObject({
-      scope: 'node',
-      scopeId: 'biz-a',
+      scope: 'world',
+      worldId: world.worldId,
     });
+    expect(tx.readRow({ domain: 'occupancy.attempt', id: 'raw-att-1' })!.value.binding).not.toHaveProperty('scopeId');
 
-    // Non-RAW role on world still strictly rejects a mismatched node scope binding
     const nonRaw = assignOccupant(tx, editor, { ...baseDesired(raw), sessionId: 'ed-sess-1' }, 0, 'start', 'initial');
     tx.apply(nonRaw);
     const edRound: RoundRef = { role: editor, attemptId: 'ed-att-1', roundId: 'ed-rnd-1', sessionId: 'ed-sess-1', occupancyGeneration: 1 };
-    expect(() => bindForRound(tx, edRound, { scope: 'node', worldId: world.worldId, scopeId: 'biz-a' })).toThrow();
     expect(bindingMatchesSeat(bind(tx, edRound), { ...bind(tx, edRound), scope: 'node', scopeId: 'biz-a' })).toBe(false);
   });
 });

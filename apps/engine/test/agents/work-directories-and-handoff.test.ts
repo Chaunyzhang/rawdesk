@@ -410,10 +410,14 @@ it('selects the unique remote login, probes carry capacity, and rejects ambiguou
     tx.apply(saved.changes);
     return saved.result.accountRef;
   });
-  expect(await select(ceo, { occupancyGeneration: 0 }, 0)).toMatchObject({ error: { code: 'NOT_FOUND' } });
-  expect(await select(ceo, { loginRef: another, occupancyGeneration: 0 }, 0)).toMatchObject({ status: 'applied', result: { state: 'selected', occupancyGeneration: 0 } });
-  expect(f.commit('readAlt', tx => readAccountBinding(tx, ceo, business('a'))?.selection.accountRef)).toBe(another);
-  expect(await select(ceo, { loginRef: 'absent', occupancyGeneration: 0 }, 1)).toMatchObject({ error: { code: 'NOT_FOUND', location: 'params.loginRef' } });
+  expect(await f.run('occupancy.selectAgent', ceo, { agent, scope: global, occupancyGeneration: 0 }, randomUUID(), 0))
+    .toMatchObject({ error: { code: 'NOT_FOUND' } });
+  expect(await f.run('occupancy.selectAgent', ceo, { agent, scope: global, loginRef: another, occupancyGeneration: 0 }, randomUUID(), 0))
+    .toMatchObject({ status: 'applied', result: { state: 'selected', occupancyGeneration: 0 } });
+  expect(f.commit('readAlt', tx => readAccountBinding(tx, ceo, global)?.selection.accountRef)).toBe(another);
+  expect(await f.run('occupancy.selectAgent', ceo, { agent, scope: global, loginRef: 'absent', occupancyGeneration: 0 }, randomUUID(), 1))
+    .toMatchObject({ error: { code: 'NOT_FOUND', location: 'params.loginRef' } });
+  expect(await select(ceo, { loginRef: another, occupancyGeneration: 0 }, 0)).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.scope.scopeId' } });
 });
 
 it('ignores process.env.HOME in officialEnvironment unless explicitly overridden via runWithTestProfileEnv', async () => {

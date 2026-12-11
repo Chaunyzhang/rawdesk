@@ -90,15 +90,19 @@ export function accountHandlers(ports: AccountCommandPorts) {
   };
   function decideBinding(tx: TransactionReader, request: HarnessRequest<'occupancy.selectAgent'>, caller: AuthenticatedCaller, selection: HarnessSelection) {
     const { target, commandId, expectedVersion, params: { occupancyGeneration, carryContext } } = request;
-    const scope = seatExecutionScope(target, readExecutionScope(tx.world.worldId, request.params.scope));
     if (!canAppointRole(tx, target)) return failure(commandId, 'NOT_FOUND', 'target.roleId');
-    if (scope.scope === 'node') {
-      const node = organizationObject(tx, { kind: 'node', id: scope.scopeId });
+    const requested = readExecutionScope(tx.world.worldId, request.params.scope);
+    if (target.roleId !== 'raw' && requested.scope === 'node') {
+      const node = organizationObject(tx, { kind: 'node', id: requested.scopeId });
       if (!node || node.archived) return failure(commandId, 'NOT_FOUND', 'params.scope.scopeId');
-      const caps = readNodeScopeCapabilities(tx, scope.scopeId);
+      const caps = readNodeScopeCapabilities(tx, requested.scopeId);
       if (!caps || !caps.canCarryExecutionScope) {
         return failure(commandId, 'INVALID_ARGUMENT', 'params.scope.scopeId');
       }
+    }
+    const scope = seatExecutionScope(tx, target);
+    if (target.roleId !== 'raw' && !isDeepStrictEqual(requested, scope)) {
+      return failure(commandId, 'INVALID_ARGUMENT', requested.scope === 'node' ? 'params.scope.scopeId' : 'params.scope');
     }
     const { current } = occupancyOf(tx, target, false);
     const occupied = typeof current?.sessionId === 'string';
@@ -134,10 +138,7 @@ export function accountHandlers(ports: AccountCommandPorts) {
         ? tx.readRow({ domain: 'occupancy.attempt', id: current.attemptId })?.value
         : undefined;
       const idle = !attempt || Boolean(attempt.terminalSourceId) || attempt.state === 'released' || attempt.state === 'terminated';
-      const appliesToSeat = sameScope || (!previousSelection && (() => {
-        const home = organizationObject(tx, { kind: 'role', id: target.roleId })?.values.executionScope;
-        return !home || isDeepStrictEqual(scope, readExecutionScope(target.worldId, home));
-      })());
+      const appliesToSeat = sameScope || isDeepStrictEqual(scope, seatExecutionScope(tx, target));
       const extraRows: NonNullable<DomainChanges['rows']>[number][] = [];
       if (idle && appliesToSeat) {
         const row = tx.readRow(currentRef(target));

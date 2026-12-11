@@ -19,7 +19,7 @@ import { ingestInterventionReport } from '../../src/execution/intervene.js';
 import { put } from '../../src/execution/wake.js';
 import { committedMail } from '../../src/memory/consume-final.js';
 import { roundReplyEntry } from '../../src/execution/message-source.js';
-import { business, ceo, world, editor, fixture, host, owner, shop, studio } from '../support/world.js';
+import { business, ceo, world, editor, fixture, global, host, office, owner, shop, studio } from '../support/world.js';
 
 const author = (role = ceo): MessageAuthor => ({ ...world, kind: 'role', subjectId: role.roleId });
 const source = (sourceId: string) => ({ kind: 'original', sourceId, holder: host } as const);
@@ -199,7 +199,8 @@ function offered(f: Fixture, message: string) {
 }
 
 function delivered(f: Fixture, assignmentId: string, role = editor) {
-  const opened = f.open(role, business('a'), studio);
+  const scope = role.roleId === ceo.roleId ? global : business('a');
+  const opened = f.open(role, scope, studio);
   applied(execute(f.writer, { ...header, target: role, method: 'assignments.claim', commandId: 'claim/' + assignmentId,
     expectedVersion: 1, params: { assignmentId } }, owner, f.assignments['assignments.claim']));
   f.finish(opened.frame);

@@ -4,7 +4,10 @@ import { decidePricePublication } from './pricing-commands.js';
 import { isCreateWorldRequest, readExecutionScope } from '@rawdesk/contracts/base';
 import type { CommandError, WorldAddress, ExecutionScope, FailedReceipt, MessageAuthor, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { HarnessSelection, RegisteredAccount } from '@rawdesk/contracts/harness';
-import { accountBindingRef, inheritedBindingChange, readAccountBinding, readRegisteredAccount, seatExecutionScope, type ModelFacts } from '@rawdesk/occupancy/accounts';
+import {
+  accountBindingChange, accountBindingRef, inheritedBindingChange, inheritedBindingRef, readAccountBinding, readRegisteredAccount, seatExecutionScope,
+  type ModelFacts,
+} from '@rawdesk/occupancy/accounts';
 import type {
   ObjectSettings, OrganizationObject, OrganizationRevision, OrganizationSubject, RevisionList, RoleAvatarRef, RoleSettings,
 } from '@rawdesk/contracts/organization';
@@ -50,6 +53,21 @@ type WriteReader = Parameters<CommandHandler['decide']>[0];
 export type CreatorAgent = ((tx: WriteReader, role: RoleAddress, scope: ExecutionScope) => HarnessSelection | undefined) &
   { modelFacts?(tx: WriteReader, account: RegisteredAccount): ModelFacts | undefined };
 
+function migratedRoleBindingRows(tx: WriteReader, role: RoleAddress, previousScope: ExecutionScope | undefined, nextScope: ExecutionScope | undefined): RowChange[] {
+  if (!previousScope || !nextScope || isDeepStrictEqual(previousScope, nextScope)) return [];
+  const oldBinding = readAccountBinding(tx, role, previousScope);
+  if (!oldBinding) return [];
+  const existingNew = tx.readRow(accountBindingRef(role, nextScope));
+  const nextVersion = (existingNew?.version ?? 0) + 1;
+  const rows: RowChange[] = [...accountBindingChange({ ...oldBinding, scope: nextScope, version: nextVersion }).rows];
+  const oldInherited = tx.readRow(inheritedBindingRef(role, previousScope));
+  if (oldInherited && oldInherited.value.bindingVersion === oldBinding.version) {
+    const newInherited = tx.readRow(inheritedBindingRef(role, nextScope));
+    const inhRef = inheritedBindingRef(role, nextScope);
+    rows.push({ ref: inhRef, expectedVersion: newInherited?.version ?? 0, next: { version: (newInherited?.version ?? 0) + 1, value: { bindingVersion: nextVersion } } });
+  }
+  return rows;
+}
 export function appointCreatedRole(tx: WriteReader, commandId: string, role: RoleAddress, scope: ExecutionScope,
   selection: HarnessSelection, occupancyGeneration: number, previous?: HarnessSelection,
   facts?: (account: RegisteredAccount) => ModelFacts | undefined) {
@@ -374,10 +392,19 @@ function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCa
   const orgIndexUpdate = subject.kind === 'org' && state.archived !== previous.archived
     ? orgIndexChange(tx, state.archived ? [] : [subject.id], state.archived ? [subject.id] : [])
     : undefined;
+  const migratedRows = subject.kind === 'role' && !state.archived
+    ? migratedRoleBindingRows(
+        tx,
+        { ...tx.world, roleId: subject.id },
+        previous.values.executionScope && readExecutionScope(tx.world.worldId, previous.values.executionScope),
+        state.values.executionScope && readExecutionScope(tx.world.worldId, state.values.executionScope),
+      )
+    : [];
   const rows: RowChange[] = [
     { ref: organizationRef(subject), expectedVersion, next: { version: state.version, value: organizationValue(tx, state) } },
     ...(orgIndexUpdate ? [orgIndexUpdate] : []),
     ...change.changes.rows,
+    ...migratedRows,
   ];
   if (prepared) {
     const ref = roleAvatarRef(prepared.ref.digest);
@@ -480,7 +507,7 @@ export function organizationHandlers(
         const requested = request.params.selection;
         if (caller.principal === 'role' && requested?.permissionMode !== undefined)
           return failure(wire.commandId, 'ACCESS_DENIED', 'params.selection.permissionMode');
-        const inherited = caller.session && creatorSelection(tx, caller.session.role, readExecutionScope(tx.world.worldId, caller.session));
+        const inherited = caller.session && creatorSelection(tx, caller.session.role, seatExecutionScope(tx, caller.session.role));
         const selection = requested ?? inherited;
         if (selection) {
           const previous = inherited?.accountRef === selection.accountRef ? inherited : undefined;

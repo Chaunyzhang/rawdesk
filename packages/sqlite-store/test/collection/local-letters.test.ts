@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { readGroupMailbox } from '../../src/group-read.js';
 import { worldTransactions } from '../../src/writer.js';
-import { business, census, changed, completion, echo, editor, ceo, fixture, group, owner, reconcile, sender, studio, tables, world } from './fixture.js';
+import { business, census, changed, completion, echo, editor, ceo, fixture, global, group, office, owner, reconcile, sender, studio, tables, world } from './fixture.js';
 
 const transport = (n: number, roles = 1) => ({ message: n, deliveries: n * roles, roundDeliveries: n * roles });
 const gone = { reviews: 0, message: 0, deliveries: 0, roundDeliveries: 0, inputs: 0, ordinals: 0, completions: 1 };
@@ -91,7 +91,7 @@ it('partial consumption: a letter to two roles stays until the second role has c
   expect(census(f.db, 'both')).toMatchObject({ reviews: 0, ...transport(1, 2), inputs: 1, completions: 0 });
   expect(census(f.db, 'team-post')).toMatchObject({ reviews: 0, message: 1, deliveries: 2, inputs: 1, completions: 0 });
   // The CEO's round, woken by the letter that mentions it, takes the silent post along; both go once consumed.
-  f.accept(f.open(ceo, business('a'), studio).frame);
+  f.accept(f.open(ceo, global, office).frame);
   expect(complete()).toMatchObject([{ messageId: 'both', deletedRows: 7 }, { messageId: 'team-post', deletedRows: 7 }]);
   expect(census(f.db, 'both')).toEqual(gone);
   expect(census(f.db, 'team-post')).toEqual(gone);

@@ -3,10 +3,11 @@ import { once } from 'node:events';
 import { isDeepStrictEqual } from 'node:util';
 import { roleAvatars } from '@rawdesk/artifact-store/role-avatars';
 import { registered } from '@rawdesk/artifact-store/delivery';
-import { assertSelectableExecutionScope, assignmentHandlers, workScope, workDirectory } from '@rawdesk/command-runtime/assignment-commands';
+import { assertSelectableExecutionScope, assignmentHandlers, validateGroupForTargets, workScope, workDirectory } from '@rawdesk/command-runtime/assignment-commands';
 import type { CommandHandler } from '@rawdesk/command-runtime/execute';
 import { enforceConstraints, subjectOrgId, type ConstraintPort } from '@rawdesk/command-runtime/constraint-port';
-import { organizationHandlers, type CreatorAgent } from '@rawdesk/command-runtime/organization-commands';
+import { organizationHandlers, organizationReadPort, type CreatorAgent } from '@rawdesk/command-runtime/organization-commands';
+import { seatExecutionScope } from '@rawdesk/occupancy/accounts';
 import type { PluginSource } from '@rawdesk/contracts/organization';
 import { cancelPeerMailHandler } from '@rawdesk/command-runtime/peer-outbox';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
@@ -20,7 +21,7 @@ import { directConversation, rejectRoleOwnerReply } from '@rawdesk/conversations
 import { localFailure } from '@rawdesk/device-transport/local';
 import { controlClockMs } from '@rawdesk/diagnostics/control-timing';
 import { deliveryTiming } from '@rawdesk/diagnostics/delivery-timing';
-import { validateGroupSelection } from '@rawdesk/organization/relations';
+import { organizationObject } from '@rawdesk/organization/relations';
 import { hasRole, isClosedWorker } from '@rawdesk/organization/workers';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
 import { validateChatExclusivePosition } from '@rawdesk/sqlite-store/group-read';
@@ -63,12 +64,26 @@ export function mailHandlers(world: WorldAddress, worldDirectory?: string,
       const request = wire as LocalSend;
       const session = (caller as AuthenticatedCaller & { session?: SessionToken }).session;
       const conversationId = mailConversation(request, caller, tx, systemNotice);
-      const role = request.params.recipients[0];
+      const senderRole = caller.principal === 'role' ? { ...tx.world, roleId: caller.subjectId } : undefined;
       const raw = request.params as Record<string, unknown>;
       const explicit = raw.scope !== undefined || raw.scopeId !== undefined || raw.worldId !== undefined;
-      const rawOwner = workScope(tx, explicit ? request.params : session ?? {}, role);
+      const rawOwner = explicit
+        ? workScope(tx, request.params)
+        : senderRole
+          ? seatExecutionScope(tx, senderRole)
+          : { scope: 'world' as const, worldId: tx.world.worldId };
       const owner = systemNotice ? rawOwner : assertSelectableExecutionScope(tx, rawOwner);
-      const directory = workDirectory(tx, owner, role, request.params.workspace);
+      const extraRoots = !explicit && !senderRole && request.params.workspace
+        ? request.params.recipients.flatMap(recipient => {
+            const seatScope = seatExecutionScope(tx, recipient);
+            if (seatScope.scope !== 'node') return [];
+            const node = organizationObject(tx, { kind: 'node', id: seatScope.scopeId });
+            return node && !node.archived
+              ? (organizationReadPort.roots(tx, seatScope)?.value.roots.map(entry => entry.workspace) ?? [])
+              : [];
+          })
+        : undefined;
+      const directory = workDirectory(tx, owner, senderRole, request.params.workspace, extraRoots);
       const membership = tx.readRow(membershipRef(conversationId));
       const { attachments: requestedAttachments, ...plainParams } = request.params as typeof request.params & { attachments?: unknown };
       const attached = bindAttachments(tx, caller, owner, request.params.messageId,
@@ -83,7 +98,7 @@ export function mailHandlers(world: WorldAddress, worldDirectory?: string,
         ...(membership && { membership: { version: membership.version, value: membership.value as ConversationMembership } }),
         ...(attached.attachments && { attachments: attached.attachments }),
       });
-      validateGroupSelection(tx, owner, plain, decision.wakeRecipients);
+      validateGroupForTargets(tx, owner, plain, decision.wakeRecipients);
       if (!systemNotice) {
         const localTargets = [...request.params.recipients, ...(request.params.mentions ?? []), ...decision.wakeRecipients].filter(
           recipient => recipient.deviceId === tx.world.deviceId && recipient.instanceId === tx.world.instanceId && recipient.worldId === tx.world.worldId,

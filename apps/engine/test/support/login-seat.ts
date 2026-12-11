@@ -79,8 +79,8 @@ export function seat(f: Fixture, role: RoleAddress, scope: ExecutionScope, works
     return f.write(tx => recordDriverAccountState(tx, link, tree, { kind: 'driver.accountState',
       header: header(observation.sourceRef!), account: { ...observation, accountRef }, session, target }));
   }
-  function mail(id: string) {
-    expect(f.post(scope, id, workspace, role).status).toBe('received');
+  function mail(id: string, mailScope = scope, mailWorkspace = workspace) {
+    expect(f.post(mailScope, id, mailWorkspace, role).status).toBe('received');
     expect(f.write(tx => tx.readRow(deliveryRef(id, role.roleId)))?.value.status).toBe('pending');
     expect(f.write(tx => tx.readRow(mailWakeupRef(role)))?.value).toMatchObject({ status: 'pending', messageId: id });
   }

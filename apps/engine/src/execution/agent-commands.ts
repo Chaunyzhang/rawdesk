@@ -48,7 +48,7 @@ export function worldAgentProfiles(options: Start, db: DatabaseSync, commit: Com
         for (const role of roles.values()) {
           const mail = nextMailSelection(db, tx, role);
           if (!mail) continue;
-          const scope = seatExecutionScope(role, mail.scope);
+          const scope = seatExecutionScope(tx, role);
           const agent = roleAgent(tx, role, scope, true);
           if (agent.source === 'explicit') placements.set(agent.account.accountRef, { role, scope });
         }
@@ -182,7 +182,7 @@ export function agentReaders(options: Start): NonNullable<EngineAssembly['reader
       const world = ctx.world(request.target.worldId);
       const [inventory, page] = await Promise.all([
         localInventory(options, ctx.signal, !!request.params.view),
-        world.read({ domains: request.params.view ? ['occupancy.account', 'occupancy.accountConfig', 'occupancy.accountStatus', 'occupancy.accountBinding', 'occupancy.agentBinding', 'occupancy.agentLoginRoute', 'occupancy.accountIdentity', 'execution.accountAnchor', 'execution.accountStop'] : ['occupancy.account'] }),
+        world.read({ domains: request.params.view ? ['organization.role', 'organization.worker', 'occupancy.current', 'occupancy.account', 'occupancy.accountConfig', 'occupancy.accountStatus', 'occupancy.accountBinding', 'occupancy.agentBinding', 'occupancy.agentLoginRoute', 'occupancy.accountIdentity', 'execution.accountAnchor', 'execution.accountStop'] : ['occupancy.account'] }),
       ]);
       if (request.params.view && inventory.agents.some(a => a.observation &&
           installedAgent(options.endpoint.instanceRoot, a.registration)?.observation?.sourceRef !== a.observation.sourceRef))

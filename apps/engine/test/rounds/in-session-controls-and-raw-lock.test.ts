@@ -371,7 +371,7 @@ describe('in-session Agent configuration switches and RAW world lock', () => {
     f.post(pmRole, nodeBScope, 'pm-cross-b');
     const pmCross = f.beginRound(pmRole, 'pm-vs-1', 1)!;
     const pmSession = pmCross.round.sessionId;
-    expect(f.occupant(pmRole.roleId)).toMatchObject({ scope: 'node', scopeId: nodeBId, sessionId: pmSession });
+    expect(f.occupant(pmRole.roleId)).toMatchObject({ scope: 'node', scopeId: nodeAId, sessionId: pmSession });
     pmCross.finish();
 
     const pmEditHome = await f.placement.handlers.get('occupancy.selectAgent')!({
@@ -616,7 +616,7 @@ describe('in-session Agent configuration switches and RAW world lock', () => {
     expect(r1.wake.intent.roleInput!.prompt).not.toContain('SecretNodeRuleNotForRaw');
     r1.finish();
 
-    // RAW receives nodeA mail locally: occupancy.current, workspace, prompt, session.token scope, AND credentials stay world/empty while billing nodeA!
+    // RAW receives nodeA mail locally: occupancy.current, workspace, prompt, session.token, attempt binding, AND budget stay locked on world!
     f.post(raw, nodeAScope, 'raw-node-2');
     const r2 = f.beginRound(raw, 'raw-vs-1', 2)!;
     expect(r2.round.sessionId).toBe(rawSessionId);
@@ -631,11 +631,12 @@ describe('in-session Agent configuration switches and RAW world lock', () => {
     expect(f.occupant(raw.roleId)).not.toHaveProperty('scopeId');
 
     const attempt2 = JSON.parse(String((f.db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.attempt' AND id=?").get(r2.round.attemptId) as { value_json: string }).value_json));
-    expect(attempt2.binding).toMatchObject({ scope: 'node', scopeId: nodeAScope.scopeId });
+    expect(attempt2.binding).toMatchObject({ scope: 'world', worldId: f.worldAddr.worldId });
+    expect(attempt2.binding).not.toHaveProperty('scopeId');
     r2.finish();
 
-    const nodeALedger = JSON.parse(String((f.db.prepare("SELECT value_json FROM current_rows WHERE domain='budget.ledger' AND id LIKE ?").get(`%"${nodeAScope.scopeId}"%`) as { value_json: string }).value_json));
-    expect(Number(nodeALedger.used)).toBeGreaterThan(0);
+    const readNodeLedger = (nodeId: string) => JSON.parse(String((f.db.prepare("SELECT value_json FROM current_rows WHERE domain='budget.ledger' AND id LIKE ?").get(`%"${nodeId}"%`) as { value_json: string } | undefined)?.value_json ?? '{"used":0}'));
+    expect(Number(readNodeLedger(nodeAScope.scopeId).used)).toBe(0);
 
     // RAW occurrence wake with nodeA scope & node workspace (repo) locks workspace back to world (office).
     f.commit('seed-raw-occurrence', tx => {
@@ -660,13 +661,14 @@ describe('in-session Agent configuration switches and RAW world lock', () => {
     }));
     expect(rawOccSel?.workspace).toEqual(office);
 
-    // Non-RAW role moving scope (nodeB -> nodeA) + workspace keeps sessionId and resumes vendor session!
+    // Non-RAW role stays on nodeA across nodeB/nodeA mails until moved via organization.update, which preserves sessionId on nodeB!
     expect(await f.placement.handlers.get('occupancy.selectAgent')!({
       protocolMajor: 1, commandId: 'pm-sel', method: 'occupancy.selectAgent', target: pmRole, expectedVersion: 0,
       params: { agent: { execution: host, driverId: 'claude' }, loginRef: f.primaryRef, scope: nodeAScope, occupancyGeneration: 0 },
     }, owner)).toMatchObject({ status: 'applied' });
     f.post(pmRole, nodeBScope, 'pm-b1', repo);
     const pm1 = f.beginRound(pmRole, 'pm-vs-1', 1)!;
+    expect(f.occupant(pmRole.roleId)).toMatchObject({ scope: 'node', scopeId: nodeAScope.scopeId, sessionId: pm1.round.sessionId });
     pm1.finish();
 
     f.post(pmRole, nodeAScope, 'pm-a2', office);
@@ -677,7 +679,23 @@ describe('in-session Agent configuration switches and RAW world lock', () => {
     expect(f.occupant(pmRole.roleId)).toMatchObject({ scope: 'node', scopeId: nodeAScope.scopeId, sessionId: pm1.round.sessionId });
     pm2.finish();
 
-    // Remote RAW on nodeB mail: prepareRemote MUST freeze zero node credentials while STILL billing nodeB!
+    // NodeA has spent 60 of 75 micros across pm1+pm2: pmRole is blocked on pm-node-over regardless of sender/message scope!
+    f.post(pmRole, worldScope, 'pm-node-over', office);
+    expect(f.beginRound(pmRole, 'pm-vs-1', 3)).toBeUndefined();
+    expect(Number(readNodeLedger(nodeAScope.scopeId).used)).toBe(60);
+
+    // Moving pmRole from nodeA -> nodeB via organization.update migrates its Agent binding and opens the pending round on nodeB while keeping sessionId!
+    expect(execute(f.writer, {
+      protocolMajor: 1, commandId: 'move-pm-b', method: 'organization.update', target: f.worldAddr, expectedVersion: 1,
+      params: { subject: { kind: 'role', id: pmRole.roleId }, changes: { executionScope: nodeBScope } },
+    }, owner, f.orgHandlers['organization.update']).status).toBe('applied');
+    const pm3 = f.beginRound(pmRole, 'pm-vs-1', 3)!;
+    expect(pm3.round.sessionId).toBe(pm1.round.sessionId);
+    expect(pm3.wake.request.resume).toMatchObject({ vendorSessionId: 'pm-vs-1', generation: 3 });
+    expect(f.occupant(pmRole.roleId)).toMatchObject({ scope: 'node', scopeId: nodeBScope.scopeId, sessionId: pm1.round.sessionId });
+    pm3.finish();
+
+    // Remote RAW on nodeB mail: prepareRemote MUST freeze zero node credentials AND bind world scope (not nodeB)!
     const rawRemoteLink: PeerLink = {
       accountRef: f.remoteRef, world: f.worldAddr, execution: peerHost, subject: f.peerSubject,
       trustVersion: 1, engineLaunchId: f.options.launch, connectionGeneration: 1,
@@ -713,7 +731,8 @@ describe('in-session Agent configuration switches and RAW world lock', () => {
     const peerOpenCtx = JSON.parse(String((f.db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.peerOpenContext' AND id=?").get(remoteAttemptId) as { value_json: string }).value_json));
     expect(frozenSelection.resources).toEqual([]);
     expect(peerOpenCtx.credentialNames).toEqual({});
-    expect(rawRemoteFrames[0]!.launch.permit.binding).toMatchObject({ scope: 'node', scopeId: nodeBScope.scopeId });
+    expect(rawRemoteFrames[0]!.launch.permit.binding).toMatchObject({ scope: 'world', worldId: f.worldAddr.worldId });
+    expect(rawRemoteFrames[0]!.launch.permit.binding).not.toHaveProperty('scopeId');
     const rawCliDigest = sessionDigest('raw-remote-cli');
     const rawMcpDigest = sessionDigest('raw-remote-mcp');
     f.commit('register-remote-raw-session', tx => {
@@ -727,13 +746,17 @@ describe('in-session Agent configuration switches and RAW world lock', () => {
     expect(f.occupant(raw.roleId)).toMatchObject({ scope: 'world', worldId: f.worldAddr.worldId });
     expect(f.occupant(raw.roleId)).not.toHaveProperty('scopeId');
 
-    // NodeA has spent 60 of 75 micros across two rounds (30/round): the next 30-micro nodeA mail to RAW exceeds 75 and is blocked even though world budget is 1000!
+    // Even when nodeA budget is exhausted (60/75 used), RAW receiving nodeA mail STILL runs on world budget (1000)!
     expect(await f.placement.handlers.get('occupancy.selectAgent')!({
       protocolMajor: 1, commandId: 'raw-back-local', method: 'occupancy.selectAgent', target: raw,
       expectedVersion: f.bindingVersion(raw.roleId, worldScope),
       params: { agent: { execution: host, driverId: 'claude' }, loginRef: f.primaryRef, scope: worldScope, occupancyGeneration: 2, carryContext: true },
     }, owner)).toMatchObject({ status: 'applied' });
-    f.post(raw, nodeAScope, 'raw-node-3-over-limit');
-    expect(f.beginRound(raw, 'raw-vs-1', 3)).toBeUndefined();
+    f.post(raw, nodeAScope, 'raw-node-3-allowed');
+    const r3 = f.beginRound(raw, 'raw-vs-1', 3)!;
+    expect(r3).toBeDefined();
+    expect(r3.wake.scope).toEqual(worldScope);
+    r3.finish();
+    expect(Number(readNodeLedger(nodeAScope.scopeId).used)).toBe(60);
   });
 });

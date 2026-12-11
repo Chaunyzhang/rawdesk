@@ -188,13 +188,15 @@ async function setupPublished(options?: {
 }
 
 function establishRound(s: Awaited<ReturnType<typeof setupPublished>>, body = 'remember 青柠', replyText = 'noted', finish = true, role: RoleAddress = editor) {
-  s.f.post(business('a'), 'mail-' + randomUUID(), studio, role);
+  const scope = role.roleId === ceo.roleId ? worldScope : business('a');
+  const workspace = role.roleId === ceo.roleId ? office : studio;
+  s.f.post(scope, 'mail-' + randomUUID(), workspace, role);
   const opened = s.f.write(tx => {
     const seat = tx.readRow({ domain: 'occupancy.current', id: role.roleId })!.value as Occupant;
     const round = { role, sessionId: seat.sessionId!, occupancyGeneration: seat.occupancyGeneration, attemptId: randomUUID(), roundId: randomUUID() };
     const tree = { treeId: round.attemptId, launchId: round.attemptId, treeGeneration: 1 };
     prepareMailWake(s.f.db, tx, s.f.budget, {
-      round, tree, workspace: studio, credentialRefs: [],
+      round, tree, workspace, credentialRefs: [],
       estimate: { intentId: round.attemptId, currency: 'USD', estimatedMicros: 5, windows: [],
         basis: { kind: 'estimated' as const, observedAtMs: 1, sourceRef: 'estimate' } },
     })!;
@@ -211,7 +213,7 @@ function establishRound(s: Awaited<ReturnType<typeof setupPublished>>, body = 'r
       header: { ...frame.header, sender: host, receiver: host, requestId: randomUUID() },
       target, sourceRef: 'open/' + round.attemptId,
       session: { tree, driverLaunchId: 'host-1', vendorInstanceId: 'vendor-1' },
-      workspaceIdentity: { workspace: studio, fileId: studio.relativePath, volumeId: 'volume' },
+      workspaceIdentity: { workspace, fileId: workspace.relativePath, volumeId: 'volume' },
       runtime: { execution: host, driverId: 'claude', platform: process.platform, authMode: 'subscription',
         accountRef: frame.permit.binding.accountRef, accountConfigVersion: frame.permit.binding.accountConfigVersion,
         actualDriverVersion: frame.permit.binding.driverVersion, configurationDigest: 'cfg' },

@@ -57,7 +57,7 @@ function setup(db?: DatabaseSync) {
 }
 
 for (const mail of ['world', 'business'] as const) {
-  it(mail + ' mail uses the appointment shown by default and exact queries', async () => {
+  it(mail + ' mail on editor uses editor seat home scope and credentials regardless of message scope', async () => {
     const f = setup(), accountRef = f.configure();
     const work = mail === 'world' ? global : home, workspace = mail === 'world' ? office : repo;
     const agent = { driverId: 'codex', execution: host };
@@ -70,6 +70,7 @@ for (const mail of ['world', 'business'] as const) {
 
     const prepared = prepareRound(f.deps, editor)!;
     expect(prepared.config).toMatchObject({ accountRef, configDir: f.profile.configDir, model: f.profile.model });
+    expect(prepared.scope).toEqual(home);
     const { intent } = prepared;
     expect(intent.messageIds).toEqual(['offer']);
     const opened = f.write(tx => {
@@ -78,12 +79,12 @@ for (const mail of ['world', 'business'] as const) {
       consumeOpenPermit(tx, prepared.budget, frame.permit);
       return frame;
     });
-    expect(opened.permit.binding).toMatchObject({ ...work, accountRef: before.selection!.accountRef, execution: agent.execution });
+    expect(opened.permit.binding).toMatchObject({ ...home, accountRef: before.selection!.accountRef, execution: agent.execution });
     expect(opened.workspace).toEqual(workspace);
-    expect(intent.credentials).toEqual(mail === 'business' ? [['ref', 1]] : []);
+    expect(intent.credentials).toEqual([['ref', 1]]);
     expect(await f.lookup()).toMatchObject({ scope: home, selection: before.selection, occupancyGeneration: 1 });
     const snapshot = f.write(tx => readOriginalAccountSnapshot(tx, intent.round));
-    expect(snapshot).toMatchObject({ scope: work, binding: opened.permit.binding, appointment: { accountRef, agent, scope: home, version,
+    expect(snapshot).toMatchObject({ scope: home, binding: opened.permit.binding, appointment: { accountRef, agent, scope: home, version,
       provenance: 'explicit' }, intent: { intentId: intent.intentId, workspace } });
   });
 }
@@ -138,13 +139,13 @@ it('reads a v15 write through 016 and leaves the original admission intact acros
     },
   });
   const select = execute(f.writer, { protocolMajor: 1, target: ceo, commandId: 'new', method: 'occupancy.selectAgent', expectedVersion: 0,
-    params: { agent: { driverId: 'codex', execution: host }, scope: home, occupancyGeneration: 0 } }, owner, handlers['occupancy.selectAgent']);
+    params: { agent: { driverId: 'codex', execution: host }, scope: global, occupancyGeneration: 0 } }, owner, handlers['occupancy.selectAgent']);
   expect(select.status).toBe('applied');
-  const raw = f.write(tx => tx.readRow(accountBindingRef(ceo, home))!.value);
+  const raw = f.write(tx => tx.readRow(accountBindingRef(ceo, global))!.value);
   expect(raw.selection).toMatchObject({ driverId: 'codex' });
   expect(raw).not.toHaveProperty('agent');
   const reselected = execute(f.writer, { protocolMajor: 1, target: ceo, commandId: 'reselect', method: 'occupancy.selectAgent', expectedVersion: 1,
-    params: { scope: home, agent: { driverId: 'codex', execution: host }, loginRef: original, occupancyGeneration: 0 } }, owner, handlers['occupancy.selectAgent']);
+    params: { scope: global, agent: { driverId: 'codex', execution: host }, loginRef: original, occupancyGeneration: 0 } }, owner, handlers['occupancy.selectAgent']);
   expect(reselected.status).toBe('applied');
   // Reappointment at the source seat must never change which login or workspace admitted the old mail.
   f.write(tx => tx.apply(accountBindingChange({ role: editor, scope: home, occupancyGeneration: 1, version: 2,

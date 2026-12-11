@@ -27,7 +27,7 @@ import type { EngineAssembly } from '../server.js';
 import { markUnconfirmed } from './dispatch.js';
 import { ingestReport, InvalidDriverReport, sameVendorRound } from './ingest.js';
 import { currentProviderSession, currentRoundLink, issuedPermission, resolveIssuedForm } from './provider-requests.js';
-import { attemptBatchesSql, attemptBatchKeys, attemptBatchRef, attemptRef, batchRef, deliveryRef, dispatchWorkspace, matchesMailGroup, mailScope, inputRef, intentRef, openInputRef, put, requeueUnsentMail, returnUnsentOccurrence, type FrozenLetterState, type MailIntent, type RoundBatch } from './wake.js';
+import { attemptBatchesSql, attemptBatchKeys, attemptBatchRef, attemptRef, batchRef, deliveryRef, dispatchWorkspace, matchesMailGroup, inputRef, intentRef, openInputRef, put, requeueUnsentMail, returnUnsentOccurrence, type FrozenLetterState, type MailIntent, type RoundBatch } from './wake.js';
 
 const vendorRef = (id: string) => ({ domain: 'execution.vendorRound', id });
 const readyRef = (id: string) => ({ domain: 'execution.cancelReady', id });
@@ -177,7 +177,7 @@ export function takeInterventionMail(db: DatabaseSync, tx: WriteTransaction, rou
   const inputs: Pick<Message, 'messageId' | 'body' | 'sender' | 'conversationId' | 'attachments'>[] = [];
   const promptId = randomUUID();
   const intent = tx.readRow(intentRef(round.attemptId))?.value as MailIntent | undefined;
-  const owner = intent?.scope ?? readExecutionScope(tx.world.worldId, attempt.binding);
+  const owner = readExecutionScope(tx.world.worldId, attempt.binding);
   for (const row of rows) {
     const mail = JSON.parse(String(row.mail)) as Message;
     const delivery = JSON.parse(String(row.delivery)) as { messageId: string; memberVersion: number; recipient: RoleAddress };
@@ -187,7 +187,7 @@ export function takeInterventionMail(db: DatabaseSync, tx: WriteTransaction, rou
     const queued = queuedDelivery(mail, round.role);
     const selected = dispatchWorkspace(tx, round.role, mail, db, assignment);
     if (mode === 'nextRound' || (selected && !isDeepStrictEqual(selected, intent?.workspace)) ||
-        !isDeepStrictEqual(mailScope(tx, round.role, mail, assignment), owner) || !matchesMailGroup(tx, round.role, owner, mail, intent?.roleInput)) {
+        !matchesMailGroup(tx, round.role, owner, mail, intent?.roleInput)) {
       tx.apply(recordDelivery(tx, { ...queued, state: 'nextRound' }));
     } else {
       tx.apply(recordDelivery(tx, { ...queued, round, state: 'dispatching' }));

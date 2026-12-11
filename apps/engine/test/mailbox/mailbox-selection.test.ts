@@ -132,15 +132,14 @@ it('selects earliest mention trigger in immutable commit order, filters batch by
 
     const opened = f.open(editor, business('a'), studio);
     expect(opened.intent.causeId).toBe('wake-mention');
-    expect(opened.intent.messageIds).toEqual(['self-mail', 'silent-same', 'wake-mention', 'silent-after']);
+    expect(opened.intent.messageIds).toEqual(['self-mail', 'silent-same', 'wake-mention', 'later-world', 'silent-after']);
 
     f.accept(opened.frame);
     expect(f.post(business('a'), 'iv-match', studio, editor).status).toBe('received');
     expect(f.post(business('b'), 'iv-wrong-scope', shop, editor).status).toBe('received');
     expect(f.post(business('a'), 'iv-wrong-ws', repo, editor).status).toBe('received');
     const taken = f.write(tx => takeInterventionMail(f.db, tx, opened.round, 'inRound')!);
-    expect(taken.messageIds).toEqual(['iv-match']);
-    expect(f.write(tx => tx.readRow({ domain: 'conversations.roundDelivery', id: JSON.stringify(['iv-wrong-scope', editor.roleId]) })?.value.state)).toBe('nextRound');
+    expect(taken.messageIds).toEqual(['iv-match', 'iv-wrong-scope']);
     expect(f.write(tx => tx.readRow({ domain: 'conversations.roundDelivery', id: JSON.stringify(['iv-wrong-ws', editor.roleId]) })?.value.state)).toBe('nextRound');
     expect(f.write(tx => tx.readRow(deliveryRef('foreign-inst', editor.roleId))?.value.status)).toBe('pending');
   } finally {
