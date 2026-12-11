@@ -320,6 +320,9 @@ if (driver === 'claude') {
     if (method === 'account/rateLimits/read') {
       return send({ id, result: { ordinaryUsageAllowed: true, rateLimits: {} } });
     }
+    if (method === 'skills/extraRoots/set') {
+      return send({ id, error: { code: -32601, message: 'Method not found' } });
+    }
     if (method === 'thread/start' || method === 'thread/resume') {
       if (method === 'thread/resume') threadId = params.threadId;
       trace({ event: method, params });
