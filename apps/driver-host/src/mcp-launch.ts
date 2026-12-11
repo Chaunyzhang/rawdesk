@@ -28,12 +28,20 @@ function usable(file: string, windows: boolean) {
   } catch { return false; }
 }
 
+// On Windows a name without one of the PATHEXT extensions is not runnable (npm's extensionless shim beside npx.cmd is for sh),
+// so a bare name tries only the PATHEXT extensions, in order, and a name that already has one is taken as written.
+export function commandExtensions(command: string, platform: NodeJS.Platform, pathExt: string | undefined) {
+  if (platform !== 'win32') return [''];
+  const pathExts = (pathExt || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean);
+  return pathExts.some(ext => ext.toUpperCase() === win32.extname(command).toUpperCase()) ? [''] : pathExts;
+}
+
 // The file a command names where the vendor's own spawn would look: a path as written (relative to the working directory),
 // or a bare name in each directory of PATH, on Windows also with each PATHEXT extension.
 export function resolveCommand(command: string, { path: searchPath = '', cwd, platform = process.platform, pathExt = process.env.PATHEXT }: Search) {
   const windows = platform === 'win32';
   const path = windows ? win32 : posix;
-  const extensions = windows ? ['', ...(pathExt || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)] : [''];
+  const extensions = commandExtensions(command, platform, pathExt);
   const directories = /[\\/]/.test(command) || (windows && /^[A-Za-z]:/.test(command)) ? [cwd]
     : searchPath.split(path.delimiter).map(item => windows ? item.replace(/^"(.*)"$/, '$1') : item).filter(item => path.isAbsolute(item));
   for (const directory of directories) for (const extension of extensions) {

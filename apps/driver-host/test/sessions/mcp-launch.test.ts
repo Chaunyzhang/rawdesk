@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { launchCommand, launchEnvironment } from '../../src/mcp-launch.js';
+import { commandExtensions, launchCommand, launchEnvironment } from '../../src/mcp-launch.js';
 
 // What an Agent program may hand a local server: its whole environment (test values only).
 const handed = {
@@ -31,4 +31,12 @@ it('starts a .cmd or .bat server on Windows through cmd.exe with each argument q
   expect(launchCommand('python', ['-m', 'srv'], 'win32', 'cmd.exe', 'C:\\py\\python.exe')).toEqual({ file: 'C:\\py\\python.exe', args: ['-m', 'srv'], verbatim: false });
   expect(launchCommand('npx', ['-y'], 'win32', 'cmd.exe')).toEqual({ file: 'npx', args: ['-y'], verbatim: false });
   expect(launchCommand('notes-mcp', ['--serve'], 'linux')).toEqual({ file: 'notes-mcp', args: ['--serve'], verbatim: false });
+});
+
+it('tries only the PATHEXT extensions for a bare name on Windows, so npx finds npx.cmd and not the sh shim, and takes a name with one as written', () => {
+  const pathExt = '.COM;.EXE;.BAT;.CMD';
+  expect(commandExtensions('npx', 'win32', pathExt)).toEqual(['.COM', '.EXE', '.BAT', '.CMD']);
+  expect(commandExtensions('npx.cmd', 'win32', pathExt)).toEqual(['']);
+  expect(commandExtensions('server.js', 'win32', pathExt)).toEqual(['.COM', '.EXE', '.BAT', '.CMD']);
+  expect(commandExtensions('npx', 'darwin', pathExt)).toEqual(['']);
 });
