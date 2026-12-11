@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, it } from 'vitest';
+import { afterAll, afterEach, expect, it } from 'vitest';
 import type { CommandEnvelope } from '@rawdesk/contracts/base';
 import type * as D from '@rawdesk/contracts/driver';
 import type { TreeControlEvidence } from '@rawdesk/contracts/intervention';
@@ -23,7 +23,9 @@ import { dispatchIntervention, finishTreeControl, ingestControlResponse, ingestI
   mailUnconfirmed, recordTreeControl, takeInterrupt, takeInterventionMail } from '../../src/execution/intervene.js';
 import { prepareMailWake, put } from '../../src/execution/wake.js';
 import { readWorldView } from '../../src/runtime/world-views.js';
-import { borrowDiskWorldDb } from '../support/db-pool.js';
+import { borrowDiskWorldDb, drainDbPools } from '../support/db-pool.js';
+
+afterAll(() => { drainDbPools(); });
 
 const local = { deviceId: 'desk', instanceId: 'test' };
 const world = { ...local, worldId: 'studio' };

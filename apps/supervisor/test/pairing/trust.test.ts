@@ -50,7 +50,7 @@ function fixture(root: string) {
   const now = () => time;
   const path = macOSLayout.worldDatabase(host.endpoint.instanceRoot, world.worldId);
   mkdirSync(dirname(path), { recursive: true });
-  const db = openWorldDatabase({ path, world, testSkipFullfsync: true });
+  const db = openWorldDatabase({ path, world, testSkipSync: true });
   const writer = worldTransactions(db, world);
   const caller = { principal: 'owner' as const, source: host.control.address, sourceGeneration: 1, subjectId: 'boss' };
   const registered = controls({ endpoint: host.endpoint, instance: host.control.address },

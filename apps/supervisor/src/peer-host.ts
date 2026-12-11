@@ -139,7 +139,11 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
               host.child.once(event, onEvent);
               cleanups.push(() => host.child.off(event, onEvent));
             }
-            if (!host.child.kill?.('SIGTERM')) finish();
+            try {
+              if (!host.child.kill?.('SIGTERM')) finish();
+            } catch (err) {
+              finish(err);
+            }
           });
         } finally { clearTimeout(timer); }
       }

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { duplexPair } from 'node:stream';
-import { expect, it } from 'vitest';
+import { afterAll, expect, it } from 'vitest';
 import { fileBlindReply } from '@rawdesk/command-runtime/collaboration-ports';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
@@ -46,7 +46,11 @@ const manifest: ChunkManifest = { uploadId: 'upload-brief', byteLength: 3, chunk
 const { peerMailRoutes } = await import(new URL('../../../supervisor/src/peer-mail.ts', import.meta.url).href);
 const withoutWriter: Pick<LanPorts, 'operations' | 'deliver'> = peerMailRoutes().remote;
 let sharedReadWorkers: ReturnType<typeof createFinalReaders> | undefined;
-process.once('exit', () => { void sharedReadWorkers?.closeFinalReaders(); });
+afterAll(async () => {
+  const readers = sharedReadWorkers;
+  sharedReadWorkers = undefined;
+  await readers?.closeFinalReaders();
+});
 
 function open(root: string, local: ReturnType<typeof identity>, remote: ReturnType<typeof identity>,
   world: WorldAddress, sourceGeneration: number, dial?: Parameters<typeof createLanNode>[3]) {

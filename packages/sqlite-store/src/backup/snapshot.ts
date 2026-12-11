@@ -78,7 +78,8 @@ async function readSignedFile(directory: string): Promise<SignedBaseline | undef
 
 async function prepareSignedCandidate(options: BaselinePreparation, updateId: string, directory: string) {
   const { database } = options;
-  const skipSync = Boolean(database.testSkipSync || database.testSkipFullfsync);
+  const skipSync = Boolean(database.testSkipSync);
+  const skipFullfsync = Boolean(database.testSkipSync || database.testSkipFullfsync);
   const filename = basename(baselinePaths(updateId).database);
   const parent = dirname(directory);
   await mkdir(parent, { recursive: true, mode: 0o700 });
@@ -107,7 +108,7 @@ async function prepareSignedCandidate(options: BaselinePreparation, updateId: st
     const standalone = new DatabaseSync(destination);
     try {
       standalone.exec(skipSync ? 'PRAGMA synchronous=OFF; PRAGMA fullfsync=OFF; PRAGMA journal_mode=MEMORY'
-        : 'PRAGMA synchronous=FULL; PRAGMA fullfsync=ON; PRAGMA journal_mode=DELETE');
+        : `PRAGMA synchronous=FULL; PRAGMA fullfsync=${skipFullfsync ? 'OFF' : 'ON'}; PRAGMA journal_mode=DELETE`);
     } finally { standalone.close(); }
 
     const copy = openBaselineCopy(destination);
@@ -195,7 +196,7 @@ export async function prepareBaseline(options: BaselinePreparation, updateId: st
     } else {
       await verifyBaseline(instanceRoot, database.world, updateId, signed);
     }
-    if (!database.testSkipSync && !database.testSkipFullfsync) await syncDirectory(directory);
+    if (!database.testSkipSync) await syncDirectory(directory);
     const result = await write({ operation: 'publish', job, baseline: signed });
     if (result.state !== 'published' || !isDeepStrictEqual(result.baseline, signed)) throw new Error('Baseline publication mismatch');
     return result;

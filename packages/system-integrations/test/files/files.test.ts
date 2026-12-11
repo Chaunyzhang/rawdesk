@@ -1,9 +1,11 @@
 import { linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, it, vi } from 'vitest';
+import { afterAll, expect, it, vi } from 'vitest';
 import type { WriteWorkspaceParams } from '@rawdesk/contracts/work';
 import { nativePublish } from '../../src/files/conditional.js';
-import { holder, loc, encode, directory, platform, versionRoot, fixture } from './file-fixture.js';
+import { drainFileFixture, holder, loc, encode, directory, platform, versionRoot, fixture } from './file-fixture.js';
+
+afterAll(() => { drainFileFixture(); });
 
 it('omits all three protected objects and their aliases from browsing, content search and file operations', () => fixture(async ctx => {
   const { wide, data, keys, vault } = ctx;

@@ -28,7 +28,7 @@ it('gives the official default and a named model different launch evidence', () 
 async function hosted(resolved: Partial<HolderConfig>) {
   const dir = await mkdtemp(join(tmpdir(), 'rd-i23-official-'));
   const { seat, tree, open, workspace, permit } = setup('A', sdk.claudeDriverVersion);
-  const store = await CheckpointFile.load(join(dir, 'state'), tree, 1, 'vendor-A');
+  const store = await CheckpointFile.load(join(dir, 'state'), tree, 1, 'vendor-A', { testSkipSync: true });
   onTestFinished(async () => { await store.release(); vi.restoreAllMocks(); await rm(dir, { recursive: true, force: true }); });
   const launch = vi.fn(() => ({ events: new EventEmitter(), output: (async function* () {})(), killed: false,
     exitCode: null, kill: () => false, endInput: async () => {} }));

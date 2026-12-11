@@ -6,8 +6,10 @@ import { HostPool } from '../../src/host-pool.js';
 import { deviceInventoryRoot, readInventory, reserveLaunch, saveEntry } from '../../src/inventory.js';
 import { tree, usage, ownProcess, fixture, account, coldHolder, room, generousCapacity, hostRequest } from './allocation-fixture.js';
 
+const unitFixture = (run: Parameters<typeof fixture>[0]) => fixture(run, { testInProcessLock: true });
+
 it('reserves one slot per launch, shares only compatible hosts and queues only new trees', () =>
-  fixture(async (root, a, b) => {
+  unitFixture(async (root, a, b) => {
     let available = 1_100;
     let limit = 2;
     const capacity = {
@@ -50,7 +52,7 @@ it('reserves one slot per launch, shares only compatible hosts and queues only n
   }));
 
 it('counts incoming moves against the measured limit until confirmed or cancelled', () =>
-  fixture(async (_root, local) => {
+  unitFixture(async (_root, local) => {
     const pool = new HostPool(local, { hostSessions: () => 2,
       measure: async () => ({ available: { bytes: 100, processes: 100, fileDescriptors: 100 } }) });
     const request = (id: string) => ({ tree: tree(id), account: account(local, 'claude', 'original'), compatibilityVersion: '1' });
@@ -70,7 +72,7 @@ it('counts incoming moves against the measured limit until confirmed or cancelle
   }));
 
 it('splits repeatedly overloaded unmeasured replacements and retains an isolated session', () =>
-  fixture(async (_root, local) => {
+  unitFixture(async (_root, local) => {
     const pool = new HostPool(local, { hostSessions: () => undefined,
       measure: async () => ({ available: { bytes: 100, processes: 100, fileDescriptors: 100 } }) });
     const request = (id: string, compatibilityVersion = '1') => ({ tree: tree(id),
@@ -101,7 +103,7 @@ it('splits repeatedly overloaded unmeasured replacements and retains an isolated
   }));
 
 it('releases a failed cold start only when the recorded vendor process is gone, even if its PID is reused', () =>
-  fixture(async (root, a, b, processes) => {
+  unitFixture(async (root, a, b, processes) => {
     const cold = new ColdStarts(a);
     const other = new ColdStarts(b);
     const first = tree('first');
@@ -126,7 +128,7 @@ it('releases a failed cold start only when the recorded vendor process is gone, 
   }));
 
 it('serializes official configuration aliases across instances and binds a single agy subscription source', () =>
-  fixture(async (root, a, b) => {
+  unitFixture(async (root, a, b) => {
     const official = join(root, 'official');
     const alias = join(root, 'alias');
     const separate = join(root, 'separate');
@@ -157,7 +159,7 @@ it('serializes official configuration aliases across instances and binds a singl
   }));
 
 it('uses the registered instance alias for the common device directory and rejects a custom real path', () =>
-  fixture(async (root, a, b) => {
+  unitFixture(async (root, a, b) => {
     const custom = join(root, 'custom-development');
     await mkdir(custom);
     await mkdir(join(root, 'instances'));
@@ -178,7 +180,7 @@ it('uses the registered instance alias for the common device directory and rejec
   }));
 
 it.each(['threads', 'processes', 'fileDescriptors'] as const)('queues a new launch when %s headroom is used up', dimension =>
-  fixture(async (_root, a) => {
+  unitFixture(async (_root, a) => {
     let available = { ...room, [dimension]: 3 };
     const pool = new HostPool(a, { ...generousCapacity, measure: async () => ({
       available, idleTree: usage(100), openRound: usage(100),
@@ -189,4 +191,10 @@ it.each(['threads', 'processes', 'fileDescriptors'] as const)('queues a new laun
     expect((await pool.reserve(second)).state).toBe('queued');
     available = { ...room, [dimension]: 4 };
     expect((await pool.reserve(second)).state).toBe('reserved');
+  }));
+
+it('leaves testInProcessLock unset by default in allocation fixture so slices exercise kernel locks', () =>
+  fixture(async (_root, a, b) => {
+    expect(a.testInProcessLock).toBeUndefined();
+    expect(b.testInProcessLock).toBeUndefined();
   }));

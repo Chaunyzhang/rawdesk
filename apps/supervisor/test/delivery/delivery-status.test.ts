@@ -50,7 +50,7 @@ function status(f: Fixture, role: RoleAddress, params: object, caller = owner) {
 it('lists each finished letter once without role receipts and keeps the correction readable from its original', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'rd-g14-status-'));
   const path = join(dir, 'world.sqlite');
-  const f: Fixture = fixture(openWorldDatabase({ path, world, testSkipFullfsync: true }));
+  const f: Fixture = fixture(openWorldDatabase({ path, world, testSkipSync: true }));
   try {
     const send = interventionMailHandler(mailHandlers(world)('conversation.send'));
     f.post(scope, 'action-origin', repo, editor);

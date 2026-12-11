@@ -82,7 +82,7 @@ async function createDeletedWorld() {
   mkdirSync(dirname(dbPath), { recursive: true });
   const realScope: ExecutionScope = { scope: 'world', worldId: realWorld.worldId };
 
-  let db: DatabaseSync | undefined = openWorldDatabase({ path: dbPath, world: realWorld, testSkipFullfsync: true });
+  let db: DatabaseSync | undefined = openWorldDatabase({ path: dbPath, world: realWorld, testSkipSync: true });
   let clockMs = 10_000;
   const now = () => ++clockMs;
   let writer = worldTransactions(db, realWorld);

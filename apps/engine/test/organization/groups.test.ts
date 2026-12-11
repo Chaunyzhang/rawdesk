@@ -1,11 +1,13 @@
-import { expect, it } from 'vitest';
+import { afterAll, expect, it } from 'vitest';
 import { groupHandlers } from '@rawdesk/command-runtime/group-commands';
 import { fileBlindReply } from '@rawdesk/command-runtime/collaboration-ports';
 import type { ConversationList } from '@rawdesk/contracts/collaboration';
 import { operations } from '@rawdesk/contracts/collaboration/operations';
 import { getValidator } from '@rawdesk/contracts/collaboration/validate';
 import { readBlindReply } from '@rawdesk/sqlite-store/group-read';
-import { worldProof } from './world-fixture.js';
+import { drainDbPools, worldProof } from './world-fixture.js';
+
+afterAll(() => { drainDbPools(); });
 
 it('reads the current group and message times with the caller’s blind visibility', async () => {
   const f = worldProof();

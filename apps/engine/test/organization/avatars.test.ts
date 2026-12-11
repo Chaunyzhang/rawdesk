@@ -1,6 +1,6 @@
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { afterAll, expect, it } from 'vitest';
 import { roleAvatars } from '@rawdesk/artifact-store/role-avatars';
 import { organizationHandlers } from '@rawdesk/command-runtime/organization-commands';
 import { sessionCaller, tokenRef } from '@rawdesk/command-runtime/session-caller';
@@ -8,7 +8,9 @@ import type { RoleAvatarRef } from '@rawdesk/contracts/organization';
 import { operations } from '@rawdesk/contracts/organization/operations';
 import { getValidator } from '@rawdesk/contracts/organization/validate';
 import { roleAvatarRef } from '@rawdesk/organization/settings';
-import { worldProof } from './world-fixture.js';
+import { drainDbPools, worldProof } from './world-fixture.js';
+
+afterAll(() => { drainDbPools(); });
 
 const png = 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAACXBIWXMAAAABAAAAAQBPJcTWAAAAF0lEQVR4nGP4w8BAEiJN9aiGUQ1DSgMA9a78AVcOhtgAAAAASUVORK5CYII=';
 const jpg = '/9j/4AAQSkZJRgABAgAAAQABAAD//gARTGF2YzU4LjEzNC4xMDAA/9sAQwAIBAQEBAQFBQUFBQUGBgYGBgYGBgYGBgYGBwcHCAgIBwcHBgYHBwgICAgJCQkICAgICQkKCgoMDAsLDg4OEREU/8QATAABAQAAAAAAAAAAAAAAAAAAAAYBAQEAAAAAAAAAAAAAAAAAAAYHEAEAAAAAAAAAAAAAAAAAAAAAEQEAAAAAAAAAAAAAAAAAAAAA/8AAEQgAEAAQAwEiAAIRAAMRAP/aAAwDAQACEQMRAD8AiwBRf3//2Q==';

@@ -166,7 +166,7 @@ it('retains claim, chat and inbox evidence, and archives membership snapshots on
   let db: DatabaseSync | undefined;
   let reader: ReturnType<typeof startWorldReader> | undefined;
   try {
-    db = openWorldDatabase({ path, world, testSkipFullfsync: true });
+    db = openWorldDatabase({ path, world, testSkipSync: true });
     seedClaim(db);
     const item = {
       itemId: 'question', kind: 'question', sourceId: 'ask', sourceRole: editor, visibility: 'node',
@@ -275,7 +275,7 @@ it('keeps an unpublished blind reply hidden until revealed and returns the origi
   let db: DatabaseSync | undefined;
   let reader: ReturnType<typeof startWorldReader> | undefined;
   try {
-    db = openWorldDatabase({ world, path, testSkipFullfsync: true });
+    db = openWorldDatabase({ world, path, testSkipSync: true });
     seedOrganization(db);
     const writer = worldTransactions(db, world);
     const conversationId = 'panel', replyId = 'reply-1';

@@ -55,7 +55,7 @@ function setupWorld(db: DatabaseSync) {
 it.each(['original', 'relation'] as const)('isolates %s SAVEPOINT failure without hiding pending work from authorized role or leaking to chat', (failStage) => {
   const dir = mkdtempSync(join(tmpdir(), `rd-g06-sp-${failStage}-`));
   const dbPath = join(dir, 'world.sqlite');
-  const db = openWorldDatabase({ path: dbPath, world, testSkipFullfsync: true });
+  const db = openWorldDatabase({ path: dbPath, world, testSkipSync: true });
   const readDb = new DatabaseSync(dbPath, { readOnly: true });
   try {
     setupWorld(db);

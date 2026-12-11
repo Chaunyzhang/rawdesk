@@ -1,9 +1,11 @@
 import { readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { afterAll, expect, it } from 'vitest';
 import type { WriteWorkspaceParams } from '@rawdesk/contracts/work';
 import { nativePublish } from '../../src/files/conditional.js';
-import { loc, encode, platform, versionRoot, fixture } from './file-fixture.js';
+import { drainFileFixture, loc, encode, platform, versionRoot, fixture } from './file-fixture.js';
+
+afterAll(() => { drainFileFixture(); });
 
 // These cases exercise an atomic inode exchange. NTFS retains independent conflict copies.
 it.skipIf(process.platform === 'win32')('publishes through an alias and returns two immutable versions for concurrent edits on one base', () => fixture(async ({ wide, openFiles }) => {

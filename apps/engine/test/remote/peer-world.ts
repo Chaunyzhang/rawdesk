@@ -39,7 +39,7 @@ export function remoteWorld(root: string, executor: PeerIdentity, peer: PeerExec
     const seed = fixture();
     try { seed.db.prepare('VACUUM INTO ?').run(path); } finally { seed.db.close(); }
   }
-  const db = openWorldDatabase({ path, world, testSkipFullfsync: true }), writer = worldTransactions(db, world);
+  const db = openWorldDatabase({ path, world, testSkipSync: true }), writer = worldTransactions(db, world);
   const commit = worldCommit(writer, world, owner);
   const account = commit('register', tx => {
     const result = registerAccount(tx, { execution, driverId: 'codex', authMode: 'subscription', configRef: 'official' });

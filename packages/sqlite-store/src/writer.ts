@@ -250,7 +250,7 @@ export function createTransactionEngine(
 ) {
   const stmts = memoryStatements(db);
   const wstmts = writerStatements(db);
-  const { putRow } = stmts;
+  const { putRow, insertNewRow } = stmts;
   const {
     read, receipt, putEvent, putAction, deleteRow, deleteFact, deleteAction, deleteReview,
     putCompletion, putReceipt, replacedReceipt, advance,
@@ -639,22 +639,34 @@ export function createTransactionEngine(
             const key = rowKey(ref.domain, ref.id);
             const rawVal = next.value;
             const serializedNext = JSON.stringify(rawVal);
+            let insertedNew = false;
             if (expectedVersion !== undefined) {
-              // Read SQLite directly (bypassing stagedRows and txRowCache) so chained writes and trigger updates inside apply() see live DB versions.
-              const existingRow = read().get(ref.domain, ref.id);
-              const cur = existingRow ? Number(existingRow.version) : 0;
-              if (cur !== expectedVersion) {
-                throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
-              }
-              if (ref.domain === 'conversations.message' && expectedVersion === 0) {
-                const used = stmts.findMappedMessage().get(ref.id) || stmts.findPendingMessage().get(ref.id);
-                if (used) throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
+              if (expectedVersion === 0 && !stagedRows.has(key) && !txRowCache.get(key)) {
+                if (ref.domain === 'conversations.message') {
+                  const used = stmts.findMappedMessage().get(ref.id) || stmts.findPendingMessage().get(ref.id);
+                  if (used) throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
+                }
+                if (insertNewRow.run(ref.domain, ref.id, next.version, serializedNext, commitSequence).changes !== 1) {
+                  throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
+                }
+                insertedNew = true;
+              } else {
+                // Read SQLite directly (bypassing stagedRows and txRowCache) so chained writes and trigger updates inside apply() see live DB versions.
+                const existingRow = read().get(ref.domain, ref.id);
+                const cur = existingRow ? Number(existingRow.version) : 0;
+                if (cur !== expectedVersion) {
+                  throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
+                }
+                if (ref.domain === 'conversations.message' && expectedVersion === 0) {
+                  const used = stmts.findMappedMessage().get(ref.id) || stmts.findPendingMessage().get(ref.id);
+                  if (used) throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
+                }
               }
             }
             if (ref.domain === 'owner-inbox.item' && !ownerItemExistedBefore.has(ref.id)) {
-              ownerItemExistedBefore.set(ref.id, expectedVersion === 0 ? false : read().get('owner-inbox.item', ref.id) !== undefined);
+              ownerItemExistedBefore.set(ref.id, insertedNew ? false : read().get('owner-inbox.item', ref.id) !== undefined);
             }
-            const prevForReview = expectedVersion !== 0 && (ref.domain === 'organization.worker' || ref.domain === 'conversations.roundDelivery' ||
+            const prevForReview = !insertedNew && (ref.domain === 'organization.worker' || ref.domain === 'conversations.roundDelivery' ||
               ref.domain === 'execution.mailInput') ? readDbRow(ref) : undefined;
             const closedWorkerTransition = ref.domain === 'organization.worker' && rawVal.archived === true &&
               prevForReview?.value.archived !== true;
@@ -662,7 +674,7 @@ export function createTransactionEngine(
                 prevForReview?.value.state === 'needsReconciliation' && rawVal.state !== 'needsReconciliation') ||
               (ref.domain === 'execution.mailInput' && typeof prevForReview?.value.attemptId === 'string' &&
                 rawVal.attemptId == null);
-            putRow.run(ref.domain, ref.id, next.version, serializedNext, commitSequence);
+            if (!insertedNew) putRow.run(ref.domain, ref.id, next.version, serializedNext, commitSequence);
             let parsedNext: VersionedRow | undefined;
             stagedRows.set(key, {
               ref,

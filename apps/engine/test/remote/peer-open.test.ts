@@ -1,7 +1,9 @@
-import { expect, it } from 'vitest';
+import { afterAll, expect, it } from 'vitest';
 import type { PeerExecutionPort } from '../../src/execution/peer-placement.js';
 import { editor } from '../support/world.js';
-import { setup } from '../handoff/peer-placement-fixture.js';
+import { drainPlacementPool, setup } from '../handoff/peer-placement-fixture.js';
+
+afterAll(() => { drainPlacementPool(); });
 
 it('a late timeout on one original lookup cannot retract another lookup’s accepted launch', async () => {
   const f = setup();

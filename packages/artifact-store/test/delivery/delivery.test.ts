@@ -30,7 +30,7 @@ it('publishes and registers world and node artifacts in separate directories', a
       ]);
       const tx: TransactionReader = { world, commitSequence: 1, findReceipt: () => undefined,
         readRow: ({ domain, id }) => rows.get(domain + '/' + id) };
-      const store = createDeliveryStore({ root, holder, readWorld: async (_world, read) => read(tx), canRead: () => true,
+      const store = createDeliveryStore({ root, holder, testSkipSync: true, readWorld: async (_world, read) => read(tx), canRead: () => true,
         worktrees: { identify: async () => ({ top: checkout, head: commit }),
           resolve: async () => ({ selectedPath: checkout, realPath: checkout, identity }) } });
       const artifact = await store.prepare({ protocolMajor: 1, commandId: 'register', method: 'artifacts.register', target: worker,

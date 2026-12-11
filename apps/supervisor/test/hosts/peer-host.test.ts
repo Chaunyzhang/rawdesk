@@ -60,7 +60,7 @@ it.each([true, false])('preserves the live child permission in either report ord
   } finally { controller.abort(); await rm(dir, { recursive: true, force: true }); }
 });
 
-it.each(['disconnect', 'kill-false'] as const)('retires a SharedTreePeer cleanly on %s without leaking listeners or timing out', async mode => {
+it.each(['disconnect', 'kill-false', 'kill-throws'] as const)('retires a SharedTreePeer cleanly on %s without leaking listeners or timing out', async mode => {
   const scratch = await realpath(await mkdtemp(join(tmpdir(), 'rd-peer-retire-')));
   const { frame, link, context } = originalRound();
   const root = join(scratch, 'instance');
@@ -102,6 +102,7 @@ it.each(['disconnect', 'kill-false'] as const)('retires a SharedTreePeer cleanly
       },
       kill() {
         if (mode === 'kill-false') return false;
+        if (mode === 'kill-throws') throw new Error('IPC channel closed');
         raw.connected = false;
         queueMicrotask(() => rawEmitter.emit('disconnect'));
         return true;
@@ -132,7 +133,11 @@ it.each(['disconnect', 'kill-false'] as const)('retires a SharedTreePeer cleanly
     await host.run(frame, context, new AbortController().signal, async () => ({}));
     const exitsBefore = sharedPeer!.listenerCount('exit');
     const disconnectsBefore = sharedPeer!.listenerCount('disconnect');
-    await host.retire(frame.launch);
+    if (mode === 'kill-throws') {
+      await expect(host.retire(frame.launch)).rejects.toThrow('IPC channel closed');
+    } else {
+      await host.retire(frame.launch);
+    }
     expect(sharedPeer!.listenerCount('exit')).toBe(exitsBefore);
     expect(sharedPeer!.listenerCount('disconnect')).toBe(mode === 'disconnect' ? 0 : disconnectsBefore);
   } finally {

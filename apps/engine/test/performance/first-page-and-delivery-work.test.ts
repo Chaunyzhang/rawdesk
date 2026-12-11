@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { createBudgetPort, settleRound } from '@rawdesk/command-runtime/admit-round';
 import { assignmentHandlers, workReadDomains, workViews } from '@rawdesk/command-runtime/assignment-commands';
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
@@ -20,7 +20,9 @@ import { registerAccount, accountBindingChange } from '@rawdesk/occupancy/accoun
 import { BUILTIN_RAW_ROLE_ID, worldAddressFor } from '@rawdesk/organization/world';
 import { refreshExecutionConfig } from '../../src/execution/account-config.js';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
-import { borrowDiskWorldDb } from '../support/db-pool.js';
+import { borrowDiskWorldDb, drainDbPools } from '../support/db-pool.js';
+
+afterAll(() => { drainDbPools(); });
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { confirmTree, consumeOpenPermit, prepareDispatch } from '../../src/execution/dispatch.js';
 import { ingestInterventionReport, interventionMailHandler } from '../../src/execution/intervene.js';

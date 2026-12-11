@@ -26,8 +26,7 @@ import { peerRoundAction } from '../../src/execution/peer-round-actions.js';
 import { ingestSubagentReport, sessionResources } from '../../src/execution/subagent-reports.js';
 import { put, intentRef } from '../../src/execution/wake.js';
 import * as transport from '../../src/execution/broker.js';
-import { world, worldFile, worldReaders, editor, execution, fixture, host, link, opened, owner, route, scope } from '../support/remote-route.js';
-import { borrowFinalReaders } from '../support/office.js';
+import { world, worldFile, worldReaders, createFinalReaders, editor, execution, fixture, host, link, opened, owner, route, scope } from '../support/remote-route.js';
 
 function remoteRound() {
   const f = fixture();
@@ -124,7 +123,7 @@ it('reads stop capability from the opened executor and leaves it unknown when me
   const { f, round, runtime, session, broker, commands, deps } = remoteRound();
   commands();
   const root = mkdtempSync(join(tmpdir(), 'fxa-capabilities-'));
-  const readers = borrowFinalReaders();
+  const readers = createFinalReaders(new URL('../../target/src/main.js', import.meta.url));
   try {
     const options = { ...deps.options, endpoint: { ...deps.options.endpoint, instanceRoot: root, instanceId: host.instanceId } };
     const path = worldFile(options, world.worldId);
@@ -142,7 +141,7 @@ it('reads stop capability from the opened executor and leaves it unknown when me
       session, round, runtime, link: expect.objectContaining({ world, execution }) }) });
     broker.mockResolvedValueOnce({ feature: 'subagent.independentStop', state: 'supported', runtime, sourceRef: 'sample' });
     expect(await read()).toMatchObject({ subagents: { independentStop: { state: 'supported', sourceRef: 'sample' } } });
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { await readers.closeFinalReaders(); rmSync(root, { recursive: true, force: true }); }
 });
 
 it('sends a child-only stop on the new connection when the original executor reconnects during measurement', async () => {

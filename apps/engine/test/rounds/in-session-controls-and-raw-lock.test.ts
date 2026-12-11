@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { afterAll, describe, expect, it, onTestFinished } from 'vitest';
 import { execute } from '@rawdesk/command-runtime/execute';
 import type { AccountCommandPorts } from '@rawdesk/command-runtime/account-commands';
 import { settleRound } from '@rawdesk/command-runtime/admit-round';
@@ -32,7 +32,9 @@ import { pendingOccurrenceSelection, prepareMailWake, put, refreshWake } from '.
 import { registerPeerSession } from '../../src/mcp/peer-rpc.js';
 import { mailHandlers } from '../../src/server.js';
 import type { Start } from '../../src/runtime/writer-config.js';
-import { borrowDiskWorldDb } from '../support/db-pool.js';
+import { borrowDiskWorldDb, drainDbPools } from '../support/db-pool.js';
+
+afterAll(() => { drainDbPools(); });
 
 const setBudget = (tx: Parameters<typeof setLimit>[0], scope: LedgerScope, limit: number) =>
   setLimit(tx, { scope, limit }, {

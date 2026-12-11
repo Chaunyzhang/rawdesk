@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { expect, it, onTestFinished } from 'vitest';
+import { afterAll, expect, it, onTestFinished } from 'vitest';
 import type { ExclusivePosition, InstanceAddress, Message, MessageAuthor, RecipientReceipt, RoleAddress } from '@rawdesk/contracts/base';
 import { getValidator } from '@rawdesk/contracts/base/validate';
 import type { HandoffStatus, RoundRef } from '@rawdesk/contracts/round';
@@ -44,13 +44,22 @@ interface RoleActivityPoolSlot {
 }
 
 const activityPool: RoleActivityPoolSlot[] = [];
-const activityPoolRoots: string[] = [];
-process.once('exit', () => {
-  for (const slot of activityPool.splice(0)) {
-    try { if (slot.reader.isOpen) slot.reader.close(); } catch {}
-    try { if (slot.db.isOpen) slot.db.close(); } catch {}
-  }
-  for (const dir of activityPoolRoots.splice(0)) {
+const activePoolSlots = new Set<RoleActivityPoolSlot>();
+const activityPoolRoots = new Set<string>();
+
+function destroyPoolSlot(slot: RoleActivityPoolSlot): void {
+  activePoolSlots.delete(slot);
+  try { if (slot.reader.isOpen) slot.reader.close(); } catch {}
+  try { if (slot.db.isOpen) slot.db.close(); } catch {}
+  activityPoolRoots.delete(slot.directory);
+  try { rmSync(slot.directory, { recursive: true, force: true }); } catch {}
+}
+
+afterAll(() => {
+  for (const slot of activityPool.splice(0)) destroyPoolSlot(slot);
+  for (const slot of [...activePoolSlots]) destroyPoolSlot(slot);
+  for (const dir of [...activityPoolRoots]) {
+    activityPoolRoots.delete(dir);
     try { rmSync(dir, { recursive: true, force: true }); } catch {}
   }
 });
@@ -77,9 +86,9 @@ function fixture(run: (f: ReturnType<typeof setup>) => void) {
   }
   if (!slot) {
     const directory = mkdtempSync(join(tmpdir(), 'rawdesk-role-activity-'));
-    activityPoolRoots.push(directory);
+    activityPoolRoots.add(directory);
     const path = join(directory, 'world.sqlite');
-    const db = openWorldDatabase({ path, world, testSkipFullfsync: true });
+    const db = openWorldDatabase({ path, world, testSkipSync: true });
     const rawPrepare = db.prepare, rawExec = db.exec;
     const tables = (rawPrepare.call(db,
       "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'world_state'")
@@ -88,6 +97,7 @@ function fixture(run: (f: ReturnType<typeof setup>) => void) {
       '\nUPDATE world_state SET commit_sequence=0 WHERE singleton=1;\nCOMMIT;';
     const reader = new DatabaseSync(path, { readOnly: true });
     slot = { directory, db, reader, rawPrepare, rawExec, resetSql };
+    activePoolSlots.add(slot);
   }
   try {
     run(setup(slot.db, slot.reader, true));
@@ -884,7 +894,7 @@ it('keeps readRoleActivity SQL statement count constant across role counts with 
   const dir = mkdtempSync(join(tmpdir(), 'rd-t29-counts-'));
   try {
     const dbPath = join(dir, 'world.sqlite');
-    const db = openWorldDatabase({ path: dbPath, world, testSkipFullfsync: true });
+    const db = openWorldDatabase({ path: dbPath, world, testSkipSync: true });
     try {
       const writer = worldTransactions(db, world);
       const caller = { source: world, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };

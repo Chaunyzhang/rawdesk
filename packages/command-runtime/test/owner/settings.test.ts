@@ -1,5 +1,5 @@
 import { createHash, generateKeyPairSync, randomBytes, sign, verify } from 'node:crypto';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterAll, beforeEach, expect, it } from 'vitest';
 import { canonicalJson } from '@rawdesk/contracts/base';
 import { getValidator as accounting } from '@rawdesk/contracts/accounting/validate';
 import { desktopEnrollmentBytes, ownerChallengeBytes, ownerOperationBytes,
@@ -34,10 +34,20 @@ const notice: SettingsChange = { method: 'notifications.configure', expectedVers
 const batch = (...changes: ApplySettingsParams['changes']) => ({
   protocolMajor: 1, commandId: 'save', method: 'owner.applySettings' as const, target, params: { changes },
 });
-let db: ReturnType<typeof openWorldDatabase>;
+let db: ReturnType<typeof openWorldDatabase> | undefined;
+let resetSql = '';
 let writer: ReturnType<typeof worldTransactions>;
 beforeEach(() => {
-  db = openWorldDatabase({ path: ':memory:', world: target });
+  if (!db || !db.isOpen) {
+    db = openWorldDatabase({ path: ':memory:', world: target });
+    const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'world_state'")
+      .all() as { name: string }[]).map(r => r.name);
+    resetSql = 'BEGIN IMMEDIATE;\n' + tables.map(t => `DELETE FROM "${t}";`).join('\n') +
+      '\nUPDATE world_state SET commit_sequence=0 WHERE singleton=1;\nCOMMIT;';
+  } else {
+    if (db.isTransaction) db.exec('ROLLBACK');
+    db.exec(resetSql);
+  }
   const putOrgRow = db.prepare('INSERT INTO current_rows (domain, id, version, value_json, commit_sequence) VALUES (?, ?, 1, ?, 0)');
   putOrgRow.run('organization.world', target.worldId, JSON.stringify({
     world: target, organization: { archived: false, values: { executionScope: { scope: 'world', worldId: target.worldId }, relations: [] } },
@@ -50,8 +60,8 @@ beforeEach(() => {
   }
   writer = worldTransactions(db, target);
 });
-afterEach(() => db.close());
-const rows = (domain: string) => db.prepare('SELECT value_json FROM current_rows WHERE domain=? ORDER BY id').all(domain)
+afterAll(() => { db?.close(); db = undefined; });
+const rows = (domain: string) => db!.prepare('SELECT value_json FROM current_rows WHERE domain=? ORDER BY id').all(domain)
   .map(row => JSON.parse(String(row.value_json)));
 function signed(command: ReturnType<typeof batch>) {
   const issued = issueOwnerChallenge(writer, { ...command, commandId: 'issue', method: 'owner.challenge',
@@ -84,7 +94,7 @@ it('reports the second version conflict and commits none of the three settings o
   expect(submit(command)).toMatchObject({ error: { code: 'WRITE_CONFLICT', location: 'params.changes[1].expectedVersion' } });
   for (const domain of ['budget.limit', 'budget.ledger', 'privacy.grant', 'notifications.settings', 'owner.decision'])
     expect(rows(domain)).toEqual([]);
-  expect(db.prepare("SELECT 1 FROM command_receipts WHERE command_id='save'").get()).toBeUndefined();
+  expect(db!.prepare("SELECT 1 FROM command_receipts WHERE command_id='save'").get()).toBeUndefined();
 });
 
 it('checks the before values shown to the owner and uses the domain rule writer', () => {
@@ -117,11 +127,11 @@ it('accepts only the enrolled desktop credential for budget and keeps it out of 
   expect(rows('owner.decision')).toEqual([]);
   expect(rows('owner.challenge')).toEqual([]);
   expect(rows('owner.desktopAuthorization')).toHaveLength(1);
-  const saved = db.prepare('SELECT request_json FROM command_receipts WHERE command_id=?').get(bound.commandId);
+  const saved = db!.prepare('SELECT request_json FROM command_receipts WHERE command_id=?').get(bound.commandId);
   expect(JSON.parse(String(saved?.request_json)).params).toEqual(save.params);
   for (const field of [desktop.credential, desktop.endorsement]) {
-    expect(db.prepare("SELECT 1 FROM current_rows WHERE instr(value_json,?)>0").get(field)).toBeUndefined();
-    expect(db.prepare("SELECT 1 FROM events WHERE instr(event_json,?)>0").get(field)).toBeUndefined();
+    expect(db!.prepare("SELECT 1 FROM current_rows WHERE instr(value_json,?)>0").get(field)).toBeUndefined();
+    expect(db!.prepare("SELECT 1 FROM events WHERE instr(event_json,?)>0").get(field)).toBeUndefined();
   }
 });
 
@@ -136,10 +146,10 @@ it.each<BudgetLimitEdit['scope']>([scope, { kind: 'node', scopeId: 'sales', curr
   }
   expect(save(0, 0)).toMatchObject({ status: 'applied' });
   const id = ledgerId(budgetScope);
-  db.prepare("UPDATE current_rows SET value_json=json_set(value_json,'$.used',12,'$.reserved',3,'$.notified',100) WHERE domain='budget.ledger' AND id=?").run(id);
+  db!.prepare("UPDATE current_rows SET value_json=json_set(value_json,'$.used',12,'$.reserved',3,'$.notified',100) WHERE domain='budget.ledger' AND id=?").run(id);
   expect(save(budgetScope.kind === 'node' ? 'unlimited' : null, 1)).toMatchObject({ result: { version: 2 } });
   expect(rows('budget.limit')).toEqual([{ scope: budgetScope }]);
-  const event = db.prepare("SELECT event_json FROM events WHERE event_json->>'$.kind'='budget.limitChanged' ORDER BY commit_sequence DESC LIMIT 1").get();
+  const event = db!.prepare("SELECT event_json FROM events WHERE event_json->>'$.kind'='budget.limitChanged' ORDER BY commit_sequence DESC LIMIT 1").get();
   expect(JSON.parse(String(event?.event_json))).toMatchObject({ commandId: 'limit/1',
     data: { scope: budgetScope, previousLimit: 0, limit: null, version: 2 } });
   writer.commit({ ...batch(notice), commandId: 'inspect' }, caller, tx => {

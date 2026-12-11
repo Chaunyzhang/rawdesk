@@ -96,15 +96,14 @@ it.each(['disconnect', 'reattach', 'open', 'report failure'])('releases an unans
     if (method === 'resource' || method === 'credentials') return respond({});
     observed.emit(method, message);
   }
-  vi.stubEnv('RAWDESK_INSTANCE_ID', device.instanceId);
   vi.stubGlobal('process', Object.create(process, { send: { value: send }, connected: { value: true },
     on: { value: carrier.on.bind(carrier) }, once: { value: carrier.once.bind(carrier) } }));
-  serveSharedHost('host');
+  serveSharedHost('host', device.instanceId);
   onTestFinished(async () => {
     const closed = once(observed, 'closed');
     deliver({ method: 'releaseSession' });
     try { await closed; }
-    finally { vi.unstubAllGlobals(); vi.unstubAllEnvs(); await rm(dir, { recursive: true, force: true }); }
+    finally { vi.unstubAllGlobals(); await rm(dir, { recursive: true, force: true }); }
   });
 
   const opened = once(observed, 'opened');

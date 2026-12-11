@@ -15,7 +15,7 @@ import type { RoundRef } from '@rawdesk/contracts/round';
 import { reconcileAction } from '../../src/execution/provider-requests.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { put } from '../../src/execution/wake.js';
-import { borrowFinalReaders } from './office.js';
+import { createFinalReaders } from '../../src/runtime/final-reader.js';
 import { worldReaders, sessionReadContext } from '../../src/runtime/readers.js';
 import { controls as ownerControls } from '../../src/runtime/owner-control.js';
 import { worldFile, type Start } from '../../src/runtime/writer-config.js';
@@ -25,7 +25,7 @@ import { borrowMemoryWorldDb } from './db-pool.js';
 export function approvalWorld(root: string, inProcess = false, controls = new Map()) {
   const db = inProcess
     ? borrowMemoryWorldDb(world, false).db
-    : openWorldDatabase({ world, path: join(root, 'world.sqlite'), testSkipFullfsync: true });
+    : openWorldDatabase({ world, path: join(root, 'world.sqlite'), testSkipSync: true });
   const writer = worldTransactions(db, world);
   const commit = worldCommit(writer, world, owner);
   const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
@@ -71,15 +71,17 @@ export function approvalWorld(root: string, inProcess = false, controls = new Ma
       return db.prepare("SELECT value_json FROM current_rows WHERE domain='conversations.message' AND value_json->>'$.body' LIKE ?").all('%' + reason)
         .map(row => JSON.parse(String(row.value_json)));
     },
-    async publicCard(actionId: string, _entry: URL) {
-      const readers = borrowFinalReaders();
+    async publicCard(actionId: string, entry: URL) {
+      const readers = createFinalReaders(entry);
       const directory = dirname(worldFile(options, world.worldId));
       mkdirSync(dirname(directory), { recursive: true });
       if (!existsSync(directory)) symlinkSync(root, directory, process.platform === 'win32' ? 'junction' : 'dir');
-      const read = worldReaders(options, ownerControls(options, new SharedArrayBuffer(197)), readers)['approvals.read']!;
-      const context = sessionReadContext(world, () => { throw Error('Unexpected snapshot'); });
-      const wire = { protocolMajor: 1, method: 'approvals.read', target: world, commandId: randomUUID(), params: { actionId } };
-      for await (const response of read(wire, { ...context, caller: owner })) return response;
+      try {
+        const read = worldReaders(options, ownerControls(options, new SharedArrayBuffer(197)), readers)['approvals.read']!;
+        const context = sessionReadContext(world, () => { throw Error('Unexpected snapshot'); });
+        const wire = { protocolMajor: 1, method: 'approvals.read', target: world, commandId: randomUUID(), params: { actionId } };
+        for await (const response of read(wire, { ...context, caller: owner })) return response;
+      } finally { await readers.closeFinalReaders(); }
     },
     decideHere(command: ReturnType<typeof signed>, observed: Parameters<typeof lookupTool>[0]) {
       return executeApprovalOwnerChange(writer, command as Parameters<typeof executeApprovalOwnerChange>[1], owner, control, lookupTool(observed));

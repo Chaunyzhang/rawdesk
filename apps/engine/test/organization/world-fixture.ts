@@ -18,7 +18,9 @@ import { readWorldView } from '../../src/runtime/world-views.js';
 import type { Start } from '../../src/runtime/writer-config.js';
 import { createSessionTools } from '../../src/mcp/server.js';
 import { mailHandlers, readRoster } from '../../src/server.js';
-import { borrowDiskWorldDb } from '../support/db-pool.js';
+import { borrowDiskWorldDb, drainDbPools } from '../support/db-pool.js';
+
+export { drainDbPools };
 
 export function worldProof() {
   const instance = { deviceId: 'i9-host', instanceId: 'i9-dev' };

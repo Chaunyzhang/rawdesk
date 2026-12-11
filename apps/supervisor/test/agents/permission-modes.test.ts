@@ -65,7 +65,7 @@ it('writes permissionModes into agent-models.json from probes and from observed 
 
   const installation = { configRef: 'ref-agy', driverId: 'agy', executable: '/bin/agy', configDir: '/config/agy', driverVersion: 'd1' };
   await recordObservedModels(root, installation, { models: [gemini], permissionModes: agyModes,
-    sourceRef: 'acp/new', observedAtMs: 200, executableVersion: '1.5.27' });
+    sourceRef: 'acp/new', observedAtMs: 200, executableVersion: '1.5.27' }, { testSkipSync: true });
   expect(validTable(tables()['ref-agy'])).toBe(true);
   expect(tables()['ref-agy']!.permissionModes).toEqual(agyModes);
 });
@@ -74,12 +74,12 @@ it('preserves prior agy permissionModes and isDefault markers when a later sessi
   const installation = { configRef: 'ref-agy', driverId: 'agy', executable: '/bin/agy', configDir: '/config/agy', driverVersion: 'd1' };
   // First new session records full models + permissionModes with isDefault.
   await recordObservedModels(root, installation, { models: [gemini], permissionModes: agyModes,
-    sourceRef: 'acp/new', observedAtMs: 100, executableVersion: '1.5.27' });
+    sourceRef: 'acp/new', observedAtMs: 100, executableVersion: '1.5.27' }, { testSkipSync: true });
   expect(tables()['ref-agy']!.permissionModes).toEqual(agyModes);
 
   // Later session of the same version reports models without permissionModes -> keep previous permissionModes.
   await recordObservedModels(root, installation, { models: [gemini],
-    sourceRef: 'acp/load', observedAtMs: 200, executableVersion: '1.5.27' });
+    sourceRef: 'acp/load', observedAtMs: 200, executableVersion: '1.5.27' }, { testSkipSync: true });
   expect(tables()['ref-agy']!.permissionModes).toEqual(agyModes);
 
   // Resumed session reports modes without isDefault -> preserve prior isDefault on matching mode.
@@ -88,7 +88,7 @@ it('preserves prior agy permissionModes and isDefault markers when a later sessi
     { mode: 'plan', displayName: 'Plan', asks: true },
   ];
   await recordObservedModels(root, installation, { models: [gemini], permissionModes: withoutDefault,
-    sourceRef: 'acp/resume', observedAtMs: 300, executableVersion: '1.5.27' });
+    sourceRef: 'acp/resume', observedAtMs: 300, executableVersion: '1.5.27' }, { testSkipSync: true });
   expect(tables()['ref-agy']!.permissionModes).toEqual(agyModes);
   expect(validTable(tables()['ref-agy'])).toBe(true);
 });

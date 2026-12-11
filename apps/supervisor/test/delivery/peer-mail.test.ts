@@ -156,7 +156,7 @@ it('an executor neither advertises nor accepts world mail on a verified control 
     const address = installLocalIdentity(endpoint, 'executor');
     const keys = identity(address);
     const executor: PeerIdentity = { address, mode: 'executor', fingerprint: keys.fingerprint, allowedWorlds: [A] };
-    const trust = deviceTrustLog(endpoint.instanceRoot, address);
+    const trust = deviceTrustLog(endpoint.instanceRoot, address, { testSkipSync: true });
     try {
       const decisionId = randomUUID(), challengeId = randomUUID(), commandId = randomUUID();
       trust.append({ kind: 'decision', commandId, controlId: 'fixture-control', digest: 'a'.repeat(64), paired: true,

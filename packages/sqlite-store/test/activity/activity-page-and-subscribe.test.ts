@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { expect, it, onTestFinished } from 'vitest';
+import { afterAll, expect, it, onTestFinished } from 'vitest';
 import { originalId } from '@rawdesk/command-runtime/work-ports';
 import type { ExclusivePosition, Message, MessageAuthor, RecipientReceipt, RoleAddress } from '@rawdesk/contracts/base';
 import { openRoleActivityRead } from '../../src/role-activity-read.js';
@@ -35,14 +35,24 @@ interface PooledWal {
 }
 
 const walPool: PooledWal[] = [];
-const allocatedDirs: string[] = [];
-process.once('exit', () => {
-  while (walPool.length > 0) {
-    const slot = walPool.pop()!;
-    try { if (slot.reader.isOpen) slot.rawReaderClose.call(slot.reader); } catch {}
-    try { if (slot.db.isOpen) slot.rawClose.call(slot.db); } catch {}
+const activeSlots = new Set<PooledWal>();
+const allocatedDirs = new Set<string>();
+
+function destroySlot(slot: PooledWal): void {
+  activeSlots.delete(slot);
+  try { if (slot.reader.isOpen) slot.rawReaderClose.call(slot.reader); } catch {}
+  try { if (slot.db.isOpen) slot.rawClose.call(slot.db); } catch {}
+  allocatedDirs.delete(slot.dir);
+  try { rmSync(slot.dir, { recursive: true, force: true }); } catch {}
+}
+
+afterAll(() => {
+  for (const slot of walPool.splice(0)) destroySlot(slot);
+  for (const slot of [...activeSlots]) destroySlot(slot);
+  for (const dir of [...allocatedDirs]) {
+    allocatedDirs.delete(dir);
+    try { rmSync(dir, { recursive: true, force: true }); } catch {}
   }
-  for (const dir of allocatedDirs) rmSync(dir, { recursive: true, force: true });
 });
 
 function withDb(run: (ctx: {
@@ -73,9 +83,9 @@ function withDb(run: (ctx: {
   }
   if (!slot) {
     const dir = mkdtempSync(join(tmpdir(), 'rd-g10-unit-'));
-    allocatedDirs.push(dir);
+    allocatedDirs.add(dir);
     const dbPath = join(dir, 'world.sqlite');
-    const db = openWorldDatabase({ path: dbPath, world, testSkipFullfsync: true });
+    const db = openWorldDatabase({ path: dbPath, world, testSkipSync: true });
     const reader = new DatabaseSync(dbPath, { readOnly: true });
     const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'world_state'")
       .all() as { name: string }[]).map(row => row.name);
@@ -92,6 +102,7 @@ function withDb(run: (ctx: {
       schemaCount,
       resetSql: 'BEGIN IMMEDIATE;\n' + tables.map(t => `DELETE FROM "${t}";`).join('\n') + '\nCOMMIT;',
     };
+    activeSlots.add(slot);
   }
 
   let released = false;

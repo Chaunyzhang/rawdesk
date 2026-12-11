@@ -37,12 +37,28 @@ interface PlacementSlot {
 }
 
 const placementPool: PlacementSlot[] = [];
-const allPlacementRoots: string[] = [];
-process.once('exit', () => {
-  for (const dir of allPlacementRoots.splice(0)) {
+const allPlacementRoots = new Set<string>();
+const allPlacementSlots = new Set<PlacementSlot>();
+
+function destroyPlacementSlot(slot: PlacementSlot): void {
+  allPlacementSlots.delete(slot);
+  try { if (slot.reader.isOpen) slot.reader.close(); } catch {}
+  try { if (slot.db.isOpen) slot.db.close(); } catch {}
+  allPlacementRoots.delete(slot.root);
+  try { rmSync(slot.root, { recursive: true, force: true }); } catch {}
+}
+
+export function drainPlacementPool(): void {
+  for (const slot of placementPool.splice(0)) destroyPlacementSlot(slot);
+  for (const slot of [...allPlacementSlots]) destroyPlacementSlot(slot);
+  for (const dir of [...allPlacementRoots]) {
+    allPlacementRoots.delete(dir);
     try { rmSync(dir, { recursive: true, force: true }); } catch {}
   }
-});
+}
+
+const g = globalThis as Record<symbol, Set<() => unknown> | undefined>;
+(g[Symbol.for('rawdesk.testPoolCleanups')] ??= new Set()).add(drainPlacementPool);
 
 function acquirePlacementSlot(): { slot: PlacementSlot; release: () => void } {
   let slot: PlacementSlot | undefined;
@@ -51,9 +67,7 @@ function acquirePlacementSlot(): { slot: PlacementSlot; release: () => void } {
     if (!candidate.db.isOpen || !candidate.reader.isOpen ||
         candidate.db.prepare !== candidate.rawPrepare || candidate.db.exec !== candidate.rawExec ||
         !existsSync(candidate.path)) {
-      try { if (candidate.reader.isOpen) candidate.reader.close(); } catch {}
-      try { if (candidate.db.isOpen) candidate.db.close(); } catch {}
-      rmSync(candidate.root, { recursive: true, force: true });
+      destroyPlacementSlot(candidate);
       continue;
     }
     try {
@@ -67,14 +81,12 @@ function acquirePlacementSlot(): { slot: PlacementSlot; release: () => void } {
       candidate.rawExec.call(candidate.db, candidate.resetSql);
       slot = candidate;
     } catch {
-      try { if (candidate.reader.isOpen) candidate.reader.close(); } catch {}
-      try { if (candidate.db.isOpen) candidate.db.close(); } catch {}
-      rmSync(candidate.root, { recursive: true, force: true });
+      destroyPlacementSlot(candidate);
     }
   }
   if (!slot) {
     const root = mkdtempSync(join(tmpdir(), 'rawdesk-s3-placement-'));
-    allPlacementRoots.push(root);
+    allPlacementRoots.add(root);
     const hostRoot = join(root, 'host'), peerRoot = join(root, 'executor');
     mkdirSync(hostRoot); mkdirSync(peerRoot);
     const path = join(hostRoot, 'world.db');
@@ -87,6 +99,7 @@ function acquirePlacementSlot(): { slot: PlacementSlot; release: () => void } {
     const resetSql = 'BEGIN IMMEDIATE;\n' + tables.map(t => `DELETE FROM "${t}";`).join('\n') + '\nUPDATE world_state SET commit_sequence=0 WHERE singleton=1;\nCOMMIT;';
     const reader = new DatabaseSync(path, { readOnly: true });
     slot = { root, hostRoot, peerRoot, path, db, reader, rawPrepare, rawExec, resetSql };
+    allPlacementSlots.add(slot);
   }
   const active = slot;
   let released = false;
@@ -95,9 +108,7 @@ function acquirePlacementSlot(): { slot: PlacementSlot; release: () => void } {
     released = true;
     if (!active.db.isOpen || !active.reader.isOpen ||
         active.db.prepare !== active.rawPrepare || active.db.exec !== active.rawExec) {
-      try { if (active.reader.isOpen) active.reader.close(); } catch {}
-      try { if (active.db.isOpen) active.db.close(); } catch {}
-      rmSync(active.root, { recursive: true, force: true });
+      destroyPlacementSlot(active);
       return;
     }
     placementPool.push(active);

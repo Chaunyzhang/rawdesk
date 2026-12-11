@@ -243,32 +243,58 @@ function logSelectedFiles(entries, cargoFiles) {
 }
 
 const heavyLogicHints = new Map([
-  ['apps/supervisor/test/performance/small-db-proofs.test.ts', 1350],
-  ['apps/supervisor/test/hosts/peer-admission.test.ts', 1100],
-  ['apps/engine/test/attachments/attachments.test.ts', 770],
-  ['apps/engine/test/runtime/build-handoff.test.ts', 710],
-  ['apps/engine/test/assignments/final-reader-wiring.test.ts', 620],
-  ['apps/engine/test/handoff/summary.test.ts', 570],
-  ['packages/command-runtime/test/mailbox/peer-mail.test.ts', 560],
-  ['apps/engine/test/attachments/upload.test.ts', 550],
-  ['apps/supervisor/test/workspaces/workspace-files.test.ts', 530],
-  ['packages/system-integrations/test/worktrees/worktree-holder.test.ts', 480],
-  ['apps/engine/test/remote/peer-round.test.ts', 460],
-  ['packages/system-integrations/test/files/file-exchange.test.ts', 455],
-  ['apps/supervisor/test/agents/executor-startup.test.ts', 435],
-  ['apps/supervisor/test/install/first-install.test.ts', 430],
-  ['apps/supervisor/test/hosts/process-identity.test.ts', 415],
-  ['apps/engine/test/handoff/peer-placement.test.ts', 380],
-  ['apps/supervisor/test/hosts/executor-rpc.test.ts', 355],
-  ['apps/engine/test/wakeups/triggers.test.ts', 350],
-  ['apps/supervisor/test/performance/scheduling-and-load.test.ts', 345],
-  ['apps/engine/test/performance/first-page-and-delivery-work.test.ts', 335],
+  ['apps/supervisor/test/performance/small-db-proofs.test.ts', 1105],
+  ['apps/engine/test/attachments/upload.test.ts', 890],
+  ['apps/engine/test/runtime/build-handoff.test.ts', 850],
+  ['apps/engine/test/attachments/attachments.test.ts', 835],
+  ['packages/sqlite-store/test/inbox/mail-read.test.ts', 680],
+  ['apps/driver-host/test/sessions/form-disconnect.test.ts', 670],
+  ['apps/engine/test/handoff/summary.test.ts', 620],
+  ['packages/system-integrations/test/files/file-exchange.test.ts', 605],
+  ['packages/command-runtime/test/mailbox/peer-mail.test.ts', 570],
+  ['apps/supervisor/test/hosts/process-identity.test.ts', 545],
+  ['apps/supervisor/test/workspaces/workspace-files.test.ts', 510],
+  ['packages/system-integrations/test/worktrees/worktree-holder.test.ts', 500],
+  ['apps/supervisor/test/hosts/executor-rpc.test.ts', 495],
+  ['packages/system-integrations/test/files/files.test.ts', 475],
+  ['apps/engine/test/remote/peer-round.test.ts', 470],
+  ['apps/engine/test/mailbox/peer-mail.test.ts', 465],
+  ['apps/supervisor/test/pairing/trust.test.ts', 460],
+  ['apps/engine/test/reads/round-history.test.ts', 440],
+  ['apps/supervisor/test/install/first-install.test.ts', 410],
+  ['apps/supervisor/test/delivery/pending-and-dedupe.test.ts', 400],
+  ['apps/engine/test/wakeups/triggers.test.ts', 385],
+  ['apps/engine/test/organization/organization.test.ts', 370],
+  ['apps/supervisor/test/performance/scheduling-and-load.test.ts', 365],
+  ['packages/command-runtime/test/approvals/managed-action.test.ts', 360],
+  ['apps/engine/test/assignments/final-reader-wiring.test.ts', 345],
+  ['apps/engine/test/mailbox/intervene.test.ts', 335],
+  ['apps/engine/test/handoff/hand-over.test.ts', 330],
   ['apps/engine/test/handoff/summary-room-placement.test.ts', 330],
-  ['apps/supervisor/test/pairing/trust.test.ts', 325],
-  ['packages/command-runtime/test/approvals/managed-action.test.ts', 320],
-  ['apps/engine/test/mailbox/peer-mail.test.ts', 320],
-  ['apps/engine/test/organization/organization.test.ts', 310],
-  ['apps/supervisor/test/capacity/allocation.test.ts', 305],
+  ['apps/engine/test/handoff/peer-placement.test.ts', 325],
+  ['apps/supervisor/test/hosts/peer-admission.test.ts', 315],
+  ['apps/engine/test/performance/first-page-and-delivery-work.test.ts', 315],
+  ['apps/supervisor/test/capacity/allocation.test.ts', 315],
+  ['apps/engine/test/mailbox/peer-mail-recovery.test.ts', 310],
+  ['apps/engine/test/approvals/owner-ask.test.ts', 310],
+  ['apps/engine/test/reads/mailbox-pagination-and-stream.test.ts', 290],
+  ['apps/supervisor/test/attachments/attachments-and-release.test.ts', 280],
+  ['packages/search-views/test/activity/role-activity.test.ts', 265],
+  ['apps/supervisor/test/approvals/subagent-hooks.test.ts', 265],
+  ['packages/sqlite-store/test/transactions/transaction.test.ts', 250],
+  ['apps/engine/test/organization/role-upfront-tools.test.ts', 240],
+  ['apps/engine/test/mailbox/unsent-streak.test.ts', 235],
+  ['apps/engine/test/reads/reconciliation-blind-and-drafts.test.ts', 230],
+  ['packages/sqlite-store/test/collaboration/collaboration.test.ts', 230],
+  ['apps/engine/test/rounds/peer-receipt-defer.test.ts', 230],
+  ['packages/sqlite-store/test/activity/read-path-bounded.test.ts', 225],
+  ['apps/engine/test/mailbox/peer-mail-cancellation.test.ts', 215],
+  ['apps/engine/test/rounds/open-recovery.test.ts', 215],
+  ['apps/engine/test/mailbox/terminal-reply.test.ts', 215],
+  ['apps/engine/test/organization/skills.test.ts', 210],
+  ['apps/engine/test/reads/inbox-and-system-bounded.test.ts', 210],
+  ['packages/diagnostics/test/timing/delivery-timing.test.ts', 205],
+  ['packages/sqlite-store/test/collection/peer-letters.test.ts', 200],
 ]);
 
 function ensureCompileCache() {
@@ -303,7 +329,7 @@ function classifyLogicProjects(files, setupFiles, exclude, maxWorkers) {
         if (!raw.startsWith('.')) continue;
         const base = resolve(dir, raw);
         for (const candidate of [base, base.replace(/\.js$/, '.ts'), base + '.ts']) {
-          if (existsSync(candidate) && candidate.includes('/test/')) stack.push(candidate);
+          if (existsSync(candidate) && portable(candidate).includes('/test/')) stack.push(candidate);
         }
       }
     }
@@ -438,7 +464,7 @@ async function runB(values) {
     const envWorkers = process.env.VITEST_MAX_WORKERS ? Number(process.env.VITEST_MAX_WORKERS) : undefined;
     const logicInclude = [...new Set([...commonSet, ...selectedLogic, ...fields.map(row => row.b.path)])];
     const logicExclude = [...configDefaults.exclude, stageTests, ...(noSlice ? [sliceTests, dispatchSlice, mailboxSliceTest] : [])];
-    const logicSetup = [join(root, catalogDir, 'assertion-count.mjs')];
+    const logicSetup = [join(root, catalogDir, 'assertion-count.mjs'), join(root, 'scripts/test-pool-cleanup.mjs')];
     const logicProjects = classifyLogicProjects(logicInclude, logicSetup, logicExclude, envWorkers);
     await timed('summary', async () => {
       ctx = await createVitest('test', {
@@ -466,9 +492,9 @@ async function runB(values) {
 
     for (const part of ['common', 'selected', 'field']) {
       await timed(part, async () => {
-        // Static checks and Rust unit tests can use idle cores while the 2-worker Vitest logic tests run.
+        // Static checks and Rust unit tests run during common's 10s budget while 2-worker Vitest runs cleanly in selected.
         const checks = part === 'common' ? staticChecks().catch(error => errors.push(error.message)) : undefined;
-        const cargoRun = part === 'selected' && runCargo ? cargoAsync('test').catch(error => errors.push(error.message)) : undefined;
+        const cargoRun = part === 'common' && runCargo ? cargoAsync('test').catch(error => errors.push(error.message)) : undefined;
         try {
           const specs = groups[part];
           let filesCount = specs.length;
@@ -482,7 +508,7 @@ async function runB(values) {
               root, run: true, watch: false, maxWorkers: 2,
               include: selectedSlices,
               exclude: [...configDefaults.exclude, stageTests],
-              setupFiles: [join(root, catalogDir, 'assertion-count.mjs')], provide: { fieldRoot: root, fieldCases: cases },
+              setupFiles: logicSetup, provide: { fieldRoot: root, fieldCases: cases },
             });
             try {
               await sliceCtx.init();
@@ -537,19 +563,20 @@ async function main() {
     : common ? [...commonTests, localProof] : [...projects.map(dir => pattern(portable(dir))), localProof, 'scripts/test/field-regressions/*.slice.test.ts'];
   const exclude = [...configDefaults.exclude, ...(stage ? [] : [stageTests])];
   const vitest = options => startVitest('test', [], { root, run: true, watch: false, ...(envWorkers !== undefined && { maxWorkers: envWorkers }), ...options });
+  const cleanupSetup = [join(root, 'scripts/test-pool-cleanup.mjs')];
   let checkError;
   const checks = common ? staticChecks().catch(error => { checkError = error; }) : undefined;
   if (common) {
-    await vitest({ projects: classifyLogicProjects(include, [], exclude, envWorkers) });
+    await vitest({ projects: classifyLogicProjects(include, cleanupSetup, exclude, envWorkers) });
   } else if (full && !process.env.VITEST_MAX_WORKERS) {
     // Without VITEST_MAX_WORKERS Vitest uses one worker per core, less one. Logic files keep that default; files that
     // start engines, hosts and proxies (*.slice.test.ts and test/slice-*/) then run on 2 workers, the
     // count every pipeline gate uses for slices on a shared 15-core Mac. One per core overloads the machine.
-    await vitest({ include, exclude: [...exclude, sliceTests, '**/slice-*/**'] });
+    await vitest({ include, setupFiles: cleanupSetup, exclude: [...exclude, sliceTests, '**/slice-*/**'] });
     await vitest({ include: [...projects.flatMap(dir => [portable(dir) + '/test/' + sliceTests,
       portable(dir) + '/test/**/slice-*/**/*.{test,spec}.{ts,tsx}']),
-      'scripts/test/field-regressions/*.slice.test.ts'], exclude, maxWorkers: 2 });
-  } else await vitest({ include, exclude });
+      'scripts/test/field-regressions/*.slice.test.ts'], setupFiles: cleanupSetup, exclude, maxWorkers: 2 });
+  } else await vitest({ include, setupFiles: cleanupSetup, exclude });
   if (checks) {
     await checks;
     if (checkError) throw checkError;

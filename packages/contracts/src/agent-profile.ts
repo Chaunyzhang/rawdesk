@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { lstat, mkdir, readlink, symlink, unlink } from 'node:fs/promises';
-import { homedir, tmpdir, userInfo } from 'node:os';
+import os from 'node:os';
 import { posix, win32 } from 'node:path';
 import type { AccountState } from '../generated/driver/types.js';
 import type { AgentLoginLaunch, AgentModelTable, LocalAgent } from '../generated/harness/types.js';
@@ -116,9 +116,9 @@ export function runWithTestProfileEnv<T>(env: Record<string, string | undefined>
 export async function officialEnvironment(driver: string, configDir: string, instanceRoot: string, login = false) {
   const envSource = testProfileEnv.getStore();
   const readEnv = (key: string) => (envSource && Object.hasOwn(envSource, key) ? envSource[key] : process.env[key]);
-  const personalHome = readEnv('HOME') ?? homedir();
-  const { username } = userInfo();
-  const env: Record<string, string> = { HOME: personalHome, USER: username, LOGNAME: username, TMPDIR: tmpdir() };
+  const personalHome = (envSource && Object.hasOwn(envSource, 'HOME') ? envSource.HOME : undefined) ?? os.homedir();
+  const { username } = os.userInfo();
+  const env: Record<string, string> = { HOME: personalHome, USER: username, LOGNAME: username, TMPDIR: os.tmpdir() };
   for (const key of ['PATH', 'SystemRoot', 'ComSpec', 'PATHEXT', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA',
     'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'DISPLAY', 'WAYLAND_DISPLAY', 'LANG', 'TERM']) {
     const value = readEnv(key);

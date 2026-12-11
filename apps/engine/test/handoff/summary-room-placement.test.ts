@@ -1,12 +1,14 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, expect, it, vi } from 'vitest';
 import type { Receipt } from '@rawdesk/contracts/base';
 import { registerAccount } from '@rawdesk/occupancy/accounts';
 import type { calibrationFor } from '@rawdesk/occupancy/handoff-input';
 import { refreshExecutionConfig } from '../../src/execution/account-config.js';
 import { business, editor, host } from '../support/world.js';
-import { execution, setup } from './peer-placement-fixture.js';
+import { drainPlacementPool, execution, setup } from './peer-placement-fixture.js';
+
+afterAll(() => { drainPlacementPool(); });
 
 // The shipped table is empty. The test puts its own entries in front of the real lookup without changing worldPlacement.
 type CalibrationEntry = NonNullable<Parameters<typeof calibrationFor>[2]>[number];

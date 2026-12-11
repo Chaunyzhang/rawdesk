@@ -17,7 +17,7 @@ const ownerCaller = { source: world, principal: 'owner' as const, subjectId: 'ow
 it('reads cursor-paginated mailbox pages and exclusive change updates at the same world watermark', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'mail-read-'));
   const options = { path: join(dir, 'world.sqlite'), world };
-  const db = openWorldDatabase({ ...options, testSkipFullfsync: true });
+  const db = openWorldDatabase({ ...options, testSkipSync: true });
   const reader = startWorldReader(options);
   try {
     const writer = worldTransactions(db, world);

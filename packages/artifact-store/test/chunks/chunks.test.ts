@@ -112,11 +112,13 @@ test('reopens the original upload and transfers only the durable gap', async () 
   });
 });
 
+const noSync = { syncDirectory: async () => {}, syncFile: async () => {} };
+
 test('never publishes a failed whole-file verification and can reclaim that job', async () => {
   await fixture(async (_source, destination) => {
     const wrongAsset = { ...manifest.asset, version: { ...manifest.asset.version, digest: '2'.repeat(64) } };
     const wrongTransfer = { ...transfer, asset: wrongAsset };
-    const receiver = createChunkReceiver(destination);
+    const receiver = createChunkReceiver(destination, noSync);
     await receiver.open({ ...manifest, asset: wrongAsset });
     for (const [index, chunk] of chunks.entries()) {
       await receiver.write({ transfer: wrongTransfer, chunk }, parts[index]!);
@@ -132,13 +134,13 @@ test('never publishes a failed whole-file verification and can reclaim that job'
     await writeFile(temporary, 'interrupted assembly');
     expect(await receiver.discard(wrongTransfer)).toMatchObject({ received: [], missing: chunks, ready: false });
     await expect(readFile(temporary)).rejects.toMatchObject({ code: 'ENOENT' });
-    await expect(createChunkReceiver(destination).open(manifest)).rejects.toMatchObject({ code: 'WRITE_CONFLICT' });
+    await expect(createChunkReceiver(destination, noSync).open(manifest)).rejects.toMatchObject({ code: 'WRITE_CONFLICT' });
   });
 });
 
 test('returns the last durable progress on abort and preserves it through cancel and reopen', async () => {
   await fixture(async (_source, destination) => {
-    const receiver = createChunkReceiver(destination);
+    const receiver = createChunkReceiver(destination, noSync);
     await expect(receiver.status(transfer)).rejects.toMatchObject({ code: 'WRITE_CONFLICT' });
     await expect(receiver.finish({ ...transfer, byteLength: -1 })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     const abort = new AbortController();
@@ -154,13 +156,13 @@ test('returns the last durable progress on abort and preserves it through cancel
     await expect(sendMissingChunks(channel, manifest, fixtureBlock, abort.signal))
       .rejects.toMatchObject({ cause: { name: 'AbortError' }, lastConfirmed: retained });
     expect(await receiver.cancel(transfer)).toMatchObject(retained);
-    expect(await createChunkReceiver(destination).status(transfer)).toMatchObject(retained);
+    expect(await createChunkReceiver(destination, noSync).status(transfer)).toMatchObject(retained);
   });
 });
 
 test('a pending finish returns the receiver’s actual missing blocks as a failure', async () => {
   await fixture(async (_source, destination) => {
-    const receiver = createChunkReceiver(destination);
+    const receiver = createChunkReceiver(destination, noSync);
     const channel: ChunkChannel = {
       ...receiver,
       async finish(ref, signal) {
@@ -176,7 +178,7 @@ test('a pending finish returns the receiver’s actual missing blocks as a failu
 
 test('uses the receiver’s newer progress when a write fails', async () => {
   await fixture(async (_source, destination) => {
-    const receiver = createChunkReceiver(destination);
+    const receiver = createChunkReceiver(destination, noSync);
     const channel: ChunkChannel = {
       ...receiver,
       async write(header, payload, signal) {
@@ -196,7 +198,7 @@ test('uses the receiver’s newer progress when a write fails', async () => {
 
 test('validates ready evidence, including the digest of the readable version', async () => {
   await fixture(async (_source, destination) => {
-    const receiver = createChunkReceiver(destination);
+    const receiver = createChunkReceiver(destination, noSync);
     const finished = await sendMissingChunks(receiver, manifest, fixtureBlock);
     const readableAs = finished.readableAs!;
     const wrongDigest = { ...readableAs, version: { ...readableAs.version, digest: '9'.repeat(64) } };

@@ -18,7 +18,7 @@ import { account, business, ceo, editor, fixture, global, host, office, owner, r
 
 it.each([false, true])('restart after local dispatch before tree identity, permit used = %s', async used => {
   const root = mkdtempSync(join(tmpdir(), 'rd-f05-open-')), path = join(root, 'world.sqlite');
-  let db = openWorldDatabase({ path, world, testSkipFullfsync: true });
+  let db = openWorldDatabase({ path, world, testSkipSync: true });
   onTestFinished(() => { try { if (db.isOpen) db.close(); } finally { rmSync(root, { recursive: true, force: true }); } });
   const f = fixture(db);
   const scope = business('a');
@@ -38,7 +38,7 @@ it.each([false, true])('restart after local dispatch before tree identity, permi
     return { round, frame };
   });
   db.close();
-  db = openWorldDatabase({ path, world, testSkipFullfsync: true });
+  db = openWorldDatabase({ path, world, testSkipSync: true });
   const writer = worldTransactions(db, world), commit = worldCommit(writer, world, owner);
   const state = { active: true, closing: false, relinquished: false };
   const read = (domain: string, id: string) => commit('inspect', tx => tx.readRow({ domain, id }));

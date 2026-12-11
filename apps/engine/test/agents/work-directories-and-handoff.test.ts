@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import type { RoleAddress } from '@rawdesk/contracts/base';
-import { execution, setup as remotePlacement } from '../handoff/peer-placement-fixture.js';
+import { drainPlacementPool, execution, setup as remotePlacement } from '../handoff/peer-placement-fixture.js';
 import { openLoginItems, seat } from '../support/login-seat.js';
 import { scope } from '../support/role-commands.js';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import os, { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { expect, it, vi } from 'vitest';
+import { afterAll, expect, it, vi } from 'vitest';
+
+afterAll(() => { drainPlacementPool(); });
 import { accountHandlers } from '@rawdesk/command-runtime/account-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { agentEnvironment, agyDataArguments, officialEnvironment, officialLogin, prepareAgentEnvironment, runWithTestProfileEnv, type LocalAgent, type LocalAgentList } from '@rawdesk/contracts/harness';
@@ -412,4 +414,41 @@ it('selects the unique remote login, probes carry capacity, and rejects ambiguou
   expect(await select(ceo, { loginRef: another, occupancyGeneration: 0 }, 0)).toMatchObject({ status: 'applied', result: { state: 'selected', occupancyGeneration: 0 } });
   expect(f.commit('readAlt', tx => readAccountBinding(tx, ceo, business('a'))?.selection.accountRef)).toBe(another);
   expect(await select(ceo, { loginRef: 'absent', occupancyGeneration: 0 }, 1)).toMatchObject({ error: { code: 'NOT_FOUND', location: 'params.loginRef' } });
+});
+
+it('ignores process.env.HOME in officialEnvironment unless explicitly overridden via runWithTestProfileEnv', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'rawdesk-home-fallback-'));
+  const nativeHome = join(root, 'native-home');
+  const defaultClaudeDir = join(nativeHome, '.claude');
+  const hadHome = Object.hasOwn(process.env, 'HOME');
+  const prevHome = process.env.HOME;
+  const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(nativeHome);
+  try {
+    process.env.HOME = '';
+    const emptyHomeEnv = await officialEnvironment('claude', defaultClaudeDir, root);
+    expect(emptyHomeEnv.CLAUDE_CONFIG_DIR).toBeUndefined();
+    expect(emptyHomeEnv.HOME).toBe(nativeHome);
+
+    process.env.HOME = join(root, 'bad-posix-home');
+    const badPosixEnv = await officialEnvironment('claude', defaultClaudeDir, root);
+    expect(badPosixEnv.CLAUDE_CONFIG_DIR).toBeUndefined();
+    expect(badPosixEnv.HOME).toBe(nativeHome);
+
+    await runWithTestProfileEnv({}, async () => {
+      const scopedDefault = await officialEnvironment('claude', defaultClaudeDir, root);
+      expect(scopedDefault.HOME).toBe(nativeHome);
+      expect(scopedDefault.CLAUDE_CONFIG_DIR).toBeUndefined();
+    });
+
+    await runWithTestProfileEnv({ HOME: join(root, 'explicit-test-home') }, async () => {
+      const testEnv = await officialEnvironment('claude', defaultClaudeDir, root);
+      expect(testEnv.HOME).toBe(join(root, 'explicit-test-home'));
+      expect(testEnv.CLAUDE_CONFIG_DIR).toBe(defaultClaudeDir);
+    });
+  } finally {
+    homedirSpy.mockRestore();
+    if (hadHome) process.env.HOME = prevHome;
+    else delete process.env.HOME;
+    rmSync(root, { recursive: true, force: true });
+  }
 });

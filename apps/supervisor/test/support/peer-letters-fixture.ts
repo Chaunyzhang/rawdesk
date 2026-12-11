@@ -116,7 +116,7 @@ export function sites(root: string) {
   for (const [world, site] of [[A, a], [B, b]] as const) {
     const chunkRoot = join(site.options.endpoint.instanceRoot, 'worlds', 'world-' + world.worldId, 'artifacts', 'chunks');
     mkdirSync(chunkRoot, { recursive: true });
-    receivers.set(world.worldId, createChunkReceiver(chunkRoot));
+    receivers.set(world.worldId, createChunkReceiver(chunkRoot, { syncDirectory: async () => {}, syncFile: async () => {} }));
   }
   return { a, b, state, hello, close: () => Promise.all([...opened.values()].map(site => site.close())) };
 }

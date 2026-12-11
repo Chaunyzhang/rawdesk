@@ -22,7 +22,7 @@ import { accountingVariants, checkPricePublication, executeAccountingLimit, prep
 // Use the engine's installed world writer, as in the owner authorization tests.
 const engine = createRequire(new URL('../../../../apps/engine/package.json', import.meta.url));
 const { openWorldDatabase, worldSchemaVersion } = engine('@rawdesk/sqlite-store/world-db') as {
-  openWorldDatabase(options: { path: string; world: WorldAddress; testSkipFullfsync?: true }): DatabaseSync;
+  openWorldDatabase(options: { path: string; world: WorldAddress; testSkipSync?: true }): DatabaseSync;
   worldSchemaVersion: number;
 };
 const { worldTransactions } = engine('@rawdesk/sqlite-store/writer') as {
@@ -65,7 +65,7 @@ it('keeps business and two window ledgers writable alongside both account limits
   const path = join(directory, 'world.sqlite');
   let db: DatabaseSync | undefined;
   try {
-    db = openWorldDatabase({ path, world, testSkipFullfsync: true });
+    db = openWorldDatabase({ path, world, testSkipSync: true });
     expect(Number(db.prepare('PRAGMA user_version').get()!.user_version)).toBe(worldSchemaVersion);
     const windows: LedgerScope[] = ['short', 'weekly'].map(windowId => ({ kind: 'accountWindow', scopeId: 'account', windowId }));
     const oldScopes = [business, global, ...windows];

@@ -79,7 +79,7 @@ function setupWaitWorld() {
 
 function setupPendingFixture() {
   const dir = mkdtempSync(join(tmpdir(), 'rd-g08-pend-'));
-  const db = openWorldDatabase({ path: join(dir, 'world.db'), world, testSkipFullfsync: true });
+  const db = openWorldDatabase({ path: join(dir, 'world.db'), world, testSkipSync: true });
   onTestFinished(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
 
   let failOrigin = true;

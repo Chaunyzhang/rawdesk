@@ -77,7 +77,7 @@ function setup(
     params: { workspace: ref('source') } };
   const world = worldAddressFor(creation, owner);
   const dbPath = join(path, 'world.sqlite');
-  const db = disk ? openWorldDatabase({ world, path: dbPath, testSkipFullfsync: true }) : borrowMemoryWorldDb(world, false).db;
+  const db = disk ? openWorldDatabase({ world, path: dbPath, testSkipSync: true }) : borrowMemoryWorldDb(world, false).db;
   try {
     const writer = worldTransactions(db, world, checkSessionWrite);
     const seeded = execute(writer, creation, owner, {
@@ -221,7 +221,7 @@ it('installs, updates, shares, and reimports pinned versions with durable comman
     a.db.close();
     const child = fileURLToPath(new URL('../../target/test/organization/unchanged-mail.js', import.meta.url));
     execFileSync(process.execPath, [child, a.dbPath, JSON.stringify(a.world), JSON.stringify(ref('source'))], { stdio: 'pipe' });
-    const reopened = openWorldDatabase({ world: a.world, path: a.dbPath, testSkipFullfsync: true });
+    const reopened = openWorldDatabase({ world: a.world, path: a.dbPath, testSkipSync: true });
     try {
       assert.ok(reopened.prepare("SELECT 1 FROM current_rows WHERE domain='conversations.message' AND id=?").get('previous-version-letter'));
       assert.equal(reopened.prepare("SELECT count(*) AS count FROM current_rows WHERE domain='extensions.skillVersion'").get()?.count, 2);

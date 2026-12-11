@@ -79,7 +79,7 @@ it('returns stable PEER_IDENTITY_MISMATCH error code and location fields across 
       controlId: 'owner-1',
       publicKey: Buffer.concat([Buffer.from([4]), Buffer.from(x!, 'base64url'), Buffer.from(y!, 'base64url')]).toString('base64'),
     }));
-    const trust = openDeviceTrust({ instanceId: localAddr.instanceId, instanceRoot });
+    const trust = openDeviceTrust({ instanceId: localAddr.instanceId, instanceRoot }, undefined, { testSkipSync: true });
     try {
       const code = trust.issueCode();
       const exchange = trust.exchange(code, { peer: bExpected.peer, connectionGeneration: 1 });

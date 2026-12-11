@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { BroadcastChannel } from 'node:worker_threads';
-import { expect, it, vi } from 'vitest';
+import { afterAll, expect, it, vi } from 'vitest';
 import { consumePermit } from '@rawdesk/budget/reserve';
 import { rejectRound } from '@rawdesk/command-runtime/admit-round';
 import type { Receipt, RoleAddress } from '@rawdesk/contracts/base';
@@ -16,7 +16,9 @@ import { createSessionIdentity } from '../../src/mcp/identity.js';
 import { createSessionTools } from '../../src/mcp/server.js';
 import { publicGroups } from '../../src/runtime/operation-groups.js';
 import { editor } from '../support/world.js';
-import { execution, setup, unused } from '../handoff/peer-placement-fixture.js';
+import { drainPlacementPool, execution, setup, unused } from '../handoff/peer-placement-fixture.js';
+
+afterAll(() => { drainPlacementPool(); });
 
 function applied(receipt: Receipt) {
   expect(receipt).toMatchObject({ status: 'applied' });

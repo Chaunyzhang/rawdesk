@@ -42,7 +42,7 @@ export async function cargoAsync(task) {
     child.stdout.on('data', d => chunks.push([process.stdout, d]));
     child.stderr.on('data', d => chunks.push([process.stderr, d]));
     child.on('error', reject);
-    child.on('exit', code => {
+    child.on('close', code => {
       for (const [stream, chunk] of chunks) stream.write(chunk);
       if (code === 0) done();
       else reject(Error('cargo ' + args.join(' ') + ' exited ' + code));
@@ -200,7 +200,13 @@ export function buildTestFixtures(only) {
   const pkg = join(root, 'packages/system-integrations');
   if (want('updater-build', 'updater-tests')) {
     const [swift, updater, updaterOptions] = updaterSwift('build', '--build-tests');
-    execFileSync(swift, updater, { ...updaterOptions, stdio: 'inherit' });
+    const swiftTmp = join(updaterScratch, 'tmp');
+    mkdirSync(swiftTmp, { recursive: true });
+    try {
+      execFileSync(swift, updater, { ...updaterOptions, env: { ...updaterOptions.env, TMPDIR: swiftTmp }, stdio: 'inherit' });
+    } finally {
+      rmSync(swiftTmp, { recursive: true, force: true });
+    }
   }
   if (want('confirmation-proof', 'key-agent-build', 'device-protocol-proof', 'mac-device-addon')) {
   const source = join(pkg, 'native/macos/key-agent');
@@ -217,10 +223,16 @@ export function buildTestFixtures(only) {
     '--cache-path', join(fixture, 'cache'), '--config-path', join(fixture, 'config'),
     '--security-path', join(fixture, 'security'), '--manifest-cache', 'local',
     '--product', 'RawDeskKeyAgent'];
-  const options = { cwd: fixture, env: { ...process.env, CLANG_MODULE_CACHE_PATH: join(fixture, 'modules') } };
-  execFileSync('/usr/bin/swift', args, { ...options, stdio: 'inherit' });
-  const bin = execFileSync('/usr/bin/swift', [...args, '--show-bin-path'], { ...options, encoding: 'utf8' }).trim();
-  publishFixtureExecutable(join(bin, 'RawDeskKeyAgent'), fixtures['confirmation-proof']);
+  const swiftTmp = join(fixture, 'tmp');
+  mkdirSync(swiftTmp, { recursive: true });
+  const options = { cwd: fixture, env: { ...process.env, CLANG_MODULE_CACHE_PATH: join(fixture, 'modules'), TMPDIR: swiftTmp } };
+  try {
+    execFileSync('/usr/bin/swift', args, { ...options, stdio: 'inherit' });
+    const bin = execFileSync('/usr/bin/swift', [...args, '--show-bin-path'], { ...options, encoding: 'utf8' }).trim();
+    publishFixtureExecutable(join(bin, 'RawDeskKeyAgent'), fixtures['confirmation-proof']);
+  } finally {
+    rmSync(swiftTmp, { recursive: true, force: true });
+  }
   }
 
   const buildIfChanged = (name, outputs, inputs, build, extra = '') => {
@@ -343,8 +355,11 @@ export function buildTestFixtures(only) {
     const cacheDir = process.env.PNPM_CONFIG_CACHE_DIR || (process.env.XDG_CACHE_HOME
       ? join(process.env.XDG_CACHE_HOME, 'pnpm') : join(home, 'Library/Caches/pnpm'));
     const corepackHome = process.env.COREPACK_HOME || join(home, '.cache/node/corepack');
+    const pkgTmp = join(installFixture, 'tmp');
+    mkdirSync(pkgTmp, { recursive: true });
     const env = {
       ...process.env,
+      TMPDIR: pkgTmp,
       CLANG_MODULE_CACHE_PATH: join(installFixture, 'modules'),
       PNPM_CONFIG_OFFLINE: 'true',
       PNPM_CONFIG_STORE_DIR: storeDir,
@@ -352,9 +367,13 @@ export function buildTestFixtures(only) {
       COREPACK_ENABLE_NETWORK: '0',
       ...(existsSync(corepackHome) && { COREPACK_HOME: corepackHome }),
     };
-    execFileSync(process.execPath, ['--input-type=module', '-e',
-      "import { packageMac } from './scripts/package-macos.mjs'; await packageMac(...process.argv.slice(1));",
-      'dev-f09', canonicalInstallRoot, openSourcePkg], { cwd: root, env, stdio: 'inherit' });
+    try {
+      execFileSync(process.execPath, ['--input-type=module', '-e',
+        "import { packageMac } from './scripts/package-macos.mjs'; await packageMac(...process.argv.slice(1));",
+        'dev-f09', canonicalInstallRoot, openSourcePkg], { cwd: root, env, stdio: 'inherit' });
+    } finally {
+      rmSync(pkgTmp, { recursive: true, force: true });
+    }
   });
   const identitySource = join(root, 'packages/process-platform/native/macos/process-identity.c');
   const identityFlags = ['-std=c17', '-O2', '-lproc'];

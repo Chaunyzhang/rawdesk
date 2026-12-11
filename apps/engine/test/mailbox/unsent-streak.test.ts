@@ -199,7 +199,7 @@ it('persists backoff deadlines in storage and resumes the remaining wait after a
   const dir = mkdtempSync(join(tmpdir(), 'rawdesk-unsent-restart-'));
   const dbPath = join(dir, 'world.sqlite');
   let clockMs = Date.parse('2026-12-09T11:00:00Z');
-  const firstDb = openWorldDatabase({ path: dbPath, world, testSkipFullfsync: true });
+  const firstDb = openWorldDatabase({ path: dbPath, world, testSkipSync: true });
   const first = fixture(firstDb);
   let closedFirst = false;
   let reopenDb: ReturnType<typeof openWorldDatabase> | undefined;
@@ -239,7 +239,7 @@ it('persists backoff deadlines in storage and resumes the remaining wait after a
   closedFirst = true;
 
   const restartAt = clockMs + 20_000;
-  reopenDb = openWorldDatabase({ path: dbPath, world, testSkipFullfsync: true });
+  reopenDb = openWorldDatabase({ path: dbPath, world, testSkipSync: true });
   expect(recoverWakeWork(reopenDb, restartAt)).toMatchObject({ mail: [], nextSchedule: clockMs + 60_000 });
 
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setImmediate', 'clearImmediate', 'Date'], now: restartAt });

@@ -61,7 +61,7 @@ async function withInbox(run: (fixture: ReturnType<typeof setup>) => void | Prom
     let db: ReturnType<typeof openWorldDatabase> | undefined;
     try {
       const path = join(directory, 'world.sqlite');
-      db = openWorldDatabase({ path, world, testSkipFullfsync: true });
+      db = openWorldDatabase({ path, world, testSkipSync: true });
       await run(setup(db, path));
     } finally {
       db?.close();

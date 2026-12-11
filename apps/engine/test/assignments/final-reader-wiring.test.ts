@@ -26,7 +26,7 @@ import { deliveryRef, put } from '../../src/execution/wake.js';
 import { mailCommands, mailHandlers } from '../../src/runtime/mail-routes.js';
 import { createFinalReaders } from '../../src/runtime/final-reader.js';
 import { worldMutations } from '../../src/execution/world-commands.js';
-import { borrowDiskWorldDb } from '../support/db-pool.js';
+import { borrowDiskWorldDb, drainDbPools } from '../support/db-pool.js';
 import { worldFile, type Start } from '../../src/runtime/writer-config.js';
 
 const host = { deviceId: 'mac', instanceId: 'dsp1-reader' };
@@ -59,7 +59,7 @@ afterEach(async () => {
 afterAll(async () => {
   const readers = sharedFinalReaders;
   sharedFinalReaders = undefined;
-  await readers?.closeFinalReaders();
+  try { await readers?.closeFinalReaders(); } finally { drainDbPools(); }
 });
 
 function createDiskWorld() {

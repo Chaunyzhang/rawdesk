@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { expect, onTestFinished } from 'vitest';
 import { createBudgetPort, settleRound } from '@rawdesk/command-runtime/admit-round';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
@@ -51,20 +52,46 @@ type SeedSnapshot = {
     request_digest: string; request_json: string; caller_json: string; receipt_json: string; commit_sequence: number;
   }>;
 };
+type SerializableDatabase = ReturnType<typeof openWorldDatabase> & {
+  serialize(dbName?: string): Uint8Array;
+  deserialize(bytes: Uint8Array, dbName?: string): void;
+};
+let seededFixtureBytes: Uint8Array | undefined;
+let cachedSchemaMeta: { schemaCount: number; resetSql: string } | undefined;
 let seedSnapshot: SeedSnapshot | undefined;
 const pooledFixtureDbs: PooledDb[] = [];
 
-function createPooledDb(): PooledDb {
-  const db = openWorldDatabase({ path: ':memory:', world });
+export function drainFixtureDbPool(): void {
+  for (const entry of pooledFixtureDbs.splice(0)) {
+    try { if (entry.db.isOpen) entry.rawClose(); } catch {}
+  }
+}
+
+function createPooledDb(): { entry: PooledDb; preSeeded: boolean } {
+  const preSeeded = seededFixtureBytes !== undefined;
+  let db: ReturnType<typeof openWorldDatabase>;
+  if (preSeeded) {
+    db = new DatabaseSync(':memory:') as unknown as ReturnType<typeof openWorldDatabase>;
+    (db as SerializableDatabase).deserialize(seededFixtureBytes!);
+    db.exec('PRAGMA busy_timeout=500; PRAGMA synchronous=FULL; PRAGMA fullfsync=ON; PRAGMA secure_delete=ON; PRAGMA wal_autocheckpoint=0');
+  } else {
+    db = openWorldDatabase({ path: ':memory:', world });
+  }
   const rawClose = db.close.bind(db);
   const rawPrepare = db.prepare;
   const rawExec = db.exec;
-  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'world_state'")
-    .all().map(r => String(r.name));
-  const resetSql = 'BEGIN IMMEDIATE;\n' + tables.map(t => `DELETE FROM "${t}";`).join('\n') +
-    '\nUPDATE world_state SET commit_sequence=0 WHERE singleton=1;\nCOMMIT;';
-  const schemaCount = Number(db.prepare('SELECT count(*) AS n FROM sqlite_schema').get()!.n);
-  return { db, rawClose, rawPrepare, rawExec, schemaCount, resetSql };
+  if (!cachedSchemaMeta) {
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'world_state'")
+      .all().map(r => String(r.name));
+    const resetSql = 'BEGIN IMMEDIATE;\n' + tables.map(t => `DELETE FROM "${t}";`).join('\n') +
+      '\nUPDATE world_state SET commit_sequence=0 WHERE singleton=1;\nCOMMIT;';
+    const schemaCount = Number(db.prepare('SELECT count(*) AS n FROM sqlite_schema').get()!.n);
+    cachedSchemaMeta = { schemaCount, resetSql };
+  }
+  return {
+    entry: { db, rawClose, rawPrepare, rawExec, schemaCount: cachedSchemaMeta.schemaCount, resetSql: cachedSchemaMeta.resetSql },
+    preSeeded,
+  };
 }
 
 function replayEntrySeed(entry: PooledDb, seed: SeedSnapshot): void {
@@ -96,13 +123,18 @@ function replayEntrySeed(entry: PooledDb, seed: SeedSnapshot): void {
   entry.replaySeed();
 }
 
-function checkoutFixtureDb(): { db: ReturnType<typeof openWorldDatabase>; entry: PooledDb; release: () => void } {
+function checkoutFixtureDb(): { db: ReturnType<typeof openWorldDatabase>; entry: PooledDb; preSeeded: boolean; release: () => void } {
   let entry: PooledDb | undefined;
   while (pooledFixtureDbs.length) {
     const candidate = pooledFixtureDbs.pop()!;
     if (candidate.db.isOpen) { entry = candidate; break; }
   }
-  entry ??= createPooledDb();
+  let preSeeded = false;
+  if (!entry) {
+    const created = createPooledDb();
+    entry = created.entry;
+    preSeeded = created.preSeeded;
+  }
   const { db, rawClose, rawPrepare, rawExec, schemaCount, resetSql } = entry;
   let released = false;
   const release = () => {
@@ -125,7 +157,7 @@ function checkoutFixtureDb(): { db: ReturnType<typeof openWorldDatabase>; entry:
   };
   Object.defineProperty(db, 'close', { configurable: true, writable: true, value: release });
   try { onTestFinished(release); } catch {}
-  return { db, entry, release };
+  return { db, entry, preSeeded, release };
 }
 
 export function fixture(existingDb?: ReturnType<typeof openWorldDatabase>) {
@@ -158,7 +190,9 @@ export function fixture(existingDb?: ReturnType<typeof openWorldDatabase>) {
       organization: { archived: false, settingsVersion: version, settings: { ...roleSettings, prompt },
         values: { executionScope: scope, displayName: role.roleId, relations: edges } } });
   }
-  if (pooled && seedSnapshot) {
+  if (pooled?.preSeeded) {
+    // Freshly deserialized from seededFixtureBytes — already contains the seed rows & receipts.
+  } else if (pooled && seedSnapshot) {
     replayEntrySeed(pooled.entry, seedSnapshot);
   } else {
     write(tx => {
@@ -193,6 +227,7 @@ export function fixture(existingDb?: ReturnType<typeof openWorldDatabase>) {
           'SELECT world_id, source_device_id, principal, subject_id, source_generation, request_digest, request_json, caller_json, receipt_json, commit_sequence FROM command_receipts',
         ).all() as SeedSnapshot['receipts'],
       };
+      seededFixtureBytes ??= (db as unknown as SerializableDatabase).serialize();
     }
   }
   function open(role: RoleAddress, scope: ExecutionScope, workspace: WorkspaceRef, hotReload = true, openAccount = account) {
