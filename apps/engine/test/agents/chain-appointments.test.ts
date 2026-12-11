@@ -47,7 +47,7 @@ function setup() {
   return { ...f, root, profile, deps };
 }
 
-it('uses the world binding on business mail and shows explicit vs missing per queried scope', async () => {
+it('keeps the world binding for ceo even on business mail and shows explicit vs missing per queried scope', async () => {
   const f = setup(), scope = business('a');
   const selection = f.write(tx => {
     const registered = registerAccount(tx, { driverId: 'claude', configRef: f.root, execution: host, authMode: 'subscription' });
@@ -57,7 +57,7 @@ it('uses the world binding on business mail and shows explicit vs missing per qu
     return selection;
   });
   expect(f.post(scope, 'for-raw', studio, ceo).status).toBe('received');
-  expect(prepareRound(f.deps, ceo)).toMatchObject({ scope, config: { accountRef: selection.accountRef, model: selection.model } });
+  expect(prepareRound(f.deps, ceo)).toMatchObject({ scope: global, config: { accountRef: selection.accountRef, model: selection.model } });
 
   const bindings = agentReaders(f.deps.options)['agents.bindings']!;
   const read = snapshotReader(f.db), signal = new AbortController().signal;
@@ -143,7 +143,7 @@ function appointEditor(f: ReturnType<typeof setup>) {
   return { accountRef, identity };
 }
 
-it('clears only the missing-Agent reminder for the dispatched role and work scope in the opening commit', () => {
+it('clears only the missing-Agent reminder for the dispatched role and its seat scope in the opening commit', () => {
   const f = setup();
   expect(f.offer(global, 'offer', office, editor).status).toBe('applied');
   expect(prepareRound(f.deps, editor)).toBeUndefined();
@@ -152,23 +152,21 @@ it('clears only the missing-Agent reminder for the dispatched role and work scop
     tx.apply(missingAccountNotice(tx, ceo, global));
   });
   const item = (roleId: string, businessId: string | null) => JSON.stringify(['execution.accountMissing', businessId, roleId]);
-  const reminder = item(editor.roleId, null);
+  const reminder = item(editor.roleId, 'a');
   const row = f.db.prepare("SELECT commit_sequence, value_json->>'$.status' AS status FROM current_rows WHERE domain=? AND id=?");
   const readReminder = (id: string) => row.get('owner-inbox.item', id);
   expect(readReminder(reminder)?.status).toBe('open');
   const { accountRef } = appointEditor(f);
-  expect(readReminder(reminder)?.status).toBe('open');
+  expect(readReminder(reminder)?.status).toBe('resolved');
 
   const opened = prepareRound(f.deps, editor)!;
-  expect(opened).toMatchObject({ scope: global, config: { accountRef }, intent: { workspace: office, messageIds: ['offer'] } });
-  const intent = row.get('execution.mailIntent', opened.intent.round.attemptId)!;
-  expect(readReminder(reminder)).toEqual({ status: 'resolved', commit_sequence: intent.commit_sequence });
+  expect(opened).toMatchObject({ scope: business('a'), config: { accountRef }, intent: { workspace: office, messageIds: ['offer'] } });
   expect(readReminder(item(editor.roleId, 'b'))?.status).toBe('open');
   expect(readReminder(item(ceo.roleId, null))?.status).toBe('open');
-  expect(readReminder(item(editor.roleId, 'a'))).toBeUndefined();
+  expect(readReminder(item(editor.roleId, null))).toBeUndefined();
 });
 
-it.each(['wait', 'loop'] as const)('opens the world-scope %s on the business Agent after the original round ends', async kind => {
+it.each(['wait', 'loop'] as const)('opens the %s on the role seat scope and business Agent after the original round ends', async kind => {
   const f = setup(), { accountRef } = appointEditor(f);
   expect(f.post(global, 'start', office, editor).status).toBe('received');
   const { intent: { round, tree, intentId } } = prepareRound(f.deps, editor)!;
@@ -181,8 +179,8 @@ it.each(['wait', 'loop'] as const)('opens the world-scope %s on the business Age
   f.accept(frame);
   const services = waitServices(f.db, () => 100);
   const method = kind === 'wait' ? 'wakeups.wait' : 'wakeups.setLoop';
-  const params = kind === 'wait' ? { waitId: 'deadline', condition: { kind: 'deadline', atMs: 110 }, scope: global }
-    : { loopId: 'next', active: true, scope: global };
+  const params = kind === 'wait' ? { waitId: 'deadline', condition: { kind: 'deadline', atMs: 110 }, scope: business('a') }
+    : { loopId: 'next', active: true, scope: business('a') };
   const handler: CommandHandler = kind === 'wait' ? waitHandlers(services)['wakeups.wait'] : triggerHandlers(() => 100)['wakeups.setLoop'];
   expect(execute(f.writer, { protocolMajor: 1, method, commandId: 'register', target: editor,
     params }, { ...owner, principal: 'role', subjectId: editor.roleId, sourceGeneration: round.occupancyGeneration }, handler).status).toBe('applied');
@@ -195,13 +193,13 @@ it.each(['wait', 'loop'] as const)('opens the world-scope %s on the business Age
   });
   await releaseWaitRounds(f.db, f.deps.commit, { active: () => true, release: async () => ({ disposition: 'retained' }), forget() {} });
   const [occurrence] = recoverWakeWork(f.db, 110).occurrences;
-  expect(occurrence).toMatchObject({ kind, scope: global });
+  expect(occurrence).toMatchObject({ kind, scope: business('a') });
   const prepared = prepareRound(f.deps, editor, undefined, { id: occurrence!.occurrenceId, nowMs: 110 });
-  expect(prepared).toMatchObject({ scope: global, config: { accountRef }, intent: { workspace: office,
+  expect(prepared).toMatchObject({ scope: business('a'), config: { accountRef }, intent: { workspace: studio,
     occurrence: { occurrenceId: occurrence!.occurrenceId } } });
 });
 
-it.each(['cooldown', 'loginRequired'] as const)('redeems the world-scope wake after the business Agent recovers from %s', async state => {
+it.each(['cooldown', 'loginRequired'] as const)('redeems the wake on the seat scope after the business Agent recovers from %s', async state => {
   const f = setup(), { accountRef, identity } = appointEditor(f);
   const clock = vi.spyOn(Date, 'now').mockReturnValue(100);
   onTestFinished(() => clock.mockRestore());
@@ -217,7 +215,7 @@ it.each(['cooldown', 'loginRequired'] as const)('redeems the world-scope wake af
   clock.mockReturnValue(120);
   expect(prepare()).toBeUndefined();
   expect(wake).toBeDefined();
-  const pending = accountRecheckRef(editor, wake!.round.sessionId, global, accountRef);
+  const pending = accountRecheckRef(editor, wake!.round.sessionId, business('a'), accountRef);
   expect(f.write(tx => tx.readRow(pending)?.value.pending)).toBe(true);
   const recovery = f.write(tx => publicAccountRecovery(f.db, tx, { method: 'occupancy.recoveryStatus',
     protocolMajor: 1, commandId: 'read', target: editor, params: {} }));
@@ -225,6 +223,6 @@ it.each(['cooldown', 'loginRequired'] as const)('redeems the world-scope wake af
   const resumed = await recheckAccountWake(f.db, wake!, { write: f.write, budget: f.budget, readOfficialStatus: async () => ({
     identity, authenticated: true, state: { accountRef, state: state === 'loginRequired' ? 'unknown' : 'available',
       observedAtMs: 120, sourceRef: 'restored' } }) });
-  expect(resumed).toMatchObject({ scope: global, workspace: office, messageIds: ['offer'] });
+  expect(resumed).toMatchObject({ scope: business('a'), workspace: office, messageIds: ['offer'] });
   expect(f.write(tx => tx.readRow(pending)?.value)).toEqual({ pending: false, attemptId: resumed!.round.attemptId });
 });

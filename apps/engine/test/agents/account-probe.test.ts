@@ -5,17 +5,18 @@ import { mailSchedule } from '../../src/execution/schedule.js';
 import * as holder from '../../src/execution/broker.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { put } from '../../src/execution/wake.js';
-import { business, editor, fixture, global, host, office, owner, world } from '../support/world.js';
+import { business, editor, fixture, global, host, office, owner, studio, world } from '../support/world.js';
 import { seat } from '../support/login-seat.js';
 
-it('a lost probe preserves the original world mail under its business appointment', async () => {
+it('a lost probe preserves the world mail under the seat business appointment', async () => {
   const f = fixture();
   try {
-    const current = seat(f, editor, global, office, { bindingScope: business('a') });
+    const home = business('a');
+    const current = seat(f, editor, home, studio);
     current.terminal('ACCOUNT_LOGIN_REQUIRED');
-    current.mail('world-mail');
+    current.mail('world-mail', global, office);
     const { round } = current.target;
-    const ref = accountRecheckRef(editor, round.sessionId, global, current.accountRef);
+    const ref = accountRecheckRef(editor, round.sessionId, home, current.accountRef);
     f.write(tx => put(tx, ref, { pending: true }));
     const state = () => f.write(tx => tx.readRow(ref));
     const count = () => f.db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='budget.reservation'").get()?.n;
@@ -40,9 +41,10 @@ it('the scheduler resumes the pending account check after the first probe disapp
   const f = fixture();
   const options = { instance: host, endpoint: { instanceRoot: '', instanceId: host.instanceId }, launch: 'engine',
     buildId: 'build', previous: [], build: { buildId: 'build', artifactDigest: '1'.repeat(64) } };
-  const current = seat(f, editor, global, office);
+  const home = business('a');
+  const current = seat(f, editor, home, studio);
   const { round } = current.target;
-  const ref = accountRecheckRef(editor, round.sessionId, global, current.accountRef);
+  const ref = accountRecheckRef(editor, round.sessionId, home, current.accountRef);
   const probe = vi.fn(async () => current.official(3000) as ReturnType<typeof current.official> | undefined)
     .mockResolvedValueOnce(undefined);
   const opened: string[][] = [];

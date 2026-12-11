@@ -278,12 +278,13 @@ it('blocks concurrent and next rounds strictly by budget limit while available, 
 
   // Setting 50% limit immediately blocks a concurrent role sharing accountA while r1 stays live and account is 'available'.
   e.setWindowLimit(e.accountA, 'five_hour', 5000, 'late-limit');
-  const peerRole: RoleAddress = { ...e.worldAddr, roleId: companyLikeIds(e.worldAddr.worldId, 'org-concurrent').executorId };
+  const concIds = companyLikeIds(e.worldAddr.worldId, 'org-concurrent');
+  const peerRole: RoleAddress = { ...e.worldAddr, roleId: concIds.executorId };
   expect(execute(e.writer, {
     protocolMajor: 1, commandId: 'org-conc', method: 'organization.apply', target: e.worldAddr,
     params: { requestId: 'org-concurrent', steps: companyLikeApplySteps({ includeRawLink: true }) },
   }, owner, e.handlers('organization.apply')).status).toBe('applied');
-  e.selectAccount(peerRole, e.accountA, 1);
+  e.selectAccount(peerRole, e.accountA, 1, { scope: 'node', worldId: e.worldAddr.worldId, scopeId: concIds.nodeId });
   e.post(peerRole, 'conc-blocked');
   expect(e.openAndDispatch(peerRole)).toBeUndefined();
   expect(e.alertThresholds()).toEqual([80, 100]);
@@ -484,7 +485,7 @@ it('enforces brake on summary handoffs discovered after round 1, syncs recheckAc
   });
 
   // recheckAccountWake picks up a newly added accountWindow limit while awaiting official status, blocking admission without throwing mismatch.
-  e.selectAccount(coord, e.accountB, 1);
+  e.selectAccount(coord, e.accountB, 1, { scope: 'node', worldId: e.worldAddr.worldId, scopeId: ids.nodeId });
   e.post(coord, 'coord-r1');
   const rc = e.openAndDispatch(coord)!;
   expect(rc.dispatch.frame.permit.binding.accountWindowIds).toEqual([]);
@@ -581,7 +582,7 @@ it('enforces brake on summary handoffs discovered after round 1, syncs recheckAc
   });
 
   // ApiKey accounts ignore windows across both windowsForAccount and reportWithApprovals.
-  e.selectAccount(lead, e.accountApi, 1);
+  e.selectAccount(lead, e.accountApi, 1, { scope: 'node', worldId: e.worldAddr.worldId, scopeId: ids.nodeId });
   e.post(lead, 'api-mail');
   const rApi = e.openAndDispatch(lead)!;
   expect(rApi.dispatch.frame.permit.binding.accountWindowIds).toEqual([]);

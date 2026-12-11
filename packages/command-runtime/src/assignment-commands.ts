@@ -12,9 +12,10 @@ import * as work from '@rawdesk/assignments/work';
 import { followUpDispatches, graphOriginRef, graphRef, todoDispatchRef, todoRef, updateTodo } from '@rawdesk/assignments/todos';
 import { queuedDelivery, recordDelivery } from '@rawdesk/conversations/delivery';
 import { membershipRef, sendMessage, withinWorkspace, type ConversationMembership } from '@rawdesk/conversations/mailbox';
+import { seatExecutionScope } from '@rawdesk/occupancy/accounts';
 import { assignOccupant, type OccupantSettings } from '@rawdesk/occupancy/attempt';
-import { closeOccupant, dispatchRef, dispatchStatus, executionScope, occupancyOf, setDispatch } from '@rawdesk/occupancy/close-worker';
-import { archiveWorker, canReceiveOffer, hasRole, isClosedWorker, roleScope, spawnWorker } from '@rawdesk/organization/workers';
+import { closeOccupant, dispatchRef, dispatchStatus, occupancyOf, setDispatch } from '@rawdesk/occupancy/close-worker';
+import { archiveWorker, canReceiveOffer, hasRole, isClosedWorker, spawnWorker } from '@rawdesk/organization/workers';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
 import { groupFields, organizationObject, roleAssignmentRelations, validateGroupSelection } from '@rawdesk/organization/relations';
 import { readNodeScopeCapabilities } from '@rawdesk/organization/world';
@@ -58,17 +59,7 @@ type OwnerFields = { scope?: 'world' | 'node'; worldId?: string; scopeId?: strin
 export function workScope(tx: TransactionReader, fields: OwnerFields, role?: RoleAddress): ExecutionScope {
   const worldId = tx.world.worldId;
   if (fields.scope === undefined && fields.worldId === undefined && fields.scopeId === undefined) {
-    if (role) {
-      const current = executionScope(tx, role);
-      if (current) return current;
-      const seat = tx.readRow({ domain: 'organization.role', id: role.roleId });
-      if (seat?.value.scope || seat?.value.organization) {
-        const state = organizationObject(tx, { kind: 'role', id: role.roleId });
-        if (state?.values.executionScope) return readExecutionScope(worldId, state.values.executionScope);
-      }
-      return roleScope(tx, role);
-    }
-    return { scope: 'world', worldId };
+    return role ? seatExecutionScope(tx, role) : { scope: 'world', worldId };
   }
   try { return readExecutionScope(worldId, fields); }
   catch { throw invalid('params.scope'); }
@@ -81,20 +72,33 @@ export function assertSelectableExecutionScope(tx: TransactionReader, owner: Exe
   return owner;
 }
 
-export function workDirectory(tx: TransactionReader, owner: ExecutionScope, role?: RoleAddress, selected?: WorkspaceRef) {
+export function validateGroupForTargets(tx: TransactionReader, fallbackScope: ExecutionScope,
+  selection: Parameters<typeof validateGroupSelection>[2], targets: RoleAddress[]) {
+  if (!targets.length) {
+    validateGroupSelection(tx, fallbackScope, selection, []);
+    return;
+  }
+  for (const target of targets) {
+    validateGroupSelection(tx, seatExecutionScope(tx, target), selection, [target]);
+  }
+}
+
+export function workDirectory(tx: TransactionReader, owner: ExecutionScope, role?: RoleAddress, selected?: WorkspaceRef,
+  extraRoots?: readonly WorkspaceRef[]) {
   const office = organizationReadPort.office(tx)?.value;
   const node = owner.scope === 'node' ? organizationReadPort.roots(tx, owner)?.value : undefined;
   if (owner.scope === 'node' && !node?.preferredRoot &&
       !tx.readRow({ domain: 'organization.node', id: owner.scopeId })) throw invalid('params.scopeId');
   const roots = [...(node?.roots.map(entry => entry.workspace) ?? []), ...(office ? [office] : [])];
-  const registered = (ref: WorkspaceRef) => roots.some(root => withinWorkspace(root, ref));
+  const accepted = extraRoots?.length ? [...roots, ...extraRoots] : roots;
+  const registered = (ref: WorkspaceRef) => accepted.some(root => withinWorkspace(root, ref));
   const seat = role && organizationObject(tx, { kind: 'role', id: role.roleId });
   const preferred = seat?.values.executionScope &&
     isDeepStrictEqual(readExecutionScope(tx.world.worldId, seat.values.executionScope), owner)
     ? seat.values.defaultRoot : undefined;
-  const workspace = selected ?? (preferred && registered(preferred) ? preferred : node?.preferredRoot ?? office);
+  const workspace = selected ?? (preferred && roots.some(root => withinWorkspace(root, preferred)) ? preferred : node?.preferredRoot ?? office);
   if (!workspace || !registered(workspace)) throw invalid('params.workspace');
-  return { workspace, roots };
+  return { workspace, roots: accepted };
 }
 
 function requireRole(tx: TransactionReader, caller: AuthenticatedCaller, role: RoleAddress) {
@@ -145,9 +149,7 @@ function workerPort(services: AssignmentServices) {
       if (caller?.principal === 'role' && 'selection' in request.params && request.params.selection?.permissionMode !== undefined)
         throw Object.assign(new Error('params.selection.permissionMode'), { code: 'ACCESS_DENIED', location: 'params.selection.permissionMode', retry: 'none' });
       const initiatorRole = request.target;
-      const sessionScope = caller?.session && isDeepStrictEqual(caller.session.role, initiatorRole)
-        ? readExecutionScope(tx.world.worldId, caller.session) : undefined;
-      const scope = roleScope(tx, initiatorRole, sessionScope);
+      const scope = seatExecutionScope(tx, initiatorRole);
       const spawnAuthor = caller ? author(tx, caller) : undefined;
       const worker = spawnWorker(tx, initiatorRole, request.params, scope, {
         commandId: request.commandId,
@@ -224,10 +226,6 @@ function mail(tx: TransactionReader, request: WireCommandEnvelope, sender: Messa
 
 type DispatchOrigin = { target: RoleAddress; sender: MessageAuthor; ownerFields: OwnerFields };
 
-function sessionOwnerFields(caller: AuthenticatedCaller): OwnerFields {
-  return (caller as AuthenticatedCaller & { session?: SessionToken }).session ?? {};
-}
-
 function hasOwnership(fields: OwnerFields) {
   return fields.scope !== undefined || fields.scopeId !== undefined || fields.worldId !== undefined;
 }
@@ -255,7 +253,7 @@ function dispatchAssignment(tx: TransactionReader, request: Omit<LocalDispatch, 
   const fields = hasOwnership(request.params) ? request.params : source.ownerFields;
   const { owner, ownership } = dispatchOwnership(tx, source.target, fields);
   const directory = workDirectory(tx, owner, source.target, request.params.workspace);
-  const selected = offeredTo && !peer && roleAssignmentRelations(tx, offeredTo, owner, request.params);
+  const selected = offeredTo && !peer && roleAssignmentRelations(tx, offeredTo, seatExecutionScope(tx, offeredTo), request.params);
   if (!offeredTo || peer) validateGroupSelection(tx, owner, request.params, []);
   const conversationId = offeredTo && !peer
     ? directConversation(asMember(source.target), [offeredTo], request.params.conversationId, tx.readRow)
@@ -304,7 +302,7 @@ function assignmentAction(tx: TransactionReader, request: CollaborationRequest<'
   }
   if (toRole) {
     const { assignment } = work.readAssignment(tx, assignmentId);
-    roleAssignmentRelations(tx, toRole, readExecutionScope(tx.world.worldId, assignment), assignment);
+    roleAssignmentRelations(tx, toRole, seatExecutionScope(tx, toRole), assignment);
   }
   // recordedAssignmentAction has checked the expected ownership version in this transaction.
   return work.recordAction(tx, { actionId, assignmentId, actor, reason,
@@ -341,7 +339,7 @@ function returnPeerDelivery(tx: TransactionReader, services: AssignmentServices,
   const initiator = author(tx, caller);
   const artifacts = registeredArtifacts(tx, services, original.assignmentId, delivery.artifacts);
   const filed = work.deliver(saved.assignment, undefined, sender, initiator, commandId, original.ownershipVersion, delivery, artifacts).result;
-  const owner = workScope(tx, sessionOwnerFields(caller), sender.role);
+  const owner = seatExecutionScope(tx, sender.role);
   const assets = [...params.attachments ?? []];
   for (const { ref } of artifacts) {
     if (!assets.some(asset => isDeepStrictEqual(asset.version, ref))) assets.push({ version: ref, scope: owner });
@@ -411,9 +409,9 @@ function setGraph(tx: TransactionReader, request: CollaborationRequest<'assignme
   const dispatches = params.edges.flatMap(edge => edge.dispatch ? [edge.dispatch] : []);
   if (!dispatches.length) return saved;
 
-  // Implicit dispatch ownership belongs to the session that configured the graph.
+  // Implicit dispatch ownership belongs to the dispatching role's seat execution scope.
   const ownerFields = dispatches.some(dispatch => !hasOwnership(dispatch))
-    ? dispatchOwnership(tx, target, sessionOwnerFields(caller)).ownership : {};
+    ? dispatchOwnership(tx, target, {}).ownership : {};
   const origin: DispatchOrigin = { target, sender: author(tx, caller), ownerFields };
   const ref = graphOriginRef(params.assignmentId);
   return { result: saved.result, changes: combine(saved.changes, { rows: [{
@@ -471,10 +469,12 @@ export function peerSendHandler(services: PeerMailServices, constraints?: Constr
     const { route } = pairedRoute(tx, services, destination);
     const role = caller.principal === 'role' ? { ...tx.world, roleId: caller.subjectId } : undefined;
     if (role) requireRole(tx, caller, role);
-    const owner = assertSelectableExecutionScope(tx, workScope(tx, hasOwnership(message) ? message : sessionOwnerFields(caller), role));
+    const owner = assertSelectableExecutionScope(tx, role
+      ? seatExecutionScope(tx, role)
+      : workScope(tx, hasOwnership(message) ? message : {}));
     const directory = workDirectory(tx, owner, role, message.workspace);
     const localMentions = (message.mentions ?? []).filter(r => sameWorld(tx.world, r));
-    validateGroupSelection(tx, owner, message, localMentions);
+    validateGroupForTargets(tx, owner, message, localMentions);
     const blocked = enforceConstraints(constraints, tx, caller, wire.commandId, {
       op: 'send',
       orgIds: [
@@ -556,9 +556,9 @@ function delegate(tx: TransactionReader, request: WorkRequest<'assignments.deleg
     });
     if (blocked) return blocked;
   }
-  const source = { target: request.target, sender: author(tx, caller), ownerFields: sessionOwnerFields(caller) };
+  const source = { target: request.target, sender: author(tx, caller), ownerFields: {} };
   // Same directory the dispatch would choose: the caller's selected root, else its node default, else the office.
-  const owner = assertSelectableExecutionScope(staged, workScope(staged, source.ownerFields, request.target));
+  const owner = assertSelectableExecutionScope(staged, seatExecutionScope(staged, request.target));
   const directory = workDirectory(staged, owner, request.target, workspace);
   const sent = dispatchAssignment(staged, { ...request, method: 'assignments.dispatch',
     params: { offeredTo: worker, messageId: randomUUID(), body: task + '\n\n' + prompt, workspace: directory.workspace } }, source);
@@ -566,7 +566,7 @@ function delegate(tx: TransactionReader, request: WorkRequest<'assignments.deleg
   noteDispatchRound(tx, caller, sent.result.origin);
   const { assignmentId, origin } = sent.result;
   if (to === undefined) changes.push(work.claim(staged, assignmentId, 1, request.commandId, participant(staged, worker, caller)).changes);
-  const readiness = services.roleReadiness?.(staged, worker, readExecutionScope(tx.world.worldId, sent.result));
+  const readiness = services.roleReadiness?.(staged, worker, seatExecutionScope(staged, worker));
   const seat = organizationObject(staged, { kind: 'role', id: worker.roleId });
   const rawName = seat?.values.displayName;
   const displayName = typeof rawName === 'string' && rawName.length > 0 ? rawName : (to === undefined ? task : worker.roleId);
@@ -612,7 +612,7 @@ export function assignmentHandlers(services: AssignmentServices) {
     'occupancy.resume': handler('occupancy.resume', workers.setDispatch, r => dispatchRef(r.target)),
     'assignments.dispatch': handler<'assignments.dispatch', AssignmentView>('assignments.dispatch', (tx, request, caller) => {
       ownRole(caller, request.target);
-      const source = { target: request.target, sender: author(tx, caller), ownerFields: sessionOwnerFields(caller) };
+      const source = { target: request.target, sender: author(tx, caller), ownerFields: {} };
       if ('dispatch' in request.params) {
         const { dispatch, attachments } = request.params;
         const peer = pairedRoute(tx, services.peerMail, dispatch.offeredTo);
@@ -643,7 +643,7 @@ export function assignmentHandlers(services: AssignmentServices) {
       });
       if (blocked) return blocked;
       noteDispatchRound(tx, caller, result.origin);
-      const readiness = result.offeredTo ? services.roleReadiness?.(tx, result.offeredTo, readExecutionScope(tx.world.worldId, result)) : undefined;
+      const readiness = result.offeredTo ? services.roleReadiness?.(tx, result.offeredTo, seatExecutionScope(tx, result.offeredTo)) : undefined;
       return {
         changes,
         result: {
@@ -663,7 +663,7 @@ export function assignmentHandlers(services: AssignmentServices) {
     'assignments.claim': handler('assignments.claim', (tx, request, caller) => {
       ownRole(caller, request.target);
       const { assignment } = work.readAssignment(tx, request.params.assignmentId);
-      roleAssignmentRelations(tx, request.target, readExecutionScope(tx.world.worldId, assignment), assignment);
+      roleAssignmentRelations(tx, request.target, seatExecutionScope(tx, request.target), assignment);
       return work.claim(tx, request.params.assignmentId, request.expectedVersion, request.commandId, participant(tx, request.target, caller));
     }, key),
     'assignments.transfer': handler('assignments.transfer', assignmentAction),

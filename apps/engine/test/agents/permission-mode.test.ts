@@ -161,9 +161,14 @@ it('rejects role callers supplying permissionMode (string or null) at all four e
   expect(await f.placement.get('occupancy.start')!({ protocolMajor: 1, commandId: 'start-ceo', method: 'occupancy.start',
     target: ceo, params: { occupancyGeneration: 0, selection: { accountRef: f.claudeRef, model: 'sonnet', permissionMode: 'default' } } }, owner))
     .toMatchObject({ status: 'applied' });
-  // r2 audit: occupied role cannot drop its live permissionMode by calling selectAgent on another scope.
+  // Cross-scope selectAgent on ceo is rejected with INVALID_ARGUMENT, and same-scope driver switch by role rejects ACCESS_DENIED.
   expect(await f.placement.get('occupancy.selectAgent')!({ protocolMajor: 1, commandId: 'sel-cross-scope', method: 'occupancy.selectAgent',
     target: ceo, expectedVersion: 0, params: { agent: { driverId: 'agy', execution: host }, scope: business('a'),
+      occupancyGeneration: 1, carryContext: true } }, editorActor))
+    .toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.scope.scopeId' } });
+  const globalBindingVersion = f.write(tx => readAccountBinding(tx, ceo, global)!.version);
+  expect(await f.placement.get('occupancy.selectAgent')!({ protocolMajor: 1, commandId: 'sel-cross-actor-driver', method: 'occupancy.selectAgent',
+    target: ceo, expectedVersion: globalBindingVersion, params: { agent: { driverId: 'agy', execution: host }, scope: global,
       occupancyGeneration: 1, carryContext: true } }, editorActor))
     .toMatchObject({ status: 'failed', error: { code: 'ACCESS_DENIED', location: 'params.agent' } });
   expect(f.write(tx => tx.readRow({ domain: 'occupancy.current', id: ceo.roleId })?.value))

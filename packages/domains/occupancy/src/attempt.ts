@@ -143,15 +143,7 @@ export function prepareOccupant(tx: Reader, role: RoleAddress, desired: Omit<Occ
 }
 
 export function bindingMatchesSeat(seat: RoundBinding, binding: RoundBinding): boolean {
-  if (isDeepStrictEqual(seat, binding)) return true;
-  // Builtin RAW seat remains fixed on world scope while its round budget/credentials follow initiating scope.
-  if (binding.round.role.roleId !== 'raw' || seat.scope !== 'world' || seat.worldId !== binding.worldId) {
-    return false;
-  }
-  const { scope: _seatScope, worldId: _seatWorld, scopeId: _seatScopeId, ...seatBase } = seat;
-  const { scope: _bScope, worldId: _bWorld, scopeId: _bScopeId, ...bindingBase } = binding;
-  return (binding.scope === 'world' || (binding.scope === 'node' && typeof binding.scopeId === 'string' && binding.scopeId.length > 0))
-    && isDeepStrictEqual(seatBase, bindingBase);
+  return isDeepStrictEqual(seat, binding);
 }
 
 export function bind(tx: Reader, round: RoundRef): RoundBinding {
@@ -163,20 +155,6 @@ export function bind(tx: Reader, round: RoundRef): RoundBinding {
   }
   const { role, occupancyGeneration, sessionId, attemptId, sessionReason: _reason, ...settings } = current;
   return { ...settings, round };
-}
-
-export function bindForRound(tx: Reader, round: RoundRef, roundScope?: { scope: 'world' | 'node'; worldId: string; scopeId?: string }): RoundBinding {
-  const seat = bind(tx, round);
-  if (!roundScope) return seat;
-  const { scopeId: _seatScopeId, ...rest } = seat;
-  const bound: RoundBinding = {
-    ...rest,
-    scope: roundScope.scope,
-    worldId: roundScope.worldId,
-    ...(roundScope.scope === 'node' && typeof roundScope.scopeId === 'string' && { scopeId: roundScope.scopeId }),
-  };
-  if (!bindingMatchesSeat(seat, bound)) throw conflict('occupancy.binding');
-  return bound;
 }
 
 export function checkHolder(tx: Reader, binding: RoundBinding): void {

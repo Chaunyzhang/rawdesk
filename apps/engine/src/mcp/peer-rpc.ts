@@ -34,10 +34,7 @@ export function registerPeerSession(tx: WriteTransaction, launch: Launch, cli: u
     if (!equal(prior.value, tokens)) throw localFailure('WRITE_CONFLICT', launch.header.requestId);
     return;
   }
-  const tokenScope = seatExecutionScope(
-    round.role,
-    { scope, worldId, ...(scope === 'node' && scopeId !== undefined && { scopeId }) },
-  );
+  const tokenScope = seatExecutionScope(tx, round.role);
   const binding = { role: round.role, execution, occupancyGeneration: round.occupancyGeneration, sessionId: round.sessionId,
     tree: launch.tree, ...tokenScope };
   tx.apply(registerSessionToken(binding, cli));

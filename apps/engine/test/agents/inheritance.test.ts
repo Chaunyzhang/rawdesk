@@ -17,7 +17,7 @@ import { agentReaders, worldAgentProfiles } from '../../src/execution/agent-comm
 import { creatorAgent, assignmentSettings } from '../../src/execution/round-config.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { prepareMailWake, put } from '../../src/execution/wake.js';
-import { business, ceo, world, editor, fixture, global, host, office, owner } from '../support/world.js';
+import { business, ceo, world, editor, fixture, global, host, office, owner, studio } from '../support/world.js';
 import { openLoginItems, seat } from '../support/login-seat.js';
 
 function setup() {
@@ -71,11 +71,11 @@ it('shows the creator’s explicit Agent on both new appointments without passin
   }
 });
 
-it('rescans the business Agent and rechecks the original world-scope session after login', () => {
+it('rescans the business Agent and rechecks the business-scope session after login', () => {
   const { f, root, options } = setup(), home = business('a');
-  const a = seat(f, editor, global, office, { bindingScope: home });
+  const a = seat(f, editor, home, studio);
   a.terminal('ACCOUNT_LOGIN_REQUIRED');
-  expect(openLoginItems(f)).toContainEqual(expect.objectContaining({ sourceRole: editor, ...global }));
+  expect(openLoginItems(f)).toContainEqual(expect.objectContaining({ sourceRole: editor, ...home }));
   const { identity, state } = a.official(2000);
   const local = { name: 'Codex', executable: 'fixture', configDir: root, registration: identity.registration,
     authenticated: true, state: 'available', observation: state };
@@ -85,21 +85,24 @@ it('rescans the business Agent and rechecks the original world-scope session aft
     profiles.rescanned();
     expect(openLoginItems(f)).toHaveLength(0);
     expect(a.state().state).toBe('available');
-    const pending = (scope: typeof global) => accountRecheckRef(editor, a.target.round.sessionId, scope, a.accountRef);
+    const pending = (scope: typeof global | typeof home) => accountRecheckRef(editor, a.target.round.sessionId, scope, a.accountRef);
     f.write(tx => {
-      expect(tx.readRow(pending(global))?.value.pending).toBe(true);
-      expect(tx.readRow(pending(home))).toBeUndefined();
+      expect(tx.readRow(pending(home))?.value.pending).toBe(true);
+      expect(tx.readRow(pending(global))).toBeUndefined();
     });
   } finally { profiles.close(); }
 });
 
 
-it('files the discovered login and clears the missing Agent for the same queued work scope', () => {
+it('files the discovered login and clears the missing Agent for the queued seat scope', () => {
   const { f, root, options } = setup(), home = business('a');
   const commit = worldCommit(f.writer, world, owner);
   const open = () => prepareRound({ options, db: f.db, world, commit, idle: new Map(), prepareWake: prepareMailWake }, editor);
   expect(f.offer(global, 'unassigned', office, editor).status).toBe('applied');
   expect(open()).toBeUndefined();
+  const missing = f.db.prepare("SELECT value_json ->> '$.status' AS status FROM current_rows WHERE domain='owner-inbox.item' AND id=?");
+  const reminder = JSON.stringify(['execution.accountMissing', 'a', editor.roleId]);
+  expect(missing.get(reminder)?.status).toBe('open');
   const registration = { execution: host, driverId: 'codex', configRef: 'official', authMode: 'subscription' as const };
   f.write(tx => {
     const login = registerAccount(tx, registration);
@@ -112,14 +115,12 @@ it('files the discovered login and clears the missing Agent for the same queued 
   const agent = { ...profile, registration, name: 'Codex', authenticated: false, state: 'loginRequired',
     observation: { accountRef: 'official', state: 'loginRequired', observedAtMs: 1000, sourceRef: 'scan/1' } };
   writeFileSync(join(root, 'execution.json'), JSON.stringify({ localAgents: [agent], accounts: { official: profile } }));
-  const missing = f.db.prepare("SELECT value_json ->> '$.status' AS status FROM current_rows WHERE domain='owner-inbox.item' AND id=?");
-  const reminder = JSON.stringify(['execution.accountMissing', null, editor.roleId]);
-  expect(missing.get(reminder)?.status).toBe('open');
+  expect(missing.get(reminder)?.status).toBe('resolved');
   const profiles = worldAgentProfiles(options, f.db, commit, () => true, () => {});
   try {
     profiles.rescanned();
     expect(open()).toBeUndefined();
     expect(missing.get(reminder)?.status).toBe('resolved');
-    expect(openLoginItems(f)).toEqual([expect.objectContaining({ sourceRole: editor, ...global })]);
+    expect(openLoginItems(f)).toEqual([expect.objectContaining({ sourceRole: editor, ...home })]);
   } finally { profiles.close(); }
 });

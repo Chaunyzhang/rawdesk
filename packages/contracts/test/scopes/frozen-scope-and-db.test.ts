@@ -159,7 +159,7 @@ it('supports no-arg seat reads, rejects invalid scopes without writes, handles w
     expect(Number(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='owner-inbox.item' AND value_json ->> '$.kind'='organization.changed'").get()?.n))
       .toBe(noticeCountBefore);
 
-    // Bidirectional session inheritance + cross-role U20 + real assignmentSettings ignoring stale occupancy without session
+    // Seat scope inheritance ignores mismatched session scopes + cross-role U20 + real assignmentSettings ignoring stale occupancy without session
     const seenCreators: unknown[] = [];
     const assignWithCreator = assignmentHandlers({
       settingsFor: (_tx: unknown, _w: unknown, deviceId: string, _req: unknown, creator: unknown) => {
@@ -193,8 +193,7 @@ it('supports no-arg seat reads, rejects invalid scopes without writes, handles w
       params: { baseRoleId: pmRoleId, displayName: 'EdWorldWorker' },
     }, { source, principal: 'role', subjectId: editor.roleId, sourceGeneration: 1, session: edWorldSession }, assignWithCreator['organization.spawnWorker']);
     expect(fromEdWorld.status).toBe('applied');
-    expect(fromEdWorld.result).toMatchObject(worldScopeObj);
-    expect(fromEdWorld.result).not.toHaveProperty('scopeId');
+    expect(fromEdWorld.result).toMatchObject(nodeA);
 
     const ceoNodeSession = {
       role: ceo, occupancyGeneration: 1, sessionId: 'ceo-node', issuedAtMs: 1,
@@ -205,7 +204,8 @@ it('supports no-arg seat reads, rejects invalid scopes without writes, handles w
       params: { baseRoleId: pmRoleId, displayName: 'CeoNodeWorker' },
     }, { source, principal: 'role', subjectId: ceo.roleId, sourceGeneration: 1, session: ceoNodeSession }, assignWithCreator['organization.spawnWorker']);
     expect(fromCeoNode.status).toBe('applied');
-    expect(fromCeoNode.result).toMatchObject(nodeA);
+    expect(fromCeoNode.result).toMatchObject(worldScopeObj);
+    expect(fromCeoNode.result).not.toHaveProperty('scopeId');
 
     // Cross-role U20: ceo running in 'world' session spawns under node-appointed editor -> keeps editor's nodeA while creator is ceo's world session
     const ceoWorldSession = {
@@ -273,7 +273,7 @@ it('supports no-arg seat reads, rejects invalid scopes without writes, handles w
       .get((appointedWorker.result!.role as { roleId: string }).roleId)!.value_json));
     expect(appointedOcc).toMatchObject({ ...nodeA, accountRef: accNodeRef, model: 'm-node' });
 
-    // World mail sent to node-appointed editor wakes in 'world' scope (office workspace), with no node credentials
+    // World mail sent to node-appointed editor wakes in editor's nodeA seat scope (rootA workspace), not world/office
     expect(execute(writer, {
       protocolMajor: 1, commandId: 'world-mail', method: 'conversation.send', target: world,
       params: { scope: 'world', worldId: world.worldId, conversationId: 'owner/' + editor.roleId, messageId: 'w-letter',
@@ -281,9 +281,10 @@ it('supports no-arg seat reads, rejects invalid scopes without writes, handles w
     }, caller, mail('conversation.send')).status).toBe('received');
     writer.commit({ protocolMajor: 1, method: 'test.w', commandId: 'w-chk', target: world, params: {} }, caller, tx => {
       const sel = nextMailSelection(db, tx, editor);
-      expect(sel?.scope).toEqual({ scope: 'world', worldId: world.worldId });
-      expect(sel?.workspace).toEqual(office);
-      expect(canCarryScopeCredentials(tx, { scope: 'world', worldId: world.worldId })).toBe(false);
+      expect(sel?.scope).toEqual(nodeA);
+      expect(sel?.workspace).toEqual(rootA);
+      expect(canCarryScopeCredentials(tx, nodeA)).toBe(true);
+      expect(canCarryScopeCredentials(tx, worldScopeObj)).toBe(false);
       return { status: 'applied', commandId: 'w-chk', commitSequence: tx.commitSequence, result: {} };
     });
   } finally {

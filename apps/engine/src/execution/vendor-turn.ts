@@ -229,8 +229,7 @@ export function prepareAdoption({ db, idle, prepareWake, now = Date.now }: Adopt
     decline(tx, row, 'openFailed');
     return 'declined' as const;
   }
-  const { scope } = parent;
-  const seatScope = seatExecutionScope(role, scope);
+  const seatScope = seatExecutionScope(tx, role);
   const { workspace } = parent.intent;
   const canCarryCredentials = scopeCarriesCredentials(tx, seatScope);
   const credentials = canCarryCredentials ? profile.credentials?.[seatScope.scope === 'world' ? 'world' : seatScope.scopeId] ?? {} : {};
@@ -238,7 +237,7 @@ export function prepareAdoption({ db, idle, prepareWake, now = Date.now }: Adopt
     occupancyGeneration: seat.occupancyGeneration };
   const request: WakeRequest = {
     round, tree: row.tree, workspace, ...(parent.intent.launchProfile && { launchProfile: parent.intent.launchProfile }),
-    credentialRefs: Object.keys(credentials), vendorTurn: { id: vendorTurnId, parentRound: row.parentRound, scope,
+    credentialRefs: Object.keys(credentials), vendorTurn: { id: vendorTurnId, parentRound: row.parentRound, scope: seatScope,
       commandId: parent.intent.commandId },
     estimate: {
       intentId: unsent?.intentId ?? orderedUuid(), currency: profile.currency, estimatedMicros: profile.estimatedMicros,

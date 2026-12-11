@@ -16,7 +16,7 @@ import { prepareRoleSession, settingsFor } from '../../src/execution/role-input.
 import { intentRef } from '../../src/execution/wake.js';
 import { account, business, ceo, world, editor, fixture, global, host, office, repo, shop, studio } from '../support/world.js';
 
-it('batches only the same scope and directory, charges its ledgers and collects a world original', () => {
+it('batches cross-scope mail into the seat scope, charges role ledgers and collects a world original', () => {
   const f = fixture();
   try {
     for (const [scope, id, workspace] of [[global, 'office', undefined], [business('a'), 'folder', studio],
@@ -24,38 +24,57 @@ it('batches only the same scope and directory, charges its ledgers and collects 
       expect(f.post(scope, id, workspace).status).toBe('received');
     }
     expect(f.post(business('a'), 'foreign-root', shop)).toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
-    for (const [scope, id, workspace] of [[global, 'office', office], [business('a'), 'folder', studio],
-      [business('a'), 'repository', repo], [business('b'), 'at-office', office]] as const) {
-      const { frame, intent, input, round } = f.open(ceo, scope, workspace);
-      expect(frame.inputs.map(mail => 'messageId' in mail ? mail.messageId : mail.occurrenceId)).toEqual([id]);
-      expect(frame.workspace).toEqual(workspace);
-      expect(frame.permit.binding).toMatchObject(scope);
-      expect(intent.scope).toEqual(scope);
-      expect(input.prompt.includes('制作规则')).toBe(scope.scope === 'node' && scope.scopeId === 'a');
-      expect(input.prompt).toContain('笔记（notes，v1）\n记录结果\n/installed/notes/v1');
-      const injected: string[] = [];
+    // World role ceo merges all four cross-scope deliveries into one world/office round and charges only world budget.
+    const ceoRound = f.open(ceo, global, office);
+    expect(ceoRound.frame.inputs.map(mail => 'messageId' in mail ? mail.messageId : mail.occurrenceId))
+      .toEqual(['office', 'folder', 'repository', 'at-office']);
+    expect(ceoRound.frame.workspace).toEqual(office);
+    expect(ceoRound.frame.permit.binding).toMatchObject(global);
+    expect(ceoRound.intent.scope).toEqual(global);
+    expect(ceoRound.input.prompt.includes('制作规则')).toBe(false);
+    expect(ceoRound.input.prompt).toContain('笔记（notes，v1）\n记录结果\n/installed/notes/v1');
+    const injected: string[] = [];
+    f.write(tx => {
+      expect(ceoRound.intent.credentials).toEqual([]);
+      injectForOpen(tx, { peer: host, round: ceoRound.round, scope: global, inject: (_ref, value) => injected.push(value) },
+        grant => grant.scope === 'node' ? grant.scopeId : grant.worldId);
+      expect(ceoRound.frame.permit.binding).not.toHaveProperty('scopeId');
+      expect(ceoRound.frame.permit.binding).not.toHaveProperty('businessId');
+      const message = tx.readRow({ domain: 'conversations.message', id: 'office' })!.value as Message;
+      const record = tx.readRow({ domain: 'memory.original', id: originalId({ holder: host, sourceId: 'office' }) })?.value;
+      expect(record).toMatchObject({ body: message.body, ...global, role: ceo });
+    });
+    const graph = readOriginalGraph(f.db, { method: 'memory.graph', target: world, commandId: 'office-original',
+      protocolMajor: 1, params: { source: { holder: host, sourceId: 'office' } } }, { canRead: () => true, canFollow: () => true }, 1);
+    expect(graph.status).toBe('ok');
+    expect(graph.items).toHaveLength(1);
+    expect(graph.items[0]).toMatchObject({ ...global, body: 'office', role: ceo });
+    expect(graph.items[0]).not.toHaveProperty('businessId');
+    expect(injected).toEqual([]);
+    f.finish(ceoRound.frame);
+
+    // Node roles execute strictly in their own node scope and charge their own node ledger + world ledger.
+    const reviewer = { ...world, roleId: 'reviewer' };
+    f.write(tx => f.configure(tx, reviewer, business('b'), '审稿', 1));
+    expect(f.post(global, 'ed-world', office, editor).status).toBe('received');
+    expect(f.post(business('a'), 'ed-studio', studio, editor).status).toBe('received');
+    expect(f.post(business('a'), 'ed-repo', repo, editor).status).toBe('received');
+    expect(f.post(business('b'), 'rev-b', shop, reviewer).status).toBe('received');
+    for (const [role, scope, ids, workspace] of [
+      [editor, business('a'), ['ed-world', 'ed-studio'], studio],
+      [editor, business('a'), ['ed-repo'], repo],
+      [reviewer, business('b'), ['rev-b'], shop],
+    ] as const) {
+      const opened = f.open(role, scope, workspace);
+      expect(opened.frame.inputs.map(mail => 'messageId' in mail ? mail.messageId : mail.occurrenceId)).toEqual(ids);
+      expect(opened.frame.permit.binding).toMatchObject(scope);
+      const roleInjected: string[] = [];
       f.write(tx => {
-        expect(intent.credentials).toEqual(scope.scope === 'world' ? [] : [['ref', 1]]);
-        injectForOpen(tx, { peer: host, round, scope, inject: (_ref, value) => injected.push(value) },
+        injectForOpen(tx, { peer: host, round: opened.round, scope, inject: (_ref, value) => roleInjected.push(value) },
           grant => grant.scope === 'node' ? grant.scopeId : grant.worldId);
-        if (scope.scope === 'world') {
-          expect(frame.permit.binding).not.toHaveProperty('scopeId');
-          expect(frame.permit.binding).not.toHaveProperty('businessId');
-          const message = tx.readRow({ domain: 'conversations.message', id })!.value as Message;
-          const record = tx.readRow({ domain: 'memory.original', id: originalId({ holder: host, sourceId: id }) })?.value;
-          expect(record).toMatchObject({ body: message.body, ...global, role: ceo });
-        }
       });
-      if (scope.scope === 'world') {
-        const graph = readOriginalGraph(f.db, { method: 'memory.graph', target: world, commandId: 'office-original',
-          protocolMajor: 1, params: { source: { holder: host, sourceId: id } } }, { canRead: () => true, canFollow: () => true }, 1);
-        expect(graph.status).toBe('ok');
-        expect(graph.items).toHaveLength(1);
-        expect(graph.items[0]).toMatchObject({ ...global, body: 'office', role: ceo });
-        expect(graph.items[0]).not.toHaveProperty('businessId');
-      }
-      expect(injected).toEqual(scope.scope === 'node' ? [scope.scopeId] : []);
-      f.finish(frame);
+      expect(roleInjected).toEqual([scope.scopeId]);
+      f.finish(opened.frame);
     }
     const balances = f.db.prepare("SELECT id,value_json FROM current_rows WHERE domain='budget.ledger'").all().map(row =>
       ({ ref: { domain: 'budget.ledger', id: String(row.id) }, row: { version: 1, value: JSON.parse(String(row.value_json)) } }));
@@ -70,32 +89,40 @@ it('batches only the same scope and directory, charges its ledgers and collects 
   } finally { f.db.close(); }
 });
 
-it('freezes the dispatched business and root through the receiving seat’s open', () => {
+it('freezes the dispatched assignment checkout while opening in the receiving seat scope', () => {
   const f = fixture();
   try {
     for (const [scope, id, where] of [[business('a'), 'repo-offer', repo], [business('b'), 'office-offer', office]] as const) {
       expect(f.offer(scope, id, where)).toMatchObject({ status: 'applied', result: { assignment: { ...scope, workspace: where } } });
-      const { frame } = f.open(editor, scope, where);
+      const { frame } = f.open(editor, business('a'), where);
       expect(frame.inputs.map(input => 'messageId' in input ? input.messageId : input.occurrenceId)).toEqual([id]);
-      expect(frame.permit.binding).toMatchObject(scope);
+      expect(frame.permit.binding).toMatchObject(business('a'));
       expect(frame.workspace).toEqual(where);
       f.finish(frame);
     }
   } finally { f.db.close(); }
 });
 
-it('dispatches world work in the office and keeps world ownership through open', () => {
+it('opens each role on its own seat scope regardless of dispatch scope', () => {
   const f = fixture();
   try {
     const receipt = f.offer(global, 'world-offer', office);
     expect(receipt).toMatchObject({ status: 'applied', result: { assignment: { ...global, workspace: office } } });
-    const { frame } = f.open(editor, global, office);
-    expect(frame.inputs.map(input => 'messageId' in input ? input.messageId : input.occurrenceId)).toEqual(['world-offer']);
-    expect(frame.permit.binding).toMatchObject(global);
-    expect(frame.permit.binding).not.toHaveProperty('scopeId');
-    expect(frame.permit.binding).not.toHaveProperty('businessId');
-    expect(frame.workspace).toEqual(office);
-    f.finish(frame);
+    const edRound = f.open(editor, business('a'), office);
+    expect(edRound.frame.inputs.map(input => 'messageId' in input ? input.messageId : input.occurrenceId)).toEqual(['world-offer']);
+    expect(edRound.frame.permit.binding).toMatchObject(business('a'));
+    expect(edRound.frame.workspace).toEqual(office);
+    f.finish(edRound.frame);
+
+    const ceoReceipt = f.offer(business('a'), 'ceo-offer', office, ceo, editor);
+    expect(ceoReceipt).toMatchObject({ status: 'applied', result: { assignment: { ...business('a'), workspace: office } } });
+    const ceoRound = f.open(ceo, global, office);
+    expect(ceoRound.frame.inputs.map(input => 'messageId' in input ? input.messageId : input.occurrenceId)).toEqual(['ceo-offer']);
+    expect(ceoRound.frame.permit.binding).toMatchObject(global);
+    expect(ceoRound.frame.permit.binding).not.toHaveProperty('scopeId');
+    expect(ceoRound.frame.permit.binding).not.toHaveProperty('businessId');
+    expect(ceoRound.frame.workspace).toEqual(office);
+    f.finish(ceoRound.frame);
   } finally { f.db.close(); }
 });
 

@@ -13,6 +13,7 @@ import type { OccupancyStatus, RoundAttempt, RoundRef, SummaryHandoffStatus } fr
 import { placementStatus } from '@rawdesk/command-runtime/harness-ports';
 import { admitWorkRound, workDirectory, workScope } from '@rawdesk/command-runtime/assignment-commands';
 import { admitRound, admitStartedRound } from '@rawdesk/command-runtime/admit-round';
+import { organizationReadPort } from '@rawdesk/command-runtime/organization-commands';
 import { readSummary, summaryRef, summaryWriteMs, type SummaryHandoff } from '@rawdesk/occupancy/handoff';
 import { submitSettings } from '@rawdesk/occupancy/applied-settings';
 import { type RoleInput } from './role-input.js';
@@ -387,12 +388,24 @@ function mailAssignment(tx: TransactionReader, mail: Message) {
 // Older delivery and approval letters also stored a directory, but it belonged to their source.
 export function dispatchWorkspace(tx: TransactionReader, role: RoleAddress, mail: Message, db?: DatabaseSync, preloadedAssignment?: Assignment): WorkspaceRef | undefined {
   if (mail.causeKind === 'action') return;
+  const seatScope = seatExecutionScope(tx, role);
   if (mail.causeKind !== 'assignment') {
+    if (!mail.workspace || role.roleId === BUILTIN_RAW_ROLE_ID) return;
     readExecutionScope(tx.world.worldId, mail);
-    return mail.workspace;
+    const office = organizationReadPort.office(tx)?.value;
+    if (seatScope.scope === 'world') {
+      return office && withinWorkspace(office, mail.workspace) ? mail.workspace : undefined;
+    }
+    const node = organizationReadPort.roots(tx, seatScope)?.value;
+    if (node?.roots.some(entry => withinWorkspace(entry.workspace, mail.workspace!))) return mail.workspace;
+    return isDeepStrictEqual(mailScope(tx, role, mail, preloadedAssignment), seatScope) &&
+        office && withinWorkspace(office, mail.workspace)
+      ? mail.workspace
+      : undefined;
   }
   const assignment = preloadedAssignment ?? mailAssignment(tx, mail);
   if (!assignment) return;
+  if (role.roleId === BUILTIN_RAW_ROLE_ID && readExecutionScope(tx.world.worldId, assignment).scope !== 'world') return;
   if (assignment.origin.messageId === mail.messageId) {
     return isDeepStrictEqual(assignment.offeredTo, role) ? assignment.workspace : undefined;
   }
@@ -517,12 +530,11 @@ export function nextMail(db: DatabaseSync, tx: TransactionReader, role: RoleAddr
   const firstEntry = candidates.find(entry => entry.wakes);
   if (!firstEntry) return;
   const { mail: first, assignment } = firstEntry;
-  const scope = mailScope(tx, role, first, assignment);
   const placed = currentPlacement(tx, role);
-  const seatScope = seatExecutionScope(role, scope);
+  const seatScope = seatExecutionScope(tx, role);
   const workspace = placedMailWorkspace(db, tx, role, first, placed, assignment) ?? seatWorkspace(db, tx, role, seatScope);
   const selection = first.groupId || first.relationId ? roleAssignmentRelations(tx, role, seatScope, first, 'mail') : {};
-  return { role, first, selection: { scope, workspace, ...groupFields(selection) }, readWatermark, candidates };
+  return { role, first, selection: { scope: seatScope, workspace, ...groupFields(selection) }, readWatermark, candidates };
 }
 
 export function matchesMailGroup(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope, mail: Message, frozen?: RoleInput) {
@@ -550,18 +562,19 @@ export function pendingOccurrenceSelection(db: DatabaseSync, tx: TransactionRead
   const occurrence = tx.readRow(occurrenceRef(request.id))?.value as WakeOccurrence | undefined;
   if (!occurrence || occurrence.round || occurrence.dueAtMs > request.nowMs || !isDeepStrictEqual(occurrence.role, role) ||
       !occurrenceReady(db, tx, occurrence, request.boundary)) return;
-  const scope = workScope(tx, occurrence.scope);
-  const seatScope = seatExecutionScope(role, scope);
+  const seatScope = seatExecutionScope(tx, role);
+  const occurrenceScope = workScope(tx, occurrence.scope);
   const placed = currentPlacement(tx, role);
-  const explicit = role.roleId === BUILTIN_RAW_ROLE_ID ? undefined : occurrence.workspace;
+  const sameScope = isDeepStrictEqual(seatScope, occurrenceScope);
+  const explicit = role.roleId === BUILTIN_RAW_ROLE_ID || !sameScope ? undefined : occurrence.workspace;
   const selected = placed && explicit?.ownerDeviceId !== placed.execution.deviceId ? placed.workspace : explicit;
-  const workspace = occurrence.kind === 'source' && (!placed || sameInstance(placed.execution, tx.world))
+  const workspace = occurrence.kind === 'source' && sameScope && (!placed || sameInstance(placed.execution, tx.world))
     ? workDirectory(tx, seatScope, role, selected).workspace : selected ?? seatWorkspace(db, tx, role, seatScope);
   const origin = occurrence.waitId
     ? tx.readRow({ domain: 'wakeups.waitOrigin', id: occurrence.waitId })?.value
     : occurrence.terminalAttemptId ? tx.readRow(intentRef(occurrence.terminalAttemptId))?.value : undefined;
   const conversationId = typeof origin?.conversationId === 'string' ? origin.conversationId : 'owner/' + role.roleId;
-  return { occurrence, workspace, scope, conversationId };
+  return { occurrence, workspace, scope: seatScope, conversationId };
 }
 
 function currentMailWake(db: DatabaseSync, tx: WriteTransaction, role: RoleAddress, preselected?: MailSelection) {
@@ -597,13 +610,13 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   const adopting = !summary && request.vendorTurn;
   const trigger = !summary && !adopting && request.occurrence && occurrenceSelection(db, tx, round.role, request.occurrence);
   const mailWake = summary || adopting || request.occurrence ? undefined : currentMailWake(db, tx, round.role, request.mailSelection);
-  // The summary round runs in the scope frozen at handoff, wherever the original seat works.
-  const selected = summary ? { scope: summary.session.scope, workspace: request.workspace } :
+  // A summary round runs in the seat's current scope; only an adopted already-running vendor turn keeps its parent scope.
+  const seatScope = adopting ? adopting.scope : seatExecutionScope(tx, round.role);
+  const selected = summary ? { scope: seatScope, workspace: request.workspace } :
     adopting ? { scope: adopting.scope, workspace: request.workspace } : trigger || mailWake?.selection;
   if (!selected) return;
   const { scope, workspace } = selected;
   const { roleInput } = request;
-  const seatScope = seatExecutionScope(round.role, scope);
   if (roleInput && (!isDeepStrictEqual(roleInput.scope, seatScope) || !isDeepStrictEqual(roleInput.workspace, workspace))) {
     throw new Error('Configured role input differs from the selected wake');
   }
@@ -639,9 +652,8 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   };
   // Ordinary dispatch is held during a summary handoff. Only its own round is admitted, on the original account and scope.
   // An adopted turn is already running: past the limits it is recorded with no hold rather than refused.
-  const roundScope = round.role.roleId === BUILTIN_RAW_ROLE_ID ? scope : undefined;
-  const decision = summary ? admitRound(admission, budget, round, estimate, roundScope) :
-    adopting ? admitStartedRound(admission, budget, round, estimate, roundScope) : admitWorkRound(admission, budget, round, estimate, roundScope);
+  const decision = summary ? admitRound(admission, budget, round, estimate) :
+    adopting ? admitStartedRound(admission, budget, round, estimate) : admitWorkRound(admission, budget, round, estimate);
   if ('paused' in decision) return;
   tx.apply(decision.changes);
   if (!decision.admitted) return;
@@ -649,7 +661,6 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   const placed = currentPlacement(tx, round.role);
   const pool = summary || adopting ? [] : mailWake?.candidates ?? readInFlightMailbox(db, round.role);
   const selectedEntries = pool.filter(({ mail: message, assignment }) => {
-    if (!isDeepStrictEqual(mailScope(tx, round.role, message, assignment), scope)) return false;
     // A historical selector can be archived. Its own wake uses only current non-group duties.
     if (roleInput && message.messageId !== mailWake?.first.messageId && !matchesMailGroup(tx, round.role, seatScope, message, roleInput)) return false;
     const picked = placedMailWorkspace(db, tx, round.role, message, placed, assignment) ?? (defaultWorkspace ??= seatWorkspace(db, tx, round.role, seatScope));

@@ -4,7 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { PricingHistory } from '@rawdesk/budget/prices';
 import { pricingHandlers } from '@rawdesk/command-runtime/pricing-commands';
 import { ledgerId } from '@rawdesk/budget/limits';
-import { checkSelection, inheritedBindingChange, readRegisteredAccount, selectAccount } from '@rawdesk/occupancy/accounts';
+import { checkSelection, inheritedBindingChange, readRegisteredAccount, seatExecutionScope, selectAccount } from '@rawdesk/occupancy/accounts';
 import type { AccountBudgetState } from '@rawdesk/budget/reserve';
 import { createBudgetPort } from '@rawdesk/command-runtime/admit-round';
 import type { CreatorAgent } from '@rawdesk/command-runtime/organization-commands';
@@ -60,7 +60,7 @@ export function assignmentSettings(options: Start, world: WorldAddress, db?: Dat
   return (tx, worker, deviceId, request, creator) => {
     const root = options.endpoint.instanceRoot;
     const role = creator?.role ?? worker.initiatorRole;
-    const scope = readExecutionScope(world.worldId, creator ?? worker);
+    const scope = seatExecutionScope(tx, role);
     const params = request?.params;
     const qualified = params && 'instanceId' in params ? params : undefined;
     // Remote placement resolves its Agent on the execution device. Reading a

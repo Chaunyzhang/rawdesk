@@ -160,8 +160,7 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
               ('deviceId' in params && params.deviceId && params.deviceId !== execution.deviceId) || ('instanceId' in params && !sameInstance(params, execution)) ||
               ('selection' in params && params.selection.driverId && params.selection.driverId !== driverId)) return;
           const selectedModel = 'selection' in params ? params.selection.model : params.model;
-          const seatScope = seatExecutionScope(request.target, readExecutionScope(request.target.worldId,
-            'scope' in params ? params.scope : seat));
+          const seatScope = seatExecutionScope(tx, request.target);
           const binding = selectedModel === undefined ? readAccountBinding(tx, request.target, seatScope)?.selection : undefined;
           const sameSeatBinding = binding && (!('selection' in params) || ('instanceId' in params && !sameInstance(params, tx.world)) ||
             binding.accountRef === String(seat.accountRef));
