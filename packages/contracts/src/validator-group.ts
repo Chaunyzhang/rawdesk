@@ -22,7 +22,7 @@ export function schemaCompiler(Compiler: typeof Ajv, schemas: readonly AnySchema
     schemas: [...schemas],
     keywords: ['x-error', 'x-kind', 'x-owner', 'x-callers', 'x-result'],
     strictTypes: false, // Operation branches inherit object constraints through allOf.
-    validateSchema: false, // Contracts are checked at generation time; skip redundant JSON meta-schema checks at runtime.
+    validateSchema: false, // Meta-schema validity is checked by packages/contracts/test/validation/validation.test.ts; skip redundant runtime checks.
   });
 }
 

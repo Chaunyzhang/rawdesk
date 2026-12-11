@@ -61,12 +61,6 @@ let cachedSchemaMeta: { schemaCount: number; resetSql: string } | undefined;
 let seedSnapshot: SeedSnapshot | undefined;
 const pooledFixtureDbs: PooledDb[] = [];
 
-export function drainFixtureDbPool(): void {
-  for (const entry of pooledFixtureDbs.splice(0)) {
-    try { if (entry.db.isOpen) entry.rawClose(); } catch {}
-  }
-}
-
 function createPooledDb(): { entry: PooledDb; preSeeded: boolean } {
   const preSeeded = seededFixtureBytes !== undefined;
   let db: ReturnType<typeof openWorldDatabase>;

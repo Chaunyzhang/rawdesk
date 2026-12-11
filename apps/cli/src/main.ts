@@ -152,7 +152,6 @@ if (wrapper) {
   if (!ownerCommand && typeof requestedId === 'string') checkInstance(requestedId);
   const runtimeMethod = Object.entries(updateOps).find(([, op]) => op.cli.join(' ') === runtimeArgs.positionals.join(' '))?.[0];
   if (ownerCommand) {
-    const ownerInstance = typeof requestedId === 'string' ? requestedId : process.env.RAWDESK_INSTANCE_ID ?? process.env.RAWDESK_INSTANCE;
     const { runOwnerCli } = await import('./owner.js');
     process.exitCode = await presentOwner(() => runOwnerCli(process.argv.slice(2), checkInstance), process.argv.includes('--json'));
   } else if (pairingCommand(runtimeArgs.positionals[0], runtimeArgs.positionals[1])) {

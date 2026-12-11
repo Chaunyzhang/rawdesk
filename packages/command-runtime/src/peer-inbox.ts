@@ -110,7 +110,7 @@ function incomingDelivery(tx: TransactionReader, mail: PeerMailRecord, content: 
   const claim = work.readClaim(tx, assignmentId);
   const state = work.readState(tx, assignmentId);
   const assignee = state ? state.assignee : claim?.claimant.role ?? assignment.offeredTo;
-  if (!isDeepStrictEqual(assignment.origin, origin) || state?.status === 'withdrawn' || !isDeepStrictEqual(assignee, original.assignee) ||
+  if (!isDeepStrictEqual(assignment.origin, origin) || !isDeepStrictEqual(assignee, original.assignee) ||
       (state?.version ?? claim?.claimVersion ?? 1) !== original.ownershipVersion ||
       (delivery.claimVersion !== undefined && delivery.claimVersion !== claim?.claimVersion) ||
       (delivery.stateVersion !== undefined && delivery.stateVersion !== state?.version)) {

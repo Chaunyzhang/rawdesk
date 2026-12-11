@@ -126,7 +126,7 @@ function hoistRepeated(root: Schema, defs: Fields, refHints: Map<string, string>
       if (count < 2) continue;
       const hint = refHints.get(sig);
       const baseName = hint ?? ('def' + fallbackIndex);
-      const refBytes = 17 + baseName.length + 2; // {"$ref":"#/definitions/<name>"}
+      const refBytes = 23 + baseName.length + 2; // {"$ref":"#/definitions/<name>"}
       const defOverhead = baseName.length + 4;  // "<name>":...,
       const gain = (count - 1) * (sig.length - refBytes) - defOverhead;
       if (gain <= 0) continue;

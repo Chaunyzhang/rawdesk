@@ -23,7 +23,7 @@ const { readGroupMailbox, mailWakesRole } = engine('@rawdesk/sqlite-store/group-
   mailWakesRole(db: DatabaseSync, role: RoleAddress, mail: Message): boolean;
 };
 const { execute } = engine('@rawdesk/command-runtime/execute') as typeof import('../../src/execute.js');
-const { assignmentHandlers, peerSendHandler } = engine('@rawdesk/command-runtime/assignment-commands') as typeof import('../../src/assignment-commands.js');
+const { assignmentHandlers, peerSendHandler, workViews } = engine('@rawdesk/command-runtime/assignment-commands') as typeof import('../../src/assignment-commands.js');
 type Commit = <T>(method: string, run: (tx: WriteTransaction) => T) => T;
 const { worldCommit } = engine('./target/src/runtime/writer-commands.js') as {
   worldCommit(writer: TransactionPort, world: WorldAddress, caller: AuthenticatedCaller): Commit;
@@ -488,7 +488,16 @@ it('rejects a remote old assignee delivery at the originating world after local 
         code: 'WRITE_CONFLICT', location: 'peer.ownershipVersion',
       });
 
-      expect(rows(first.db, 'assignments.delivery')).toEqual([]);
+      const snapshotRows = first.db.prepare('SELECT domain, id, version, value_json FROM current_rows ORDER BY commit_sequence, id').all()
+        .map(row => ({
+          ref: { domain: String(row.domain), id: String(row.id) },
+          row: { version: Number(row.version), value: JSON.parse(String(row.value_json)) },
+        }));
+      const assignmentView = workViews({ watermark: 0, rows: snapshotRows }, () => undefined)['assignments.read']({
+        method: 'assignments.read', protocolMajor: 1, commandId: 'read-' + kind, target: A, params: { assignmentId: original.assignmentId },
+      });
+      expect(assignmentView.deliveries).toEqual([]);
+      expect(assignmentView.state?.status).toBe(kind === 'transfer' ? 'claimed' : 'withdrawn');
       expect(rows(first.db, 'devices.peerInbox')).toEqual([]);
       const mailbox = readGroupMailbox(first.db, { author: { ...A, kind: 'role', subjectId: a.roleId } }, { role: a });
       expect(mailbox.entries.filter(e => e.kind === 'message').map(e => e.value.messageId)).toEqual(['brief']);

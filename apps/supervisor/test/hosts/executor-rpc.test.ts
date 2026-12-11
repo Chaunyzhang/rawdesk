@@ -26,7 +26,7 @@ interface StagedWorld {
   close(): Promise<void>;
 }
 
-type RelayHandlers = ReadonlyMap<string, () => Promise<{ method: string }>>;
+type RelayHandlers = ReadonlyMap<string, (command: WireCommandEnvelope) => Promise<unknown>>;
 
 interface ExecutorFixtureApi {
   A: WorldAddress;
@@ -98,7 +98,7 @@ it('preserves a guardian error frame and reports a missing reply after local sub
   }
 });
 
-async function openRelayGate() {
+async function openRelayGate(extraHandlers?: RelayHandlers) {
   const { A, execution, host, hostSession, pairPorts, proofWorld, launchFor, secret, mcpSecret, sha } = await fixtures();
   const root = mkdtempSync(join(tmpdir(), 'rd-relay-'));
   const endpoint = { instanceId: execution.instanceId, instanceRoot: join(root, 'instances', execution.instanceId) };
@@ -115,7 +115,9 @@ async function openRelayGate() {
       paired: true, subject: { peer: world, connectionGeneration: 1 } } }) + '\n');
 
   const methods = ['organization.read', 'budget.read', 'occupancy.status', 'inbox.list', 'inbox.read', 'workspaces.transfer', 'conversation.send'];
-  const f = hostSession(staged, new Map(methods.map(method => [method, async () => ({ method })])));
+  const handlers = new Map<string, (command: WireCommandEnvelope) => Promise<unknown>>(methods.map(method => [method, async () => ({ method })]));
+  if (extraHandlers) for (const [method, handler] of extraHandlers) handlers.set(method, handler);
+  const f = hostSession(staged, handlers);
   const launch = launchFor();
   const treeSockets = join(sockets, launch.tree.launchId);
   mkdirSync(treeSockets, { recursive: true });
@@ -282,6 +284,89 @@ it('routes valid CLI tool wrappers in executor mode and rejects unlisted tool me
         '--target', JSON.stringify(A), '--command-id', 'parsed-cli'], cliEnv,
         cliTool.sessionExecutionMode(endpoint) === 'executor')).resolves.toEqual({ method: 'inbox.list' });
     } finally { stdout.mockRestore(); stderr.mockRestore(); }
+  } finally {
+    await gate.close();
+  }
+});
+
+it('applies default activity.query caps, preserves structured hints, and drops unexpected hints on remote executor RPC', async () => {
+  let seenActivityParams: Record<string, unknown> | undefined;
+  const gate = await openRelayGate(new Map<string, (command: WireCommandEnvelope) => Promise<unknown>>([
+    ['activity.query', async cmd => {
+      seenActivityParams = cmd.params;
+      return {
+        events: [],
+        position: { target: cmd.target, filter: cmd.params, watermark: 1, snapshotId: cmd.commandId, connectionGeneration: 1, complete: true },
+      };
+    }],
+    ['organization.update', async cmd => ({
+      commandId: cmd.commandId,
+      status: 'failed',
+      error: { code: 'INVALID_ARGUMENT', retry: 'correctInput', location: 'params.changes.office', correlationId: cmd.commandId },
+    })],
+    ['inbox.read', async cmd => {
+      throw {
+        error: { code: 'ACCESS_DENIED', location: 'params.itemId', retry: 'correctInput', correlationId: cmd.commandId },
+        hint: 'public-command-hint',
+      };
+    }],
+    ['inbox.list', async () => {
+      throw Object.assign(new Error('internal db failure'), { hint: 'secret-internal-hint' });
+    }],
+  ]));
+  const { A, call, command, endpoint, execution, launch, secret } = gate;
+  try {
+    const cliEnv = { RAWDESK_SESSION_TOKEN: secret, RAWDESK_ROLE: JSON.stringify(launch.permit.binding.round.role) };
+    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    try {
+      await cliToolApi.runToolCli(
+        async () => ({ instance: execution, call: (cmd: WireCommandEnvelope) => call(secret, cmd) }),
+        ['activity', 'query', '--instance', endpoint.instanceId, '--command-id', 'rpc-activity'],
+        cliEnv,
+        cliToolApi.sessionExecutionMode(endpoint) === 'executor',
+      );
+      expect(seenActivityParams).toEqual({
+        limit: 20,
+        maxBytes: 16000,
+        includeRoleSnapshots: false,
+        excludeKinds: ['budget.usage', 'budget.reserved', 'budget.released', 'conversations.roundDelivery'],
+      });
+
+      const orgUpdate = await cliToolApi.runToolCli(
+        async () => ({ instance: execution, call: (cmd: WireCommandEnvelope) => call(secret, cmd) }),
+        [
+          'organization', 'update', '--instance', endpoint.instanceId,
+          '--command-id', 'rpc-org-hint', '--expected-version', '1',
+          '--params', JSON.stringify({
+            subject: { kind: 'node', id: 'n1' },
+            changes: { office: { ownerDeviceId: A.deviceId, rootId: 'studio', relativePath: '.' } },
+          }),
+        ],
+        cliEnv,
+        cliToolApi.sessionExecutionMode(endpoint) === 'executor',
+      );
+      expect(orgUpdate).toEqual({
+        commandId: 'rpc-org-hint',
+        status: 'failed',
+        error: { code: 'INVALID_ARGUMENT', retry: 'correctInput', location: 'params.changes.office', correlationId: 'rpc-org-hint' },
+        hint: '给节点设工作目录请用 changes.roots，填写 preferredRoot 和 roots 列表。',
+      });
+    } finally { stdout.mockRestore(); stderr.mockRestore(); }
+
+    const refused = await call(secret, command('rpc-throw-hint', 'inbox.read', A, { itemId: 'item-1' })).catch(reason => reason);
+    expect(refused).toEqual({
+      error: { code: 'ACCESS_DENIED', location: 'params.itemId', retry: 'correctInput', correlationId: 'rpc-throw-hint' },
+      hint: 'public-command-hint',
+    });
+
+    const unexpected = await call(secret, command('rpc-unexpected', 'inbox.list', A, {})).catch(reason => reason);
+    expect(unexpected).toMatchObject({
+      error: { code: 'EFFECT_UNKNOWN', retry: 'sameCommand', correlationId: 'rpc-unexpected' },
+    });
+    expect(unexpected).not.toHaveProperty('hint');
+    expect(JSON.stringify(unexpected)).not.toContain('secret-internal-hint');
+    expect(JSON.stringify(unexpected)).not.toContain('internal db failure');
   } finally {
     await gate.close();
   }
