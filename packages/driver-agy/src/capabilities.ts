@@ -52,7 +52,8 @@ export interface AgySessionConfig {
 }
 
 export function sessionParameters(config: AgySessionConfig, handshake: ReturnType<typeof negotiate>) {
-  const append = [config.rolePrompt, ...config.skillPaths.map(path => 'Skill 文件路径：' + path)].filter(Boolean).join('\n');
+  // Put deterministic skill references before rolePrompt so handoff/reset prompts keep the base prefix invariant.
+  const append = [...config.skillPaths.map(path => 'Skill 文件路径：' + path), config.rolePrompt].filter(Boolean).join('\n');
   if (append && !handshake.append) throw new Error('ACP did not advertise systemPrompt.append');
   return { cwd: config.cwd, mcpServers: config.mcpServers,
     ...(append ? { _meta: { antigravity: { systemPrompt: { append } } } } : {}) };

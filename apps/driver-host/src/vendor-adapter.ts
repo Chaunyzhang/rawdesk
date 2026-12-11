@@ -240,8 +240,9 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
           model: actualModel, handshake: agy.handshake!, modes: ready.result.modes, configOptions: ready.result.configOptions, sourceRef: ready.evidence.sourceRef };
       }
       await initializeCodex(io);
+      // Codex discovers skills natively via skills/extraRoots/set, keeping developerInstructions strictly equal to systemPrompt.
       const thread = await openCodexThread(io, { cwd: p.cwd, ...(p.model && { model: p.model }), ...(p.permissionMode && { permissionMode: p.permissionMode }), developerInstructions: p.systemPrompt,
-        skillPaths: p.skillPaths ?? [], ...(p.skillRoots?.length && { skillRoots: p.skillRoots }),
+        skillPaths: [], ...(p.skillRoots?.length && { skillRoots: p.skillRoots }),
         ...(p.shellEnv && { shellEnv: p.shellEnv }), roleMcp: { name: 'rawdesk', url: p.url } }, p.resume?.vendorSessionId);
       codex = new CodexAppServer(io, { session: p.session, accountRef: p.accountRef, vendorConnectionGeneration: generation,
         live: p.live, claim: () => undefined, // SessionEndpoint persisted the claim before dispatch.

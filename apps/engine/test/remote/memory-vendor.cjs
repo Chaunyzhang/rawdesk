@@ -213,6 +213,7 @@ createInterface({ input: process.stdin }).on('line', line => {
       ? { requiresOpenaiAuth: true, account: null }
       : { requiresOpenaiAuth: true, account: { type: 'chatgpt', email: 'memory@fixture.test' } });
     if (method === 'account/rateLimits/read') return reply({ ordinaryUsageAllowed: true, rateLimits: {} });
+    if (method === 'skills/extraRoots/set') return reply({});
     if (method === 'thread/start' || method === 'thread/resume') {
       const requested = method === 'thread/resume' ? params.threadId : randomUUID();
       if (method === 'thread/resume' && !existsSync(memory(requested))) {
@@ -225,7 +226,8 @@ createInterface({ input: process.stdin }).on('line', line => {
       return reply({ thread: { id: session, path: join(home, session), cliVersion: 'memory-fixture' }, model: params.model, cwd: params.cwd });
     }
     if (method === 'turn/interrupt') { reply({}); interrupt?.(); return; }
-    if (method === 'turn/start') void codexTurn(id, params);
+    if (method === 'turn/start') { void codexTurn(id, params); return; }
+    if (id !== undefined) return send({ id, error: { code: -32601, message: 'Method not found' } });
     return;
   }
   if (method === 'initialize') return reply({ protocolVersion: 1, agentInfo: { version: '1.5.22' },

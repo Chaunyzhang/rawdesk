@@ -4,7 +4,7 @@ import { sameInstance } from '@rawdesk/contracts/devices';
 import { localIpcPath } from '@rawdesk/device-transport/local';
 import { managedCliPathFromSearchPath } from '@rawdesk/process-platform/managed-cli';
 import { installedDriver } from './installed-runtime.js';
-import { stageTreeSkills, type RoleSkillRef } from './skills.js';
+import { instanceSkillsRoot, stageInstanceSkills, type RoleSkillRef } from './skills.js';
 import { agyChildren, childForTool, codexChildNotification, codexChildren, observeChild } from './child-observations.js';
 import { agyAccountStatus } from './account-probe.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -162,7 +162,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     const { environment: credentials, systemPrompt } = await readCredentials(boot.open, !!input, config.systemPrompt);
     credentialsEnv = credentials;
     const env = await officialEnvironment(driver, config.configDir, instanceRoot);
-    const staged = stageTreeSkills({ treeDir: dirname(initial.checkpoint), skills: config.skills, forClaude: false });
+    const staged = stageInstanceSkills({ rootDir: instanceSkillsRoot(initial.checkpoint), skills: config.skills });
     const searchPath = boot.wrapperPath ?? env.PATH ?? process.env.PATH;
     const managedCli = managedCliPathFromSearchPath(boot.wrapperPath);
     const codexShellEnv = driver === 'codex' ? {
