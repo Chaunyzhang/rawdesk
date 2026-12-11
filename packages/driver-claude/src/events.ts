@@ -29,9 +29,11 @@ export function usageEpoch(sessionId: string, generation: number) {
 export interface ClaudeRound {
   streamMessageId?: string;
   streamDrafts?: Record<string, string>;
-  // When the main loop's current thinking block started streaming; set by content_block_start, cleared by the next content_block_stop.
+  // When the main loop's current thinking block started streaming; set by content_block_start, cleared when the block is finished.
   thinkingStartedAtMs?: number;
   // How long each finished thinking block took, oldest first; the assistant message that carries the block takes its duration.
+  // A block is finished at whichever comes first: the assistant message carrying it (Claude Code 2.1.316 sends that before the
+  // stream's content_block_stop) or content_block_stop.
   thinkingMs?: number[];
   live: D.LiveRound;
   openRequestId: string;
@@ -236,9 +238,12 @@ export function translateMessage(round: ClaudeRound, config: AppliedConfig, msg:
       (msg.event.content_block.type === 'thinking' || msg.event.content_block.type === 'redacted_thinking')) {
     round.thinkingStartedAtMs = observedAtMs;
   }
-  if (msg.type === 'stream_event' && !msg.parent_tool_use_id && msg.event.type === 'content_block_stop' &&
-      round.thinkingStartedAtMs !== undefined) {
-    (round.thinkingMs ??= []).push(Math.max(0, observedAtMs - round.thinkingStartedAtMs));
+  const finishesThinking = round.thinkingStartedAtMs !== undefined && (
+    (msg.type === 'stream_event' && !msg.parent_tool_use_id && msg.event.type === 'content_block_stop') ||
+    (msg.type === 'assistant' && !msg.parent_tool_use_id &&
+      (msg.message.content ?? []).some(block => block.type === 'thinking' || block.type === 'redacted_thinking')));
+  if (finishesThinking) {
+    (round.thinkingMs ??= []).push(Math.max(0, observedAtMs - round.thinkingStartedAtMs!));
     delete round.thinkingStartedAtMs;
   }
   if (msg.type === 'stream_event' && !msg.parent_tool_use_id && msg.event.type === 'message_stop') {

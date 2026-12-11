@@ -223,30 +223,32 @@ it('reports thinking as its own activity with the text the vendor showed and how
   const h = host();
   const stream = (event: object, at: number, child: string | null = null) => h.output({ type: 'stream_event', uuid: 'event-' + at,
     parent_tool_use_id: child, event }, at);
-  const assistant = (uuid: string, content: object[], child: string | null = null) => h.output({ type: 'assistant', uuid,
-    parent_tool_use_id: child, message: { id: 'm1', role: 'assistant', model: 'expected-model', content, usage: {} } }, 9000);
+  const assistant = (uuid: string, content: object[], at: number, child: string | null = null) => h.output({ type: 'assistant', uuid,
+    parent_tool_use_id: child, message: { id: 'm1', role: 'assistant', model: 'expected-model', content, usage: {} } }, at);
+  // Claude Code 2.1.316 order: the assistant message carrying the block comes before the stream's content_block_stop.
   stream({ type: 'message_start', message: { id: 'm1' } }, 1000);
   stream({ type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } }, 1000);
   stream({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: '先看 git 状态' } }, 2000);
-  stream({ type: 'content_block_stop', index: 0 }, 4200);
-  const thought = assistant('thought', [{ type: 'thinking', thinking: '先看 git 状态', signature: 'sig' }])
+  const thought = assistant('thought', [{ type: 'thinking', thinking: '先看 git 状态', signature: 'sig' }], 4200)
     .filter(r => r.kind === 'driver.activity');
   expect(thought).toMatchObject([{ target, sourceRef: 'claude-session/thought/block/0',
     activity: { kind: 'thinking', durationMs: 3200 }, body: '先看 git 状态' }]);
   expect(getValidator('#/definitions/RoundActivity')({ ...thought[0], header })).toBe(true);
+  stream({ type: 'content_block_stop', index: 0 }, 4300);
 
-  // Redacted thinking still says the model thought, without text; a block that never streamed has no duration.
+  // The stop can also come first; redacted thinking still says the model thought, without text.
   stream({ type: 'content_block_start', index: 1, content_block: { type: 'redacted_thinking', data: 'x' } }, 5000);
   stream({ type: 'content_block_stop', index: 1 }, 5600);
-  expect(assistant('hidden', [{ type: 'redacted_thinking', data: 'x' }]).filter(r => r.kind === 'driver.activity'))
+  expect(assistant('hidden', [{ type: 'redacted_thinking', data: 'x' }], 5700).filter(r => r.kind === 'driver.activity'))
     .toMatchObject([{ activity: { kind: 'thinking', durationMs: 600 }, body: '' }]);
-  expect(assistant('unstreamed', [{ type: 'thinking', thinking: '再想想', signature: 'sig' }])
+  // A block that never streamed has no duration (and the stop after the first block left nothing behind).
+  expect(assistant('unstreamed', [{ type: 'thinking', thinking: '再想想', signature: 'sig' }], 5800)
     .filter(r => r.kind === 'driver.activity')).toEqual([expect.objectContaining({ activity: { kind: 'thinking' }, body: '再想想' })]);
 
   // A new API message drops durations whose blocks never arrived.
   stream({ type: 'content_block_start', index: 2, content_block: { type: 'thinking', thinking: '' } }, 6000);
   stream({ type: 'content_block_stop', index: 2 }, 6500);
   stream({ type: 'message_start', message: { id: 'm2' } }, 7000);
-  expect(assistant('next', [{ type: 'thinking', thinking: '新一步', signature: 'sig' }])
+  expect(assistant('next', [{ type: 'thinking', thinking: '新一步', signature: 'sig' }], 9000)
     .filter(r => r.kind === 'driver.activity')).toEqual([expect.objectContaining({ activity: { kind: 'thinking' } })]);
 });
