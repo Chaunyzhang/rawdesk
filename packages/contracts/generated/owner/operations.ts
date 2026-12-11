@@ -72,6 +72,20 @@ export const operations = {
     "cli": null,
     "mcp": null
   },
+  "privacy.listCredentials": {
+    "description": "List the credentials registered in this world, with their grants that are on, from a trusted owner control. Values are never returned.",
+    "kind": "query",
+    "owner": "privacy",
+    "callers": [
+      "trustedOwner"
+    ],
+    "target": "base.json#/definitions/WorldAddress",
+    "params": "#/definitions/ListCredentialsParams",
+    "result": "#/definitions/CredentialSnapshot",
+    "error": "base.json#/definitions/CommandError",
+    "cli": null,
+    "mcp": null
+  },
   "inbox.list": {
     "description": "List visible Agent cards. Only a trusted owner connection may also see owner-private items.",
     "kind": "query",
@@ -189,6 +203,11 @@ export interface OperationTypes {
     target: import("../base/types.js").WorldAddress;
     params: import("./types.js").ListGrantsParams;
     result: import("./types.js").GrantSnapshot;
+  };
+  "privacy.listCredentials": {
+    target: import("../base/types.js").WorldAddress;
+    params: Record<string, never>;
+    result: import("./types.js").CredentialSnapshot;
   };
   "inbox.list": {
     target: import("../base/types.js").WorldAddress;

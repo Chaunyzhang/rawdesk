@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual as equal } from 'node:util';
 import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { readExecutionScope, type ExecutionScope, type WorldAddress, type InstanceAddress, type ScopeKind } from '@rawdesk/contracts/base';
@@ -9,7 +10,10 @@ import { scopeCarriesCredentials } from '@rawdesk/organization/world';
 import { requestGrantItem } from '@rawdesk/owner-inbox/item';
 import { requireWorldPeer } from '@rawdesk/privacy/device-trust';
 import { browserRuntimeReason, grantRef, isCredentialKind, type CredentialScope } from '@rawdesk/privacy/grant';
+import { credentialKey } from '@rawdesk/contracts/owner';
+import { readCredential } from '@rawdesk/privacy/credential';
 import { injectNamedCredential } from '@rawdesk/privacy/injection';
+import { noVault, type CredentialVault } from '@rawdesk/system-integrations/credentials/keychain';
 import { attemptRef, intentRef, put, type MailIntent } from './wake.js';
 
 const testCredentialStore = new AsyncLocalStorage<Record<string, string | undefined>>();
@@ -19,10 +23,33 @@ export function runWithTestCredentials<T>(vars: Record<string, string | undefine
   return testCredentialStore.run(vars, fn);
 }
 
-// Callers first validate the frozen grant on the authenticated execution.
-export function scopedCredentialValue(worldId: string, scope: CredentialScope) {
+// Engine keychain calls run on the world writer, inside a write transaction for reads, so each waits at most one write
+// transaction's budget (ENGINEERING_STANDARDS: a single transaction ≤ 25 ms). A locked keychain or a pending system
+// dialog then reads as no value, reported as credentialUnavailable.
+export const keychainTimeoutMs = 25;
+let keychain: CredentialVault = noVault;
+
+// The world writer sets the keychain of its instance once at start.
+export function useCredentialVault(vault: CredentialVault) {
+  keychain = vault;
+}
+
+// Which value of the credential a process gets now: the registry row version of a registered credential (the keychain
+// stamp), 0 for the engine environment value. A process holding another stamp holds an older value.
+export function credentialStamp(tx: Pick<TransactionReader, 'world' | 'readRow'>, credentialRef: string) {
+  return readCredential(tx, credentialRef)?.version ?? 0;
+}
+
+// Callers first validate the frozen grant on the authenticated execution. A credential the owner registered in this
+// world reads its value from the keychain; otherwise the value set for this exact grant in the engine environment is used.
+export function scopedCredentialValue(tx: Pick<TransactionReader, 'world' | 'readRow'>, scope: CredentialScope, vault = keychain) {
   if (!isCredentialKind(scope.resourceKind)) return;
+  const worldId = tx.world.worldId;
   const { execution, credentialRef } = scope;
+  const registered = readCredential(tx, credentialRef);
+  if (registered) {
+    try { return vault.read(credentialKey(tx.world, credentialRef), registered.version); } catch { return; }
+  }
   const scopeId = scope.scope === 'node' ? scope.scopeId ?? null : null;
   const key = createHash('sha256').update(JSON.stringify([
     scope.scope, worldId, scopeId, execution.deviceId, execution.instanceId, credentialRef,
@@ -31,6 +58,16 @@ export function scopedCredentialValue(worldId: string, scope: CredentialScope) {
   const scoped = testCredentialStore.getStore();
   if (scoped && Object.hasOwn(scoped, envKey)) return scoped[envKey];
   return process.env[envKey];
+}
+
+// The owner's client removes a value from the keychain after the save that removed its credential. A removal that failed
+// there is done again here, at the writer's start and after each credential save, so no value outlives its credential.
+export function removeLeftoverCredentialValues(db: DatabaseSync, world: WorldAddress, vault = keychain) {
+  const removed = db.prepare(`SELECT version, value_json->>'$.credentialRef' AS ref FROM current_rows
+    WHERE domain='privacy.credential' AND value_json->>'$.valueVersion'=0`).all() as { version: number; ref: string }[];
+  for (const { version, ref } of removed) {
+    try { vault.remove(credentialKey(world, ref), version); } catch { /* Tried again at the next start or credential save. */ }
+  }
 }
 
 export function canCarryScopeCredentials(tx: TransactionReader, scope: ExecutionScope) {
@@ -92,18 +129,21 @@ export interface PeerGrantPort extends Placement {
   encrypted: boolean;
   signal: AbortSignal;
   processKind: 'root' | 'subsession';
-  resident: { placement: Placement; credentials: readonly { credentialRef: string; version: number }[] } | 'unknown';
+  // valueStamp is the credentialStamp the value was injected at; a process holding another one holds an older value.
+  resident: { placement: Placement; credentials: readonly HeldCredential[] } | 'unknown';
   // Synchronous acceptance only on this live channel. It must discard a failed
   // handoff; do not queue for reconnection or pass secrets to child sessions.
   pendingAudit?(credentialRef: string, auditId: string): void;
-  inject(credentialRef: string, value: string, version: number): void;
+  inject(credentialRef: string, value: string, version: number, valueStamp: number): void;
 }
 
+// A credential reported without valueStamp counts as holding the engine environment value (stamp 0).
+export type HeldCredential = { credentialRef: string; version: number; valueStamp?: number };
 type Missing = NamedResource & { reason: 'notGranted' | 'credentialUnavailable' | 'grantChanged' | typeof browserRuntimeReason; itemId?: string };
 type Delivery = { status: 'ready' | 'replaceProcess'; missing: Missing[] };
 
 export function injectPeerGrants(tx: WriteTransaction, port: PeerGrantPort,
-  resolve: (scope: CredentialScope) => string | undefined = scope => scopedCredentialValue(tx.world.worldId, scope)): Delivery {
+  resolve: (scope: CredentialScope) => string | undefined = scope => scopedCredentialValue(tx, scope)): Delivery {
   const { world, round, tree, execution } = port;
   const portScope = readExecutionScope(world.worldId, port);
   const selection = tx.readRow(selectionRef(round.attemptId))?.value as Selection | undefined;
@@ -130,9 +170,10 @@ export function injectPeerGrants(tx: WriteTransaction, port: PeerGrantPort,
         origin.round.sessionId !== round.sessionId || origin.round.occupancyGeneration !== round.occupancyGeneration) {
       return { status: 'replaceProcess', missing };
     }
-    for (const { credentialRef, version } of resident.credentials) {
+    for (const { credentialRef, version, valueStamp } of resident.credentials) {
       const grant = tx.readRow(grantRef({ ...portScope, execution, credentialRef }));
       if (grant?.value.granted !== true || !isCredentialKind(grant.value.resourceKind) || grant.version !== version ||
+          (valueStamp ?? 0) !== credentialStamp(tx, credentialRef) ||
           !selection.resources.some(r => r.resourceKind === 'credential' && r.credentialRef === credentialRef && r.version === version))
         return { status: 'replaceProcess', missing };
       held.add(credentialRef);
@@ -151,7 +192,7 @@ export function injectPeerGrants(tx: WriteTransaction, port: PeerGrantPort,
       const delivery = injectNamedCredential(tx, attempt, { peer: execution, scope: portScope, round,
         inject(name, value) {
           if (port.signal.aborted) throw Error('closed');
-          port.inject(name, value, version);
+          port.inject(name, value, version, credentialStamp(tx, name));
         } }, scope, version, resolve);
       if (port.pendingAudit) {
         for (const { next } of delivery.changes.rows) {

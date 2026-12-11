@@ -95,7 +95,7 @@ export const roundPermitMessages: Record<string, RoundMessageHandler> = {
     if (Object.keys(credentials).length > 0) commit('execution.inject', tx => injectForOpen(tx, {
       peer: link.peer, round: intent.round, scope, inject(ref, value) { environment[credentials[ref]!] = value; }
     },
-      credScope => Object.hasOwn(credentials, credScope.credentialRef) ? scopedCredentialValue(world.worldId, credScope) : undefined));
+      credScope => Object.hasOwn(credentials, credScope.credentialRef) ? scopedCredentialValue(tx, credScope) : undefined));
     return { ...environment, RAWDESK_SESSION_TOKEN: cliSecret, RAWDESK_INSTANCE: world.instanceId, RAWDESK_INSTANCE_ROOT: root,
       RAWDESK_ROLE: JSON.stringify(role), RAWDESK_WORKSPACE: JSON.stringify(intent.workspace) };
   }),

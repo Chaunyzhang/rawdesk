@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { canonicalJson, type WorldAddress, type InstanceAddress, type WireCommandEnvelope } from './base.js';
 import type { DeviceOwnerChallenge, OwnerChallenge, OwnerDecision, ScopeGrant, SettingsChange } from '../generated/owner/types.js';
 
@@ -54,6 +55,13 @@ export function scopeGrantKeys(grant: Omit<ScopeGrant, 'granted'>) {
   return { row: { domain, id }, targetId };
 }
 
+// The keychain entry of a registered credential: this instance, this world and the name. Only a digest is stored there,
+// so names never need quoting and instances on the same computer use separate entries. It is not access control: any
+// process of the same system user can read the entry with /usr/bin/security.
+export function credentialKey(world: Pick<WorldAddress, 'deviceId' | 'instanceId' | 'worldId'>, ref: string) {
+  return createHash('sha256').update(JSON.stringify([world.deviceId, world.instanceId, world.worldId, ref])).digest('hex');
+}
+
 // Compare the identities inside an already structurally validated edit. An omitted
 // resource kind uses the same credential row as the explicit default.
 export function sameSettingsTarget(item: SettingsChange, worldId: string) {
@@ -61,6 +69,10 @@ export function sameSettingsTarget(item: SettingsChange, worldId: string) {
     const scope = item.params.limit!.scope;
     return canonicalJson(item.before.limit!.scope) === canonicalJson(scope) &&
       (scope.kind !== 'world' || scope.scopeId === worldId);
+  }
+  if (item.method === 'privacy.setCredential') {
+    const from = item.before.credential!, to = item.params.credential!;
+    return from.worldId === worldId && to.worldId === worldId && from.credentialRef === to.credentialRef;
   }
   if (item.method === 'privacy.setGrant') {
     const from = item.before.grant!, to = item.params.grant!;

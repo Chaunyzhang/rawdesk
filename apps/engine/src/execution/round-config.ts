@@ -1,3 +1,5 @@
+import type { ScopeGrant } from '@rawdesk/contracts/owner';
+import { removeLeftoverCredentialValues } from './peer-grants.js';
 import { remoteProfile, seatChange } from './peer-placement.js';
 import { placementFailure } from '@rawdesk/command-runtime/occupancy-commands';
 import type { DatabaseSync } from 'node:sqlite';
@@ -111,6 +113,13 @@ export function assignmentSettings(options: Start, world: WorldAddress, db?: Dat
   };
 }
 
+// Grants of a credential that are on, read on the writer's connection inside the settings transaction.
+function credentialGrants(db: DatabaseSync) {
+  const select = db.prepare(`SELECT value_json FROM current_rows WHERE domain='privacy.grant'
+    AND value_json->>'$.credentialRef'=? AND value_json->>'$.granted'=1`);
+  return (_tx: unknown, credentialRef: string) => select.all(credentialRef).map(row => JSON.parse(String(row.value_json)) as ScopeGrant);
+}
+
 export function budgetCommands(root: string, writer: TransactionPort, schedule: () => void, db: DatabaseSync,
   decisionsChanged: () => void): Record<string, WorldCommand> {
   function services() {
@@ -132,10 +141,13 @@ export function budgetCommands(root: string, writer: TransactionPort, schedule: 
     },
     'owner.applySettings'(wire, caller, registered) {
       const command = wire as Parameters<typeof executeSettings>[1];
-      const receipt = executeSettings(writer, command, caller, registered, ...services());
+      const receipt = executeSettings(writer, command, caller, registered, ...services(), credentialGrants(db));
       if (!('error' in receipt)) {
         if (command.params.changes.some(item => item.method === 'budget.setLimit')) setImmediate(schedule);
-        if (command.params.changes.some(item => item.method === 'privacy.setGrant' || item.method === 'approvals.setRules')) decisionsChanged();
+        if (command.params.changes.some(item => item.method === 'privacy.setGrant' || item.method === 'privacy.setCredential' ||
+          item.method === 'approvals.setRules')) decisionsChanged();
+        if (command.params.changes.some(item => item.method === 'privacy.setCredential'))
+          setImmediate(() => removeLeftoverCredentialValues(db, command.target));
       }
       return receipt;
     },

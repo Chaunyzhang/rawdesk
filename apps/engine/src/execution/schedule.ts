@@ -335,7 +335,7 @@ export function mailSchedule(deps: {
             const scopedCreds = credentials && Object.hasOwn(credentials, scopeKey) && credentials[scopeKey];
             if (!scopedCreds || !Object.hasOwn(scopedCreds, target.credentialRef)) return;
             const name = scopedCreds[target.credentialRef];
-            const value = scopedCredentialValue(world.worldId, target);
+            const value = scopedCredentialValue(tx, target);
             return name && value !== undefined ? { name, value } : undefined;
           },
           readPage: (_source, cursor, cwd, env) => read({ source: registration.source, cursor, cwd, env }),

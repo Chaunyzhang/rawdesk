@@ -40,6 +40,8 @@ import { assignmentSettings, budgetCommands, worldPricing, creatorAgent } from '
 import { type LiveControl, roundControls } from './execution/round-control.js';
 import { roundLinkMessages, roundPermitMessages, liveRoundReportMessages } from './execution/round-messages.js';
 import { mailSchedule } from './execution/schedule.js';
+import { keychainTimeoutMs, removeLeftoverCredentialValues, useCredentialVault } from './execution/peer-grants.js';
+import { credentialVault } from '@rawdesk/system-integrations/credentials/keychain';
 import { caffeinate, committedRows, keepAwakeStatus, keepAwakeSupported, startKeepAwake } from './execution/keep-awake.js';
 import { prepareMailWake } from './execution/wake.js';
 import { checkRoleReadiness } from './execution/role-readiness.js';
@@ -86,6 +88,8 @@ async function worldWriter(options: Start, world: WorldAddress) {
   const writer = peerMailCommits(artifactLeaseCommits(inboxWriter, options, world, (peer): void => peerArtifacts.unpaired(peer)), (): void => peerMail.notify());
   const control = controls(options, binding.enrollment);
   const root = options.endpoint.instanceRoot;
+  useCredentialVault(credentialVault({ instanceId: options.instance.instanceId, instanceRoot: root }, { timeoutMs: keychainTimeoutMs }));
+  removeLeftoverCredentialValues(db, world);
   const pluginHost = createPluginHost({
     preinstalledDir: options.pluginsDir ?? defaultPreinstalledPluginsDir(),
     userDir: join(root, 'plugins'),

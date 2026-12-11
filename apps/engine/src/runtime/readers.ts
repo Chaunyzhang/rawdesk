@@ -13,7 +13,7 @@ import { accountingReadDomains } from '@rawdesk/command-runtime/pricing-commands
 import { readBudget } from '@rawdesk/budget/limits';
 import { workReadDomains, workViews } from '@rawdesk/command-runtime/assignment-commands';
 import { approvalReadDomains, readApprovalRules } from '@rawdesk/command-runtime/managed-action';
-import { readOwnerGrants } from '@rawdesk/command-runtime/owner-authorize';
+import { readOwnerCredentials, readOwnerGrants } from '@rawdesk/command-runtime/owner-authorize';
 import type { sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import type { WorkRequest } from '@rawdesk/command-runtime/work-ports';
 import type { ApprovalCard } from '@rawdesk/contracts/approval';
@@ -379,6 +379,10 @@ export function worldReaders(options: Start, control: ReturnType<typeof controls
       const request = wire as OwnerCommand<'privacy.listGrants'>;
       yield await readOwnerGrants(request.target, request, context.caller, undefined, 1,
         query => context.world(request.target.worldId).read(query));
+    },
+    async *'privacy.listCredentials'(wire, context) {
+      const request = wire as OwnerCommand<'privacy.listCredentials'>;
+      yield await readOwnerCredentials(request.target, request, context.caller, query => context.world(request.target.worldId).read(query));
     },
   };
   return readers;
