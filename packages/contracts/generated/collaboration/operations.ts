@@ -344,6 +344,42 @@ export const operations = {
     ],
     "mcp": "notifications_status"
   },
+  "power.configure": {
+    "description": "Turn on or off keeping this computer from idle sleep while roles of this world are working.",
+    "kind": "command",
+    "owner": "wakeups",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/WorldAddress",
+    "params": "#/definitions/KeepAwakeSettings",
+    "result": "#/definitions/KeepAwakeStatus",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "power",
+      "configure"
+    ],
+    "mcp": "power_configure"
+  },
+  "power.status": {
+    "description": "Read whether this world keeps the computer awake now, and which roles or schedule keep it awake.",
+    "kind": "query",
+    "owner": "wakeups",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/WorldAddress",
+    "params": "#/definitions/KeepAwakeStatusParams",
+    "result": "#/definitions/KeepAwakeStatus",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "power",
+      "status"
+    ],
+    "mcp": "power_status"
+  },
   "conversation.list": {
     "description": "List the explicit group and blind conversations visible to the caller.",
     "kind": "query",
@@ -477,6 +513,16 @@ export interface OperationTypes {
     target: import("../base/types.js").WorldAddress;
     params: Record<string, never>;
     result: import("./types.js").NotificationStatus;
+  };
+  "power.configure": {
+    target: import("../base/types.js").WorldAddress;
+    params: import("./types.js").KeepAwakeSettings;
+    result: import("./types.js").KeepAwakeStatus;
+  };
+  "power.status": {
+    target: import("../base/types.js").WorldAddress;
+    params: Record<string, never>;
+    result: import("./types.js").KeepAwakeStatus;
   };
   "conversation.list": {
     target: import("../base/types.js").WorldAddress;

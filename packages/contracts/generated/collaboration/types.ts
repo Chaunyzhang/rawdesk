@@ -795,6 +795,31 @@ export type NotificationEvents = {
 export type NotificationStatusParams = {
 }
 
+export type KeepAwakeStatusParams = {
+}
+
+/**
+ * roles are working now: a round is starting or open, or an unpaused wake waits to start
+ * one without backoff. nextWakeAtMs is the earliest pending wake, wait deadline, account
+ * cooldown reset, or backoff retry due within the lead time. holding is true when keepAwake
+ * is on, the platform is supported and roles or nextWakeAtMs are present.
+ */
+export type KeepAwakeStatus = {
+    holding:       boolean;
+    nextWakeAtMs?: number;
+    roles:         RoleAddress[];
+    settings:      KeepAwakeSettings;
+    supported:     boolean;
+    version:       number;
+}
+
+/**
+ * keepAwake is off when the world has never set it.
+ */
+export type KeepAwakeSettings = {
+    keepAwake: boolean;
+}
+
 /**
  * Emitted only for question (including decision asks) and material request cards
  * (inbox.ask, inbox.requestMaterial, and their replies); the desktop classifies other

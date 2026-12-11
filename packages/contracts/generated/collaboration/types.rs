@@ -1308,6 +1308,38 @@ pub struct NotificationEvents {
 pub struct NotificationStatusParams {
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeepAwakeStatusParams {
+}
+
+/// roles are working now: a round is starting or open, or an unpaused wake waits to start
+/// one without backoff. nextWakeAtMs is the earliest pending wake, wait deadline, account
+/// cooldown reset, or backoff retry due within the lead time. holding is true when keepAwake
+/// is on, the platform is supported and roles or nextWakeAtMs are present.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeepAwakeStatus {
+    pub holding: bool,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_wake_at_ms: Option<i64>,
+
+    pub roles: Vec<RoleAddress>,
+
+    pub settings: KeepAwakeSettings,
+
+    pub supported: bool,
+
+    pub version: i64,
+}
+
+/// keepAwake is off when the world has never set it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeepAwakeSettings {
+    pub keep_awake: bool,
+}
+
 /// Emitted only for question (including decision asks) and material request cards
 /// (inbox.ask, inbox.requestMaterial, and their replies); the desktop classifies other
 /// categories using NotificationStatus.kinds. Deduplicate by itemId, itemVersion and target.
