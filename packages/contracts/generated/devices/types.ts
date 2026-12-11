@@ -2,6 +2,11 @@
 
 type ID = string;
 
+/**
+ * Shown to people only. It never identifies the device.
+ */
+type DeviceName = string;
+
 type Digest = string;
 
 type Sequence = number;
@@ -9,6 +14,32 @@ type Sequence = number;
 type PositiveSequence = number;
 
 type LocalProofBinding = unknown;
+
+export type DeviceNameParams = {
+}
+
+export type RenameDeviceParams = {
+    name: string;
+}
+
+/**
+ * source is system until the owner renames the instance: the name then comes from the
+ * computer name. revisions lists each rename, oldest first.
+ */
+export type DeviceNameStatus = {
+    name:      string;
+    revisions: Revision[];
+    source:    Source;
+    version:   number;
+}
+
+export type Revision = {
+    name:        string;
+    renamedAtMs: number;
+    version:     number;
+}
+
+export type Source = "system" | "owner";
 
 /**
  * Local direct mail. The engine selects a dialogue from the participating roles.
@@ -298,13 +329,15 @@ export type DeviceSnapshot = {
 
 /**
  * Omitted capacity and login observations are unavailable. An unknown connectivity
- * observation includes its reason.
+ * observation includes its reason. name is the name the peer last reported for itself;
+ * peers that do not report one have none.
  */
 export type DeviceObservation = {
     activeSessions?:       number;
     availableMemoryBytes?: number;
     connectionGeneration?: number;
     logins?:               LoginObservation[];
+    name?:                 string;
     observedAtMs?:         number;
     peer:                  PeerIdentity;
     queuedLaunchIds?:      string[];
@@ -767,13 +800,15 @@ export type DeviceChanged = {
 
 /**
  * Omitted capacity and login observations are unavailable. An unknown connectivity
- * observation includes its reason.
+ * observation includes its reason. name is the name the peer last reported for itself;
+ * peers that do not report one have none.
  */
 export type DataClass = {
     activeSessions?:       number;
     availableMemoryBytes?: number;
     connectionGeneration?: number;
     logins?:               LoginObservation[];
+    name?:                 string;
     observedAtMs?:         number;
     peer:                  PeerIdentity;
     queuedLaunchIds?:      string[];
