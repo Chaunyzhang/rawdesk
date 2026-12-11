@@ -17,7 +17,9 @@ function count(value: unknown): number {
   return value;
 }
 export type Evidence = { header: FrameHeader; sourceRef: string; sequence: number; observedAtMs: number };
-export type TurnBinding = { target: VendorRoundRef; consumptionId: string; model?: string; speechDrafts?: Map<string, string> };
+// reasoningStarts: when each reasoning item of the turn started (observedAtMs), so its completion can say how long it took.
+export type TurnBinding = { target: VendorRoundRef; consumptionId: string; model?: string; speechDrafts?: Map<string, string>;
+  reasoningStarts?: Map<string, number> };
 
 type Totals = { totalTokens: number; inputTokens: number; cachedInputTokens: number; outputTokens: number;
   cacheWriteInputTokens?: number; reasoningOutputTokens?: number };
@@ -178,6 +180,21 @@ export function turnObservations(method: string, p: Fields, binding: TurnBinding
     }
     reports.push(report);
     return reports;
+  }
+  if ((method === 'item/started' || method === 'item/completed') && fields(p.item).type === 'reasoning') {
+    // Reasoning becomes one thinking record when it completes: the summary (and raw reasoning, if the model shares it) as text.
+    const item = fields(p.item);
+    const id = string(item.id);
+    if (method === 'item/started') {
+      binding.reasoningStarts?.set(id, evidence.observedAtMs);
+      return [];
+    }
+    const started = binding.reasoningStarts?.get(id);
+    binding.reasoningStarts?.delete(id);
+    const texts = [item.summary, item.content].flatMap(part => Array.isArray(part) ? part.filter(t => typeof t === 'string' && t) : []);
+    return [{ kind: 'driver.activity', target, header, sourceRef,
+      activity: { kind: 'thinking', ...(started !== undefined && { durationMs: Math.max(0, evidence.observedAtMs - started) }) },
+      body: texts.join('\n\n') }];
   }
   if (method === 'item/started' || method === 'item/completed') {
     const item = fields(p.item);

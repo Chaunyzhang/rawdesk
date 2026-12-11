@@ -12,7 +12,9 @@ function replay(driver: 'codex' | 'agy', child?: string, hostPorts: {
   resolveCredential?: (ref: string, frame: ExecutionFrame) => string | undefined | Promise<string | undefined>;
   permissionMode?: string;
   childActive?: () => boolean;
+  childCallId?: string;
 } = {}) {
+  const { childActive: _childActive, childCallId, ...ports } = hostPorts;
   const { tree, round, permit, open } = setup('editor', 'fixture');
   const session = { tree, vendorInstanceId: 'instance', driverLaunchId: 'host' };
   const target: VendorRoundRef = { round, vendorSessionId: 'session-A', vendorConnectionGeneration: 1 };
@@ -28,13 +30,14 @@ function replay(driver: 'codex' | 'agy', child?: string, hostPorts: {
       return { execution: authority, link: { ...frame.header, local: device, peer: device } };
     },
     childSession: id => id === child && (hostPorts.childActive?.() ?? true) ? { ...target, vendorRoundId: 'parent-turn' } : undefined,
+    childCallId: id => id === child && (hostPorts.childActive?.() ?? true) ? childCallId : undefined,
     report: report => reports.push(report),
     async write(frame) {
       outgoing.push(frame);
       nextWrite.resolve(frame);
       nextWrite = Promise.withResolvers<Message>();
     },
-    ...hostPorts,
+    ...ports,
   });
   function receive(frame: Message) {
     const evidence = { header: header(String(++sequence)), sequence, sourceRef: 'wire/' + sequence, observedAtMs: sequence };
@@ -236,6 +239,63 @@ it('publishes only Codex message deltas and completed nonempty speech', async ()
   h.receive({ method: 'item/completed', params: { ...params, item: { ...item, text: 'heard' } } });
   expect(h.reports.slice(count)).toMatchObject([{ kind: 'driver.speechDraft', segmentId: 'answer', delta: 'heard' },
     { kind: 'driver.activity', activity: { kind: 'speech' }, body: 'heard' }]);
+});
+
+it('records Codex reasoning as one thinking record with its summary and how long it took', async () => {
+  const h = replay('codex');
+  await h.ready();
+  await h.submit();
+  const params = { threadId: 'session-A', turnId: 'parent-turn' };
+  const count = h.reports.length;
+  h.receive({ method: 'item/started', params: { ...params, item: { type: 'reasoning', id: 'think', summary: [], content: [] } } });
+  h.receive({ method: 'item/started', params: { ...params, item: { type: 'agentMessage', id: 'other', text: '' } } });
+  h.receive({ method: 'item/completed', params: { ...params,
+    item: { type: 'reasoning', id: 'think', summary: ['Look at git first', 'then the tests'], content: [] } } });
+  const thinking = h.reports.slice(count).filter(r => r.kind === 'driver.activity');
+  // Started at wire time n, completed two frames later: the host stamps each frame with its sequence.
+  expect(thinking).toMatchObject([{ activity: { kind: 'thinking', durationMs: 2 }, body: 'Look at git first\n\nthen the tests' }]);
+  expect(thinking.every(report => getValidator()(report))).toBe(true);
+});
+
+it('folds a run of ACP thought chunks into one thinking record when the agent moves on', async () => {
+  const h = replay('agy');
+  await h.ready();
+  const id = await h.submit();
+  const update = (sessionUpdate: string, text: string) => h.receive({ jsonrpc: '2.0', method: 'session/update',
+    params: { sessionId: 'session-A', update: { sessionUpdate, messageId: 'm', content: { type: 'text', text } } } });
+  update('agent_thought_chunk', 'Check the ');
+  update('agent_thought_chunk', 'config');
+  update('agent_message_chunk', 'Found it.');
+  update('agent_thought_chunk', 'Done?');
+  h.receive({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
+  const records = h.reports.filter(r => r.kind === 'driver.activity' && r.activity.kind !== 'vendorEvent');
+  expect(records).toMatchObject([
+    { activity: { kind: 'thinking', durationMs: 2 }, body: 'Check the config' },
+    { activity: { kind: 'speech' }, body: 'Found it.' },
+    { activity: { kind: 'thinking' }, body: 'Done?' },
+  ]);
+  expect(records.every(report => getValidator()(report))).toBe(true);
+});
+
+it('folds consecutive ACP child thought chunks into one thinking record attributed to the child', async () => {
+  const h = replay('agy', 'agy-child', { childCallId: 'invoke-child' });
+  await h.ready();
+  const id = await h.submit();
+  const update = (sessionId: string, sessionUpdate: string, text: string) => h.receive({ jsonrpc: '2.0', method: 'session/update',
+    params: { sessionId, update: { sessionUpdate, messageId: 'm', content: { type: 'text', text } } } });
+  update('session-A', 'agent_thought_chunk', 'Parent ');
+  update('agy-child', 'agent_thought_chunk', 'Inspect ');
+  update('agy-child', 'agent_thought_chunk', 'the diff');
+  update('session-A', 'agent_thought_chunk', 'first');
+  update('agy-child', 'agent_message_chunk', 'Checked.');
+  h.receive({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
+  const records = h.reports.filter(r => r.kind === 'driver.activity' && r.activity.kind !== 'vendorEvent');
+  expect(records).toEqual([
+    expect.objectContaining({ target: { ...h.target, vendorRoundId: 'parent-turn' },
+      activity: { kind: 'thinking', durationMs: 3, parentToolCallId: 'invoke-child', taskId: 'agy-child' }, body: 'Inspect the diff' }),
+    expect.objectContaining({ target: h.target, activity: { kind: 'thinking', durationMs: 5 }, body: 'Parent first' }),
+  ]);
+  expect(records.every(report => getValidator()(report))).toBe(true);
 });
 
 it.each(['end_turn', 'cancelled', 'error'])('records every spoken ACP paragraph before the %s terminal', async reason => {
