@@ -1,0 +1,101 @@
+/*
+ * ⌘K 搜索：和 CSS 版同一个位置（横向居中、离顶两个页头高 112、宽 560，结果多少变化时上沿不动；最多露 12 行再滚）。
+ * 外框位置和最大高度跟 CSS 版逐像素一致（切换时不跳）。Pro 的样子：一块浮起的卡（弹层投影），顶上一条大号搜索框，下面分组的行，选中块弹簧滑。
+ */
+
+.scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: calc(var(--p-head) * 2) 24px 24px;
+  background: var(--p-scrim);
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(560px, 100%);
+  max-height: 100%;
+  padding: 12px;
+  overflow: hidden;
+  border-radius: var(--p-r-panel);
+  corner-shape: squircle;
+  background: var(--p-card);
+  box-shadow: var(--p-pop), 0 40px 120px -40px rgb(0 0 0 / 0.5);
+}
+
+.search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  height: 44px;
+  padding: 0 14px;
+  border-radius: var(--p-r-well);
+  corner-shape: squircle;
+  background: var(--p-field);
+  color: var(--p-ink-3);
+}
+
+.search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--p-ink);
+  font: inherit;
+  font-size: 16px;
+}
+
+.search input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.search input::placeholder {
+  color: var(--p-ink-3);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  /* 外框和 CSS 版一样高（446 = 上下内边距 24 + 搜索框 + 间距 8 + 结果区）：CSS 版搜索框 30、结果区 384；Pro 搜索框高一些，结果区让出来 */
+  max-height: calc(384px + 30px - 44px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+}
+
+.group h3 {
+  margin: 0;
+  padding: 6px 10px 4px;
+  color: var(--p-ink-3);
+  font-size: var(--p-t-caption);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+
+.note {
+  overflow: hidden;
+  color: var(--p-ink-3);
+  font-size: var(--p-t-caption);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.none {
+  margin: 0;
+  padding: 12px 10px;
+  color: var(--p-ink-3);
+  font-size: var(--p-t-small);
+}

@@ -1,0 +1,64 @@
+/* 一行 44 高：比底布高一档的底、控件圆角、0.5px 细边，不加投影（慎用立体：横幅在版面里，不是浮层） */
+.banner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--layout-row);
+  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3);
+  border: var(--border-hairline) solid var(--color-border-separator);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-raised);
+}
+
+.mark {
+  display: flex;
+  flex: none;
+}
+
+/* 标题不缩，后果放不下时截断 */
+.text {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.title {
+  flex: none;
+  color: var(--color-text-primary);
+  font-size: var(--font-size-body);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--font-line-body);
+}
+
+.detail {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-body);
+  line-height: var(--font-line-body);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 右下角的卡：浮在页面上，带浮层投影；标题和后果上下两行，后果可以折行 */
+.card {
+  align-items: flex-start;
+  padding: var(--space-3) var(--space-2) var(--space-3) var(--space-3);
+  box-shadow: var(--shadow-popover);
+}
+
+.card .mark {
+  padding-top: var(--space-1);
+}
+
+.card .text {
+  flex-direction: column;
+  gap: 0;
+  padding-top: var(--space-1);
+}
+
+.card .detail {
+  white-space: normal;
+}

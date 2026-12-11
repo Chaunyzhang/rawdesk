@@ -1,0 +1,145 @@
+.strip {
+  display: flex;
+  flex-direction: column;
+}
+
+.head,
+.item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--control-sm);
+}
+
+.head {
+  margin-left: calc(var(--space-2) * -1);
+}
+
+/* 展开时箭头朝下 */
+.head svg {
+  transition: transform var(--motion-state) var(--motion-easing);
+}
+
+.open .head svg {
+  transform: rotate(90deg);
+}
+
+/* 过程记录：不是卡片，左边一道引导线挂在展开箭头下面 */
+.list {
+  display: flex;
+  flex-direction: column;
+  margin-left: calc(var(--icon-sm) / 2);
+  padding-left: var(--space-3);
+}
+
+.grow {
+  flex: 1;
+}
+
+/* 还没出结果的那件事的最新进度：占右边，最多三分之一宽 */
+.progress {
+  display: flex;
+  min-width: 0;
+  max-width: 33%;
+}
+
+/* 派单那一件的状态：贴右边，不换行 */
+.status {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* 能点的那件（派单打开接单岗位的对话、子代理展开记录）：整行是按钮，悬停有底（IX-5），样子和别的行一样 */
+.link {
+  /* 悬停的底往两边各多出一格，字和图标跟别的行对齐 */
+  box-sizing: border-box;
+  width: calc(100% + var(--space-2) * 2);
+  margin: 0 0 0 calc(var(--space-2) * -1);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-row);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--motion-state) var(--motion-easing);
+}
+
+.link:hover {
+  background: var(--color-state-hover);
+}
+
+.chev {
+  display: inline-flex;
+  transition: transform var(--motion-state) var(--motion-easing);
+}
+
+.link[aria-expanded='true'] .chev {
+  transform: rotate(90deg);
+}
+
+/* 子代理的只读记录：再往里挂一道，任务说明在最上面，说的话照正文排 */
+.record {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: var(--space-1) 0 var(--space-2) calc(var(--icon-sm) / 2);
+  padding-left: var(--space-3);
+  border-left: 1px solid var(--color-border-tree);
+}
+
+.prompt {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  white-space: pre-wrap;
+}
+
+/* 任务说明先只露四行 */
+.clamp {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+.said {
+  font-size: var(--font-size-secondary);
+  color: var(--color-text-secondary);
+}
+
+/* 这一轮改过的文件：轮结束后接在最后，一个文件一行，和过程记录的行一样高 */
+.changes {
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-1) var(--space-3);
+}
+
+.changesHead,
+.change {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--control-sm);
+}
+
+.folder {
+  display: flex;
+  min-width: 0;
+}
+
+.added,
+.removed {
+  flex: none;
+  font-size: var(--font-size-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.added {
+  color: var(--color-status-success);
+}
+
+.removed {
+  color: var(--color-status-danger);
+}

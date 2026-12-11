@@ -1,0 +1,134 @@
+.app {
+  position: relative;
+  display: flex;
+  height: 100vh;
+  overflow: hidden;
+}
+
+.main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  padding-left: calc(var(--layout-sidebar) + var(--layout-inset) * 2);
+}
+
+.head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  height: var(--layout-head);
+  padding-inline: var(--space-6);
+}
+
+.title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.dock {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: var(--layout-inspector);
+  overflow: hidden;
+}
+
+/*
+ * 窗口放不下“侧栏 + 主区最窄宽度 + 详情栏 + 细栏”时，详情栏盖满整个主区，不去挤主区，也不留半截被截断的文字。
+ * 断点 = 侧栏 248 + 两道边距 16 + 主区最窄 440 + 详情栏 320 + 细栏 56 = 1080px
+ * （媒体查询里不能用 var()，改了这几个 token 要同步改这里；ui-tests 的窗口尺寸检查会在 720 / 1280 / 1920 下验）。
+ */
+@media (max-width: 1079.98px) {
+  .dock {
+    position: absolute;
+    inset-block: 0;
+    right: var(--layout-rail);
+    left: calc(var(--layout-sidebar) + var(--layout-inset) * 2);
+    z-index: 1;
+    width: auto;
+  }
+
+  .folded .dock {
+    left: var(--layout-rail);
+  }
+}
+
+.rail {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  width: var(--layout-rail);
+  padding-top: var(--space-3);
+}
+
+/* 侧栏收起：左边只留一条和右边细栏一样宽的栏，顶上一个展开按钮；主区从细栏右边开始 */
+.folded .main {
+  padding-left: var(--layout-rail);
+}
+
+.left {
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: var(--layout-rail);
+  padding-top: var(--space-3);
+}
+
+/*
+ * 铺满整个窗口的画布（架构页，老板 2026-12-06）：垫在最底下、从窗口四边铺起；侧栏和页头浮在它上面。
+ * 留白 = 让开侧栏（展开：侧栏宽 + 两道边距；收起：细栏 56）、让开页头 56，四周再留 40；里面的东西用 margin:auto 居中，
+ * 放不下时贴着留白开始、整块滚（不会被裁掉），滚动时从侧栏和页头底下过。
+ */
+.canvas {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  padding: calc(var(--layout-head) + var(--layout-canvas-pad)) var(--layout-canvas-pad) var(--layout-canvas-pad) calc(var(--layout-sidebar) + var(--layout-inset) * 2 + var(--layout-canvas-pad));
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.folded .canvas {
+  padding-left: calc(var(--layout-rail) + var(--layout-canvas-pad));
+}
+
+.canvas > * {
+  flex: none;
+  margin: auto;
+}
+
+/* 有画布时主区只是一层透明的壳：点和滚轮穿过去落到画布上，只有页头里的标题和动作接得住 */
+.over .main {
+  position: relative;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.over .head > * {
+  pointer-events: auto;
+}

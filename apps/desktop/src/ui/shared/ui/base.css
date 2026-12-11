@@ -1,0 +1,41 @@
+@import './generated/tokens.light.css';
+@import './generated/tokens.dark.css';
+@import './generated/tokens.accent.css';
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  background: var(--color-bg-canvas);
+  color: var(--color-text-primary);
+  font-family: var(--font-family-sans);
+  font-size: var(--font-size-body);
+  line-height: var(--font-line-body);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 原生表面纳入色板（VIS-7） */
+::selection {
+  background: var(--color-selection);
+}
+
+html {
+  caret-color: var(--color-accent-default);
+  scrollbar-color: var(--color-scrollbar) transparent;
+  scrollbar-width: thin;
+}
+
+/* 键盘焦点：贴着控件边外一圈 3px 浅色光晕（主题色 40%），跟着圆角走（照 macOS，2026-12-06） */
+:focus-visible {
+  outline: 3px solid var(--color-focus-ring);
+  outline-offset: 0;
+}
+
+textarea {
+  resize: none;
+}

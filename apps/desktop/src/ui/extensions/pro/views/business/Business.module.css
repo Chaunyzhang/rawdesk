@@ -1,0 +1,15 @@
+/* 业务页：本区独立滚动；内容靠左、最宽 640（和设置弹窗里的组一样宽窄），左边线和页头标题对齐；组与组之间 28 */
+.scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.column {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  max-width: 640px;
+  padding: 4px 24px 48px;
+}

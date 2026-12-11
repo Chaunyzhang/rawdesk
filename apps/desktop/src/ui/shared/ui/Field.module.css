@@ -1,0 +1,13 @@
+.field {
+  position: relative;
+  isolation: isolate; /* 材质槽的画布垫在内容下面、宿主背景上面 */
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  transition: box-shadow var(--motion-overlay) var(--motion-easing);
+}
+
+.field:focus-within:not([data-material]) {
+  box-shadow: var(--shadow-lift);
+}

@@ -1,0 +1,135 @@
+/* 三张 64×42 的小预览，间距 14；名字在预览下面隔 6 */
+.group {
+  display: flex;
+  gap: 14px;
+}
+
+.option {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.option:focus-visible {
+  outline: 0;
+}
+
+.option:focus-visible .preview {
+  outline: 3px solid var(--p-focus);
+}
+
+/* 外框不裁切（环画在这里），里面的预览裁成圆角 */
+.frame {
+  position: relative;
+  display: block;
+}
+
+.preview {
+  position: relative;
+  display: block;
+  width: 64px;
+  height: 42px;
+  border-radius: 10px;
+  box-shadow: var(--p-hair);
+}
+
+/* 选中：外面隔 2 一道 2px 的主题色环 */
+.ring {
+  position: absolute;
+  inset: -4px;
+  z-index: 1;
+  border: 2px solid var(--p-v2);
+  border-radius: 13px;
+  pointer-events: none;
+}
+
+/* 每种深浅自己的一组颜色：预览不随当前主题变 */
+.preview[data-mode='light'],
+.half[data-mode='light'] {
+  --p-pv-desk: var(--p-prev-light-desk);
+  --p-pv-win: var(--p-prev-light-win);
+  --p-pv-side: var(--p-prev-light-side);
+  --p-pv-ink: var(--p-prev-light-ink);
+}
+
+.preview[data-mode='dark'],
+.half[data-mode='dark'] {
+  --p-pv-desk: var(--p-prev-dark-desk);
+  --p-pv-win: var(--p-prev-dark-win);
+  --p-pv-side: var(--p-prev-dark-side);
+  --p-pv-ink: var(--p-prev-dark-ink);
+}
+
+.preview[data-mode='light'],
+.preview[data-mode='dark'] {
+  overflow: hidden;
+  background: var(--p-pv-desk);
+}
+
+/* 跟随系统：一张预览斜着切成两半，左上浅、右下深 */
+.preview[data-mode='system'] {
+  overflow: hidden;
+}
+
+.half {
+  position: absolute;
+  inset: 0;
+  background: var(--p-pv-desk);
+}
+
+.half[data-mode='dark'] {
+  clip-path: polygon(100% 0, 100% 100%, 0 100%);
+}
+
+/* 小窗：离左上 10 / 8，伸出右下 */
+.win {
+  position: absolute;
+  top: 8px;
+  left: 10px;
+  right: -6px;
+  bottom: -6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 0 0 20px;
+  border-radius: 4px;
+  background: var(--p-pv-win);
+}
+
+.side {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 14px;
+  border-radius: 4px 0 0 4px;
+  background: var(--p-pv-side);
+}
+
+.line {
+  display: block;
+  width: 26px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--p-pv-ink);
+}
+
+.line[data-short] {
+  width: 16px;
+}
+
+.name {
+  color: var(--p-ink-2);
+  font-size: var(--p-t-small);
+}
+
+.option[aria-checked='true'] .name {
+  color: var(--p-ink);
+  font-weight: 500;
+}

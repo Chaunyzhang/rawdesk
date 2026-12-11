@@ -1,0 +1,81 @@
+.row {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  height: var(--control-md);
+  margin: 0;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-row);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-family: inherit;
+  font-size: var(--font-size-body);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--motion-state) var(--motion-easing), color var(--motion-state) var(--motion-easing);
+}
+
+.row:hover {
+  background: var(--color-state-hover);
+  color: var(--color-text-primary);
+}
+
+.row[aria-pressed='true'],
+.row[aria-current='page'] {
+  background: var(--color-surface-selected);
+  color: var(--color-text-primary);
+}
+
+.leading {
+  color: var(--color-text-primary); /* 图标一直是实黑色，不退成灰（老板 2026-12-04） */
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--icon-sm);
+}
+
+.main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+}
+
+/* 带行尾按钮的行：按钮平时藏着，悬停、键盘进到这一行、菜单开着、这一行选中时盖住行尾的标记（照 Claude 桌面端侧栏选中的会话常驻“⋯”） */
+.wrap {
+  position: relative;
+  display: flex;
+}
+
+.action {
+  position: absolute;
+  top: 50%;
+  right: var(--space-1);
+  display: flex;
+  opacity: 0;
+  transform: translateY(-50%);
+  transition: opacity var(--motion-state) var(--motion-easing);
+}
+
+.trailing {
+  display: flex;
+  transition: opacity var(--motion-state) var(--motion-easing);
+}
+
+.wrap:hover .action,
+.wrap:focus-within .action,
+.wrap[data-active] .action,
+.wrap:has(.row[aria-pressed='true']) .action {
+  opacity: 1;
+}
+
+.wrap:hover .trailing,
+.wrap:focus-within .trailing,
+.wrap[data-active] .trailing,
+.wrap:has(.row[aria-pressed='true']) .trailing {
+  opacity: 0;
+}

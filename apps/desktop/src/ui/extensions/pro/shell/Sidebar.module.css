@@ -1,0 +1,261 @@
+/*
+ * 浮在页面上的玻璃侧栏（照 UI 实验）：离窗口四边 8px，圆角 21.7，外面一道浮起的落影。
+ * 材质是浏览器原生的背景滤镜（老板 2026-12-07：“能不能就是原生的有一个透明度，它该透多少就透多少”）：取页面真实的画面，下面有什么透出什么——
+ * 星球、架构图的点和线、对话都看得见；再由 SidebarGlass 的 SVG 滤镜给它雾面和厚度：画面略糊一点、叠一层散射的光，边上一圈斜面折射、色散、更雾
+ * （老板 2026-12-07：“没有厚度了，没有折射的那种感觉，也没有散射的感觉”“再加点儿雾面，然后加厚度”）。只糊 1px：点只有 1～2px，糊狠了就抹没（量过：3px 时只剩 6%）。
+ * 上面一层半透明底色，深浅同一个透明度。
+ */
+.panel {
+  position: absolute;
+  top: var(--p-sb-gap);
+  bottom: var(--p-sb-gap);
+  left: var(--p-sb-gap);
+  z-index: 20;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: var(--p-sb-width);
+  /* 12 + CSS 版侧栏那道 1px 边：里面的字和 CSS 版落在同一个像素上 */
+  padding: 13px;
+  overflow: hidden;
+  border-radius: var(--p-r-panel);
+  corner-shape: squircle;
+  background: var(--p-glass-sidebar-css);
+  backdrop-filter: var(--p-sb-glass, none);
+  box-shadow: var(--p-float);
+  color: var(--p-ink);
+  font-size: var(--p-t-ui);
+}
+
+/* 品牌行和各段的位置和 CSS 版一致（内边距 12、段间 16、品牌行 32、收起按钮常驻右边），两套界面切换时不跳 */
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 32px;
+  flex-shrink: 0;
+  padding-left: 8px;
+}
+
+.tools {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+}
+
+.brand {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 入口：行间 4 */
+.nav {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: 4px;
+}
+
+/* 组织区：首页和业务二级页是同一列；进业务时上面的收起、业务行滑到顶、下面展开它的人 */
+.org {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+.page {
+  display: flex;
+  flex-direction: column;
+}
+
+/* 能收起、展开的一段（块间的 12 是它自己的下边距，跟着高度一起收） */
+.fold {
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+/* 一块：行挨着排，和入口同样行间 */
+.block {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+}
+
+/* 业务行右边：标记 + ›（悬停时被“⋯”盖住） */
+.enter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--p-ink-3);
+}
+
+/* 进了业务的那一行：名字加粗，像下面这一页的标题 */
+.open {
+  font-weight: 600;
+}
+
+/* 那一行右边一直露着的 ‹ 返回（带这个业务以外待处理的个数），在 › 原来的位置 */
+.back {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 4px 0 2px;
+  border: 0;
+  border-radius: var(--p-r-ctl);
+  corner-shape: squircle;
+  background: none;
+  color: var(--p-ink-2);
+  font: inherit;
+  transition:
+    background var(--p-fast) var(--p-ease),
+    color var(--p-fast) var(--p-ease);
+}
+
+.back:hover {
+  background: var(--p-hover);
+  color: var(--p-ink);
+}
+
+/* 业务里的人：岗位一块、临时 Worker 一块，块间和首页一样隔 12（和上面的业务行隔 4，是业务行那段的下边距） */
+.inside {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* 临时 Worker：字淡一档，和常设岗位分开 */
+.worker {
+  color: var(--p-ink-2);
+}
+
+.logo {
+  width: 16px;
+  height: 16px;
+  border-radius: 4.65px;
+  corner-shape: squircle;
+}
+
+/* 顶上 R.A.W 的入口：居中一个 44 的圆框（像头像），里面是一直在转的内核；名字在下面，状态不写字（看内核怎么动）。圆框是实底 + 一道实边，不加阴影、光晕
+   （老板 2026-12-07：“居中的圆框类似头像，名字放下面”“太大了然后框更实一点”“这个卡也太大了”） */
+.raw {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.rawButton {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 0 32px;
+  border: 0;
+  border-radius: var(--p-r-ctl);
+  background: none;
+  color: var(--p-ink);
+  font: inherit;
+  text-align: center;
+}
+
+.rawFrame {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: var(--p-sel);
+  box-shadow: inset 0 0 0 1.5px var(--p-ink-3);
+  transition: box-shadow var(--p-fast) var(--p-ease);
+}
+
+.rawButton:hover .rawFrame,
+.raw[data-active] .rawFrame {
+  box-shadow: inset 0 0 0 1.5px var(--p-ink-2);
+}
+
+.rawButton[aria-current='page'] .rawFrame {
+  box-shadow: inset 0 0 0 2px var(--p-ink);
+}
+
+/* 内核的环按这个颜色画：平时 ink-2，指到、选中时 ink */
+.core {
+  display: block;
+  width: 38px;
+  height: 38px;
+  color: var(--p-ink-2);
+  transition: color var(--p-fast) var(--p-ease);
+}
+
+.rawButton:hover .core,
+.rawButton[aria-current='page'] .core {
+  color: var(--p-ink);
+}
+
+/* 暂停：内核停住不转，再调淡一档 */
+.rawFrame[data-status='paused'] .core {
+  opacity: 0.45;
+}
+
+.rawName {
+  max-width: 100%;
+  overflow: hidden;
+  font-weight: 600;
+  line-height: 18px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* “⋯”：指到时出现在右上角 */
+.rawAction {
+  position: absolute;
+  top: 0;
+  right: 0;
+  opacity: 0;
+  transition: opacity var(--p-fast) var(--p-ease);
+}
+
+.rawAction > button {
+  width: 24px;
+  height: 24px;
+}
+
+.raw:hover .rawAction,
+.raw[data-active] .rawAction,
+.rawAction:focus-within {
+  opacity: 1;
+}
+
+.attn {
+  color: var(--p-ink-2);
+}
+
+/* 底部：一道细线（左右各缩 8）+ 设置 */
+.foot {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: 8px;
+}
+
+.foot::before {
+  content: '';
+  height: 1px;
+  margin: 0 8px;
+  background: var(--p-line);
+}

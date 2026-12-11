@@ -1,0 +1,181 @@
+/* 浮层：菜单、弹窗。弹层是除侧栏和输入框之外唯一浮起来的东西，用弹层投影（--p-pop）。 */
+
+.menu {
+  position: fixed;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  min-width: 200px;
+  max-width: 320px;
+  max-height: min(480px, calc(100vh - 16px));
+  padding: 5px;
+  overflow-y: auto;
+  border-radius: var(--p-r-well);
+  corner-shape: squircle;
+  background: var(--p-raised);
+  box-shadow: var(--p-pop);
+  transform-origin: top left;
+  font-size: var(--p-t-ui);
+}
+
+.menu[data-up] {
+  transform-origin: bottom left;
+}
+
+.heading {
+  padding: 6px 9px 3px;
+  color: var(--p-ink-3);
+  font-size: var(--p-t-caption);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+
+/* 菜单里的控件（思考强度滑钮）：左右和标题对齐 */
+.slot {
+  padding: 2px 9px 4px;
+}
+
+.gap {
+  display: block;
+  height: 1px;
+  margin: 5px 4px;
+  background: var(--p-line);
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--p-ctl-s);
+  padding: 0 9px 0 6px;
+  border: 0;
+  border-radius: 10px;
+  corner-shape: squircle;
+  background: none;
+  color: var(--p-ink);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.item:hover,
+.item:focus-visible {
+  outline: 0;
+  background: var(--p-sel);
+}
+
+.item[data-danger] {
+  color: var(--p-err);
+}
+
+.check {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  flex-shrink: 0;
+  color: var(--p-v2);
+}
+
+.label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.icon {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+}
+
+.icon img {
+  border-radius: 4px;
+}
+
+.hint {
+  margin-left: 16px;
+  color: var(--p-ink-3);
+  font-size: var(--p-t-caption);
+}
+
+/* 菜单项的详细信息（鼠标停一会儿在菜单旁边浮出来）：和菜单同一种浮起的面板，小一号；不挡鼠标 */
+.detail {
+  position: fixed;
+  z-index: 71;
+  max-width: 300px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  corner-shape: squircle;
+  background: var(--p-raised);
+  box-shadow: var(--p-pop);
+  color: var(--p-ink);
+  font-size: var(--p-t-small);
+  line-height: 18px;
+  pointer-events: none;
+}
+
+.scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--p-scrim);
+}
+
+/* 大小和 CSS 版一致：设置类最大 880×600、小弹窗宽 440，离窗口边 24 */
+.dialog {
+  display: flex;
+  width: min(880px, 100%);
+  height: min(600px, 100%);
+  overflow: hidden;
+  border-radius: var(--p-r-panel);
+  corner-shape: squircle;
+  background: var(--p-card);
+  box-shadow: var(--p-pop), 0 40px 120px -40px rgb(0 0 0 / 0.6);
+}
+
+/* 小弹窗（问一句、填两三项）：高度随内容 */
+.dialog[data-small] {
+  flex-direction: column;
+  width: min(440px, 100%);
+  height: auto;
+  max-height: 100%;
+}
+
+.ask {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 24px;
+  overflow-y: auto;
+}
+
+.askTitle {
+  margin: 0;
+  font-size: var(--p-t-h2);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.askBody {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  color: var(--p-ink-2);
+  font-size: var(--p-t-body);
+  line-height: 21px;
+}
+
+.askBody p {
+  margin: 0;
+}
+
+.askActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}

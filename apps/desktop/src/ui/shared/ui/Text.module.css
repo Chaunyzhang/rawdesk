@@ -1,0 +1,119 @@
+.text {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.caption {
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-regular);
+  line-height: var(--font-line-body);
+}
+
+.secondary {
+  font-size: var(--font-size-secondary);
+  font-weight: var(--font-weight-regular);
+  line-height: var(--font-line-body);
+}
+
+.body {
+  font-size: var(--font-size-body);
+  font-weight: var(--font-weight-regular);
+  line-height: var(--font-line-body);
+}
+
+/* 列表行的标题：正文字号、中等粗细，靠深浅和旁边的灰字分层，不靠加粗（照 Linear 收件箱，老板 2026-12-04） */
+.item {
+  font-size: var(--font-size-body);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--font-line-body);
+}
+
+/* 设置卡上面的组名：13 号半粗、主文字色（照 macOS 系统设置，不是灰色小字） */
+.group {
+  font-size: var(--font-size-secondary);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--font-line-body);
+}
+
+.reading {
+  font-size: var(--font-size-reading);
+  font-weight: var(--font-weight-regular);
+  line-height: var(--font-line-reading);
+}
+
+.heading {
+  font-size: var(--font-size-reading);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--font-line-heading);
+  letter-spacing: -0.005em;
+}
+
+.title {
+  font-size: var(--font-size-title);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--font-line-heading);
+}
+
+/* 设置类弹窗右边的页标题（照 macOS 系统设置：20 号粗体） */
+.page {
+  font-size: var(--font-size-page);
+  font-weight: var(--font-weight-bold);
+  line-height: var(--font-line-heading);
+  letter-spacing: -0.01em;
+}
+
+/* 大数字：用量页上排的金额，等宽数字，一眼读出大小 */
+.figure {
+  font-size: var(--font-size-figure);
+  font-weight: var(--font-weight-semibold);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--font-line-heading);
+  letter-spacing: -0.01em;
+}
+
+/* 品牌名：只在侧栏顶上用，比页标题粗一档 */
+.brand {
+  font-size: var(--font-size-page);
+  font-weight: var(--font-weight-bold);
+  line-height: var(--font-line-heading);
+  letter-spacing: -0.01em;
+}
+
+.tone-primary {
+  color: var(--color-text-primary);
+}
+
+.tone-secondary {
+  color: var(--color-text-secondary);
+}
+
+.tone-tertiary {
+  color: var(--color-text-tertiary);
+}
+
+.tone-disabled {
+  color: var(--color-text-disabled);
+}
+
+.tone-accent {
+  color: var(--color-accent-strong);
+}
+
+.tone-warning {
+  color: var(--color-status-warning);
+}
+
+.tone-danger {
+  color: var(--color-status-danger);
+}
+
+.truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.numeric {
+  font-variant-numeric: tabular-nums;
+}

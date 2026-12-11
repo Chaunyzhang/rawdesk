@@ -1,0 +1,362 @@
+/*
+ * 设置弹窗，照 ChatGPT、Claude 这类 Agent 产品的设置页：
+ * 左栏压暗一档；右边就是弹窗本身的底，内容直接铺在上面，不再垫灰底、不放白卡（老板 2026-12-06：“没有哪个 Agent 的设置界面还有单独的框和块”）。
+ * 一行一项：名字在左、控件在右，行间一道细线；组名是一行粗一点的字；说明写在组下面一行小字。弹窗外框 880×600、左栏 200 和 CSS 版一样。
+ */
+
+.nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 200px;
+  flex-shrink: 0;
+  padding: 24px 8px 16px;
+  overflow-y: auto;
+  background: var(--p-well);
+}
+
+.trail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin: 0;
+  padding: 0 8px;
+  list-style: none;
+  color: var(--p-ink-3);
+  font-size: var(--p-t-small);
+}
+
+.trail li {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.trail button {
+  max-width: 120px;
+  overflow: hidden;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.trail button:hover {
+  color: var(--p-ink);
+}
+
+.navTitle {
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+  margin: 0 0 8px;
+  padding: 0 8px;
+  font-size: var(--p-t-title);
+  font-weight: 600;
+}
+
+.navGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.navGroup + .navGroup {
+  margin-top: 12px;
+}
+
+.navLabel {
+  display: flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 8px;
+  color: var(--p-ink-3);
+  font-size: var(--p-t-caption);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+
+.content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  padding: 24px;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  flex-shrink: 0;
+}
+
+.head h2 {
+  flex: 1;
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.scroll {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 22px;
+  min-height: 0;
+  margin: 0 -4px;
+  padding: 0 4px 24px;
+  overflow-y: auto;
+}
+
+.block {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* 组名：一组上方一行粗一点的字，和行里的字同一条左边线 */
+.blockTitle {
+  display: flex;
+  align-items: center;
+  margin: 0;
+  color: var(--p-ink);
+  font-size: var(--p-t-ui);
+  font-weight: 600;
+}
+
+/* 一组：只是把几行排在一起，不垫底、不加框 */
+.card {
+  display: flex;
+  flex-direction: column;
+}
+
+.foot {
+  margin: 0;
+  color: var(--p-ink-3);
+  font-size: var(--p-t-small);
+  line-height: 18px;
+}
+
+/* 一行：至少 44 高，名字在左（一行或带一行小字），控件在右；行和行之间一道细线 */
+.entry {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 8px 0;
+}
+
+.entry + .entry,
+.entry + .form,
+.form + .entry {
+  border-top: 0.5px solid var(--p-line);
+}
+
+.entryText {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.entryMain {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--p-ink);
+  font-size: var(--p-t-form);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 行尾的控件：靠右，自己多宽就多宽 */
+.entryEnd {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.entrySub {
+  overflow: hidden;
+  color: var(--p-ink-3);
+  font-size: var(--p-t-small);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 行尾的小标签（比如“首选”）：一眼看得出是状态、不是按钮 */
+.tag {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--p-r-pill);
+  background: var(--p-field);
+  color: var(--p-ink-2);
+  font-size: var(--p-t-small);
+}
+
+.value {
+  color: var(--p-ink-2);
+  font-size: var(--p-t-ui);
+}
+
+/* 路径：等宽小一号，太长时从中间断行，不截掉 */
+.path {
+  font-family: var(--p-mono);
+  font-size: 12px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.path[data-empty] {
+  color: var(--p-ink-3);
+  font-family: inherit;
+  font-size: var(--p-t-ui);
+}
+
+/* 弹窗里的“路径 + 选择目录…”：路径占满左边，按钮在右 */
+.pathPick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--p-ctl-m);
+}
+
+.pathPick > .path {
+  flex: 1;
+  min-width: 0;
+}
+
+.mono {
+  font-family: var(--p-mono);
+  font-size: 12px;
+}
+
+.problem {
+  margin: 0;
+  color: var(--p-ink-3);
+  font-size: var(--p-t-ui);
+}
+
+.provider {
+  display: flex;
+  flex-direction: column;
+}
+
+.provider + .provider {
+  border-top: 0.5px solid var(--p-line);
+}
+
+.logo {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border-radius: var(--p-r-ctl);
+  corner-shape: squircle;
+  background: var(--p-card);
+  color: var(--p-ink-2);
+  box-shadow: var(--p-hair);
+}
+
+.logo img {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+}
+
+.account {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding-left: 36px;
+  color: var(--p-ink);
+  font-size: var(--p-t-ui);
+}
+
+/* 表单：和上面的设置行一样，每行（按钮那行也算）至少 44 高、上下留 8、行间一道细线；按钮那行靠右 */
+.form {
+  display: flex;
+  flex-direction: column;
+}
+
+.form > * {
+  min-height: 44px;
+  padding: 8px 0;
+}
+
+.form > * + * {
+  border-top: 0.5px solid var(--p-line);
+}
+
+/* 只有一项（不是多行框）的表单：保存和控件在同一行、放在最右边，不单占一行；按钮和控件同一条中线 */
+.form:has(> label:only-of-type):not(:has(textarea)) {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.form:has(> label:only-of-type):not(:has(textarea)) > label {
+  flex: 1;
+  min-width: 0;
+}
+
+.form:has(> label:only-of-type):not(:has(textarea)) > .actions {
+  min-height: calc(var(--p-ctl-m) + 16px);
+  border-top: 0;
+}
+
+
+
+.actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* 一行下面的一串名字（技能库里用这个技能的岗位）：点了打开那个岗位的设置 */
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+}
+
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--p-ink-2);
+  font: inherit;
+  cursor: pointer;
+}
+
+.link:hover {
+  color: var(--p-ink);
+  text-decoration: underline;
+}
+
+/* 引用的一段原文（业务规则）：最多三行 */
+.quote {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  white-space: pre-wrap;
+}

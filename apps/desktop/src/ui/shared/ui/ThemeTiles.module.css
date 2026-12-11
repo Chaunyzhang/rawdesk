@@ -1,0 +1,107 @@
+/* 一排小窗：间隔 14；每张下面隔 6 是名字 */
+.group {
+  display: inline-flex;
+  flex: none;
+  gap: var(--theme-tile-gap);
+}
+
+.option {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--theme-tile-label);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+/* 平的，只有一圈 0.5px 细框：深色那张落在深色底上也分得出边（老板 2026-12-06：慎用立体） */
+.tile {
+  position: relative;
+  width: var(--theme-tile-w);
+  height: var(--theme-tile-h);
+  border: var(--border-hairline) solid var(--color-border-card);
+  border-radius: var(--radius-row);
+}
+
+/* 键盘焦点画在小窗上，不框住下面的名字 */
+.option:focus-visible {
+  outline: none;
+}
+
+.option:focus-visible .tile {
+  outline: 3px solid var(--color-focus-ring);
+}
+
+/* 选中：隔 2px 一道 2px 主题色的环，跟着圆角 */
+.option[aria-checked='true'] .tile::after {
+  position: absolute;
+  inset: -4px;
+  border: 2px solid var(--color-accent-default);
+  border-radius: calc(var(--radius-row) + 4px);
+  content: '';
+}
+
+/* 小窗里画的颜色固定（浅色那张永远浅、深色那张永远深），不跟当前深浅变 */
+.window {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  background: var(--tile-canvas);
+}
+
+.window[data-look='light'] {
+  --tile-canvas: var(--color-preview-light-canvas);
+  --tile-side: var(--color-preview-light-side);
+  --tile-line: var(--color-preview-light-line);
+}
+
+.window[data-look='dark'] {
+  --tile-canvas: var(--color-preview-dark-canvas);
+  --tile-side: var(--color-preview-dark-side);
+  --tile-line: var(--color-preview-dark-line);
+}
+
+/* 跟随系统：深色那扇只露右下半边（从右上角斜到左下角） */
+.lower {
+  clip-path: polygon(100% 0, 100% 100%, 0 100%);
+}
+
+.side {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 30%;
+  background: var(--tile-side);
+}
+
+.line,
+.accent {
+  position: absolute;
+  left: 40%;
+  height: 10%;
+  border-radius: var(--radius-pill);
+}
+
+.line {
+  top: 22%;
+  right: 12%;
+  background: var(--tile-line);
+}
+
+.short {
+  top: 42%;
+  right: 30%;
+}
+
+.accent {
+  top: 64%;
+  width: 22%;
+  height: 14%;
+  background: var(--color-accent-default);
+}

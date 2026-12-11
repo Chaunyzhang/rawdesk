@@ -1,0 +1,35 @@
+/* 一排圆色块：直径 20，间距 8 */
+.group {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+.swatch {
+  position: relative;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background-color: var(--p-swatch);
+  box-shadow: var(--p-swatch-edge);
+  cursor: pointer;
+  transition: transform var(--p-fast) var(--p-ease);
+}
+
+.swatch:active {
+  transform: scale(0.9);
+}
+
+/* 选中：外面隔 2px 再一道 2px 的环，环是色块自己的颜色 */
+.ring {
+  position: absolute;
+  inset: -4px;
+  border: 2px solid var(--p-swatch);
+  border-radius: 50%;
+  pointer-events: none;
+}

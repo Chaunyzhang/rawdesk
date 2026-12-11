@@ -1,0 +1,96 @@
+/*
+ * 设置 › 用量：一条上限照设置行——名字和“已用 · 上限”在左、窄的上限框在右（改了才出“保存”，在框左边）；
+ * 设了上限才在下面画一根 4px 的条：已用实色、进行中淡一档，到八成变黄、到上限变红。行与行之间一道细线。
+ */
+
+.limit {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 0;
+}
+
+.limit + .limit {
+  border-top: 0.5px solid var(--p-line);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.name {
+  overflow: hidden;
+  color: var(--p-ink);
+  font-size: var(--p-t-form);
+  line-height: 21px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.figures {
+  color: var(--p-ink-3);
+  font-size: var(--p-t-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.edit {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.edit > :last-child {
+  width: 180px;
+}
+
+.bar {
+  position: relative;
+  height: 4px;
+  overflow: hidden;
+  border-radius: var(--p-r-pill);
+  background: var(--p-hover);
+}
+
+.bar i {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  transform-origin: left center;
+}
+
+.used {
+  background: var(--p-v2);
+}
+
+.held {
+  background: var(--p-v3);
+  opacity: 0.55;
+}
+
+.bar[data-tone='attn'] .used,
+.bar[data-tone='attn'] .held {
+  background: var(--p-attn);
+}
+
+.bar[data-tone='err'] .used,
+.bar[data-tone='err'] .held {
+  background: var(--p-err);
+}
+
+.problem {
+  margin: 0;
+  color: var(--p-err);
+  font-size: var(--p-t-small);
+}

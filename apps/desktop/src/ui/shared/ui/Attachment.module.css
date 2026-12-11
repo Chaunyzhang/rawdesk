@@ -1,0 +1,88 @@
+/* 话里的图：按原比例缩小，垫一层气泡底（图透明或还没画出来时不露白） */
+.picture,
+.file {
+  padding: 0;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+}
+
+.picture {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: var(--radius-card);
+  background: var(--color-surface-bubble);
+}
+
+.picture img {
+  display: block;
+  /* 不用百分比：按内容定宽时百分比不算数，外框会按图片原宽撑开、图右边露出一块底色；窄的时候由外框的 100% 收住 */
+  max-width: 320px;
+  max-height: 240px;
+  object-fit: contain;
+}
+
+/* 话里的文件：图标 + 名字 + 大小，和气泡同一层底色 */
+.file {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  max-width: 260px;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-bubble);
+  text-align: start;
+}
+
+.picture:disabled,
+.file:disabled {
+  cursor: default;
+}
+
+.text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* 输入框里等着发的：比输入框底暗一档的小块 */
+.pending {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 56px;
+  min-width: 56px;
+  max-width: 200px;
+  overflow: hidden;
+  border-radius: var(--radius-row);
+  background: var(--color-surface-sunken);
+}
+
+.pending img {
+  width: 56px;
+  height: 56px;
+  object-fit: cover;
+}
+
+.pendingFile {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: 0 var(--space-8) 0 var(--space-2);
+}
+
+.remove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  opacity: 0;
+  transition: opacity var(--motion-state) var(--motion-easing);
+}
+
+.pending:hover .remove,
+.pending:focus-within .remove {
+  opacity: 1;
+}

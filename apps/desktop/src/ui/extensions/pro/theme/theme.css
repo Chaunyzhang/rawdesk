@@ -1,0 +1,480 @@
+/*
+ * Pro 的主题（闭源）。和基础版的 tokens 完全分开：
+ *   - 变量只挂在 Pro 的根元素 [data-pro] 上，不挂 :root；切回 CSS 版后 Pro 的根不在了，这些变量也就不在了。
+ *   - Pro 的代码只读这里的 --p-*，不读基础版的变量；基础版也不读这里。
+ *   - 主题信号和基础版共用一个：<html data-theme="dark">，没有就是浅色。
+ * 取值来自 UI 实验（~/Documents/ui）定下的深色 V1 中性色和光的规则（LIGHT.md）：
+ *   一个光源在正上方（顶边 1px 高光 + 下方投影），环境光 = 表面色阶，彩色光只待在导体里，呼吸 ≥ 4.8s。
+ * 圆角都是连续圆角：普通圆角 = 半径 × 1.55 + corner-shape: squircle（见 core/corner.ts）。
+ */
+
+[data-pro] {
+  /* 设置 › 外观 › 主题色的色块：每种主题色在浅色里的主色（--p-v2），不随当前主题色变 */
+  --p-swatch-blue: #2f72d8;
+  --p-swatch-purple: #8455dd;
+  --p-swatch-pink: #d94b8a;
+  --p-swatch-red: #d6453b;
+  --p-swatch-orange: #d9741f;
+  --p-swatch-yellow: #c49a0c;
+  --p-swatch-green: #2e9b60;
+  --p-swatch-graphite: #5c5c63;
+  --p-swatch-edge: inset 0 0 0 0.5px rgb(0 0 0 / 0.18);
+  /* 表面色阶：越亮越靠前 */
+  --p-well: #ececef;
+  --p-knob: #ffffff;
+  --p-canvas: #f6f6f8;
+  /* 分段控件：灰轨道 + 选中的那格是一块平的白片（不带影：立体只留给侧栏、输入框和浮层，老板 2026-12-06） */
+  --p-seg-track: rgb(0 0 0 / 0.06);
+  --p-seg-thumb: #ffffff;
+  --p-seg-lift: inset 0 0 0 0.5px rgb(0 0 0 / 0.08);
+  /* 外观 › 深浅的三张小预览（不随主题变：浅的永远是浅的、深的永远是深的） */
+  --p-prev-light-desk: #dcdcd8;
+  --p-prev-light-win: #ffffff;
+  --p-prev-light-side: #ececee;
+  --p-prev-light-ink: #c8c8cc;
+  --p-prev-dark-desk: #3a3a3d;
+  --p-prev-dark-win: #1e1e20;
+  --p-prev-dark-side: #2c2c2f;
+  --p-prev-dark-ink: #4a4a4f;
+  --p-card: #ffffff;
+  --p-raised: #f0f0f3;
+  --p-chrome: #ffffff;
+  --p-tip: rgb(36 36 40 / 0.94);
+  --p-tip-ink: #f4f4f6;
+
+  /* 墨色 */
+  --p-ink: #1c1c1f;
+  --p-ink-2: #55555c;
+  --p-ink-3: #77777e;
+  --p-mute: #a2a2a8;
+  --p-on-accent: #ffffff;
+
+  /* 一条蓝色阶（越重越要紧）+ 一点冰青闪光；琥珀 = 等你，暗红 = 出错，绿 = 完成 */
+  --p-v1: #1f5fbf;
+  --p-v2: #2f72d8;
+  --p-v3: #6f9de0;
+  --p-v4: #b9d3f6;
+  --p-glint: #18a9bd;
+  /* 统计图的空格子：活动墙的方块、节律图的点（比卡面深一档） */
+  --p-heat0: #ebebef;
+  --p-heat-dot: #e1e1e6;
+  --p-ok: #2e9b60;
+  --p-attn: #c47f12;
+  --p-err: #d24a3e;
+
+  /* 线和状态底 */
+  --p-line: rgb(0 0 0 / 0.075);
+  --p-line-2: rgb(0 0 0 / 0.12);
+  --p-hover: rgb(0 0 0 / 0.04);
+  --p-sel: rgb(0 0 0 / 0.06);
+  --p-press: rgb(0 0 0 / 0.08);
+  --p-ring: rgb(47 114 216 / 0.7);
+  --p-focus: rgb(47 114 216 / 0.4);
+  --p-field: rgb(0 0 0 / 0.045);
+  --p-field-on: rgb(0 0 0 / 0.02);        /* 正在输入的框：底色浅一档 */
+  --p-field-edge: rgb(0 0 0 / 0.2);       /* 正在输入的框：一圈中性的细边，不用主题色 */
+  --p-selection: rgb(47 114 216 / 0.22);
+
+  /* 光：唯一光源在正上方 */
+  --p-key: inset 0 1px 0 rgb(255 255 255 / 0.7);
+  --p-hair: inset 0 0 0 0.5px rgb(0 0 0 / 0.08);
+  --p-float: 0 1px 2px rgb(0 0 0 / 0.06), 0 24px 64px -24px rgb(0 0 0 / 0.28);
+  --p-pop: 0 12px 32px -8px rgb(0 0 0 / 0.22), inset 0 0 0 0.5px rgb(0 0 0 / 0.08);
+  --p-thumb: 0 1px 2px rgb(0 0 0 / 0.12), inset 0 0 0 0.5px rgb(0 0 0 / 0.06);
+  --p-scrim: rgb(20 20 24 / 0.28);
+  /* 壁纸（照 Siri 截图里玻璃背后那层柔和底色）：象牙底 + 四团柔光（暖沙、长春花蓝、中间一团白光、淡粉）；中间用白光，蓝和沙不在中间叠成灰 */
+  /* 壁纸：一张近乎无色的灰纸 + 两团亮光、两团暗影（只有明暗，没有色相）+ 一层细颗粒。浅色底本来就亮，明暗和颗粒都比深色重一档才看得出 */
+  --p-amb-base: #d9d9d5;
+  --p-amb-1: rgb(255 255 255 / 1);
+  --p-amb-2: rgb(0 0 0 / 0.16);
+  --p-amb-3: rgb(255 255 255 / 0.95);
+  --p-amb-4: rgb(0 0 0 / 0.12);
+  --p-grain: 0.12;
+  /* 铺在壁纸上的半透明面（停靠栏、老板的气泡） */
+  --p-pane: rgb(255 255 255 / 0.55);
+  --p-veil: rgb(255 255 255 / 0.66);
+  /* 老板发出去的气泡：比底布深一档的平涂（底布是什么明暗，气泡都比它深同样多），和白卡、白输入框也拉得开 */
+  --p-bubble: rgb(0 0 0 / 0.085);
+  /* 浮起的卡（照 Siri 的对话卡）：贴底一道很近的影 + 一层远而软的影 */
+  --p-lift: 0 1px 2px rgb(0 0 0 / 0.04), 0 12px 32px -14px rgb(0 0 0 / 0.16);
+
+  /* 材质：侧栏玻璃上的一层淡底色（深浅同一个透明度 0.3，玻璃本身见 shell/SidebarGlass）、输入框玻璃板 */
+  --p-glass-sidebar-css: rgb(246 246 248 / 0.3);
+  --p-composer: #ffffff;
+  --p-composer-rim: rgb(0 0 0 / 0.08);
+
+  /* 输入框光环（全应用唯一允许外溢的彩色光）：照 Siri 的粉彩一组，蓝紫 → 粉 → 珊瑚 → 桃，没有黄绿青，混起来不发脏 */
+  --p-halo-1: #7c8cff;
+  --p-halo-2: #a670f0;
+  --p-halo-3: #ee86d2;
+  --p-halo-4: #ff6a7d;
+  --p-halo-5: #ffa463;
+  --p-halo-6: #b67cff;
+  --p-halo-core: 0.12;  /* 贴边那条细光往白里提多少（浅色底上白看不出，少提） */
+  /* 星球视图（全息点阵，不带光晕）：大陆上的点、干活的岗位点、空闲的岗位点、大陆名字 */
+  --p-planet-land: #6f7f99;
+  --p-planet-work: #2f7bff;
+  --p-planet-idle: #8a93a6;
+  --p-planet-label: #1c1c1f;
+  /* 启动动画：全屏黑场，深浅主题都一样 */
+  --p-intro-bg: #0a0a0c;
+  --p-intro-dot: #c3d2ec;
+  --p-intro-ink: #f2f3f6;
+  --p-intro-work: #cfe4ff;
+  --p-intro-wait: #ffb547;
+  --p-intro-idle: #a9b3c7;
+
+  --p-halo-pad: 24px;   /* 光环画布比输入框四周多出的范围（光最远漏到这里） */
+  --p-halo-slack: 16px; /* 输入框长高时玻璃用弹簧追，顶上多留的高度 */
+  --p-halo-glass: 0.85; /* 玻璃板盖住下面光的比例 */
+
+  /* 圆角（连续圆角的 CSS 半径 = 设计半径 × 1.55） */
+  /* 圆角整体大一档（老板 2026-12-06）；切换类控件（分段、下拉）用全圆角 --p-r-pill */
+  --p-r-xs: 8px;
+  --p-r-sm: 10px;
+  --p-r-ctl: 14px;
+  --p-r-well: 16px;
+  --p-r-card: 22px;
+  --p-r-panel: 28px;
+  --p-r-composer: 24px; /* 输入框用普通圆角（老板 2026-12-08：连续圆角 27.9 嫌小、普通圆角 34 嫌大不自然，照参考图改 24）；= 角上 32 的圆钮半径 16 + 四周 7 + 1，圆钮和弧线同心 */
+  --p-r-tile: 30px;
+  --p-r-pill: 999px;
+
+  /* 尺寸 */
+  --p-ctl-s: 28px;
+  --p-ctl-m: 30px;
+  --p-ctl-l: 32px;
+  --p-head: 56px;
+  --p-sb-gap: 8px;
+  --p-sb-width: 248px;
+  --p-sb-compact: 56px;
+  --p-dock: 320px;
+  --p-read: 760px;
+
+  /* 字 */
+  --p-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --p-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  /* 衬线大标题（照 Siri 回答顶上的杂志式标题）：New York / 宋体 */
+  --p-serif: "New York", ui-serif, "Songti SC", "STSong", Georgia, serif;
+  --p-mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+  --p-t-micro: 11px;
+  --p-t-caption: 11.5px;
+  --p-t-small: 12px;
+  --p-t-ui: 13px;
+  --p-t-title: 13.5px;
+  /* 设置和表单：行里的名字、输入框、多行框、下拉里的字（和基础版的正文同号） */
+  --p-t-form: 14px;
+  --p-t-body: 14px;
+  --p-t-read: 15px;
+  --p-t-h2: 17px;
+  --p-t-h1: 22px;
+  --p-t-kpi: 34px;
+
+  /* 动 */
+  --p-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --p-ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
+  --p-fast: 0.15s;
+  --p-slide: 0.34s;
+  --p-breath: 4.8s;
+  --p-afterglow: 0.65s;
+
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] [data-pro] {
+  --p-well: #161618;
+  --p-knob: #f4f4f6;
+  --p-canvas: #1d1d1f;
+  --p-seg-track: rgb(255 255 255 / 0.07);
+  --p-seg-thumb: #5b5b60;
+  --p-seg-lift: none;
+  --p-card: #262628;
+  --p-raised: #2e2e31;
+  --p-chrome: #2c2c30;
+  --p-tip: rgb(47 47 50 / 0.96);
+  --p-tip-ink: #ebebed;
+
+  --p-ink: #ebebed;
+  --p-ink-2: #a8a8ad;
+  --p-ink-3: #8d8d93;
+  --p-mute: #6c6c72;
+  --p-on-accent: #0e1a2b;
+
+  --p-v1: #a9ccf8;
+  --p-v2: #74a2e2;
+  --p-v3: #4a78b4;
+  --p-v4: #34567f;
+  --p-glint: #7fe6f2;
+  --p-heat0: #323235;
+  --p-heat-dot: #3c3c40;
+  --p-ok: #62c48c;
+  --p-attn: #f2b14c;
+  --p-err: #ef7a6f;
+
+  --p-line: rgb(255 255 255 / 0.085);
+  --p-line-2: rgb(255 255 255 / 0.13);
+  --p-hover: rgb(255 255 255 / 0.04);
+  --p-sel: rgb(255 255 255 / 0.075);
+  --p-press: rgb(255 255 255 / 0.1);
+  --p-ring: rgb(116 162 226 / 0.75);
+  --p-focus: rgb(116 162 226 / 0.4);
+  --p-field: rgb(255 255 255 / 0.05);
+  --p-field-on: rgb(255 255 255 / 0.07);
+  --p-field-edge: rgb(255 255 255 / 0.24);
+  --p-selection: rgb(116 162 226 / 0.4);
+
+  --p-key: inset 0 1px 0 rgb(255 255 255 / 0.06);
+  --p-hair: inset 0 0 0 0.5px rgb(255 255 255 / 0.1);
+  --p-float: 0 1px 2px rgb(0 0 0 / 0.3), 0 24px 64px -24px rgb(0 0 0 / 0.8);
+  --p-pop: 0 12px 32px -8px rgb(0 0 0 / 0.6), inset 0 0 0 0.5px rgb(255 255 255 / 0.08);
+  --p-thumb: 0 1px 2px rgb(0 0 0 / 0.4), inset 0 0 0 0.5px rgb(255 255 255 / 0.1);
+  --p-scrim: rgb(0 0 0 / 0.45);
+  --p-lift: 0 1px 2px rgb(0 0 0 / 0.35), 0 14px 36px -16px rgb(0 0 0 / 0.7);
+  --p-amb-base: #171718;
+  --p-amb-1: rgb(255 255 255 / 0.06);
+  --p-amb-2: rgb(0 0 0 / 0.38);
+  --p-amb-3: rgb(255 255 255 / 0.035);
+  --p-amb-4: rgb(0 0 0 / 0.22);
+  --p-grain: 0.09;
+  --p-pane: rgb(30 30 33 / 0.55);
+  --p-veil: rgb(255 255 255 / 0.09);
+  --p-bubble: rgb(255 255 255 / 0.14);
+
+  --p-glass-sidebar-css: rgb(38 38 42 / 0.3);
+  --p-composer: #29292c;
+  --p-composer-rim: rgb(255 255 255 / 0.085);
+  --p-halo-1: #8d9fff;
+  --p-halo-2: #bc82f3;
+  --p-halo-3: #f5b9ea;
+  --p-halo-4: #ff6778;
+  --p-halo-5: #ffba71;
+  --p-halo-6: #c686ff;
+  --p-halo-core: 0.6;
+  --p-planet-land: #c3d2ec;
+  --p-planet-work: #cfe4ff;
+  --p-planet-idle: #a9b3c7;
+  --p-planet-label: #f2f3f6;
+  --p-halo-glass: 0.8; /* 深色底上玻璃透得多一点，里面才看得出光 */
+
+  color-scheme: dark;
+}
+
+/*
+ * 主题色（老板 2026-12-06：“深浅、主题色都没有切换按钮”）：和 CSS 版共用一个开关，选择挂在 <html data-accent> 上，蓝色（默认）时没有这个属性。
+ * 换的是那条强调色阶 --p-v1..v4 和跟着它走的聚焦环、选区；琥珀（等你）、暗红（出错）、绿（完成）是状态色，不跟着换。
+ */
+:root[data-accent='purple'] [data-pro] {
+  --p-v1: #6a3fc0;
+  --p-v2: #8455dd;
+  --p-v3: #a98ae6;
+  --p-v4: #d8c8f6;
+  --p-ring: rgb(132 85 221 / 0.7);
+  --p-focus: rgb(132 85 221 / 0.4);
+  --p-selection: rgb(132 85 221 / 0.22);
+}
+
+:root[data-theme='dark'][data-accent='purple'] [data-pro] {
+  --p-v1: #d2bdf8;
+  --p-v2: #ad8ae9;
+  --p-v3: #7d5cbf;
+  --p-v4: #4f3a80;
+  --p-ring: rgb(173 138 233 / 0.75);
+  --p-focus: rgb(173 138 233 / 0.4);
+  --p-selection: rgb(173 138 233 / 0.4);
+  --p-on-accent: #141416;
+}
+
+:root[data-accent='pink'] [data-pro] {
+  --p-v1: #b8336e;
+  --p-v2: #d94b8a;
+  --p-v3: #e88bb4;
+  --p-v4: #f6cde0;
+  --p-ring: rgb(217 75 138 / 0.7);
+  --p-focus: rgb(217 75 138 / 0.4);
+  --p-selection: rgb(217 75 138 / 0.22);
+}
+
+:root[data-theme='dark'][data-accent='pink'] [data-pro] {
+  --p-v1: #f7bcd6;
+  --p-v2: #e886b2;
+  --p-v3: #b0557f;
+  --p-v4: #6e3550;
+  --p-ring: rgb(232 134 178 / 0.75);
+  --p-focus: rgb(232 134 178 / 0.4);
+  --p-selection: rgb(232 134 178 / 0.4);
+  --p-on-accent: #141416;
+}
+
+:root[data-accent='red'] [data-pro] {
+  --p-v1: #b8322a;
+  --p-v2: #d6453b;
+  --p-v3: #e58a83;
+  --p-v4: #f6cbc7;
+  --p-ring: rgb(214 69 59 / 0.7);
+  --p-focus: rgb(214 69 59 / 0.4);
+  --p-selection: rgb(214 69 59 / 0.22);
+}
+
+:root[data-theme='dark'][data-accent='red'] [data-pro] {
+  --p-v1: #f8bcb7;
+  --p-v2: #ec7f75;
+  --p-v3: #b3524a;
+  --p-v4: #6f322d;
+  --p-ring: rgb(236 127 117 / 0.75);
+  --p-focus: rgb(236 127 117 / 0.4);
+  --p-selection: rgb(236 127 117 / 0.4);
+  --p-on-accent: #141416;
+}
+
+:root[data-accent='orange'] [data-pro] {
+  --p-v1: #b25a12;
+  --p-v2: #d9741f;
+  --p-v3: #eaa66a;
+  --p-v4: #f8d9bc;
+  --p-ring: rgb(217 116 31 / 0.7);
+  --p-focus: rgb(217 116 31 / 0.4);
+  --p-selection: rgb(217 116 31 / 0.22);
+}
+
+:root[data-theme='dark'][data-accent='orange'] [data-pro] {
+  --p-v1: #f9cfa6;
+  --p-v2: #f0a057;
+  --p-v3: #b8702f;
+  --p-v4: #70441d;
+  --p-ring: rgb(240 160 87 / 0.75);
+  --p-focus: rgb(240 160 87 / 0.4);
+  --p-selection: rgb(240 160 87 / 0.4);
+  --p-on-accent: #141416;
+}
+
+:root[data-accent='yellow'] [data-pro] {
+  --p-v1: #9a7a06;
+  --p-v2: #c49a0c;
+  --p-v3: #ddc15a;
+  --p-v4: #f3e5a8;
+  --p-ring: rgb(196 154 12 / 0.7);
+  --p-focus: rgb(196 154 12 / 0.4);
+  --p-selection: rgb(196 154 12 / 0.22);
+}
+
+:root[data-theme='dark'][data-accent='yellow'] [data-pro] {
+  --p-v1: #f6e39a;
+  --p-v2: #e6c44a;
+  --p-v3: #a88a22;
+  --p-v4: #685615;
+  --p-ring: rgb(230 196 74 / 0.75);
+  --p-focus: rgb(230 196 74 / 0.4);
+  --p-selection: rgb(230 196 74 / 0.4);
+  --p-on-accent: #141416;
+}
+
+:root[data-accent='green'] [data-pro] {
+  --p-v1: #23784a;
+  --p-v2: #2e9b60;
+  --p-v3: #74c196;
+  --p-v4: #c3e6d1;
+  --p-ring: rgb(46 155 96 / 0.7);
+  --p-focus: rgb(46 155 96 / 0.4);
+  --p-selection: rgb(46 155 96 / 0.22);
+}
+
+:root[data-theme='dark'][data-accent='green'] [data-pro] {
+  --p-v1: #b5e8c9;
+  --p-v2: #6cc995;
+  --p-v3: #3f8f62;
+  --p-v4: #275a3d;
+  --p-ring: rgb(108 201 149 / 0.75);
+  --p-focus: rgb(108 201 149 / 0.4);
+  --p-selection: rgb(108 201 149 / 0.4);
+  --p-on-accent: #141416;
+}
+
+:root[data-accent='graphite'] [data-pro] {
+  --p-v1: #3d3d42;
+  --p-v2: #5c5c63;
+  --p-v3: #96969d;
+  --p-v4: #d4d4d8;
+  --p-ring: rgb(92 92 99 / 0.7);
+  --p-focus: rgb(92 92 99 / 0.4);
+  --p-selection: rgb(92 92 99 / 0.22);
+}
+
+:root[data-theme='dark'][data-accent='graphite'] [data-pro] {
+  --p-v1: #e4e4e7;
+  --p-v2: #b4b4ba;
+  --p-v3: #77777e;
+  --p-v4: #4a4a50;
+  --p-ring: rgb(180 180 186 / 0.75);
+  --p-focus: rgb(180 180 186 / 0.4);
+  --p-selection: rgb(180 180 186 / 0.4);
+  --p-on-accent: #141416;
+}
+
+/* Pro 的根：自己定底色、字和盒模型，不靠基础版的全局样式 */
+[data-pro] {
+  position: fixed;
+  inset: 0;
+  overflow: clip;
+  background: var(--p-canvas);
+  color: var(--p-ink);
+  font-family: var(--p-font);
+  font-size: var(--p-t-body);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+[data-pro] *,
+[data-pro] *::before,
+[data-pro] *::after {
+  box-sizing: border-box;
+}
+
+/* 用 :where 把优先级降到最低：组件自己写的字号、颜色（.button、.segment、输入框）才压得过这条 */
+:where([data-pro]) :where(button, input, textarea, select) {
+  font: inherit;
+  color: inherit;
+}
+
+[data-pro] button {
+  cursor: pointer;
+}
+
+[data-pro] ::selection {
+  background: var(--p-selection);
+}
+
+[data-pro] ::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+[data-pro] ::-webkit-scrollbar-thumb {
+  background: var(--p-line-2);
+  border-radius: var(--p-r-well);
+  corner-shape: squircle;
+}
+
+/* 键盘焦点：贴着元素外沿一圈 3px 的淡色光晕（macOS 的焦点环），跟着圆角走；鼠标点的不画 */
+[data-pro] :focus-visible {
+  outline: 3px solid var(--p-focus);
+  outline-offset: 0;
+}
+
+/* 少动效（设置 › 外观 › 动效；跟随系统时由外观那边按系统挂上）：只认 <html data-motion="reduce">，选“正常”时系统的少动效也压得住 */
+:root[data-motion='reduce'] [data-pro] *,
+:root[data-motion='reduce'] [data-pro] *::before,
+:root[data-motion='reduce'] [data-pro] *::after {
+  animation-duration: 0s !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0s !important;
+}
+
+/* 文字大小（设置 › 外观 › 文字大小）：只缩放阅读字号（对话、汇报、收件箱正文），控件尺寸不变；和 CSS 版同一组数 14 / 15 / 17 */
+:root[data-text='s'] [data-pro] {
+  --p-t-read: 14px;
+}
+
+:root[data-text='l'] [data-pro] {
+  --p-t-read: 17px;
+}

@@ -1,0 +1,28 @@
+{
+  "exceptions": [
+    {
+      "where": "pro:chat-typical",
+      "metric": "idle_fps",
+      "max": 61,
+      "reason": "Pro：Agent 在干活时输入框光环顺时针流动（LIGHT 规则 2 例外二，全应用唯一的焦点光），和 UI 实验一样每秒 60 帧；Agent 停下后按余辉褪去、帧循环停掉，帧数回到 0（pro:chat-zero 验证）"
+    },
+    {
+      "where": "pro:chat-many",
+      "metric": "idle_fps",
+      "max": 61,
+      "reason": "Pro：Agent 在干活时输入框光环顺时针流动（LIGHT 规则 2 例外二，全应用唯一的焦点光），和 UI 实验一样每秒 60 帧；Agent 停下后按余辉褪去、帧循环停掉，帧数回到 0（pro:chat-zero 验证）"
+    },
+    {
+      "where": "pro:detail",
+      "metric": "idle_fps",
+      "max": 61,
+      "reason": "Pro：Agent 在干活时输入框光环顺时针流动（LIGHT 规则 2 例外二，全应用唯一的焦点光），和 UI 实验一样每秒 60 帧；Agent 停下后按余辉褪去、帧循环停掉，帧数回到 0（pro:chat-zero 验证）"
+    },
+    {
+      "where": "pro:settings",
+      "metric": "idle_fps",
+      "max": 61,
+      "reason": "Pro：Agent 在干活时输入框光环顺时针流动（LIGHT 规则 2 例外二，全应用唯一的焦点光），和 UI 实验一样每秒 60 帧；Agent 停下后按余辉褪去、帧循环停掉，帧数回到 0（pro:chat-zero 验证）"
+    }
+  ]
+}

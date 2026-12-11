@@ -1,0 +1,52 @@
+/* 图表的提示框：只有一个，弹簧滑到指着的那根条 / 那块上（charts/stage.ts） */
+.tip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 60;
+  min-width: 140px;
+  padding: 9px 12px;
+  border-radius: var(--p-r-card);
+  corner-shape: squircle;
+  background: var(--p-card);
+  box-shadow: var(--p-pop);
+  color: var(--p-ink);
+  font-size: var(--p-t-small);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.6;
+  pointer-events: none;
+  opacity: 0;
+  will-change: transform, opacity;
+}
+
+.head {
+  font-weight: 600;
+}
+
+.row {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  color: var(--p-ink-2);
+}
+
+.row span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.row i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.row b {
+  color: var(--p-ink);
+  font-weight: 500;
+}
+
+.quiet {
+  color: var(--p-ink-3);
+}

@@ -1,0 +1,26 @@
+.input {
+  width: 100%;
+  min-width: 0;
+  height: var(--control-md);
+  margin: 0;
+  padding: 0 var(--space-2);
+  border: var(--border-width) solid var(--color-border-input);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-input);
+  color: var(--color-text-primary);
+  font-family: inherit;
+  font-size: var(--font-size-body);
+}
+
+/* 聚焦：边框换主题色，外面再套全站那圈光晕（base.css :focus-visible，照 macOS 输入框） */
+.input:focus-visible {
+  border-color: var(--color-accent-default);
+}
+
+.input::placeholder {
+  color: var(--color-text-tertiary);
+}
+
+.input:disabled {
+  color: var(--color-text-disabled);
+}

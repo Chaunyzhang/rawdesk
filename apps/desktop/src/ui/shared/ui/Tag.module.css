@@ -1,0 +1,43 @@
+.tag {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  height: var(--icon-md);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-pill);
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+}
+
+.tag svg {
+  width: var(--font-size-caption);
+  height: var(--font-size-caption);
+}
+
+.neutral {
+  background: var(--color-surface-selected); /* 不画边框，垫一层浅灰底（老板 2026-12-04：所有框只靠底色） */
+  color: var(--color-text-secondary);
+}
+
+/* 设置行里：输入框底、二级色字（底下是弹窗底色，不画框） */
+.field {
+  background: var(--color-surface-input);
+  color: var(--color-text-secondary);
+}
+
+.md {
+  height: var(--tag-md);
+  font-weight: var(--font-weight-regular);
+}
+
+.warning {
+  background: var(--color-status-warning-soft);
+  color: var(--color-status-warning);
+}
+
+.danger {
+  background: var(--color-status-danger-soft);
+  color: var(--color-status-danger);
+}

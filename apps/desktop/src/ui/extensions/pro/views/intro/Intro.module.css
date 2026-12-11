@@ -1,0 +1,74 @@
+/* 启动动画：盖在整个窗口上面，全屏黑场；减少动态效果时只用页面底色淡入 */
+.intro {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  overflow: hidden;
+  user-select: none;
+}
+
+.screen {
+  position: absolute;
+  inset: 0;
+  background: var(--p-intro-bg);
+}
+
+.intro[data-mode='fade'] .screen {
+  background: var(--p-canvas);
+}
+
+.canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* 片名：每个字由动画一帧帧从虚到实；字距由动画收拢（--p-intro-track）；散开时整块迎着镜头放大、变虚 */
+.title {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  opacity: 0;
+  color: var(--p-intro-ink);
+  text-align: center;
+  pointer-events: none;
+  transform-origin: 50% -120px;
+}
+
+.title h1 {
+  margin: 0;
+  padding-left: var(--p-intro-track, 0.8em);
+  font-size: 30px;
+  font-weight: 500;
+  letter-spacing: var(--p-intro-track, 0.8em);
+  white-space: pre;
+}
+
+.title h1 span {
+  display: inline-block;
+  opacity: 0;
+}
+
+/* 片名和小字之间一道细线，从中间往两边拉开 */
+.rule {
+  display: block;
+  width: 180px;
+  height: 1px;
+  background: var(--p-intro-ink);
+  opacity: 0.35;
+  transform: scaleX(0);
+}
+
+.title p {
+  margin: 0;
+  padding-left: 0.24em;
+  opacity: 0;
+  font-size: var(--p-t-ui);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.24em;
+}

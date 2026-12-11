@@ -1,0 +1,100 @@
+.label {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  height: var(--control-sm);
+  padding: 0 var(--space-2);
+}
+
+/* 放在带行尾按钮的外层里时占满整行（见下面 .wrap） */
+.wrap > .label {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 行尾放的是按钮（“⋯”）：右边只留 4px，和列表行悬停出来的“⋯”同一列（ListRow 的 action） */
+.label:has(> button:last-child) {
+  padding-right: var(--space-1);
+}
+
+.text {
+  overflow: hidden;
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-medium);
+  letter-spacing: 0.02em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 能收起的组名：整行是按钮，样子和普通组名一样，悬停时字变深一档 */
+.toggle {
+  width: 100%;
+  margin: 0;
+  border: 0;
+  border-radius: var(--radius-row);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.chevron {
+  display: inline-flex;
+  flex: none;
+  color: var(--color-text-tertiary);
+  transition: transform var(--motion-state) var(--motion-easing);
+}
+
+.closed {
+  transform: rotate(-90deg);
+}
+
+.toggle:hover .text,
+.toggle:hover .chevron,
+.toggle:focus-visible .text {
+  color: var(--color-text-secondary);
+}
+
+/* 带行尾按钮的组名：按钮平时藏着，悬停、键盘进到这一行、菜单开着时盖住行尾的标记（和 ListRow 同一列：离右边 4px） */
+.wrap {
+  position: relative;
+  display: flex;
+  flex: none;
+}
+
+.action {
+  position: absolute;
+  top: 50%;
+  right: var(--space-1);
+  display: flex;
+  opacity: 0;
+  transform: translateY(-50%);
+  transition: opacity var(--motion-state) var(--motion-easing);
+}
+
+.trailing {
+  display: flex;
+  transition: opacity var(--motion-state) var(--motion-easing);
+}
+
+.wrap:hover .action,
+.wrap:focus-within .action,
+.wrap[data-active] .action {
+  opacity: 1;
+}
+
+.wrap:hover .trailing,
+.wrap:focus-within .trailing,
+.wrap[data-active] .trailing {
+  opacity: 0;
+}

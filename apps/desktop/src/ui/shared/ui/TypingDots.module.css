@@ -1,0 +1,59 @@
+/* 一行：状态字 + 三个点（老板 2026-12-10：三个点那会儿要显示状态）；行高 24，字和点在行里上下居中 */
+.typing {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  width: fit-content;
+  height: var(--typing-line);
+}
+
+.text {
+  font-size: var(--font-size-secondary);
+  color: var(--color-text-tertiary);
+  white-space: nowrap;
+}
+
+.dots {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--typing-gap);
+}
+
+.dot {
+  width: var(--typing-dot);
+  height: var(--typing-dot);
+  border-radius: var(--radius-pill);
+  background: var(--color-text-tertiary);
+  opacity: 0.35;
+  animation: rise var(--motion-typing) ease-in-out infinite;
+}
+
+.dot:nth-child(2) {
+  animation-delay: var(--motion-typing-step);
+}
+
+.dot:nth-child(3) {
+  animation-delay: calc(var(--motion-typing-step) * 2);
+}
+
+/* 一圈里前一半起来再落下，后一半歇着：三个点错开就是一道波 */
+@keyframes rise {
+  0%,
+  60%,
+  100% {
+    opacity: 0.35;
+    transform: none;
+  }
+
+  30% {
+    opacity: 1;
+    transform: translateY(calc(var(--typing-rise) * -1));
+  }
+}
+
+/* 少动效（设置 › 外观 › 动效；跟随系统时由外观模块按 prefers-reduced-motion 挂上）：点不动 */
+:root[data-motion='reduce'] .dot {
+  opacity: 0.6;
+  animation: none;
+}

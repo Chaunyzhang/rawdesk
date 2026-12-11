@@ -1,0 +1,45 @@
+{
+  "$description": "设置 › 外观里文字大小和动效的覆盖值，生成到 tokens.accent.css（和主题色同一个文件），挂在 <html data-text> / <html data-motion> 上；标准、正常时没有这个属性，用 base.json 的值。",
+  "text-s": {
+    "$description": "文字：小",
+    "$selector": ":root[data-text=\"s\"]",
+    "font": {
+      "size": {
+        "reading": {
+          "$type": "dimension",
+          "$value": "14px"
+        }
+      }
+    }
+  },
+  "text-l": {
+    "$description": "文字：大（只放大阅读字号：对话、汇报；控件字号和尺寸不变）",
+    "$selector": ":root[data-text=\"l\"]",
+    "font": {
+      "size": {
+        "reading": {
+          "$type": "dimension",
+          "$value": "17px"
+        }
+      }
+    }
+  },
+  "motion-reduce": {
+    "$description": "少动效：状态切换、弹层、余光都不过渡；呼吸点、抽屉滑入另在组件里停掉",
+    "$selector": ":root[data-motion=\"reduce\"]",
+    "motion": {
+      "state": {
+        "$type": "duration",
+        "$value": "0ms"
+      },
+      "overlay": {
+        "$type": "duration",
+        "$value": "0ms"
+      },
+      "afterglow": {
+        "$type": "duration",
+        "$value": "0ms"
+      }
+    }
+  }
+}

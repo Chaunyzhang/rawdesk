@@ -1,0 +1,34 @@
+.input {
+  display: block;
+  width: 100%;
+  min-height: var(--control-md);
+  margin: 0;
+  padding: var(--space-1) var(--space-1);
+  border: 0;
+  background: transparent;
+  color: var(--color-text-primary);
+  font-family: inherit;
+  font-size: var(--font-size-reading);
+  line-height: var(--font-line-reading);
+  outline: none;
+}
+
+.input::placeholder {
+  color: var(--color-text-tertiary);
+}
+
+/* 表单里的多行框：和 Input 同一种框 */
+.framed {
+  padding: var(--space-2);
+  border: var(--border-width) solid var(--color-border-input);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-input);
+  font-size: var(--font-size-body);
+  line-height: var(--font-line-body);
+}
+
+/* 不露系统拖拽角（base.css 统一 resize: none）；聚焦同 Input：边框换主题色 + 外面一圈光晕 */
+.framed:focus-visible {
+  outline: 3px solid var(--color-focus-ring);
+  border-color: var(--color-accent-default);
+}

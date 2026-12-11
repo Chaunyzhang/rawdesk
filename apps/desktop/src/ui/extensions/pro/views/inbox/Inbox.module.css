@@ -1,0 +1,249 @@
+/* 找老板的事：左边一列挑，右边一张浮起的纸看和回答（位置和 CSS 版一致，见 InboxPage） */
+.page {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.scroll {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* 列表靠左、最宽 760：行底色离主区左边 12，头像和页头标题同一条左边线；右边空出来的地方是纸滑出来的位置 */
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 760px;
+  padding: 0 12px 48px;
+}
+
+.tabs {
+  display: flex;
+}
+
+/* 药丸里的件数：和字隔 4、淡一档（和 CSS 版的 Pills 一样） */
+.n {
+  margin-left: 4px;
+  color: var(--p-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.rows {
+  display: flex;
+  flex-direction: column;
+}
+
+/* 头像一列 + 两行字（这件事是什么 / 谁找你做什么）+ 第二行最右的时间；上下 8、左右 12 */
+.row {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  column-gap: 12px;
+  align-items: center;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: var(--p-r-card);
+  corner-shape: squircle;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.row:hover {
+  background: var(--p-hover);
+}
+
+.row > :not(.sel) {
+  position: relative;
+}
+
+.sel {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  corner-shape: squircle;
+  background: var(--p-sel);
+}
+
+.avatar {
+  position: relative;
+  display: grid;
+  grid-row: 1 / 3;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border-radius: var(--p-r-card);
+  corner-shape: squircle;
+  background: var(--p-card);
+  color: var(--p-ink-2);
+  box-shadow: var(--p-hair);
+}
+
+.avatar img {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  corner-shape: squircle;
+}
+
+.badge {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--p-raised);
+  color: var(--p-ink-2);
+  box-shadow: 0 0 0 2px var(--p-canvas);
+}
+
+.badge[data-kind='approval'] {
+  background: var(--p-attn);
+  color: var(--p-card);
+}
+
+.subject {
+  display: flex;
+  grid-row: 1;
+  grid-column: 2 / 4;
+  min-width: 0;
+  align-items: center;
+  gap: 7px;
+  overflow: hidden;
+  color: var(--p-ink);
+  font-size: var(--p-t-ui);
+  font-weight: 500;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.attn {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--p-attn);
+}
+
+.ask {
+  grid-row: 2;
+  grid-column: 2;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--p-ink-3);
+  font-size: var(--p-t-small);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.time {
+  grid-row: 2;
+  grid-column: 3;
+  white-space: nowrap;
+  color: var(--p-ink-3);
+  font-size: var(--p-t-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.more {
+  display: flex;
+  justify-content: center;
+  padding: 12px 0;
+}
+
+.clear {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 48px 0;
+  color: var(--p-ink-3);
+  font-size: var(--p-t-read);
+}
+
+.clear p {
+  margin: 0;
+}
+
+.clearIcon {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  border-radius: var(--p-r-card);
+  corner-shape: squircle;
+  background: var(--p-card);
+  box-shadow: var(--p-hair);
+}
+
+/* 右边的纸：贴窗口右边、四周留 8、宽 480（窄窗口时左右各让出一条细栏宽），浮在列表上 */
+.sheet {
+  position: fixed;
+  top: 8px;
+  right: 8px;
+  bottom: 8px;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  width: min(480px, calc(100vw - 112px));
+  overflow: hidden;
+  border-radius: var(--p-r-panel);
+  corner-shape: squircle;
+  background: var(--p-card);
+  box-shadow: var(--p-float);
+}
+
+/* 顶上一行：左边谁，右边入口 + 关上；和 CSS 版的抽屉同样的留白（上 12、左 24、右 12），不画线 */
+.sheetHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  padding: 12px 12px 0 24px;
+}
+
+.sheetHead .avatar {
+  width: 28px;
+  height: 28px;
+  box-shadow: none;
+  background: var(--p-raised);
+}
+
+.sheetHead .badge {
+  display: none;
+}
+
+.who {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--p-ink-2);
+  font-size: var(--p-t-ui);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.links {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sheetBody {
+  flex: 1;
+  min-height: 0;
+  padding: 12px 24px 24px;
+  overflow-y: auto;
+}

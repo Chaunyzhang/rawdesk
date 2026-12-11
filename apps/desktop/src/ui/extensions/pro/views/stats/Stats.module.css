@@ -1,0 +1,462 @@
+/*
+ * 统计页（照 UI 实验的统计页）：四列 × 176px 行、间距 16（iOS 小组件的节奏）。
+ * 版式和 CSS 版一致（两套切换时卡片不挪）：左右留 24、不限最大宽；读不到的原因写在页头下第一行；区域窄于 1040 时退成两列，行高不变。
+ * 卡面是平的：一层实色 + 0.5px 发丝边；没有渐变、边缘光、投影。每张卡 20px 内边距，标题行 20px，内容从同一条线开始。
+ */
+
+.scroll {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  padding: 0 24px 24px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  container-type: inline-size;
+}
+
+.note {
+  flex-shrink: 0;
+  margin: 0;
+  color: var(--p-ink-3);
+  font-size: var(--p-t-small);
+}
+
+.grid {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  /* 一行至少 176；活动墙按宽度定高（格子铺满整行），那一行跟着长高 */
+  grid-auto-rows: minmax(176px, auto);
+  gap: 16px;
+}
+
+.widget {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 16px;
+  overflow: hidden;
+  border-radius: 34px;
+  corner-shape: squircle;
+  background: var(--p-card);
+  box-shadow: var(--p-hair);
+}
+
+.widget[data-size='s'] {
+  grid-column: span 1;
+}
+
+.widget[data-size='m'] {
+  grid-column: span 2;
+}
+
+/* 两行小卡 + 中间的间距 = 368 */
+.widget[data-size='l'] {
+  grid-row: span 2;
+  grid-column: span 2;
+}
+
+.widget[data-size='w'] {
+  grid-column: 1 / -1;
+}
+
+.widget[data-size='xl'] {
+  grid-row: span 2;
+  grid-column: 1 / -1;
+}
+
+.head {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 10px;
+  height: 20px;
+  min-width: 0;
+  margin-bottom: 10px;
+}
+
+.head h2 {
+  margin: 0;
+  color: var(--p-ink-2);
+  font-size: var(--p-t-ui);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.aside {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--p-ink-3);
+  font-size: var(--p-t-caption);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* ---- 数字 ---- */
+
+.num {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.value {
+  color: var(--p-ink);
+  font-size: 30px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+  white-space: nowrap;
+}
+
+.widget[data-size='l'] .value {
+  font-size: 52px;
+  line-height: 1;
+  letter-spacing: -0.04em;
+}
+
+.num small {
+  color: var(--p-ink-3);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.hero {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.cap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  overflow: hidden;
+  color: var(--p-ink-3);
+  font-size: var(--p-t-small);
+  font-variant-numeric: tabular-nums;
+  line-height: 20px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.delta {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 9.3px;
+  corner-shape: squircle;
+  background: var(--p-hover);
+  color: var(--p-ink-2);
+  font-size: var(--p-t-caption);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.legend i {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 50%;
+}
+
+.quiet {
+  margin: 0;
+  color: var(--p-ink-3);
+  font-size: var(--p-t-small);
+}
+
+.fill {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.trend {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  margin-top: 12px;
+}
+
+/* ---- 花费 ---- */
+
+.share {
+  display: flex;
+  flex-shrink: 0;
+  gap: 2px;
+  width: 100%;
+  height: 6px;
+  margin: 12px 0 10px;
+}
+
+.share i {
+  height: 100%;
+  min-width: 4px;
+  border-radius: 999px;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--p-ink-2);
+  font-size: var(--p-t-small);
+}
+
+.list div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+  transition: color var(--p-fast) var(--p-ease);
+}
+
+.list div > span:last-child {
+  color: var(--p-ink-3);
+}
+
+.list div[data-on] {
+  color: var(--p-ink);
+}
+
+/* ---- 缓存 ---- */
+
+.cache {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 16px;
+  min-height: 0;
+}
+
+.ring {
+  position: relative;
+  width: 100px;
+  height: 100px;
+  flex-shrink: 0;
+}
+
+.kv {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.kv div {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.kv span {
+  color: var(--p-ink-3);
+  font-size: var(--p-t-caption);
+  white-space: nowrap;
+}
+
+.kv b {
+  overflow: hidden;
+  color: var(--p-ink);
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.kv[data-row] {
+  flex: none;
+  flex-direction: row;
+  gap: 20px;
+  margin-top: auto;
+}
+
+/* ---- 左边一列数字 + 右边一张图 ---- */
+
+.split {
+  display: flex;
+  flex: 1;
+  gap: 24px;
+  min-height: 0;
+}
+
+.split[data-flow] {
+  gap: 40px;
+}
+
+.col {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  min-width: 160px;
+}
+
+.col[data-wide] {
+  width: 200px;
+}
+
+.sparkBox {
+  height: 26px;
+  margin-top: auto;
+}
+
+.spark {
+  display: block;
+  width: 100%;
+  height: 26px;
+  overflow: visible;
+  stroke: var(--p-v2);
+}
+
+.wallBox {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* 活动墙：宽度铺满，高度按 53 周 × 7 天的方格 + 顶上一行月份算（不再被一行 176 的高度压成三分之一宽） */
+.wall {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 53 / 8.1;
+}
+
+.ramp {
+  display: flex;
+  align-self: flex-end;
+  align-items: center;
+  gap: 3px;
+  color: var(--p-ink-3);
+  font-size: var(--p-t-micro);
+}
+
+.ramp i {
+  width: 9px;
+  height: 9px;
+  border-radius: 2.5px;
+}
+
+/* ---- 算力流向 ---- */
+
+.none {
+  flex: 1;
+  align-self: center;
+  margin: 0;
+  color: var(--p-ink-3);
+  font-size: var(--p-t-small);
+  text-align: center;
+}
+
+.rank {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  width: 240px;
+  min-height: 0;
+}
+
+.sub {
+  margin-bottom: 12px;
+  color: var(--p-ink-3);
+  font-size: var(--p-t-caption);
+}
+
+.rank ol {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: space-between;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rank li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 5px 8px;
+  align-items: baseline;
+}
+
+.rankName {
+  overflow: hidden;
+  color: var(--p-ink-2);
+  font-size: 12.5px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.rank li:first-child .rankName {
+  color: var(--p-ink);
+}
+
+.rankNum {
+  color: var(--p-ink-3);
+  font-size: var(--p-t-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.rankBar {
+  grid-column: 1 / -1;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--p-hover);
+  transform-origin: left center;
+}
+
+.rankBar i {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--p-v3);
+}
+
+.rank li:first-child .rankBar i {
+  background: var(--p-v2);
+}
+
+/* 区域窄（侧栏开着、窗口小）时退成两列：宽、特大占满两列，小的两张并排，行高不变（和 CSS 版同一个断点） */
+@container (width < 1040px) {
+  .grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

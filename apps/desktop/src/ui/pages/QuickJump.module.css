@@ -1,0 +1,61 @@
+/* 盖住整个窗口；弹窗横向居中、离顶 112（两个页头高），结果多少变化时上沿不动 */
+.scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  justify-content: center;
+  padding: calc(var(--layout-head) * 2) var(--space-6) var(--space-6);
+}
+
+/* 点弹窗外面关上：垫在弹窗下面、铺满遮罩 */
+.backdrop {
+  position: absolute;
+  inset: 0;
+}
+
+.panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: min(var(--layout-jump), 100%);
+  max-height: 100%;
+  align-self: flex-start;
+  padding: var(--space-3);
+  overflow: hidden;
+}
+
+.search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  padding-left: var(--space-2);
+}
+
+.field {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* 结果最多露 12 行高，再多在框里滚 */
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-height: calc(var(--control-lg) * 12);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+}
+
+.none {
+  padding: var(--space-3) var(--space-2);
+}
