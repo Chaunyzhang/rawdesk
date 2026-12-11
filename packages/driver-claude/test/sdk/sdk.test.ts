@@ -56,3 +56,30 @@ it('sets a query-scoped API limit and leaves platform admission in charge when v
   expect(claudeMaxBudgetUsd({ remainingUsd: 0.25, scope: 'query' })).toBe(0.25);
   expect(claudeMaxBudgetUsd(undefined)).toBeUndefined();
 });
+
+it('starts Claude with the role’s MCP servers, naming credentials by variable so argv and launch records carry no value', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'rawdesk-claude-mcp-'));
+  try {
+    const config: SessionConfig = { cwd, systemPrompt: 'p', executable: '/fixture/claude', configDir: '/fixture/config',
+      environment: { RAWDESK_MCP_A: 'ghp_secret' }, testQuery: query as never, toolServers: [
+        { name: 'github', transport: 'stdio', command: 'gh-mcp', args: [], env: [{ name: 'TOKEN', variable: 'RAWDESK_MCP_A' }] },
+        { name: 'figma', transport: 'http', url: 'https://x/mcp', headers: [{ name: 'Authorization', variable: 'RAWDESK_MCP_B', prefix: 'Bearer ' }] },
+      ] };
+    const launch = vi.fn(() => ({ events: new EventEmitter(), output: (async function* () {})(), killed: false, exitCode: null,
+      kill: vi.fn(), endInput: async () => {} }));
+    const port = { tree: { launchId: 'launch', treeId: 'tree', treeGeneration: 1 }, launch, header: vi.fn(), write: vi.fn(), acknowledge: vi.fn() };
+    const session = startClaude(config, 'session', port, { record: vi.fn(), disconnected: vi.fn(), answered: vi.fn(), permission: vi.fn() });
+    const request = query.mock.lastCall![0];
+    // figma's credential did not reach the process, so it is left out.
+    expect(request.options.mcpServers).toEqual({ github: { type: 'stdio', command: 'gh-mcp', args: [], env: { TOKEN: '${RAWDESK_MCP_A}' } } });
+    expect(request.options.env).toMatchObject({ RAWDESK_MCP_A: 'ghp_secret' });
+    const mcpConfig = JSON.stringify({ mcpServers: request.options.mcpServers });
+    request.options.spawnClaudeCodeProcess!({ command: config.executable, args: ['--mcp-config', mcpConfig, '--strict-mcp-config'], cwd,
+      env: {}, signal: new AbortController().signal });
+    expect(session.launchEvidence()?.args).toEqual(['--strict-mcp-config']);
+    expect(mcpConfig).not.toContain('ghp_secret');
+    await session.finished;
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});

@@ -1,3 +1,4 @@
+import type { LaunchToolServer } from '@rawdesk/contracts/tool-servers';
 import { sameInstance } from '@rawdesk/contracts/devices';
 import { rootCredentialReader } from './session.js';
 import { localIpcPath } from '@rawdesk/device-transport/local';
@@ -45,6 +46,7 @@ export interface ClaudeBootstrap {
     officialDefaultModel?: boolean; reasoningEffort?: string; permissionMode?: string;
     systemPrompt: string; settingsVersion: string; account?: RegisteredAccount; authMode?: 'subscription' | 'apiKey';
     skills?: readonly RoleSkillRef[];
+    toolServers?: LaunchToolServer[];
   }; cwd: string; sockets: string; checkpoint: string; wrapperPath: string;
   workspaceIdentity: ResolvedWorkspace; credentialNames?: Record<string, string>;
 }

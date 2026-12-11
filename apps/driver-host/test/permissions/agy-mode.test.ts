@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import { openRoundDigest, type AgentModel, type AgentPermissionMode } from '@rawdesk/contracts/harness';
+import type { LaunchToolServer } from '@rawdesk/contracts/tool-servers';
 import { HostedSessions } from '../../src/sessions.js';
 import { vendorAdapter } from '../../src/vendor-adapter.js';
 import { vendorSession, type VendorBoot } from '../../src/vendor-session.js';
@@ -20,7 +21,7 @@ const modes = { currentModeId: 'default', availableModes: [
   { id: 'plan', name: 'Plan' }] };
 
 async function open(options: { permissionMode?: string; resume?: string;
-  currentModeId?: string; setMode?: Message; expectedMode?: string } = {}) {
+  currentModeId?: string; setMode?: Message; expectedMode?: string; toolServers?: LaunchToolServer[] } = {}) {
   const { tree, permit } = setup('editor', 'fixture');
   const session = { tree, vendorInstanceId: 'instance', driverLaunchId: 'host' };
   const outgoing: Message[] = [];
@@ -31,6 +32,7 @@ async function open(options: { permissionMode?: string; resume?: string;
     url: 'http://localhost/fixture', milestone: async () => {}, report: () => {},
     ...(options.permissionMode && { permissionMode: options.permissionMode }),
     ...(options.resume && { resume: { vendorSessionId: options.resume, generation: 2 } }),
+    ...(options.toolServers && { toolServers: options.toolServers, toolEnvironment: { RAWDESK_MCP_A: 'value-a' } }),
     observedModels: list => observed.push(list),
     live() { throw Error('No execution in this test'); },
     async write(frame) { outgoing.push(frame); next.resolve(frame); next = Promise.withResolvers<Message>(); } });
@@ -79,6 +81,17 @@ it('switches to any reported ACP mode after opening, sends nothing when already 
   const rejected = await open({ permissionMode: 'nonexistent' });
   await expect(rejected.booting).rejects.toThrow('ACP mode not available');
   expect(rejected.outgoing.map(frame => frame.method)).toEqual(['initialize', 'session/new']);
+});
+
+it('opens the agy session with the role’s MCP servers before rawdesk, credentials as literal values', async () => {
+  const { booting, outgoing } = await open({ toolServers: [
+    { name: 'github', transport: 'stdio', command: 'npx', args: ['server'], env: [{ name: 'TOKEN', variable: 'RAWDESK_MCP_A' }] },
+    { name: 'figma', transport: 'http', url: 'https://mcp.figma.com/mcp', headers: [{ name: 'Authorization', variable: 'RAWDESK_MCP_B' }] }] });
+  await booting;
+  expect(outgoing[1]).toMatchObject({ method: 'session/new', params: { mcpServers: [
+    { name: 'github', command: 'npx', args: ['server'], env: [{ name: 'TOKEN', value: 'value-a' }] },
+    { name: 'rawdesk', type: 'http', url: 'http://localhost/fixture', headers: [] }] } });
+  expect((outgoing[1]!.params as { mcpServers: unknown[] }).mcpServers).toHaveLength(2);
 });
 
 it('fails the opening when agy refuses the chosen mode', async () => {

@@ -17,6 +17,7 @@ import type { FirstInput, SummaryHandoff } from '@rawdesk/occupancy/handoff';
 import { summaryHandoffInput, summaryRoom, type CarryTarget, type HandoffEncoder } from '@rawdesk/occupancy/handoff-input';
 import type { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
+import { setServerRows } from '@rawdesk/extensions/mcp-servers';
 import { createSessionTools, sessionHttpReply } from '../../src/mcp/server.js';
 import { createFinalReaders } from '../../src/runtime/final-reader.js';
 import { publicGroups } from '../../src/runtime/operation-groups.js';
@@ -445,6 +446,33 @@ it('prepares the local summary round in the original session: the live idle tree
   p.advance();
   expect(p.stored('offline')).toMatchObject(failedAt('accountOffline'));
   expect(p.row('occupancy.current', editor.roleId)).toMatchObject({ occupancyGeneration: 1, sessionId: 'old' });
+});
+
+it('continues a summary in the live idle tree only while the role\u2019s MCP servers are as that tree has them', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'rd-summary-mcp-'));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const p = proof({ capacity }, root);
+  const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId }, launch: 'engine', buildId: 'build' } as Start;
+  const files = { name: 'files', transport: 'stdio' as const, command: 'files-mcp', args: ['--root', '.'] };
+  p.f.write(tx => tx.apply({ rows: setServerRows(tx, files) }));
+  p.f.db.prepare("UPDATE current_rows SET value_json=json_set(value_json,'$.organization.settings.mcpServers',json('[\"files\"]')) WHERE domain='organization.role' AND id=?").run(editor.roleId);
+  const prepare = (idle = new Map<string, IdleRound>()) => p.f.write(tx => {
+    const source = selectLocalMail(p.f.db, tx, editor);
+    const prepared = source && prepareLocalInput({ options, db: p.f.db, idle }, tx, editor, source);
+    return prepared && prepared.finish({} as MailIntent);
+  });
+  const first = establish(p);
+  await p.entries.replace(false, 'mcp');
+  const cold = prepare()!;
+  expect(cold.toolServers).toEqual([{ ...files, env: [] }]);
+  const live: IdleRound = { tree: { treeId: 'idle', launchId: 'idle', treeGeneration: 1 }, generation: 1, proxyHeader: first.frame.header,
+    configuration: cold.configuration, systemPrompt: 'kept', through: 0, cliSecret: 'secret', occupancyGeneration: 1 };
+  expect(prepare(new Map([[editor.roleId, live]]))!.reuse).toBe(live);
+  // A changed server needs a new tree, which resumes the session with the server as it is now.
+  p.f.write(tx => tx.apply({ rows: setServerRows(tx, { ...files, args: ['--root', 'docs'] }) }));
+  const changed = prepare(new Map([[editor.roleId, live]]))!;
+  expect(changed.reuse).toBeUndefined();
+  expect(changed.toolServers).toEqual([{ ...files, args: ['--root', 'docs'], env: [] }]);
 });
 
 it('records the successor seat placement only when the summary handoff begins', async () => {

@@ -292,6 +292,24 @@ export const operations = {
     ],
     "mcp": "mcp_list"
   },
+  "mcp.roleStatus": {
+    "description": "Which of the target role's chosen MCP servers its latest launch connected, and which it left out and why. Changes to the choice take effect from the role's next launch.",
+    "kind": "query",
+    "owner": "extensions",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/RoleAddress",
+    "params": "#/definitions/ListToolServersParams",
+    "result": "#/definitions/RoleToolServerStatus",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "mcp",
+      "role-status"
+    ],
+    "mcp": "mcp_role_status"
+  },
   "mcp.setServer": {
     "description": "Register an MCP server in this world, or change one. expectedVersion is the server's current version, 0 for a new name. Secrets go in by credential name only, never in the URL; the owner grants the credential.",
     "kind": "command",
@@ -415,6 +433,11 @@ export interface OperationTypes {
     target: import("../base/types.js").WorldAddress;
     params: Record<string, never>;
     result: import("./types.js").ToolServerRegistry;
+  };
+  "mcp.roleStatus": {
+    target: import("../base/types.js").RoleAddress;
+    params: Record<string, never>;
+    result: import("./types.js").RoleToolServerStatus;
   };
   "mcp.setServer": {
     target: import("../base/types.js").WorldAddress;

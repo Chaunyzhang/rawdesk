@@ -19,6 +19,7 @@ import { handoffPrompt } from './handoff-material.js';
 import { remoteProfile, type PeerLink } from './peer-placement.js';
 import { appointedInput, roleAgent } from './role-agent.js';
 import { checkRoleReadiness } from './role-readiness.js';
+import { launchToolServers, recordLaunchedToolServers } from './mcp-launch.js';
 import { prepareRoleSession, settingsFor, type RoleSelection } from './role-input.js';
 import type { LocalMail, LocalRoundDeps } from './round-admission.js';
 import { budgetFor } from './round-config.js';
@@ -64,13 +65,16 @@ function prepareSummaryInput({ options, db, idle, now = Date.now }: Pick<LocalRo
     return;
   }
   const round = { role, attemptId: orderedUuid(), roundId: orderedUuid(), sessionId: seat.sessionId, occupancyGeneration: seat.occupancyGeneration };
+  const input = appointedInput(settingsFor(tx, role, selected), account);
   const canCarryCredentials = scopeCarriesCredentials(tx, seatScope);
-  const credentials = canCarryCredentials ? config.credentials?.[seatScope.scope === 'world' ? 'world' : seatScope.scopeId] ?? {} : {};
+  const tools = launchToolServers(tx, input.mcpServers ?? [], seatScope, options.instance, canCarryCredentials,
+    canCarryCredentials ? config.credentials?.[seatScope.scope === 'world' ? 'world' : seatScope.scopeId] ?? {} : {});
+  const { credentials, servers: toolServers } = tools;
   const grants = canCarryCredentials ? Object.keys(credentials).map(credentialRef =>
     tx.readRow(grantRef({ ...seatScope, execution: options.instance, credentialRef }))?.version ?? 0) : [];
   const configuration = JSON.stringify([round.sessionId, round.occupancyGeneration, seatScope, seat.settingsVersion,
     workspace, seat.model, seat.reasoningEffort, seat.permissionMode, config.executable, config.configDir, config.accountConfigVersion,
-    config.accountRef, config.driverVersion, config.sharedRoot, config.officialDefaultModel, config.authMode, credentials, grants]);
+    config.accountRef, config.driverVersion, config.sharedRoot, config.officialDefaultModel, config.authMode, credentials, grants, toolServers]);
   const previous = idle.get(role.roleId);
   const reuse = previous?.configuration === configuration && previous.occupancyGeneration === seat.occupancyGeneration ? previous : undefined;
   const last = reuse ? undefined : latestVendorRound(db, role, seat.sessionId, seat.occupancyGeneration);
@@ -87,7 +91,6 @@ function prepareSummaryInput({ options, db, idle, now = Date.now }: Pick<LocalRo
     settleSummary(tx, summary, { reason: 'sessionUnavailable' });
     return;
   }
-  const input = appointedInput(settingsFor(tx, role, selected), account);
   const summaryAuthMode = config.account?.registration.authMode ?? readRegisteredAccount(tx, seat.accountRef)?.account.registration.authMode;
   const summaryWindows = windowsForAccount(tx, db, seat.accountRef, windowsForIds(seat.accountWindowIds, config.windows), summaryAuthMode);
   const request: WakeRequest = {
@@ -107,11 +110,12 @@ function prepareSummaryInput({ options, db, idle, now = Date.now }: Pick<LocalRo
     const ref = accountProfileSnapshotRef(config);
     if (!tx.readRow(ref)) tx.apply({ rows: [{ ref, expectedVersion: 0, next: { version: 1,
       value: { contents: canonicalOwnerJSON(config) } } }] });
+    tx.apply({ rows: recordLaunchedToolServers(tx, role, toolServers, tools.skipped) });
     // A different idle or cold-resumed tree of this session must exit before a new tree resumes the vendor session.
     const retiringTree = previous ?? (resume?.sourceTree && !isDeepStrictEqual(resume.sourceTree, intent.tree)
       ? { tree: resume.sourceTree, occupancyGeneration: round.occupancyGeneration } : undefined);
     const skills = input.skills.map(({ name, packageId, installedPath }) => ({ name, packageId, installedPath }));
-    return { intent, scope: seatScope, request, credentials, configuration, reuse, previous: retiringTree, systemPrompt: reuse?.systemPrompt ?? input.prompt,
+    return { intent, scope: seatScope, request, credentials, toolServers, configuration, reuse, previous: retiringTree, systemPrompt: reuse?.systemPrompt ?? input.prompt,
       ...(skills.length && { skills }), config: seated(config, seat.model, seat), budget };
   };
   return { request, budget, accountRef: config.accountRef, finish };
@@ -191,12 +195,14 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
   const boundModel = bound.model;
   const canCarryCredentials = scopeCarriesCredentials(tx, seatScope);
   const scopeKey = seatScope.scope === 'world' ? 'world' : seatScope.scopeId;
-  const credentials = canCarryCredentials ? config.credentials?.[scopeKey] ?? {} : {};
+  const tools = launchToolServers(tx, input.mcpServers ?? [], seatScope, options.instance, canCarryCredentials,
+    canCarryCredentials ? config.credentials?.[scopeKey] ?? {} : {});
+  const { credentials, servers: toolServers } = tools;
   const grants = canCarryCredentials ? Object.keys(credentials).map(credentialRef =>
     tx.readRow(grantRef({ ...seatScope, execution: options.instance, credentialRef }))?.version ?? 0) : [];
   const configuration = JSON.stringify([round.sessionId, round.occupancyGeneration, seatScope, bound.settingsVersion,
     workspace, bound.model, bound.reasoningEffort, bound.permissionMode, config.executable, config.configDir, config.accountConfigVersion,
-    config.accountRef, config.driverVersion, config.sharedRoot, config.officialDefaultModel, config.authMode, credentials, grants]);
+    config.accountRef, config.driverVersion, config.sharedRoot, config.officialDefaultModel, config.authMode, credentials, grants, toolServers]);
   const previous = idle.get(role.roleId);
   const priorIntent = typeof currentId === 'string' ? tx.readRow(intentRef(currentId))?.value as MailIntent | undefined : undefined;
   const sameSession = priorIntent?.round.sessionId === round.sessionId &&
@@ -248,6 +254,7 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
     const ref = accountProfileSnapshotRef(config);
     if (!tx.readRow(ref)) tx.apply({ rows: [{ ref, expectedVersion: 0, next: { version: 1,
       value: { contents: canonicalOwnerJSON(config) } } }] });
+    tx.apply({ rows: recordLaunchedToolServers(tx, role, toolServers, tools.skipped) });
     const first = claimHandoffInput(tx, round)?.input;
     const systemPrompt = reuse?.systemPrompt ?? (first ? handoffPrompt(first) : input.prompt);
     const recoveryTree = unsent?.resume && tx.readRow({ domain: 'execution.accountRecovery', id: round.attemptId })?.value.tree as OpenRoundV2['tree'] | undefined;
@@ -255,7 +262,7 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
     const retiringTree = previous ?? (fallbackTree && !isDeepStrictEqual(fallbackTree, intent.tree)
       ? { tree: fallbackTree, occupancyGeneration: round.occupancyGeneration } : undefined);
     const skills = input.skills.map(({ name, packageId, installedPath }) => ({ name, packageId, installedPath }));
-    return { intent, scope: seatScope, request, credentials, configuration, reuse, previous: retiringTree, systemPrompt,
+    return { intent, scope: seatScope, request, credentials, toolServers, configuration, reuse, previous: retiringTree, systemPrompt,
       ...(skills.length && { skills }), config: seated(config, boundModel, bound), budget };
   };
   return { request, budget, accountRef: config.accountRef, finish };
@@ -299,5 +306,8 @@ export function preparePeerInput(db: DatabaseSync, tx: WriteTransaction, role: R
   const round = unsent?.round ?? { role, sessionId: holder.sessionId, occupancyGeneration: holder.occupancyGeneration,
     roundId: orderedUuid(), attemptId: orderedUuid() };
   const tree = unsent?.tree ?? { launchId: orderedUuid(), treeId: orderedUuid(), treeGeneration: 1 };
+  // MCP servers are not connected on another computer yet; mcp.roleStatus says so for each one the role chose.
+  tx.apply({ rows: recordLaunchedToolServers(tx, role, [],
+    (input.mcpServers ?? []).map(name => ({ name, reason: 'executor' as const }))) });
   return { account, profile, estimate, windows, input, round, tree };
 }

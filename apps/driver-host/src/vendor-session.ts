@@ -1,3 +1,4 @@
+import type { LaunchToolServer } from '@rawdesk/contracts/tool-servers';
 import { prepareAttachments } from './attachments.js';
 import { prepareSpeechDrafts } from '@rawdesk/contracts/harness';
 import { sameInstance } from '@rawdesk/contracts/devices';
@@ -35,7 +36,8 @@ export interface VendorBoot {
   workspaceIdentity: ResolvedWorkspace; sockets: string; wrapperPath?: string;
   config: { account: RegisteredAccount; executable: string; configDir: string; driverVersion: string; model: string;
     settingsVersion: string; systemPrompt: string; officialDefaultModel?: boolean; reasoningEffort?: string; permissionMode?: string;
-    skills?: readonly RoleSkillRef[] };
+    skills?: readonly RoleSkillRef[];
+    toolServers?: LaunchToolServer[] };
 }
 type Call = <T>(method: string, params?: unknown) => Promise<T>;
 type Reply = { open?: HarnessOpen; issued?: Awaited<ReturnType<SessionAuthority['issuedOpen']>> };
@@ -193,6 +195,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
       ...(codexShellEnv && { shellEnv: codexShellEnv }),
       ...(!config.officialDefaultModel && { model: config.model }), ...(config.reasoningEffort && { reasoningEffort: config.reasoningEffort }),
       ...(config.permissionMode && { permissionMode: config.permissionMode }),
+      ...(config.toolServers && { toolServers: config.toolServers, toolEnvironment: credentials }),
       milestone: step => call('resource', { milestone: step }),
       // Recording the list never holds up the session.
       observedModels: observed => void call('resource', { models: { ...observed, observedAtMs: Date.now() } })

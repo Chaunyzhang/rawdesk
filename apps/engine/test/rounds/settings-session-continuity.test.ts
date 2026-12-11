@@ -10,6 +10,8 @@ import { settleRound } from '@rawdesk/command-runtime/admit-round';
 import { waitHandlers } from '@rawdesk/command-runtime/wait-commands';
 import { skillVersionRef } from '@rawdesk/command-runtime/organization-ports';
 import type { RoleAddress } from '@rawdesk/contracts/base';
+import type { ToolServer } from '@rawdesk/contracts/organization';
+import { setServerRows } from '@rawdesk/extensions/mcp-servers';
 import { companyLikeApplySteps, companyLikeIds } from '@rawdesk/organization/fixtures/company-like';
 import { BUILTIN_RAW_EMPTY_WORLD_PROMPT, BUILTIN_RAW_ROLE_ID, worldAddressFor } from '@rawdesk/organization/world';
 import { accountBindingChange, registerAccount } from '@rawdesk/occupancy/accounts';
@@ -22,6 +24,8 @@ import { placementExecution } from '../../src/execution/handoff-worker.js';
 import { explicitProfile, refreshExecutionConfig, selectLocalLogin } from '../../src/execution/account-config.js';
 import { interventionMailHandler, ingestInterventionReport } from '../../src/execution/intervene.js';
 import { prepareRound } from '../../src/execution/prepare-round.js';
+import { roleToolServerStatus } from '../../src/execution/mcp-launch.js';
+import { hostConfig } from '../../src/execution/open-round.js';
 import { prepareRoleSession, settingsFor } from '../../src/execution/role-input.js';
 import { preparePeerInput, type IdleRound } from '../../src/execution/round-preparation.js';
 import { releaseWaitRounds } from '../../src/execution/wait-boundary.js';
@@ -387,6 +391,41 @@ it('keeps sessionId across remote settings changes in preparePeerInput', () => {
   });
 });
 
+it('reports every server a role on another computer chose as not connected there', () => {
+  const f = fixture();
+  onTestFinished(() => f.db.close());
+  const remoteExec = { deviceId: 'peer-dev', instanceId: 'peer-inst' };
+  const remoteRole: RoleAddress = { ...world, roleId: 'remote-editor' };
+  const nodeScope = business('a');
+  const status = f.write(tx => {
+    tx.apply({ rows: setServerRows(tx, { name: 'files', transport: 'stdio', command: 'files-mcp' }) });
+    put(tx, { domain: 'organization.role', id: remoteRole.roleId }, {
+      address: remoteRole, ...nodeScope,
+      organization: { archived: false, settingsVersion: 1, settings: { mcpServers: ['files'] },
+        values: { executionScope: nodeScope, displayName: 'Remote', relations: [] } },
+    });
+    const subject = { peer: { address: remoteExec, fingerprint: 'a'.repeat(64), mode: 'executor' as const,
+      allowedWorlds: [world] }, connectionGeneration: 1 };
+    put(tx, trustRef(remoteExec), { ...subject, paired: true, decisionId: 'pair' });
+    const reg = registerAccount(tx, { execution: remoteExec, driverId: 'codex', authMode: 'subscription', configRef: 'remote' });
+    tx.apply(reg.changes);
+    tx.apply(accountBindingChange({ role: remoteRole, scope: nodeScope, version: 1, occupancyGeneration: 0,
+      selection: { accountRef: reg.result.accountRef, driverId: 'codex', model: 'm1' } }));
+    const link = {
+      execution: remoteExec, accountRef: reg.result.accountRef, world, subject, trustVersion: 1,
+      engineLaunchId: 'e1', connectionGeneration: 1, commandVersions: { 'execution.openRound': 1 },
+      driverVersion: 'drv-1', estimate: { estimatedMicros: 10, windows: [] },
+    } as never;
+    expect(preparePeerInput(f.db, tx, remoteRole, link, {
+      role: remoteRole, sessionId: 'seed', occupancyGeneration: 1, ...nodeScope, execution: remoteExec,
+      accountRef: reg.result.accountRef, accountConfigVersion: String(reg.result.version), accountWindowIds: [],
+      model: 'm1', driverVersion: 'drv-1', relationVersion: 1, settingsVersion: '1', grantVersion: 0, ruleVersion: 0,
+    } as never, { scope: nodeScope, workspace: { ownerDeviceId: remoteExec.deviceId, rootId: 'builds', relativePath: '.' } })).toBeDefined();
+    return roleToolServerStatus(tx, remoteRole.roleId, ['files']);
+  });
+  expect(status).toEqual({ roleId: remoteRole.roleId, chosen: ['files'], connected: [], skipped: [{ name: 'files', reason: 'executor' }] });
+});
+
 it('keeps sessionId across workspace, accountConfigVersion, and driverVersion changes, and opens a new session on execution change or placement handoff (clear/carry/summary)', async () => {
   const e = engineEnv('claude');
   const raw: RoleAddress = { ...e.worldAddr, roleId: BUILTIN_RAW_ROLE_ID };
@@ -636,4 +675,55 @@ it('resumes the original vendor session when role prompt changes during a retain
     generation: 2,
     sourceTree: r1.dispatch.frame.tree,
   });
+});
+
+it('connects the MCP servers the role chose from its next launch, and starts a new process when the choice changes', async () => {
+  const e = engineEnv('claude');
+  const raw: RoleAddress = { ...e.worldAddr, roleId: BUILTIN_RAW_ROLE_ID };
+  const rawScope = { scope: 'world' as const, worldId: e.worldAddr.worldId };
+  await e.selectAgent(raw, rawScope, e.primaryRef, { model: 'model-v1' });
+  const servers: ToolServer[] = [
+    { name: 'files', transport: 'stdio', command: 'files-mcp', args: ['--root', '.'] },
+    { name: 'notes', transport: 'http', url: 'http://127.0.0.1:9/mcp' },
+    // RAW works for the whole world, and the world carries no credentials: a server that needs one is left out.
+    { name: 'github', transport: 'stdio', command: 'gh-mcp', env: [{ name: 'TOKEN', credentialRef: 'github' }] }];
+  e.commit('mcp.register', tx => tx.apply({ rows: servers.flatMap(server => setServerRows(tx, server)) }));
+  const choose = (mcpServers: string[]) => {
+    const { version } = e.db.prepare("SELECT version FROM current_rows WHERE domain='organization.role' AND id=?").get(raw.roleId)!;
+    expect(execute(e.writer, { protocolMajor: 1, commandId: randomUUID(), method: 'organization.reviseSettings', target: e.worldAddr,
+      expectedVersion: Number(version), params: { subject: { kind: 'role', id: raw.roleId }, settings: { mcpServers } },
+    }, owner, e.handlers('organization.reviseSettings')).status).toBe('applied');
+  };
+  const status = () => e.commit('read.mcp', tx => roleToolServerStatus(tx, raw.roleId, []));
+  choose(['files', 'github']);
+
+  e.post(raw, rawScope, 'm1', office);
+  const r1 = e.runRound(raw, 'claude-vs-1', 1)!;
+  expect(r1.wake.toolServers).toEqual([{ name: 'files', transport: 'stdio', command: 'files-mcp', args: ['--root', '.'], env: [] }]);
+  expect(r1.wake.request.credentialRefs).toEqual([]);
+  expect(status()).toMatchObject({ connected: ['files'], skipped: [{ name: 'github', reason: 'noCredentials', credentialRef: 'github' }] });
+
+  // An unchanged choice keeps the running process.
+  e.post(raw, rawScope, 'm2', office);
+  const r2 = e.runRound(raw, 'claude-vs-1', 1)!;
+  expect(r2.wake.reuse).toBeDefined();
+  // A changed choice takes effect with the next launch, in the same session.
+  choose(['files', 'notes']);
+  e.post(raw, rawScope, 'm3', office);
+  const r3 = e.runRound(raw, 'claude-vs-1', 2)!;
+  expect(r3.wake.reuse).toBeUndefined();
+  expect(r3.round.sessionId).toBe(r1.round.sessionId);
+  expect(r3.wake.toolServers?.map(server => server.name)).toEqual(['files', 'notes']);
+  expect(status()).toMatchObject({ connected: ['files', 'notes'], skipped: [] });
+  // A changed server, with the choice as it was, also starts a new process.
+  e.commit('mcp.change', tx => tx.apply({ rows: setServerRows(tx, { ...servers[0]!, args: ['--root', 'docs'] } as ToolServer) }));
+  e.post(raw, rawScope, 'm4', office);
+  const r4 = e.runRound(raw, 'claude-vs-1', 3)!;
+  expect(r4.wake.reuse).toBeUndefined();
+  expect(r4.wake.toolServers?.[0]).toMatchObject({ args: ['--root', 'docs'] });
+  // The driver host gets the servers and Skills with the launch settings; with none the fields stay out.
+  const skills = [{ name: 's', packageId: 'p', installedPath: '/p' }];
+  expect(hostConfig(r3.wake.config, 'v', 'prompt', { skills, toolServers: r3.wake.toolServers })).toMatchObject({ skills, toolServers: r3.wake.toolServers });
+  expect(hostConfig(r3.wake.config, 'v', 'prompt', { skills: [], toolServers: [] })).not.toHaveProperty('toolServers');
+  expect(hostConfig(r3.wake.config, 'v', 'prompt')).not.toHaveProperty('skills');
 });

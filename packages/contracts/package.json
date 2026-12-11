@@ -169,6 +169,10 @@
       "types": "./target/src/harness.d.ts",
       "default": "./target/src/harness.js"
     },
+    "./tool-servers": {
+      "types": "./target/src/tool-servers.d.ts",
+      "default": "./target/src/tool-servers.js"
+    },
     "./harness/types": {
       "types": "./target/generated/harness/types.d.ts",
       "default": "./target/generated/harness/types.js"

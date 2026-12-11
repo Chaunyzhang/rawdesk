@@ -7,6 +7,32 @@
 type ToolServerName = string;
 
 /**
+ * chosen is the role's settings.mcpServers now. connected and skipped come from the role's
+ * latest launch and are absent before its first launch; connected is sorted. A connected
+ * server whose credential value did not reach that computer is still left out when the
+ * Agent starts.
+ */
+export type RoleToolServerStatus = {
+    chosen:     string[];
+    connected?: string[];
+    roleId:     string;
+    skipped?:   SkippedToolServer[];
+}
+
+/**
+ * credentialNotGranted: the owner has not granted credentialRef for the role's scope on the
+ * computer that runs it. noCredentials: the role's scope carries no credentials. executor:
+ * the role runs on another computer, where MCP servers are not connected yet.
+ */
+export type SkippedToolServer = {
+    credentialRef?: string;
+    name:           string;
+    reason:         Reason;
+}
+
+export type Reason = "credentialNotGranted" | "noCredentials" | "executor";
+
+/**
  * servers sorted by name.
  */
 export type ToolServerRegistry = {
@@ -53,7 +79,11 @@ export type ToolServerEnv = {
 export type ToolServerHeader = {
     credentialRef?: string;
     name:           string;
-    text?:          string;
+    /**
+     * Text sent before the credential value, such as "Bearer ". Only with credentialRef.
+     */
+    prefix?: string;
+    text?:   string;
 }
 
 export type Transport = "stdio" | "http";

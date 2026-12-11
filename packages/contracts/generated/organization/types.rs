@@ -5,6 +5,50 @@ use std::collections::HashMap;
 
 pub type ToolServerName = String;
 
+/// chosen is the role's settings.mcpServers now. connected and skipped come from the role's
+/// latest launch and are absent before its first launch; connected is sorted. A connected
+/// server whose credential value did not reach that computer is still left out when the
+/// Agent starts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleToolServerStatus {
+    pub chosen: Vec<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connected: Option<Vec<String>>,
+
+    pub role_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<Vec<SkippedToolServer>>,
+}
+
+/// credentialNotGranted: the owner has not granted credentialRef for the role's scope on the
+/// computer that runs it. noCredentials: the role's scope carries no credentials. executor:
+/// the role runs on another computer, where MCP servers are not connected yet.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkippedToolServer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential_ref: Option<String>,
+
+    pub name: String,
+
+    pub reason: Reason,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Reason {
+    #[serde(rename = "credentialNotGranted")]
+    CredentialNotGranted,
+
+    Executor,
+
+    #[serde(rename = "noCredentials")]
+    NoCredentials,
+}
+
 /// servers sorted by name.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolServerRegistry {
@@ -67,6 +111,10 @@ pub struct ToolServerHeader {
     pub credential_ref: Option<String>,
 
     pub name: String,
+
+    /// Text sent before the credential value, such as "Bearer ". Only with credentialRef.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,

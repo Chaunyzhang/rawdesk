@@ -216,6 +216,18 @@
           "x-result": {"$ref": "#/definitions/ToolServerRegistry"}
         },
         {
+          "description": "Which of the target role's chosen MCP servers its latest launch connected, and which it left out and why. Changes to the choice take effect from the role's next launch.",
+          "properties": {
+            "method": {"const": "mcp.roleStatus"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/ListToolServersParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "extensions",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/RoleToolServerStatus"}
+        },
+        {
           "description": "Register an MCP server in this world, or change one. expectedVersion is the server's current version, 0 for a new name. Secrets go in by credential name only, never in the URL; the owner grants the credential.",
           "properties": {
             "method": {"const": "mcp.setServer"},
@@ -268,10 +280,11 @@
       "properties": {
         "name": {"type": "string", "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$"},
         "text": {"type": "string", "maxLength": 4096},
-        "credentialRef": {"type": "string", "minLength": 1, "maxLength": 128}
+        "credentialRef": {"type": "string", "minLength": 1, "maxLength": 128},
+        "prefix": {"description": "Text sent before the credential value, such as \"Bearer \". Only with credentialRef.", "type": "string", "maxLength": 64}
       },
       "required": ["name"],
-      "oneOf": [{"required": ["text"]}, {"required": ["credentialRef"]}]
+      "oneOf": [{"required": ["text"], "not": {"required": ["prefix"]}}, {"required": ["credentialRef"]}]
     },
     "ToolServer": {
       "description": "stdio starts command with args on the computer that runs the role; http connects to url. Each env or header name appears once.",
@@ -309,6 +322,29 @@
         "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
       },
       "required": ["server", "version"]
+    },
+    "SkippedToolServer": {
+      "description": "credentialNotGranted: the owner has not granted credentialRef for the role's scope on the computer that runs it. noCredentials: the role's scope carries no credentials. executor: the role runs on another computer, where MCP servers are not connected yet.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {"$ref": "#/definitions/ToolServerName"},
+        "reason": {"type": "string", "enum": ["credentialNotGranted", "noCredentials", "executor"]},
+        "credentialRef": {"type": "string", "minLength": 1, "maxLength": 128}
+      },
+      "required": ["name", "reason"]
+    },
+    "RoleToolServerStatus": {
+      "description": "chosen is the role's settings.mcpServers now. connected and skipped come from the role's latest launch and are absent before its first launch; connected is sorted. A connected server whose credential value did not reach that computer is still left out when the Agent starts.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "roleId": {"type": "string", "minLength": 1},
+        "chosen": {"type": "array", "items": {"$ref": "#/definitions/ToolServerName"}},
+        "connected": {"type": "array", "items": {"$ref": "#/definitions/ToolServerName"}},
+        "skipped": {"type": "array", "items": {"$ref": "#/definitions/SkippedToolServer"}}
+      },
+      "required": ["roleId", "chosen"]
     },
     "ToolServerRegistry": {
       "description": "servers sorted by name.",

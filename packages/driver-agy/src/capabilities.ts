@@ -1,3 +1,4 @@
+import { launchableToolServers, toolServerValues, type LaunchToolServer } from '@rawdesk/contracts/tool-servers';
 import type { HarnessCapabilities, RuntimeIdentity } from '@rawdesk/contracts/harness';
 import { nonEmptyString, object } from './events.js';
 
@@ -10,7 +11,8 @@ export function agyLaunchArguments(permissionMode?: string): string[] {
     ? [...agyArguments, agyFullAccessArgument]
     : [...agyArguments];
 }
-// This flag did not remove every global MCP process in the measured tree.
+// This flag does not stop agy from starting the servers in $HOME/.gemini/config/mcp_config.json (1.5.27, 12-11).
+// Work sessions run with the instance's private HOME, which has no such file, so the owner's own servers stay out.
 export const capacityScope = 'wholeTreeIncludingGlobalMcp';
 
 export function negotiate(result: Record<string, unknown>) {
@@ -49,6 +51,16 @@ export interface AgySessionConfig {
     | { name: string; type: 'http' | 'sse'; url: string; headers: { name: string; value: string }[] })[];
   rolePrompt: string;
   skillPaths: readonly string[];
+}
+
+// The role's servers for session/new. agy 1.5.27 does not expand ${VARIABLE} in env or headers (measured 12-11),
+// so values are written out; session/new goes on standard input and agy kept no copy under ~/.gemini.
+export function agyToolServers(servers: readonly LaunchToolServer[], environment: Readonly<Record<string, string>>): AgySessionConfig['mcpServers'] {
+  const { ready } = launchableToolServers(servers, environment);
+  const value = (variable: string, prefix: string) => prefix + environment[variable]!;
+  return ready.map(server => server.transport === 'stdio'
+    ? { name: server.name, command: server.command, args: server.args, env: toolServerValues(server.env, value) }
+    : { name: server.name, type: 'http' as const, url: server.url, headers: toolServerValues(server.headers, value) });
 }
 
 export function sessionParameters(config: AgySessionConfig, handshake: ReturnType<typeof negotiate>) {

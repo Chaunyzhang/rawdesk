@@ -1,3 +1,5 @@
+import type { LaunchToolServer } from '@rawdesk/contracts/tool-servers';
+import type { RoleSkillEntry } from './round-preparation.js';
 import { sessionWorkspaceAuthority } from '../mcp/peer-rpc.js';
 import { controlClockMs } from '@rawdesk/diagnostics/control-timing';
 import { deliveryTiming } from '@rawdesk/diagnostics/delivery-timing';
@@ -38,6 +40,26 @@ import type { LiveControl, roundControls } from './round-control.js';
 import { requireRoundHandshake, type RoundMessageContext, type RoundMessageHandler } from './round-messages.js';
 import { attemptRef, put, type prepareMailWake, type MailIntent, type WakeRequest } from './wake.js';
 import { releaseExitedResources } from './subagent-reports.js';
+
+type HostLaunch = { executable: string; configDir: string; accountRef: string; accountConfigVersion: string; model: string;
+  reasoningEffort?: string; permissionMode?: string; account?: unknown; driverVersion?: string; sharedRoot?: string;
+  officialDefaultModel?: boolean; authMode?: string };
+
+// The launch settings the driver host receives with the open. Credentials are not here: they follow the open
+// after the grants are checked, and the role's MCP servers name them by variable.
+export function hostConfig(config: HostLaunch, settingsVersion: string, systemPrompt: string | undefined,
+  { skills, toolServers }: { skills?: readonly RoleSkillEntry[]; toolServers?: readonly LaunchToolServer[] } = {}) {
+  return {
+    executable: config.executable, configDir: config.configDir, accountRef: config.accountRef,
+    accountConfigVersion: config.accountConfigVersion, model: config.model, settingsVersion,
+    ...(config.reasoningEffort && { reasoningEffort: config.reasoningEffort }),
+    ...(config.permissionMode && { permissionMode: config.permissionMode }),
+    ...(config.account !== undefined && { account: config.account, driverVersion: config.driverVersion, sharedRoot: config.sharedRoot,
+      officialDefaultModel: config.officialDefaultModel }),
+    systemPrompt, ...(config.authMode && { authMode: config.authMode }),
+    ...(skills?.length && { skills }), ...(toolServers?.length && { toolServers }),
+  };
+}
 
 export function forgetWaitTree(idle: Map<string, IdleRound>, roleId: string, launchId: string) {
   if (idle.get(roleId)?.tree.launchId === launchId) idle.delete(roleId);
@@ -108,6 +130,8 @@ export async function wake(deps: {
   if (!prepared) return;
   const committedAt = timing && controlClockMs();
   const { intent, request, credentials, configuration, reuse, systemPrompt, skills, config, budget, link, dispatch } = prepared;
+  // A vendor turn reuses a running tree, so it connects no servers of its own.
+  const toolServers = 'toolServers' in prepared ? prepared.toolServers : undefined;
   const { previous } = prepared;
   const id = intent.round.attemptId;
   const mark = (stage: string, at?: number) => timing?.(world.worldId, intent.messageIds, stage, at, id);
@@ -331,16 +355,7 @@ export async function wake(deps: {
       const packet = JSON.stringify({
         token: process.env.RAWDESK_EXECUTION_LINK, ...(intent.resume && { resume: intent.resume }),
         ...(occurrence?.generation && { wakeGeneration: occurrence.generation }), open: frame, challenge, enginePid: process.pid, credentialNames: credentials,
-        config: {
-          executable: config.executable, configDir: config.configDir, accountRef: config.accountRef,
-          accountConfigVersion: config.accountConfigVersion, model: config.model, settingsVersion: frame.permit.binding.settingsVersion,
-          ...(config.reasoningEffort && { reasoningEffort: config.reasoningEffort }),
-          ...(config.permissionMode && { permissionMode: config.permissionMode }),
-          ...(config.account && { account: config.account, driverVersion: config.driverVersion, sharedRoot: config.sharedRoot,
-            officialDefaultModel: config.officialDefaultModel }),
-          systemPrompt, ...(config.authMode && { authMode: config.authMode }),
-          ...(skills?.length && { skills })
-        }
+        config: hostConfig(config, frame.permit.binding.settingsVersion, systemPrompt, { ...(skills && { skills }), ...(toolServers && { toolServers }) }),
       }) + '\n';
       const sentAt = timing && controlClockMs();
       socket.write(packet);

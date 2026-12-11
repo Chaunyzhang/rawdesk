@@ -103,3 +103,25 @@ it('takes secrets only as credential names, never in the URL, once per name, and
   expect(run('mcp.setServer', { server: { ...figma, url: 'https://mcp.example.com/mcp?region=eu&version=2' } }, 0)).toMatchObject({ status: 'applied' });
 });
 
+
+it('shows a role which of its chosen servers its latest launch connected, to the owner and roles, and not for an archived role', async () => {
+  const { f, run, role, choose } = mcpWorld();
+  run('mcp.setServer', { server: github }, 0);
+  await choose('worker', ['github']);
+  const status = (key: string, caller: AuthenticatedCaller = f.owner) =>
+    f.query({ ...f.request('mcp.roleStatus', {}), target: { ...f.world, roleId: f.roleIdOf(key) } }, caller);
+  // Before its first launch a role has only its choice.
+  expect(await status('worker')).toEqual({ roleId: f.roleIdOf('worker'), chosen: ['github'] });
+  expect(await status('worker', f.caller('pm'))).toEqual({ roleId: f.roleIdOf('worker'), chosen: ['github'] });
+  const { subject, version } = await role('worker');
+  expect(f.write(f.request('organization.archive', { subject }, version))).toMatchObject({ status: 'applied' });
+  await expect(status('worker')).rejects.toMatchObject({ error: { code: 'NOT_FOUND' } });
+});
+
+it('sends a header prefix such as Bearer only before a credential', () => {
+  const { valid, f } = mcpWorld();
+  const header = (value: Record<string, unknown>) =>
+    valid(f.request('mcp.setServer', { server: { ...figma, headers: [{ name: 'Authorization', ...value }] } }, 0));
+  expect(header({ credentialRef: 'figma', prefix: 'Bearer ' })).toBe(true);
+  expect(header({ text: 'x', prefix: 'Bearer ' })).toBe(false);
+});

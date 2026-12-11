@@ -14,8 +14,11 @@ import { peerDeliveryStatus } from '../execution/peer-mail-read.js';
 import { checkRoleReadiness, toReadinessIssue, type RoleReadinessIssue } from '../execution/role-readiness.js';
 import { keepAwakeStatus, keepAwakeSupported } from '../execution/keep-awake.js';
 import { registry as mcpRegistry } from '@rawdesk/extensions/mcp-servers';
+import { roleToolServerStatus } from '../execution/mcp-launch.js';
+import { canAppointRole } from '@rawdesk/organization/workers';
+import { organizationObject } from '@rawdesk/organization/relations';
 import type {
-  CommandEnvelope, ExclusivePosition, Message, RecordSourceRef, SubscribeConversationParams, WorldAddress, WireCommandEnvelope,
+  CommandEnvelope, ExclusivePosition, Message, RecordSourceRef, RoleAddress, SubscribeConversationParams, WorldAddress, WireCommandEnvelope,
 } from '@rawdesk/contracts/base';
 import type { InboxItem } from '@rawdesk/contracts/owner';
 import { localFailure } from '@rawdesk/device-transport/local';
@@ -131,6 +134,13 @@ export function readWorldView(db: DatabaseSync, tx: Pick<TransactionReader, 'wor
   ).all(since, ...(id === undefined ? [] : [id])).map(row => JSON.parse(String(row.value_json)) as InboxItem);
   if (method === 'notifications.status') return inboxViews(tx, [], viewer, canRead).notificationStatus();
   if (method === 'power.status') return keepAwakeStatus(db, tx, Date.now(), keepAwakeSupported);
+  if (method === 'mcp.roleStatus') {
+    const { roleId } = request.target as RoleAddress;
+    // An archived role launches no more, so it has no status to show.
+    if (!canAppointRole(tx, { ...world, roleId })) throw localFailure('NOT_FOUND', commandId);
+    const settings = organizationObject(tx, { kind: 'role', id: roleId })?.settings as { mcpServers?: string[] } | undefined;
+    return roleToolServerStatus(tx, roleId, settings?.mcpServers ?? []);
+  }
   if (method === 'mcp.list') return mcpRegistry(tx, db.prepare("SELECT id FROM current_rows WHERE domain='extensions.mcpServer' ORDER BY id")
     .all().map(row => String(row.id)));
   if (method === 'conversation.read') {

@@ -357,8 +357,9 @@ function createScopeFixture() {
   }
 
   function openPreparedRound(
-    wake: Omit<NonNullable<ReturnType<typeof prepareRound>>, 'skills' | 'systemPrompt'> & {
+    wake: Omit<NonNullable<ReturnType<typeof prepareRound>>, 'skills' | 'systemPrompt' | 'toolServers'> & {
       skills?: readonly { name: string; packageId: string; installedPath: string }[] | undefined;
+      toolServers?: unknown;
       systemPrompt?: string | undefined;
     },
     vendorSessionId: string,

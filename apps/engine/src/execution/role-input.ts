@@ -57,7 +57,7 @@ export function settingsFor(tx: TransactionReader, role: RoleAddress, selection:
   const settingsVersion = canonicalJson([roleSettingsVersion, rulesVersion ?? null, scopeKey, promptDigest]);
   // A selected, registered worktree can live outside its repository's directory.
   return { ...groupFields(chosen), scope, selectionId, relations, relationVersion, roleSettingsVersion, rulesVersion, settingsVersion,
-    configuration, prompt, promptDigest, skills,
+    configuration, prompt, promptDigest, skills, mcpServers: settings?.mcpServers ?? [],
     workspace: selection.workspace ?? workDirectory(tx, scope, role).workspace };
 }
 
