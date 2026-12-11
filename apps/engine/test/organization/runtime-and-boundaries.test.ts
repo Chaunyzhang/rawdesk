@@ -1,7 +1,8 @@
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
@@ -17,7 +18,15 @@ import { accountBindingChange, registerAccount } from '@rawdesk/occupancy/accoun
 import { companyLikeApplySteps, companyLikeIds } from '@rawdesk/organization/fixtures/company-like';
 import { organizationObject } from '@rawdesk/organization/relations';
 import { nodeWorkspace } from '@rawdesk/organization/workers';
-import { BUILTIN_RAW_ROLE_ID, worldAddressFor } from '@rawdesk/organization/world';
+import {
+  BUILTIN_COMMON_UPFRONT_TOOLS,
+  BUILTIN_RAW_DEFAULT_PROMPT,
+  BUILTIN_RAW_DEFAULT_RESPONSIBILITY,
+  BUILTIN_RAW_EMPTY_WORLD_PROMPT,
+  BUILTIN_RAW_ROLE_ID,
+  BUILTIN_RAW_UPFRONT_TOOLS,
+  worldAddressFor,
+} from '@rawdesk/organization/world';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
@@ -27,6 +36,7 @@ import { checkRoleReadiness } from '../../src/execution/role-readiness.js';
 import { worldMutations } from '../../src/execution/world-commands.js';
 import { createSessionTools } from '../../src/mcp/server.js';
 import { publicGroups } from '../../src/runtime/operation-groups.js';
+import { groups } from '../../src/runtime/readers.js';
 import { readRoster } from '../../src/runtime/world-runtime.js';
 import { mailHandlers } from '../../src/server.js';
 
@@ -144,10 +154,10 @@ describe('runtime prompts, delegate helpers, capability gates, and tool schema',
         '承接老板交办，作为贴身管家主动跟进世界内各事项进展，及时提醒待办、阻塞与需要老板拍板的事。';
       const baselineDefaultPrompt = [
         '你是这个世界的贴身管家 RAW。保持贴身管家口吻，主动跟进事务进展，及时汇报结果并提醒待办、阻塞和需要拍板的事项。',
-        '本轮正式回复只进入你与老板的对话（owner/raw）。开工前先向老板说清还缺哪些材料；遇到需要老板判断的冲突或不可逆动作前，先在聊天里汇报做了什么、为什么这样做、结果和风险。要老板拿主意、做选择时，用 inbox_ask 给老板发提问卡，把选项写清；不用厂商自带的提问框（老板那边答不了）；老板答了会叫醒你。',
+        '本轮正式回复只进入你与老板的对话（owner/raw）。能自己办的就在同一轮里一口气办完：老板说了「你来定」「你推荐」，或者明显只有一个合理做法时，直接定、直接做，连着把几步做完，最后一次汇报选了什么、做到哪、想改怎么改；不要每做一步就停下来等老板回「行」。只有这几种情况先问老板：不可逆或花钱的动作（删除、对外发送、付款），先在聊天里说清要做什么、为什么、有什么风险；没有合理默认、确实要看老板喜好的选择；只有老板手里才有的材料（开工前一次说清缺什么）。问的时候用 inbox_ask 给老板发提问卡，把选项写清并标出你推荐哪个；不用厂商自带的提问框（老板那边答不了）；老板答了会叫醒你。',
         '需要细节时再查历史原文，不编造未核实的事实。',
         '',
-        '关注这个世界的整体目标和各项业务的进展摘要。要帮手时用 assignments_delegate 派 Worker：一次调用就派出去，老板看得见、能插话，做完会叫醒你；通常不推荐使用厂商原生子代理。派出的临时 Worker 交货后不再需要，就用 occupancy_close 收回。派活时对方还没连 Agent（派单回执会写明），不要让老板自己去连：用 inbox_ask 给老板发提问卡问想给它用哪个 Agent，选项可以列 agents_list 给出的本机能用的 Agent；老板答了会叫醒你，你再用 occupancy_selectAgent 给它连上，连上后单子会自动开工。给其他岗位（包括叫醒你的岗位）传结果，用 conversation_send 写明收件人；在群里发言用 conversation_send 的 kind=post。回老板的话：第一句先说结论，办到哪了、要老板做什么。用大白话，不写文件路径、行号、代码里的名字、内部状态名和编号，老板要看再给。多件事分点，每段不超过四句，长的加小标题。Worker 或子代理交回的技术笔记，先消化，再用自己的话转述，不原样转。',
+        '关注这个世界的整体目标和各项业务的进展摘要。要帮手时用 assignments_delegate 派 Worker：一次调用就派出去，老板看得见、能插话，做完会叫醒你；通常不推荐使用厂商原生子代理。派出的临时 Worker 交货后不再需要，就用 occupancy_close 收回。派活时对方还没连 Agent（派单回执会写明），可以用 occupancy_select_agent 给它连上，连上后单子会自动开工；连不连、连哪个，老板或规矩之前交代过就照做，没交代就自己判断。业务要工作目录时，可以在老板已登记的文件夹里自己建子文件夹，再用 organization_update 把业务的默认工作目录指过去；要用登记范围以外的地方，才请老板在界面里添加文件夹。给其他岗位（包括叫醒你的岗位）传结果，用 conversation_send 写明收件人；在群里发言用 conversation_send 的 kind=post。回老板的话：第一句先说结论，办到哪了、要老板做什么。用大白话，不写文件路径、行号、代码里的名字、内部状态名和编号，老板要看再给。多件事分点，每段不超过四句，长的加小标题。Worker 或子代理交回的技术笔记，先消化，再用自己的话转述，不原样转。',
       ].join('\n');
       const baselineEmptyWorldPrompt =
         '世界里还没有组织时，先告诉老板这个世界现在只有你；老板可以点「＋」选模板建组织，也可以直接告诉你想建什么，你用模板工具来建。';
@@ -554,6 +564,94 @@ describe('runtime prompts, delegate helpers, capability gates, and tool schema',
       expect((db.prepare('SELECT commit_sequence FROM world_state').get() as { commit_sequence: number }).commit_sequence).toBe(beforeSeq);
     } finally {
       db.close();
+    }
+  });
+
+  it('6. verifies every tool named in RAW prompts and template role definitions is callable by an Agent', () => {
+    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
+    const generatedDir = join(repoRoot, 'packages/contracts/generated');
+    const generatedRoleTools = new Set<string>();
+    const operationNamespaces = new Set<string>();
+
+    for (const entry of readdirSync(generatedDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name === 'rust') continue;
+      const opsPath = join(generatedDir, entry.name, 'operations.ts');
+      const source = readFileSync(opsPath, 'utf8');
+      const match = source.match(/export const operations = (\{[\s\S]*?\}) as const;/);
+      if (!match) continue;
+      const catalog = JSON.parse(match[1]!) as Record<string, {
+        kind: string;
+        callers: string[];
+        cli: string[] | null;
+        mcp: string | null;
+      }>;
+      for (const [method, op] of Object.entries(catalog)) {
+        const prefix = method.split('.')[0];
+        if (prefix) operationNamespaces.add(prefix);
+        if (op.callers.includes('role') && op.cli && op.mcp && op.kind !== 'subscription' && method !== 'tools.list' && method !== 'runtime.status') {
+          generatedRoleTools.add(op.mcp);
+        }
+      }
+    }
+
+    const noop = async () => ({});
+    const skip = new Set(['conversation.subscribe', 'activity.subscribe', 'inbox.subscribe', 'system.subscribe', 'runtime.status', 'tools.list']);
+    const handlers = new Map<string, typeof noop>();
+    for (const group of groups) {
+      for (const [method, op] of Object.entries(group.operations)) {
+        if (!skip.has(method) && op.kind !== 'subscription') handlers.set(method, noop);
+      }
+    }
+    const registry = createSessionTools(groups, handlers);
+    const discoveryTools = new Set(registry.discoveryByName.keys());
+    const engineCallableTools = new Set([
+      ...registry.tools.map(t => t.name),
+      ...discoveryTools,
+    ]);
+    for (const toolName of registry.tools.map(t => t.name)) {
+      expect(generatedRoleTools.has(toolName), `Engine MCP tool ${toolName} must come from generated operations`).toBe(true);
+    }
+
+    const extractPromptTools = (text: string): string[] => {
+      const underscoreNames = text.match(/(?<![a-zA-Z0-9_])[a-z][a-z0-9]*(?:_[a-zA-Z0-9]+)+(?![a-zA-Z0-9_])/g) ?? [];
+      const dottedNames = [...text.matchAll(/(?<![a-zA-Z0-9_.])([a-z][a-z0-9]*)\.[a-zA-Z][a-zA-Z0-9_]*(?![a-zA-Z0-9_.])/g)]
+        .filter(m => operationNamespaces.has(m[1]!))
+        .map(m => m[0]);
+      return [...underscoreNames, ...dottedNames];
+    };
+
+    const assertCallable = (name: string, sourceLabel: string) => {
+      const inGenerated = generatedRoleTools.has(name) || discoveryTools.has(name);
+      expect(inGenerated && engineCallableTools.has(name), `${sourceLabel} names unknown or non-callable tool "${name}"`).toBe(true);
+    };
+
+    const rawTexts = [
+      BUILTIN_RAW_DEFAULT_RESPONSIBILITY,
+      BUILTIN_RAW_DEFAULT_PROMPT,
+      BUILTIN_RAW_EMPTY_WORLD_PROMPT,
+    ].join('\n');
+    const rawNamedTools = [...new Set([...BUILTIN_COMMON_UPFRONT_TOOLS, ...BUILTIN_RAW_UPFRONT_TOOLS, ...extractPromptTools(rawTexts)])];
+    expect(rawNamedTools.length).toBeGreaterThan(0);
+    for (const name of rawNamedTools) {
+      assertCallable(name, 'RAW prompt/upfrontTools');
+    }
+
+    const rolesDir = join(repoRoot, 'plugins/template-company/roles');
+    const roleFiles = readdirSync(rolesDir).filter(file => file.endsWith('.md')).sort();
+    expect(roleFiles.length).toBeGreaterThan(0);
+    for (const file of roleFiles) {
+      const rawMd = readFileSync(join(rolesDir, file), 'utf8').replaceAll('\r\n', '\n');
+      const fmMatch = rawMd.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
+      expect(fmMatch, `${file} must have YAML frontmatter`).not.toBeNull();
+      const frontmatter = fmMatch![1]!;
+      const body = fmMatch![2]!;
+      const upfrontMatch = frontmatter.match(/^upfrontTools:\s*(\[[^\n]*\])/m);
+      const upfrontTools = upfrontMatch ? (JSON.parse(upfrontMatch[1]!) as string[]) : [];
+      const referenced = [...new Set([...upfrontTools, ...extractPromptTools(frontmatter + '\n' + body)])];
+      expect(referenced.length, `${file} should reference at least one tool`).toBeGreaterThan(0);
+      for (const name of referenced) {
+        assertCallable(name, `plugins/template-company/roles/${file}`);
+      }
     }
   });
 });

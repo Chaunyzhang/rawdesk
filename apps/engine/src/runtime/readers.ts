@@ -343,7 +343,7 @@ export function worldReaders(options: Start, control: ReturnType<typeof controls
     },
     'occupancy.status': view, 'conversation.read': view, 'conversation.deliveryStatus': view,
     'system.messages': view, 'system.subscribe': subscribe, 'inbox.subscribe': subscribe,
-    'inbox.list': view, 'inbox.read': view, 'notifications.status': view,
+    'inbox.list': view, 'inbox.read': view, 'notifications.status': view, 'power.status': view,
     'revisions.read': view, 'revisions.list': view, 'organization.readAvatar': view,
     'conversation.list': view, 'conversation.members': view,
     async *'wakeups.status'(wire, ctx) {
