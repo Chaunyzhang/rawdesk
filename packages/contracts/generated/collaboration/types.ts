@@ -748,6 +748,30 @@ export type NotificationSettings = {
 export type NotificationStatusParams = {
 }
 
+export type KeepAwakeStatusParams = {
+}
+
+/**
+ * roles are working now: a round is starting or open, or mail waits to start one.
+ * nextWakeAtMs is the earliest active schedule due within the lead time. holding is true
+ * when keepAwake is on, the platform is supported and roles or nextWakeAtMs are present.
+ */
+export type KeepAwakeStatus = {
+    holding:       boolean;
+    nextWakeAtMs?: number;
+    roles:         RoleAddress[];
+    settings:      KeepAwakeSettings;
+    supported:     boolean;
+    version:       number;
+}
+
+/**
+ * keepAwake is on when the world has never set it.
+ */
+export type KeepAwakeSettings = {
+    keepAwake: boolean;
+}
+
 /**
  * Deduplicate by itemId, itemVersion and target. Resolve visible content only for its
  * authenticated reader.

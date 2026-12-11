@@ -1256,6 +1256,37 @@ pub struct NotificationSettings {
 pub struct NotificationStatusParams {
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeepAwakeStatusParams {
+}
+
+/// roles are working now: a round is starting or open, or mail waits to start one.
+/// nextWakeAtMs is the earliest active schedule due within the lead time. holding is true
+/// when keepAwake is on, the platform is supported and roles or nextWakeAtMs are present.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeepAwakeStatus {
+    pub holding: bool,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_wake_at_ms: Option<i64>,
+
+    pub roles: Vec<RoleAddress>,
+
+    pub settings: KeepAwakeSettings,
+
+    pub supported: bool,
+
+    pub version: i64,
+}
+
+/// keepAwake is on when the world has never set it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeepAwakeSettings {
+    pub keep_awake: bool,
+}
+
 /// Deduplicate by itemId, itemVersion and target. Resolve visible content only for its
 /// authenticated reader.
 #[derive(Debug, Clone, Serialize, Deserialize)]

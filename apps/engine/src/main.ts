@@ -40,6 +40,7 @@ import { assignmentSettings, budgetCommands, worldPricing, creatorAgent } from '
 import { type LiveControl, roundControls } from './execution/round-control.js';
 import { roundLinkMessages, roundPermitMessages, liveRoundReportMessages } from './execution/round-messages.js';
 import { mailSchedule } from './execution/schedule.js';
+import { caffeinate, committedRows, keepAwakeStatus, keepAwakeSupported, startKeepAwake } from './execution/keep-awake.js';
 import { prepareMailWake } from './execution/wake.js';
 import { checkRoleReadiness } from './execution/role-readiness.js';
 import { workCommands } from './execution/work-commands.js';
@@ -126,6 +127,10 @@ async function worldWriter(options: Start, world: WorldAddress) {
   const mailWork = mailSchedule({ options, world, db, state, commit, committed, liveControls,
     toolDescriptions: () => JSON.stringify(tools.tools), recoverPlacement: placement.recover, reconcileRetired: launch => reconcileRetiredLaunch(wakeDeps, launch), forget: (role, launch) => forgetWaitTree(idle, role, launch), wake: (role, unsent, occurrence) => wake(wakeDeps, role, unsent, occurrence) });
   const { schedule } = mailWork;
+  const settled = committedRows(db, world);
+  const stopKeepAwake = startKeepAwake({ assertion: caffeinate(),
+    check: () => state.active && !state.closing && !state.relinquished && keepAwakeStatus(db, settled, Date.now(), keepAwakeSupported).holding,
+    report: error => console.error('Keep awake', world.worldId, error) });
   const recover = peerMail.recover(mailWork.recover);
   const decisionsChanged = notifyDecisions(options, world, liveControls, db);
   const controlForRound = roundControls({ options, db, commit, state, committed, liveControls, schedule });
@@ -179,7 +184,7 @@ async function worldWriter(options: Start, world: WorldAddress) {
   commands.set('session.command', (command, caller) => callCli(cliTools, sessions, String(command.params.secret), caller.source,
     options.instance, command.params.command as WireCommandEnvelope, sessionWorkspaceAuthority(commit)));
 
-  serveWriterCommands(commands, control.forCaller, { state, sockets, close: () => { profiles.close(); peerMail.close(); mailWork.close(); },
+  serveWriterCommands(commands, control.forCaller, { state, sockets, close: () => { profiles.close(); peerMail.close(); mailWork.close(); stopKeepAwake(); },
     pending: work.pending, collection, committed, db, instanceRoot: root, walMaintenance });
   if (recoverOnOpen) setImmediate(recover);
 }

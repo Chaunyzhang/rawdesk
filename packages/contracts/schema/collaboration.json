@@ -280,6 +280,30 @@
           "x-result": {"$ref": "#/definitions/NotificationStatus"}
         },
         {
+          "description": "Turn on or off keeping this computer from idle sleep while roles of this world are working.",
+          "properties": {
+            "method": {"const": "power.configure"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
+            "params": {"$ref": "#/definitions/KeepAwakeSettings"}
+          },
+          "x-kind": "command",
+          "x-owner": "wakeups",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/KeepAwakeStatus"}
+        },
+        {
+          "description": "Read whether this world keeps the computer awake now, and which roles or schedule keep it awake.",
+          "properties": {
+            "method": {"const": "power.status"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
+            "params": {"$ref": "#/definitions/KeepAwakeStatusParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "wakeups",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/KeepAwakeStatus"}
+        },
+        {
           "description": "List the explicit group and blind conversations visible to the caller.",
           "properties": {
             "method": {"const": "conversation.list"},
@@ -1087,6 +1111,30 @@
       "required": ["settings", "version"]
     },
     "NotificationStatusParams": {"type": "object", "additionalProperties": false, "properties": {}},
+    "KeepAwakeSettings": {
+      "description": "keepAwake is on when the world has never set it.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "keepAwake": {"type": "boolean"}
+      },
+      "required": ["keepAwake"]
+    },
+    "KeepAwakeStatusParams": {"type": "object", "additionalProperties": false, "properties": {}},
+    "KeepAwakeStatus": {
+      "description": "roles are working now: a round is starting or open, or mail waits to start one. nextWakeAtMs is the earliest active schedule due within the lead time. holding is true when keepAwake is on, the platform is supported and roles or nextWakeAtMs are present.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "settings": {"$ref": "#/definitions/KeepAwakeSettings"},
+        "version": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "supported": {"type": "boolean"},
+        "holding": {"type": "boolean"},
+        "roles": {"type": "array", "items": {"$ref": "base.json#/definitions/RoleAddress"}},
+        "nextWakeAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      },
+      "required": ["settings", "version", "supported", "holding", "roles"]
+    },
     "NotificationIntent": {
       "description": "Deduplicate by itemId, itemVersion and target. Resolve visible content only for its authenticated reader.",
       "type": "object",
