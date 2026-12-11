@@ -42,7 +42,7 @@ const domainRetry = {
   INVALID_ARGUMENT: 'correctInput', ACCESS_DENIED: 'none', WRITE_CONFLICT: 'reconcileFirst',
   EFFECT_UNKNOWN: 'reconcileFirst', INSTANCE_MISMATCH: 'none', PEER_IDENTITY_MISMATCH: 'none', PROTOCOL_UNSUPPORTED: 'none',
   HOST_OFFLINE: 'sameCommand', ACCOUNT_LOGIN_REQUIRED: 'loginAgain', EXTERNAL_UNAVAILABLE: 'sameCommand',
-  CONSTRAINT_REJECTED: 'correctInput', CONSTRAINT_UNAVAILABLE: 'sameCommand',
+  CONSTRAINT_REJECTED: 'correctInput', CONSTRAINT_UNAVAILABLE: 'sameCommand', CONFIG_CORRUPT: 'none',
 } as const satisfies Record<ErrorCode, FailedReceipt['error']['retry']>;
 
 function failed(commandId: string, code: ErrorCode, location: string): FailedReceipt {

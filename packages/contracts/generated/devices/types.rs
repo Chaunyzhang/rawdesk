@@ -4,10 +4,51 @@ use serde::{Serialize, Deserialize};
 use std::collections::HashMap;
 
 pub type Id = String;
+pub type DeviceName = String;
 pub type Digest = String;
 pub type Sequence = i64;
 pub type PositiveSequence = i64;
 pub type LocalProofBinding = Option<serde_json::Value>;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceNameParams {
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RenameDeviceParams {
+    pub name: String,
+}
+
+/// source is system until the owner renames the instance: the name then comes from the
+/// computer name. revisions lists each rename, oldest first.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceNameStatus {
+    pub name: String,
+
+    pub revisions: Vec<Revision>,
+
+    pub source: Source,
+
+    pub version: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Revision {
+    pub name: String,
+
+    pub renamed_at_ms: i64,
+
+    pub version: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    Owner,
+
+    System,
+}
 
 /// Local direct mail. The engine selects a dialogue from the participating roles.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -443,7 +484,8 @@ pub struct DeviceSnapshot {
 }
 
 /// Omitted capacity and login observations are unavailable. An unknown connectivity
-/// observation includes its reason.
+/// observation includes its reason. name is the name the peer last reported for itself;
+/// peers that do not report one have none.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceObservation {
@@ -458,6 +500,9 @@ pub struct DeviceObservation {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub logins: Option<Vec<LoginObservation>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub observed_at_ms: Option<i64>,
@@ -1176,7 +1221,8 @@ pub struct DeviceChanged {
 }
 
 /// Omitted capacity and login observations are unavailable. An unknown connectivity
-/// observation includes its reason.
+/// observation includes its reason. name is the name the peer last reported for itself;
+/// peers that do not report one have none.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DataClass {
@@ -1191,6 +1237,9 @@ pub struct DataClass {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub logins: Option<Vec<LoginObservation>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub observed_at_ms: Option<i64>,
@@ -1495,6 +1544,9 @@ pub enum ErrorCode {
 
     #[serde(rename = "ACCOUNT_LOGIN_REQUIRED")]
     AccountLoginRequired,
+
+    #[serde(rename = "CONFIG_CORRUPT")]
+    ConfigCorrupt,
 
     #[serde(rename = "CONSTRAINT_REJECTED")]
     ConstraintRejected,

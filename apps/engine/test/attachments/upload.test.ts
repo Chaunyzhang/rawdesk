@@ -27,7 +27,7 @@ async function withOffices(
     finally { rmSync(root, { recursive: true, force: true }); }
   }
 }
-function offices(root: string, sites: Map<string, ReturnType<typeof office>>) {
+function offices(root: string, sites: Map<string, ReturnType<typeof office>>, peerFor: (world: WorldAddress) => ReturnType<typeof peer> = peer) {
   const ready = Promise.withResolvers<void>();
   const requests: string[] = [];
   const stats = { acknowledgements: 0, ackBytes: 0 };
@@ -43,17 +43,18 @@ function offices(root: string, sites: Map<string, ReturnType<typeof office>>) {
     return (receiverInstance = createChunkReceiver(chunkRoot, { syncDirectory: async () => {}, syncFile: async () => {} }));
   }
   function open(local: WorldAddress, remote: WorldAddress) {
-    const hello = (channel: 'control' | 'chunks', gen: number): PeerHello => ({ source: peer(local), target: peer(remote),
+    const localPeer = peerFor(local), remotePeer = peerFor(remote);
+    const hello = (channel: 'control' | 'chunks', gen: number): PeerHello => ({ source: localPeer, target: remotePeer,
       protocolMajors: [1], sourceGeneration: 1, connectionGeneration: gen, channel });
     function check(target: WorldAddress, gen: number) {
       if (!online) throw localFailure('HOST_OFFLINE');
       if (!sameWorld(target, remote)) throw localFailure('PEER_IDENTITY_MISMATCH');
       if (gen !== generation) throw localFailure('WRITE_CONFLICT');
     }
-    const site = office(root, local, peer(remote), {
+    const site = office(root, local, remotePeer, {
       async control(target) {
         check(target, generation);
-        return { peer: peer(remote), trustVersion: 1, connectionGeneration: generation, sourceGeneration: 1, commandVersions: methods };
+        return { peer: remotePeer, trustVersion: 1, connectionGeneration: generation, sourceGeneration: 1, commandVersions: methods };
       },
       async send(target, gen, w) {
         check(target, gen);
@@ -101,6 +102,13 @@ function offices(root: string, sites: Map<string, ReturnType<typeof office>>) {
       return { asset, remoteOriginal };
     },
     async connect() { online = true; await a.mail.kick(); },
+    setLink(nextOnline: boolean, nextGeneration?: number) {
+      online = nextOnline;
+      if (nextGeneration !== undefined && nextGeneration !== generation) {
+        generation = nextGeneration;
+        b.reconnect(generation);
+      }
+    },
     rotate() { generation++; a.reconnect(generation); b.reconnect(generation); },
     async unpair() {
       a.trust(false, generation);
@@ -181,3 +189,100 @@ it('aborts a pending block request on unpair even when disconnect reports the pr
     expect(signal.aborted).toBe(true);
   } finally { release.resolve(); await nextTurn(); }
 }));
+
+it('keeps an in-flight chunk upload running when learnName emits a display-only name update', async () => {
+  const { generateKeyPairSync, randomUUID } = await import('node:crypto');
+  const { duplexPair } = await import('node:stream');
+  const { checkPeerIdentity } = await import('@rawdesk/contracts/devices');
+  const { createLanNode } = await import('@rawdesk/device-transport/lan');
+  const { spkiFingerprint } = await import('@rawdesk/device-transport/pair-channel');
+  const { snapshotReader } = await import('@rawdesk/sqlite-store/read-worker');
+  const { deviceWriter } = await import('../../src/runtime/device-routes.js');
+  const { startPairing } = await import(new URL('../../../supervisor/src/pairing.ts', import.meta.url).href);
+  const { deviceNames } = await import(new URL('../../../supervisor/src/device-name.ts', import.meta.url).href);
+
+  const keyFor = (world: WorldAddress) => {
+    const { privateKey: key, publicKey: pub } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    const publicKey = pub.export({ type: 'spki', format: 'der' }), fingerprint = spkiFingerprint(publicKey);
+    return { identity: { key, publicKey, fingerprint }, peer: { mode: 'world' as const, worldId: world.worldId, address: { deviceId: world.deviceId, instanceId: world.instanceId }, fingerprint } };
+  };
+  const keysA = keyFor(A), keysB = keyFor(B);
+  const root = mkdtempSync(join(tmpdir(), 'rd-upload-name-'));
+  const sites = new Map<string, ReturnType<typeof office>>();
+  const link = offices(root, sites, world => world.worldId === A.worldId ? keysA.peer : keysB.peer);
+  const allowNameReply = Promise.withResolvers<void>();
+  const namedCommitted = Promise.withResolvers<void>();
+  const waiting = Promise.withResolvers<AbortSignal>();
+  const release = Promise.withResolvers<void>();
+  let serverGeneration = 1;
+  const serverB = createLanNode(keysB.peer, keysB.identity, {
+    read: () => ({ peer: keysA.peer, paired: true, version: 1, connectionGeneration: serverGeneration }),
+    reconnect(subject, world) {
+      if (checkPeerIdentity(keysA.peer, subject.peer, world)) throw localFailure('ACCESS_DENIED');
+      serverGeneration = subject.connectionGeneration;
+      return { connectionGeneration: serverGeneration, trustVersion: 1 };
+    },
+    require() { },
+    exchange() { throw Error('no pending offer'); }, observe() { throw Error('no pending exchange'); }, disconnect() { },
+    changed() { },
+    operations: { 'devices.name': { kind: 'query', version: 1 } },
+    async *deliver() {
+      await allowNameReply.promise;
+      yield { name: 'Studio Mac', source: 'owner', version: 1, revisions: [] };
+    },
+  });
+  let lanLink!: ReturnType<typeof createLanNode>;
+  const pairingA = await startPairing({ instanceId: A.instanceId, instanceRoot: link.a.options.endpoint.instanceRoot },
+    { address: keysA.peer.address, kind: 'test', mode: 'world' }, {
+      identity: { open: () => keysA.identity },
+      settings: { host: '127.0.0.1', port: 0, loopback: true, worldId: A.worldId },
+      names: deviceNames(link.a.options.endpoint.instanceRoot, { system: () => 'Host Mac' }),
+      bindListener: async (node: ReturnType<typeof createLanNode>) => { lanLink = node; return 0; },
+      dial() {
+        const [clientSide, serverSide] = duplexPair();
+        serverSide.once('close', () => clientSide.destroy()); clientSide.once('close', () => serverSide.destroy());
+        serverB.acceptStream(serverSide); return clientSide;
+      },
+    });
+  const read = snapshotReader(link.a.db);
+  const devices = deviceWriter(link.a.options, A, link.a.db, link.a.writer, link.a.commit, async q => read(q), { postMessage() { } });
+  const trustHandler = link.a.mail.trust(devices.trust);
+  pairingA.bind(async (_id: string, value: any) => {
+    const out = await trustHandler(value);
+    if (value.action === 'reconnect') link.setLink(true, value.subject.connectionGeneration);
+    if (value.action === 'changed' && value.observation?.name === 'Studio Mac') namedCommitted.resolve();
+    return out;
+  }, () => [A.worldId]);
+
+  try {
+    link.intercept(async (w, signal) => {
+      if (w.method === 'artifacts.chunk.open') { waiting.resolve(signal); await release.promise; }
+      signal.throwIfAborted();
+    });
+    const { asset, remoteOriginal } = await link.submit(1);
+    await lanLink.connect('wss://127.0.0.1', keysB.peer);
+    const signal = await waiting.promise;
+
+    allowNameReply.resolve();
+    await namedCommitted.promise;
+    expect(signal.aborted).toBe(false);
+
+    release.resolve();
+    await link.ready;
+    expect(link.requests.filter(m => m === 'artifacts.chunk.open')).toHaveLength(1);
+    expect(await link.b.call(wire('assignments.read', link.b.role, { original: remoteOriginal }))).toMatchObject({ attachments: [asset] });
+    const status = await pairingA.engine({ method: 'devices.status', params: {}, target: A, commandId: randomUUID(), protocolMajor: 1 });
+    expect(status).toMatchObject({ devices: [{ state: 'online', name: 'Studio Mac' }] });
+    const row = link.a.db.prepare("SELECT value_json FROM current_rows WHERE domain='devices.observation'").get() as { value_json: string };
+    expect(JSON.parse(row.value_json)).toMatchObject({ state: 'online', name: 'Studio Mac' });
+  } finally {
+    allowNameReply.resolve();
+    release.resolve();
+    try { await pairingA.close(); } finally {
+      try { await serverB.close(); } finally {
+        try { await Promise.all([...sites.values()].map(site => site.close())); }
+        finally { rmSync(root, { recursive: true, force: true }); }
+      }
+    }
+  }
+});
