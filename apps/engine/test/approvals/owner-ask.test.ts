@@ -414,7 +414,7 @@ it('propagates multi-option choices, metadata, and message flag from driver.appr
   });
   expect(checkExecutionFrame({ ...link, local: link.peer, peer: link.local }, reply.frame, reply.live)).toBeUndefined();
 
-  // supportsMessage: false rejects body on inbox.reply
+  // supportsMessage: false rejects non-empty body, while empty string "" is accepted as no message
   const g = running();
   g.write(tx => put(tx, { domain: 'execution.hostCommands', id: g.frame.tree.launchId }, { capabilities: capabilitiesMulti, link, tree: g.frame.tree }));
   const gPending: D.ApprovalPending = { ...g.permission, ownerAsk: true, toolName: 'Bash', options, supportsMessage: false };
@@ -427,6 +427,14 @@ it('propagates multi-option choices, metadata, and message flag from driver.appr
     params: { kind: 'answer', itemId: gItemId, messageId: 'm3', causeKind: 'action', causeId: g.action.binding.actionId,
       option: 'decline', body: 'unsupported text' },
   }, gItem))).toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
+  expect(g.write(tx => answerInboxPermission(tx, {
+    protocolMajor: 1, target: world, commandId: 'empty-msg', method: 'inbox.reply',
+    params: { kind: 'answer', itemId: gItemId, messageId: 'm4', causeKind: 'action', causeId: g.action.binding.actionId,
+      option: 'decline', body: '' },
+  }, gItem))).toMatchObject({ role: g.round.role });
+  const emptyMsgReply = g.write(tx => takePermissionReply(tx, link, g.session, gPending, g.action, undefined, 'reply-empty-msg', 2000))!;
+  expect(emptyMsgReply.frame.intent).toMatchObject({ kind: 'permissionReply', basis: 'ownerAnswer', decision: 'deny', optionId: 'decline' });
+  expect(emptyMsgReply.frame.intent).not.toHaveProperty('message');
 });
 
 it('keeps peer ownerAnswer valid even past old 3h expiry windows', () => {

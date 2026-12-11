@@ -422,12 +422,20 @@ export function toolSessions({ sockets, hosts, gitTools, ledger, signalFor }: {
         } },
         async waitForDecision(card) {
           let timer: NodeJS.Timeout | undefined;
-          const expiry = new Promise<void>(done => { timer = setTimeout(done, Math.max(0, card.action.binding.expiresAtMs - Date.now())); });
+          const deadlineMs = card.action.binding.expiresAtMs;
+          const expiry = deadlineMs < Number.MAX_SAFE_INTEGER ? new Promise<void>(done => {
+            const arm = () => {
+              const remaining = deadlineMs - Date.now();
+              if (remaining > 0) timer = setTimeout(arm, Math.min(2_147_483_647, remaining)).unref();
+              else done();
+            };
+            arm();
+          }) : undefined;
           try {
-            while (Date.now() < card.action.binding.expiresAtMs && !socket.destroyed && toolCalls.get(id) === original) {
-              await Promise.race([changed, closed.promise, expiry]);
+            while (Date.now() < deadlineMs && !socket.destroyed && toolCalls.get(id) === original) {
+              await Promise.race(expiry ? [changed, closed.promise, expiry] : [changed, closed.promise]);
               changed = original.changed.promise;
-              if (socket.destroyed || Date.now() >= card.action.binding.expiresAtMs) break;
+              if (socket.destroyed || Date.now() >= deadlineMs) break;
               const source = await currentSource(original, original.pinBase, 'last');
               if (!source || (await ledgerCall<ApprovalCard>(original, 'status', source)).approval.state !== 'pending') break;
             }

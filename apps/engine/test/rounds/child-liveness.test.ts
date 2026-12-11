@@ -5,7 +5,7 @@ import { placementRef } from '@rawdesk/occupancy/attempt';
 import { childRequestLiveness, executeApprovalOwnerChange, retainedRequestLiveness } from '@rawdesk/command-runtime/managed-action';
 import { reportWithApprovals } from '../../src/execution/approval-commands.js';
 import { beginRoundReconnect, confirmRoundReconnect, requireReconnectedReport } from '../../src/execution/dispatch.js';
-import { closeProviderRequests, liveChildRequest } from '../../src/execution/provider-requests.js';
+import { closeProviderRequests, liveChildRequest, nativePermission, takePermissionReply } from '../../src/execution/provider-requests.js';
 import { closeChildPermission } from '../../src/execution/subagent-reports.js';
 import { child, setup } from './child-approval-fixture.js';
 import { put } from '../../src/execution/wake.js';
@@ -166,4 +166,58 @@ it('keeps non-blocked self-wake requests live post-terminal via retainedRequestL
   f.write(tx => put(tx, placementRef(editor), placement));
   f.write(tx => put(tx, { domain: 'occupancy.current', id: editor.roleId }, { ...current, sessionId: 'other-session' }));
   expect(f.write(tx => retainedRequestLiveness(tx, f.target, f.permission.vendorRequestId))).toEqual({ denied: 'roleChanged' });
+});
+
+it('keeps live self-wake approval cards open in closeProviderRequests, and closes them when seat hands off, changes session, or loses host', () => {
+  const caps: D.DriverCapabilities = { permissionReply: false, ownerAskReply: true, formReply: false, interrupt: true,
+    intervene: false, stopSubagent: false, accountProbe: false, accountIdentityAnchor: false };
+  const openSelfWake = (withRule: boolean) => {
+    const f = running();
+    f.write(tx => put(tx, { domain: 'execution.hostCommands', id: f.frame.tree.launchId }, { capabilities: caps, link, tree: f.frame.tree }));
+    f.report({ kind: 'driver.terminal', target: f.target, header: header('end-A'), state: 'completed', sourceRef: 'end-A' });
+    const perm: D.ApprovalPending = { ...f.permission, ownerAsk: true, toolName: 'Write', input: { file_path: '/repo/a.txt' } };
+    f.report(perm);
+    const take = f.write(tx => {
+      if (withRule) {
+        put(tx, { domain: 'approvals.rules', id: 'world' }, { version: 1,
+          rules: [{ ruleId: 'publish', operation: perm.toolName! }] });
+      }
+      const live = nativePermission(tx, f.action.binding.actionId)!;
+      expect(live).toBeDefined();
+      return takePermissionReply(tx, link, f.session, live.request, live.action, live.child, 'wait', 1000);
+    });
+    expect(take).toBeUndefined();
+    const key = JSON.stringify([f.round.attemptId, perm.vendorRequestId]);
+    const itemId = JSON.stringify(['execution.permissionPending', key]);
+    const approvalId = 'approval/' + f.action.binding.actionId;
+    return { f, itemId, approvalId };
+  };
+
+  // 1) Owner-ask self-wake inbox card stays open while live, closes when seat enters pendingHandoff.
+  const ask = openSelfWake(false);
+  expect(ask.f.write(tx => closeProviderRequests(ask.f.db, tx, ask.f.round.attemptId, 1000))).toEqual([]);
+  expect(ask.f.row('owner-inbox.item', ask.itemId)).toMatchObject({ status: 'open' });
+  const placement = ask.f.row('occupancy.placement', editor.roleId) ?? {};
+  ask.f.write(tx => put(tx, placementRef(editor), { ...placement, state: 'pendingHandoff' }));
+  ask.f.write(tx => tx.apply({ rows: closeProviderRequests(ask.f.db, tx, ask.f.round.attemptId, 2000) }));
+  expect(ask.f.row('owner-inbox.item', ask.itemId)).toMatchObject({ status: 'resolved' });
+
+  // 2) Self-wake managed approval stays open while live, closes when seat changes sessionId.
+  const moved = openSelfWake(true);
+  expect(moved.f.write(tx => liveChildRequest(tx, moved.f.action.binding.actionId))).toBe(true);
+  expect(moved.f.write(tx => closeProviderRequests(moved.f.db, tx, moved.f.round.attemptId, 1000))).toEqual([]);
+  expect(moved.f.row('approvals.approval', moved.approvalId)).toMatchObject({ state: 'pending' });
+  const current = moved.f.row('occupancy.current', editor.roleId)!;
+  moved.f.write(tx => put(tx, { domain: 'occupancy.current', id: editor.roleId }, { ...current, sessionId: 'other-session' }));
+  expect(moved.f.write(tx => liveChildRequest(tx, moved.f.action.binding.actionId))).toBe(false);
+  moved.f.write(tx => tx.apply({ rows: closeProviderRequests(moved.f.db, tx, moved.f.round.attemptId, 2000) }));
+  expect(moved.f.row('approvals.approval', moved.approvalId)).toMatchObject({ state: 'requestClosed' });
+
+  // 3) Self-wake managed approval closes when host connection is lost.
+  const lost = openSelfWake(true);
+  expect(lost.f.write(tx => liveChildRequest(tx, lost.f.action.binding.actionId))).toBe(true);
+  lost.f.write(tx => put(tx, { domain: 'execution.reconnect', id: lost.f.round.attemptId }, { hostLost: true }));
+  expect(lost.f.write(tx => liveChildRequest(tx, lost.f.action.binding.actionId))).toBe(false);
+  lost.f.write(tx => tx.apply({ rows: closeProviderRequests(lost.f.db, tx, lost.f.round.attemptId, 2000) }));
+  expect(lost.f.row('approvals.approval', lost.approvalId)).toMatchObject({ state: 'requestClosed' });
 });

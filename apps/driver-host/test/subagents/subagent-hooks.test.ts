@@ -281,3 +281,44 @@ it('accepts the can_use_tool of an allowed direct git call that carries the wrap
     expect(h.decide).toHaveBeenCalledTimes(1);
   }, () => token);
 });
+
+it('treats non-blocked self-wake PreToolUse and admitted wrapper probes as live in childToolLive, and rejects blocked or superseded turns', () => withHost({ kind: 'unlisted' }, async h => {
+  await h.record({ type: 'system', subtype: 'task_notification', uuid: 'n-sw', task_id: 'task-1', tool_use_id: 'agent-call', status: 'completed', summary: 'done', output_file: '' });
+  await h.record({ type: 'assistant', uuid: 'w-sw', parent_tool_use_id: null, message: { id: 'm-sw', model: 'model', role: 'assistant',
+    content: [{ type: 'tool_use', id: 'sw-tool', name: 'Bash', input: h.input }] } });
+  await h.record({ type: 'control_request', request_id: 'sw-hook', request: { subtype: 'hook_callback', callback_id: 'hook', tool_use_id: 'sw-tool',
+    input: { ...h.hook, tool_use_id: 'sw-tool', agent_id: undefined } } });
+  const swRequest = { kind: 'vendor', target: h.target, vendorRequestId: 'sw-hook', toolCallId: 'sw-tool' };
+
+  // Pending self-wake hook is live (both before decline and under declined: 'openFailed').
+  expect(childToolLive(h.store.snapshot(), swRequest, true)).toBe(true);
+  await h.store.update(state => {
+    state.selfWake = { ...state.selfWake, turn: { id: 'sw-turn', keys: [], declined: 'openFailed' } };
+  });
+  expect(childToolLive(h.store.snapshot(), swRequest, true)).toBe(true);
+
+  // Blocked decline reasons refuse pending self-wake probe.
+  for (const blocked of ['treeChanged', 'roleChanged', 'handoff'] as const) {
+    await h.store.update(state => { state.selfWake!.turn!.declined = blocked; });
+    expect(childToolLive(h.store.snapshot(), swRequest, true)).toBe(false);
+  }
+  await h.store.update(state => { state.selfWake!.turn!.declined = 'openFailed'; });
+
+  // Once admitted (or even after can_use_tool cleans up the hook entry), pending=false wrapper check stays live.
+  expect(await h.callbacks.hooks.PreToolUse[0].hooks[0]!({ ...h.hook, tool_use_id: 'sw-tool', agent_id: undefined }, 'sw-tool', { signal: new AbortController().signal })).toEqual({});
+  expect(childToolLive(h.store.snapshot(), swRequest, true)).toBe(false);
+  expect(childToolLive(h.store.snapshot(), swRequest, false)).toBe(true);
+
+  await h.store.update(state => {
+    for (const k of Object.keys(state.childPermissions ?? {})) delete state.childPermissions![k];
+    if (state.childPermissions && !Object.keys(state.childPermissions).length) delete state.childPermissions;
+  });
+  expect(childToolLive(h.store.snapshot(), swRequest, false)).toBe(true);
+
+  // If the seat changed/superseded onto a new active round, self-wake wrapper probe returns false.
+  await h.store.update(state => {
+    state.active = { live: { target: { ...h.target, round: { ...h.target.round, attemptId: 'B', roundId: 'round-B' } }, consumptionId: 'c-B', pendingRequests: [] },
+      openRequestId: 'open-B', promptId: '00000000-0000-4000-8000-00000000000b', messageIds: ['m-B'], accepted: true, consumed: true, model: 'model', accountRef: 'account', usage: {} };
+  });
+  expect(childToolLive(h.store.snapshot(), swRequest, false)).toBe(false);
+}));

@@ -13,7 +13,7 @@ import { approvalFor, approvalIdFor, approvalRef, consume, rules, matchesRule } 
 import { checkHarnessCaller, type HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
 import type { CommandHandler } from '@rawdesk/command-runtime/execute';
 import { currentHandoff, currentWriter } from '@rawdesk/command-runtime/activation';
-import { childRequestLiveness, recheckManagedApproval, interceptManagedAction, refreshManagedApproval, retainedRequestLiveness, type LiveManagedAction } from '@rawdesk/command-runtime/managed-action';
+import { recheckManagedApproval, interceptManagedAction, refreshManagedApproval, retainedRequestLiveness, type LiveManagedAction } from '@rawdesk/command-runtime/managed-action';
 import type { DomainChanges, TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import type { AuthenticatedRoundLink } from '@rawdesk/command-runtime/round-ports';
 import type { ActionResult, ApprovalDecision, ManagedAction } from '@rawdesk/contracts/approval';
@@ -185,7 +185,8 @@ export function closeProviderRequests(db: DatabaseSync, tx: TransactionReader, a
   for (const request of requests) {
     if (request.form) rows.push(...resolvedForm(tx, String(request.id)));
     if (typeof request.action === 'string') {
-      if (nativePermission(tx, request.action)?.child || request.selfWake || liveChildRequest(tx, request.action)) continue;
+      const live = nativePermission(tx, request.action);
+      if ((live && (live.child || request.selfWake)) || liveChildRequest(tx, request.action)) continue;
       rows.push(...resolvedItem(tx, permissionItemId(String(request.id))));
       const id = approvalIdFor(request.action);
       if (tx.readRow(approvalRef(id))) rows.push(...(refreshManagedApproval(tx, id, () => undefined, nowMs).rows ?? []));
@@ -194,13 +195,13 @@ export function closeProviderRequests(db: DatabaseSync, tx: TransactionReader, a
   return rows;
 }
 
-// A hook-based background subagent (no reply header) keeps its card after its round's terminal while it runs.
+// A hook-based background subagent (or live post-terminal self-wake) request keeps its card after its round's terminal while live.
 export function liveChildRequest(tx: Pick<TransactionReader, 'world' | 'readRow'>, actionId: string) {
   const request = (tx.readRow({ domain: 'approvals.action', id: actionId })?.value as ManagedAction | undefined)?.binding.request;
   if (request?.kind !== 'vendor' || !request.target || !request.vendorRequestId) return false;
   // With the action, an acknowledged call that consumed its approval is still running.
-  const child = childRequestLiveness(tx, request.target, request.vendorRequestId, actionId);
-  return !!child && 'attempt' in child;
+  const retained = retainedRequestLiveness(tx, request.target, request.vendorRequestId, actionId);
+  return !!retained && 'attempt' in retained;
 }
 
 // The CLI's own turn after round A ended is metered on A from whichever host now serves the
@@ -533,8 +534,11 @@ export function answerInboxPermission(tx: WriteTransaction, command: WireCommand
   }
   let message: string | undefined;
   if (params.body !== undefined) {
-    if (typeof params.body !== 'string' || live.request.supportsMessage === false) return localFailure('INVALID_ARGUMENT', commandId);
-    if (params.body.length > 0) message = params.body;
+    if (typeof params.body !== 'string') return localFailure('INVALID_ARGUMENT', commandId);
+    if (params.body.length > 0) {
+      if (live.request.supportsMessage === false) return localFailure('INVALID_ARGUMENT', commandId);
+      message = params.body;
+    }
   }
   const ownerChoice = optionId !== undefined || message !== undefined
     ? { ...(optionId !== undefined && { optionId }), ...(message !== undefined && { message }) } : undefined;

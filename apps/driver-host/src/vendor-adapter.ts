@@ -280,7 +280,9 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
         else if (codex) {
           const params = message.params as Fields | undefined;
           const child = typeof params?.threadId === 'string' && params.threadId !== codex.threadId ? p.childSession?.(params.threadId) : undefined;
-          if (params?.threadId != null && params.threadId !== codex.threadId) {
+          if (message.method === 'serverRequest/resolved') {
+            for (const item of codex.observe(message, evidence, child || undefined)) report(item);
+          } else if (params?.threadId != null && params.threadId !== codex.threadId) {
             if (child && ['item/completed', 'thread/tokenUsage/updated'].includes(String(message.method))) {
               report({ kind: 'driver.activity', target: child, header: evidence.header, sourceRef: evidence.sourceRef,
                 activity: { kind: 'vendorEvent' }, body: JSON.stringify(message) });

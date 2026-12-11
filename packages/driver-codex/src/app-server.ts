@@ -355,7 +355,6 @@ export class CodexAppServer implements TrustedExecutionPort {
       return [vendorEvent(frame, target, activityEvidence), report];
     }
     if (!binding || typeof turnId !== 'string' || p.threadId !== this.threadId) return [vendorEvent(frame, target, evidence)];
-    if (typeof turnId !== 'string' || p.threadId !== this.threadId) return [vendorEvent(frame, binding.target, evidence)];
     if (method === 'model/rerouted' && typeof p.toModel === 'string') this.host.bindTurn({ ...binding, model: p.toModel });
     let drafts = this.speechDrafts.get(turnId);
     if (!drafts && method === 'item/agentMessage/delta') {

@@ -507,6 +507,18 @@ it('relays verbatim ACP multi-options and honors exact optionId; retains childSe
     ],
   });
 
+  // Parent request answered with allow_always ('always') before parent prompt ends.
+  const parentReplyFrame: ExecutionFrame = {
+    ...interrupt(),
+    originalRequestId: perm.request.vendorRequestId,
+    parameterDigest: perm.request.parameterDigest,
+    intent: { kind: 'permissionReply', toolCallId: perm.request.toolCallId, actionId: 'act-parent',
+      basis: 'ownerAnswer', decision: 'allow', optionId: 'always' },
+  };
+  live = { ...parentReplyFrame, permission: { basis: 'ownerAnswer', request: { ...perm.request, header } } };
+  expect(await acp.execute(parentReplyFrame)).toMatchObject({ state: 'possiblySent' });
+  expect(written.at(-1)).toEqual({ jsonrpc: '2.0', id: 'p-multi', result: { outcome: { outcome: 'selected', optionId: 'always' } } });
+
   // Child session permission request arrives before parent finishes, then parent ends.
   const [childPerm] = send({
     jsonrpc: '2.0', id: 'p-child', method: 'session/request_permission',

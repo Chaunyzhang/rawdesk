@@ -526,15 +526,24 @@ export function holdVendorLine(held: HeldVendorTurn, line: string, sequence: num
   if (typeof call === 'string' && call && !held.calls.includes(call)) held.calls.push(call);
 }
 
-// The supervisor's check before a background subagent's approved tool runs. While the
-// hook is open the waiting entry must exist; once answered, the subagent's call must still be live.
+// The supervisor's check before a background subagent's or self-wake turn's approved tool runs.
+// While the hook is open the waiting entry must exist; once answered, the subagent's or non-blocked self-wake call must still be live.
 export function childToolLive(state: SessionCheckpoint, request: { kind: string; target?: VendorRoundRef; vendorRequestId?: string; toolCallId?: string },
   pending: boolean) {
   if (request.kind !== 'vendor' || !request.target || !request.toolCallId) return false;
-  const entries = claudeRequests(state).filter(([, entry]) => entry.kind === 'claudePreToolUse' && entry.child &&
+  const declined = state.selfWake?.turn?.declined;
+  const blockedSelfWake = declined === 'treeChanged' || declined === 'roleChanged' || declined === 'handoff';
+  const selfWakeLive = !state.active && !blockedSelfWake && !endedChild(state, request.toolCallId);
+  const entries = claudeRequests(state).filter(([, entry]) => entry.kind === 'claudePreToolUse' &&
     entry.vendorRequestId === request.vendorRequestId && entry.toolCallId === request.toolCallId && isDeepStrictEqual(entry.target, request.target));
-  if (pending) return entries.length === 1 && entries[0]![1].state === 'waiting';
+  if (pending) {
+    if (entries.length !== 1 || entries[0]![1].state !== 'waiting') return false;
+    return entries[0]![1].child ? true : selfWakeLive;
+  }
   const call = state.activityOwners?.calls['/' + request.toolCallId];
   const found = call && isDeepStrictEqual(call.target, request.target) ? backgroundChild(state, request.toolCallId) : undefined;
-  return !!found && isDeepStrictEqual(found.child.target, request.target);
+  if (found) return isDeepStrictEqual(found.child.target, request.target);
+  if (entries.length === 1 && !entries[0]![1].child && entries[0]![1].state === 'admitted') return selfWakeLive;
+  return !!call && isDeepStrictEqual(call.target, request.target) && !call.parent &&
+    isDeepStrictEqual(state.selfWake?.parent?.target, request.target) && selfWakeLive;
 }

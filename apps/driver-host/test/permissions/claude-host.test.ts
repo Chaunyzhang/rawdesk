@@ -558,25 +558,98 @@ it('omitted permissionMode never falls back to allow and runs PreToolUse + can_u
 });
 
 it('keeps PreToolUse waiting past 3h and past 24.8 days without timer overflow when deadlineMs is huge', async () => {
+  let mode: 'card' | 'dispatch' | 'unlisted' = 'card';
+  let admitCount = 0;
+  let cardShown = Promise.withResolvers<void>();
   const h = await hosted({
     permissionMode: 'default',
     admit: async action => {
+      admitCount++;
       expect(action.deadlineMs).toBeGreaterThan(Date.now() + 2_000_000_000);
-      return { kind: 'unlisted' as const };
+      if (mode === 'unlisted') return { kind: 'unlisted' as const };
+      const worldId = action.request.target.round.role.worldId;
+      const binding = {
+        scope: 'world' as const, worldId, actionId: action.actionId, operation: action.tool,
+        target: { kind: 'object' as const, objectId: h.dir + '/file', version: '1' },
+        originalAction: { scope: 'world' as const, worldId, sourceId: 'src-1', commandId: 'cmd-1',
+          round: action.request.target.round, holder: device, causeId: 'cause-1', settingsVersion: 'config', originalRef: 'raw/1' },
+        mailbox: { role: action.request.target.round.role, conversationId: 'owner/editor', messageId: 'm-1' },
+        execution: device, request: action.request, parameterDigest: action.parameterDigest,
+        grantVersion: 1, ruleVersion: 1, expiresAtMs: action.deadlineMs,
+      };
+      if (mode === 'dispatch') {
+        return {
+          kind: 'dispatch' as const,
+          dispatch: { binding, consumption: { consumptionId: 'cons-' + action.actionId, approvalId: 'approval/' + action.actionId,
+            actionId: action.actionId, decisionId: 'dec-1', commandId: 'cmd-1', consumedAtMs: Date.now() - 1, dispatchState: 'releasedUnconfirmed' } },
+        };
+      }
+      cardShown.resolve();
+      return {
+        kind: 'card' as const,
+        card: { version: 1, action: { binding, coverage: action.coverage,
+          bindingDigest: createHash('sha256').update(canonicalJson(binding)).digest('hex') },
+          approval: { approvalId: 'approval/' + action.actionId, actionId: action.actionId, itemId: 'card', state: 'pending' } },
+      };
     },
   });
   await openRound1(h);
+
+  // 1. Real Node timers: a huge deadline > 24.8 days (2_147_483_647 ms) must not emit TimeoutOverflowWarning or fire at 1ms.
+  const warnings: Error[] = [];
+  const onWarning = (warning: Error) => warnings.push(warning);
+  process.on('warning', onWarning);
+  try {
+    await h.output({ type: 'control_request', request_id: 'hook-real-huge', request: {
+      subtype: 'hook_callback', callback_id: 'hook', tool_use_id: 'tool-real-huge',
+      input: { hook_event_name: 'PreToolUse', session_id: 'vendor-A', cwd: h.dir, transcript_path: '',
+        tool_name: 'Write', tool_use_id: 'tool-real-huge', tool_input: writeInput } } });
+    await h.store.update(state => {
+      const hook = (state.active as { preToolUse?: { vendorRequestId: string; deadlineMs: number }[] })
+        ?.preToolUse?.find(item => item.vendorRequestId === 'hook-real-huge');
+      if (hook) hook.deadlineMs = Date.now() + 60 * 86_400_000;
+    });
+    const waitReal = h.hooks()({ hook_event_name: 'PreToolUse', session_id: 'vendor-A', cwd: h.dir, transcript_path: '',
+      tool_name: 'Write', tool_use_id: 'tool-real-huge', tool_input: writeInput }, 'tool-real-huge', { signal: new AbortController().signal });
+    await cardShown.promise;
+    expect(await settledNow(waitReal)).toBe(false);
+    expect(warnings.filter(w => w.name === 'TimeoutOverflowWarning')).toEqual([]);
+    mode = 'dispatch';
+    h.session.permissions.changed({ kind: 'vendor', target: h.store.snapshot().active!.live.target, vendorRequestId: 'hook-real-huge', toolCallId: 'tool-real-huge' });
+    expect(await waitReal).toMatchObject({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } });
+    expect(warnings.filter(w => w.name === 'TimeoutOverflowWarning')).toEqual([]);
+  } finally {
+    process.off('warning', onWarning);
+  }
+
+  // 2. Fake timers while PreToolUse is actively parked on a pending card: advance >3h and >24.85 days without expiring or spurious admit.
   vi.useFakeTimers();
   try {
+    mode = 'card';
+    cardShown = Promise.withResolvers<void>();
     await h.output({ type: 'control_request', request_id: 'hook-long', request: {
       subtype: 'hook_callback', callback_id: 'hook', tool_use_id: 'tool-long',
       input: { hook_event_name: 'PreToolUse', session_id: 'vendor-A', cwd: h.dir, transcript_path: '',
         tool_name: 'Write', tool_use_id: 'tool-long', tool_input: writeInput } } });
-    // Advance >4 hours without spurious timeout; then resolve cleanly.
-    vi.advanceTimersByTime(4 * 3600 * 1000);
-    expect(await h.hooks()({ hook_event_name: 'PreToolUse', session_id: 'vendor-A', cwd: h.dir, transcript_path: '',
-      tool_name: 'Write', tool_use_id: 'tool-long', tool_input: writeInput }, 'tool-long', { signal: new AbortController().signal }))
-      .toEqual({});
+    await h.store.update(state => {
+      const hook = (state.active as { preToolUse?: { vendorRequestId: string; deadlineMs: number }[] })
+        ?.preToolUse?.find(item => item.vendorRequestId === 'hook-long');
+      if (hook) hook.deadlineMs = Date.now() + 60 * 86_400_000;
+    });
+    const admitsBeforeWait = admitCount;
+    const waitLong = h.hooks()({ hook_event_name: 'PreToolUse', session_id: 'vendor-A', cwd: h.dir, transcript_path: '',
+      tool_name: 'Write', tool_use_id: 'tool-long', tool_input: writeInput }, 'tool-long', { signal: new AbortController().signal });
+    await cardShown.promise;
+    let settled = false;
+    void waitLong.then(() => { settled = true; }, () => { settled = true; });
+    await vi.advanceTimersByTimeAsync(4 * 3600 * 1000);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(25 * 86_400_000);
+    expect(settled).toBe(false);
+    expect(admitCount).toBe(admitsBeforeWait + 1);
+    mode = 'dispatch';
+    h.session.permissions.changed({ kind: 'vendor', target: h.store.snapshot().active!.live.target, vendorRequestId: 'hook-long', toolCallId: 'tool-long' });
+    expect(await waitLong).toMatchObject({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } });
   } finally {
     vi.useRealTimers();
   }
