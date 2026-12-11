@@ -8,7 +8,12 @@ import { createBudgetPort } from '@rawdesk/command-runtime/admit-round';
 import { assignmentHandlers, workReadDomains, workViews } from '@rawdesk/command-runtime/assignment-commands';
 import { groupHandlers } from '@rawdesk/command-runtime/group-commands';
 import { organizationHandlers } from '@rawdesk/command-runtime/organization-commands';
-import { issueOwnerChallenge } from '@rawdesk/command-runtime/owner-authorize';
+import { executeSetGrant, issueOwnerChallenge } from '@rawdesk/command-runtime/owner-authorize';
+import { scopeGrantKeys } from '@rawdesk/contracts/owner';
+import { trustRef } from '@rawdesk/privacy/device-trust';
+import type { HostOpen } from '@rawdesk/contracts/harness';
+import { checkRemoteOpenRound, type RemoteOpenRound } from '@rawdesk/contracts/devices/execution';
+import { registerAccount } from '@rawdesk/occupancy/accounts';
 import { checkSessionWrite, issueSessionToken, revokeSessionTokens, sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import { canonicalJson, type ConversationSnapshot, type ExecutionScope, type MessageAuthor, type RoleAddress, type WorkspaceRef, type WorldAddress } from '@rawdesk/contracts/base';
 import type { AgentBindings, LocalAgent, LocalAgentList } from '@rawdesk/contracts/harness';
@@ -20,15 +25,17 @@ import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { refreshExecutionConfig } from '../../src/execution/account-config.js';
 import { agentReaders } from '../../src/execution/agent-commands.js';
-import { prepareRound } from '../../src/execution/prepare-round.js';
+import { prepareRound, drivePeerRound } from '../../src/execution/prepare-round.js';
 import { confirmTree, consumeOpenPermit, prepareDispatch } from '../../src/execution/dispatch.js';
 import { placementExecution } from '../../src/execution/handoff-worker.js';
 import { ingestInterventionReport, interventionMailHandler, takeInterventionMail } from '../../src/execution/intervene.js';
+import type { PeerExecutionPort, PeerLink } from '../../src/execution/peer-placement.js';
 import type { OccurrenceRequest } from '../../src/execution/round-admission.js';
 import type { IdleRound } from '../../src/execution/round-preparation.js';
 import { assignmentSettings, budgetCommands } from '../../src/execution/round-config.js';
 import { recoverWakeWork, triggerHandlers } from '../../src/execution/triggers.js';
-import { prepareMailWake } from '../../src/execution/wake.js';
+import { prepareAdoption } from '../../src/execution/vendor-turn.js';
+import { prepareMailWake, put } from '../../src/execution/wake.js';
 import { readWorldView } from '../../src/runtime/world-views.js';
 import { worldReaders } from '../../src/runtime/readers.js';
 import { mailHandlers } from '../../src/server.js';
@@ -300,20 +307,75 @@ function createScopeFixture() {
     return res;
   }
 
-  function startRound(role: RoleAddress, vendorSessionId: string, gen: number, occurrence?: OccurrenceRequest) {
-    const wake = prepareRound({ options, world: worldAddr, db, commit, idle, prepareWake: prepareMailWake, now: () => clock.now },
-      role, undefined, occurrence);
-    if (!wake) return undefined;
+  function setPrimaryCredentials(credentials: Record<string, Record<string, string>>) {
+    writeFileSync(join(dir, 'execution.json'), JSON.stringify({
+      ...executionConfig,
+      accounts: {
+        ...executionConfig.accounts,
+        primary: { ...executionConfig.accounts.primary, credentials },
+      },
+    }));
+    refreshExecutionConfig(dir);
+  }
+
+  function setCredentialGrant(
+    scope: ExecutionScope,
+    credentialRef: string,
+    granted: boolean,
+    execution = host,
+    version = 0,
+  ) {
+    const grant = { ...scope, execution, credentialRef, granted };
+    const { targetId } = scopeGrantKeys(grant);
+    const challengeReceipt = issueOwnerChallenge(writer, {
+      protocolMajor: 1,
+      commandId: 'ch-grant-' + randomUUID(),
+      method: 'owner.challenge',
+      target: worldAddr,
+      params: {
+        operation: 'privacy.setGrant',
+        targetId,
+        targetVersion: version,
+        operationDigest: createHash('sha256')
+          .update(canonicalJson({ method: 'privacy.setGrant', target: worldAddr, expectedVersion: version, params: { grant } }))
+          .digest('hex'),
+      },
+    }, owner, control, () => clock.now);
+    expect(challengeReceipt).toMatchObject({ status: 'applied' });
+    const challenge = (challengeReceipt as unknown as { result: unknown }).result;
+    const proof = { challenge, signature: sign('sha256', Buffer.from(canonicalJson(challenge as Parameters<typeof canonicalJson>[0])), privateKey).toString('base64') };
+    const receipt = executeSetGrant(writer, {
+      protocolMajor: 1,
+      commandId: 'grant-' + randomUUID(),
+      method: 'privacy.setGrant',
+      target: worldAddr,
+      expectedVersion: version,
+      params: { grant, proof: proof as never },
+    }, owner, control, () => clock.now);
+    expect(receipt).toMatchObject({ status: 'applied' });
+    return receipt;
+  }
+
+  function openPreparedRound(
+    wake: Omit<NonNullable<ReturnType<typeof prepareRound>>, 'skills' | 'systemPrompt'> & {
+      skills?: readonly { name: string; packageId: string; installedPath: string }[] | undefined;
+      systemPrompt?: string | undefined;
+    },
+    vendorSessionId: string,
+    gen: number,
+  ) {
+    const role = wake.intent.round.role;
     const link = { local: host, peer: host, engineLaunchId: options.launch, connectionGeneration: gen };
     const dispatch = commit('test.dispatch', tx => prepareDispatch(tx, wake.intent, link, options.buildId))!;
-    const { frame: dispatchedFrame } = dispatch;
-    if (dispatchedFrame.kind !== 'driver.openRoundV2') throw new Error('Expected openRoundV2 frame');
-    const frame = dispatchedFrame;
+    const { frame } = dispatch;
+    if (frame.kind !== 'driver.openRoundV2' && frame.kind !== 'driver.adoptVendorTurn') {
+      throw new Error('Expected openRoundV2 or adoptVendorTurn frame');
+    }
     const { round } = frame.permit.binding;
     const bindingScope = wake.scope.scope === 'node'
       ? { scope: 'node' as const, worldId: worldAddr.worldId, scopeId: wake.scope.scopeId }
       : worldScope;
-    const issued = issueSessionToken({
+    const issued = wake.reuse?.cliSecret ? undefined : issueSessionToken({
       ...bindingScope,
       role,
       sessionId: round.sessionId,
@@ -321,9 +383,9 @@ function createScopeFixture() {
       execution: host,
       tree: frame.tree,
     });
-    const sessionRow = issued.changes.rows!.find(r => r.ref.domain === 'session.token')!.next.value;
+    const sessionRow = issued?.changes.rows!.find(r => r.ref.domain === 'session.token')!.next.value;
     commit('test.open', tx => {
-      tx.apply(issued.changes);
+      if (issued) tx.apply(issued.changes);
       confirmTree(tx, round.attemptId, link, {
         kind: 'tree.identity',
         tree: frame.tree,
@@ -357,20 +419,37 @@ function createScopeFixture() {
           accountConfigVersion: frame.permit.binding.accountConfigVersion,
         },
       }, clock.now);
-      const messageIds = frame.inputs.flatMap(input => 'messageId' in input ? [input.messageId] : []);
-      if (messageIds.length) {
-        ingestInterventionReport(db, tx, wake.budget, link, frame.tree, {
-          kind: 'driver.consumed',
-          target: { round, vendorSessionId, vendorConnectionGeneration: gen },
-          header: { ...frame.header, requestId: 'consumed/' + round.attemptId },
-          messageIds: messageIds as [string, ...string[]],
-          vendorRequestId: 'req/' + round.attemptId,
-          evidenceRef: 'echo/' + round.attemptId,
-        }, clock.now);
+      if (frame.kind === 'driver.openRoundV2') {
+        const messageIds = frame.inputs.flatMap(input => 'messageId' in input ? [input.messageId] : []);
+        if (messageIds.length) {
+          ingestInterventionReport(db, tx, wake.budget, link, frame.tree, {
+            kind: 'driver.consumed',
+            target: { round, vendorSessionId, vendorConnectionGeneration: gen },
+            header: { ...frame.header, requestId: 'consumed/' + round.attemptId },
+            messageIds: messageIds as [string, ...string[]],
+            vendorRequestId: 'req/' + round.attemptId,
+            evidenceRef: 'echo/' + round.attemptId,
+          }, clock.now);
+        }
       }
     });
 
-    const caller = () => sessionCaller(sessionRow as Parameters<typeof sessionCaller>[0]);
+    const cliSecret = wake.reuse?.cliSecret ?? issued!.secret;
+    const markIdle = () => idle.set(role.roleId, {
+      tree: wake.intent.tree,
+      generation: gen,
+      proxyHeader: dispatch.challenge.header,
+      configuration: wake.configuration,
+      ...(wake.systemPrompt !== undefined && { systemPrompt: wake.systemPrompt }),
+      ...(wake.skills?.length && { skills: wake.skills }),
+      through: 0,
+      cliSecret,
+      occupancyGeneration: round.occupancyGeneration,
+    });
+    const caller = () => {
+      if (!sessionRow) throw new Error('Reused idle session did not issue a new sessionRow');
+      return sessionCaller(sessionRow as Parameters<typeof sessionCaller>[0]);
+    };
 
     const finish = (finalText = 'done') => commit('test.finish', tx => {
       ingestInterventionReport(db, tx, wake.budget, link, frame.tree, {
@@ -383,7 +462,16 @@ function createScopeFixture() {
       }, clock.now);
     });
 
-    return { wake, dispatch, frame, round, finish, caller };
+    return { wake, dispatch, frame, round, finish, caller, markIdle };
+  }
+
+  function startRound(role: RoleAddress, vendorSessionId: string, gen: number, occurrence?: OccurrenceRequest) {
+    const wake = prepareRound({ options, world: worldAddr, db, commit, idle, prepareWake: prepareMailWake, now: () => clock.now },
+      role, undefined, occurrence);
+    if (!wake) return undefined;
+    const opened = openPreparedRound(wake, vendorSessionId, gen);
+    if (opened.frame.kind !== 'driver.openRoundV2') throw new Error('Expected openRoundV2 frame');
+    return { ...opened, frame: opened.frame as Extract<HostOpen, { kind: 'driver.openRoundV2' }> };
   }
 
   const readers = worldReaders(options, { localOwner: () => true } as never, {
@@ -462,9 +550,10 @@ function createScopeFixture() {
   }
 
   return {
-    db, options, clock, worldAddr, worldScope, nodeAScope, nodeBScope, raw, lead, member, writer, send, groups, orgHandlers,
-    assignments, triggers, placement, commit, registerPrimaryAccount, registerSecondaryAccount, setPublicBudgetLimit, bindRole,
-    startRound, publicBudgetRead, publicConversationRead, publicRoleBinding, publicAgentsList, publicAssignmentRead,
+    db, options, clock, idle, worldAddr, worldScope, nodeAScope, nodeBScope, raw, lead, member, writer, send, groups, orgHandlers,
+    assignments, triggers, placement, commit, registerPrimaryAccount, registerSecondaryAccount, setPublicBudgetLimit,
+    setPrimaryCredentials, setCredentialGrant, bindRole, startRound, openPreparedRound,
+    publicBudgetRead, publicConversationRead, publicRoleBinding, publicAgentsList, publicAssignmentRead,
     getPrimaryRef: () => primaryRef, getSecondaryRef: () => secondaryRef,
   };
 }
@@ -1032,8 +1121,14 @@ describe('seat execution scope invariants', () => {
     expect((await f.publicBudgetRead(f.nodeBScope)).node?.used).toBe(30);
   });
 
-  it('runs a summary handoff writing round in the role current moved node scope and budgets while keeping an already-running vendorTurn adoption on its frozen scope', async () => {
+  it('runs both a summary handoff writing round and a prepareAdoption vendorTurn in the role current moved node scope, credentials, and budgets', async () => {
     const f = createScopeFixture();
+    f.setPrimaryCredentials({
+      [f.nodeAScope.scopeId!]: { 'cred-a': 'ENV_A' },
+      [f.nodeBScope.scopeId!]: { 'cred-b': 'ENV_B' },
+    });
+    f.setCredentialGrant(f.nodeAScope, 'cred-a', true);
+    f.setCredentialGrant(f.nodeBScope, 'cred-b', true);
     await f.bindRole(f.lead, f.nodeAScope, 'primary');
     await f.bindRole(f.member, f.nodeAScope, 'primary');
     await f.registerSecondaryAccount();
@@ -1048,6 +1143,8 @@ describe('seat execution scope invariants', () => {
     const r1 = f.startRound(f.lead, 'vs-sum-1', 1)!;
     const session1 = r1.round.sessionId;
     expect(r1.wake.scope).toEqual(f.nodeAScope);
+    expect(r1.wake.intent.credentials).toEqual([['cred-a', 1]]);
+    expect(r1.frame.permit.binding.grantVersion).toBe(1);
 
     // Initiate summary handoff (carryContext: false) while Lead is on node A -> summary.session.scope = nodeA.
     const replaceReceipt = await f.placement.handlers.get('occupancy.replace')!({
@@ -1077,7 +1174,8 @@ describe('seat execution scope invariants', () => {
     expect(rSum.round.sessionId).toBe(session1);
     expect(rSum.wake.scope).toEqual(f.nodeBScope);
     expect(rSum.wake.intent.scope).toEqual(f.nodeBScope);
-    expect(rSum.frame.permit.binding).toMatchObject(f.nodeBScope);
+    expect(rSum.wake.intent.credentials).toEqual([['cred-b', 1]]);
+    expect(rSum.frame.permit.binding).toMatchObject({ ...f.nodeBScope, grantVersion: 1 });
     rSum.finish('总结：已完成节点 A 前期核对，可继续在节点 B 接手。');
     await f.placement.advance(f.clock.now);
 
@@ -1085,7 +1183,7 @@ describe('seat execution scope invariants', () => {
     expect((await f.publicBudgetRead(f.nodeBScope)).node?.used).toBe(30);
     expect((await f.publicBudgetRead(f.worldScope)).world.used).toBe(60);
 
-    // By contrast, an already-running vendorTurn adoption (started on node A before move) retains its frozen parent scope.
+    // An already-running vendorTurn adopted through prepareAdoption after moving node A -> node B also opens in node B and freezes node B's credentials.
     expect(execute(f.writer, {
       protocolMajor: 1,
       commandId: 'seed-adopt-parent',
@@ -1094,7 +1192,22 @@ describe('seat execution scope invariants', () => {
       params: { ...f.nodeAScope, conversationId: 'owner/' + f.member.roleId, recipients: [f.member], messageId: 'seed-adopt-parent', body: 'parent' },
     }, owner, f.send).status).toBe('received');
     const rParent = f.startRound(f.member, 'vs-adopt-1', 1)!;
+    expect(rParent.wake.intent.credentials).toEqual([['cred-a', 1]]);
     rParent.finish('parent turn ended');
+    rParent.markIdle();
+
+    const parentLink = { local: host, peer: host, engineLaunchId: f.options.launch, connectionGeneration: 1 };
+    f.commit('test.vendorTurn', tx => ingestInterventionReport(f.db, tx, rParent.wake.budget, parentLink, rParent.frame.tree, {
+      kind: 'driver.vendorTurn',
+      header: { ...rParent.frame.header, requestId: 'vt-started-1' },
+      session: { tree: rParent.frame.tree, driverLaunchId: 'dl-1', vendorInstanceId: 'vi-1' },
+      target: { round: rParent.round, vendorSessionId: 'vs-adopt-1', vendorConnectionGeneration: 1 },
+      vendorTurnId: 'vt-moved',
+      event: 'started',
+      cause: { taskIds: ['task-adopt'], runIds: ['task-adopt'] },
+      sourceRef: 'vt-moved',
+    }, f.clock.now));
+
     expect(execute(f.writer, {
       protocolMajor: 1,
       commandId: 'move-member-during-adopt',
@@ -1103,16 +1216,195 @@ describe('seat execution scope invariants', () => {
       expectedVersion: 1,
       params: { subject: { kind: 'role', id: f.member.roleId }, changes: { executionScope: f.nodeBScope } },
     }, owner, f.orgHandlers['organization.update']).status).toBe('applied');
-    const adoptIntent = f.commit('test.adopt-wake', tx => prepareMailWake(f.db, tx, rParent.wake.budget, {
-      round: { role: f.member, sessionId: rParent.round.sessionId, occupancyGeneration: rParent.round.occupancyGeneration, attemptId: randomUUID(), roundId: randomUUID() },
-      tree: rParent.frame.tree,
-      workspace: rParent.frame.workspace,
-      credentialRefs: [],
-      vendorTurn: { id: 'vt-frozen', parentRound: rParent.round, scope: f.nodeAScope, commandId: 'vt-cmd' },
-      estimate: { intentId: randomUUID(), currency: 'USD', estimatedMicros: 15, windows: [{ windowId: 'w', reservedBps: 1 }],
-        basis: { kind: 'estimated', observedAtMs: f.clock.now, sourceRef: 'estimate' } },
-    }));
-    expect(adoptIntent?.scope).toEqual(f.nodeAScope);
+
+    const adopted = f.commit('test.adopt-wake', tx => prepareAdoption(
+      { db: f.db, idle: f.idle, prepareWake: prepareMailWake, now: () => f.clock.now },
+      tx,
+      f.member,
+    ));
+    if (!adopted || typeof adopted !== 'object') {
+      throw new Error('Expected prepareAdoption to return a Wake plan, got ' + String(adopted));
+    }
+    expect(adopted.scope).toEqual(f.nodeBScope);
+    expect(adopted.intent.scope).toEqual(f.nodeBScope);
+    expect(adopted.intent.credentials).toEqual([['cred-b', 1]]);
+    expect(adopted.intent.vendorTurn).toEqual({ id: 'vt-moved', parentRound: rParent.round });
+
+    const rAdopted = f.openPreparedRound(adopted, 'vs-adopt-1', 2);
+    expect(rAdopted.frame.kind).toBe('driver.adoptVendorTurn');
+    expect(rAdopted.frame.permit.binding).toMatchObject({ ...f.nodeBScope, grantVersion: 1 });
+    rAdopted.finish('vendor turn finished on moved node B');
+
+    expect((await f.publicBudgetRead(f.nodeAScope)).node?.used).toBe(60);
+    expect((await f.publicBudgetRead(f.nodeBScope)).node?.used).toBe(60);
+    expect((await f.publicBudgetRead(f.worldScope)).world.used).toBe(120);
+  });
+
+  it('freezes moved node credentials on remote summary handoff via drivePeerRound', async () => {
+    const f = createScopeFixture();
+    const peerHost = { deviceId: 'linux', instanceId: 'remote-summary' };
+    const remoteOffice: WorkspaceRef = { ownerDeviceId: 'linux', rootId: 'remote-office', relativePath: '.' };
+    const peerSubject = {
+      peer: { address: peerHost, fingerprint: 'b'.repeat(64), mode: 'executor' as const, allowedWorlds: [f.worldAddr] },
+      connectionGeneration: 1,
+    };
+    const remoteRef = f.commit('seed-peer', tx => {
+      put(tx, trustRef(peerHost), { ...peerSubject, paired: true, decisionId: 'pair-remote-summary' });
+      const reg = registerAccount(tx, { execution: peerHost, driverId: 'codex', authMode: 'subscription', configRef: 'codex-remote' });
+      tx.apply(reg.changes);
+      return reg.result.accountRef;
+    });
+    f.setCredentialGrant(f.nodeAScope, 'cred-a', true, peerHost);
+    f.setCredentialGrant(f.nodeBScope, 'cred-b', true, peerHost);
+    await f.registerSecondaryAccount();
+
+    const remotePlacement = placementExecution(f.db, f.writer, f.commit, {
+      now: () => f.clock.now,
+      agentLogin: (_tx, agent, _prev, loginRef) => agent.execution.instanceId === peerHost.instanceId
+        ? { registration: { execution: peerHost, driverId: 'codex', authMode: 'subscription', configRef: 'codex-remote' }, accountRef: remoteRef }
+        : { registration: { execution: host, driverId: 'codex', authMode: 'subscription', configRef: 'secondary' }, ...(loginRef && { accountRef: loginRef }) },
+      modelFacts: () => ({
+        table: { state: 'listed', observedAtMs: 1, sourceRef: 'codex/1', models: [{ model: 'codex-mini', aliases: ['mini'], efforts: ['low', 'medium', 'high'], isDefault: true }] },
+        omitted: 'codex-mini',
+      }),
+      resolvedModel: () => 'codex-mini',
+      hasResumeRefusal: () => false,
+      identityEvidence: () => undefined,
+      closeWorker: f.orgHandlers['organization.archive']!,
+      canReadArtifact: () => true,
+      resolveTarget: (_tx, target) => ({
+        accountRef: target.selection.accountRef,
+        accountConfigVersion: String(target.account?.version ?? 1),
+        driverId: 'codex',
+        driverVersion: '0.4.1',
+        model: 'codex-mini',
+        execution: target.selection.accountRef === remoteRef ? peerHost : host,
+        ...(target.selection.accountRef === remoteRef && { workspace: remoteOffice }),
+        accountWindowIds: ['w2'],
+        carry: { configurationDigest: 'target-config', contextTokens: 6000, outputReserveTokens: 100, estimateMarginTokens: 50, toolDescriptions: '' },
+      }),
+    } as Parameters<typeof placementExecution>[3] & Pick<AccountCommandPorts, 'agentLogin' | 'modelFacts' | 'resolvedModel'>, async () => {});
+
+    expect(await remotePlacement.handlers.get('occupancy.start')!({
+      protocolMajor: 1,
+      commandId: 'start-remote-member',
+      method: 'occupancy.start',
+      target: f.member,
+      params: { ...peerHost, workspace: remoteOffice, occupancyGeneration: 0, selection: { accountRef: remoteRef } },
+    }, owner)).toMatchObject({ status: 'applied' });
+
+    expect(execute(f.writer, {
+      protocolMajor: 1,
+      commandId: 'seed-remote-1',
+      method: 'conversation.send',
+      target: f.worldAddr,
+      params: { ...f.nodeAScope, conversationId: 'owner/' + f.member.roleId, recipients: [f.member], messageId: 'seed-remote-1', body: 'remote work' },
+    }, owner, f.send).status).toBe('received');
+
+    const openedFrames: RemoteOpenRound[] = [];
+    const peerLink: PeerLink = {
+      accountRef: remoteRef,
+      world: f.worldAddr,
+      execution: peerHost,
+      subject: peerSubject,
+      trustVersion: 1,
+      engineLaunchId: f.options.launch,
+      connectionGeneration: 1,
+      commandVersions: { 'execution.openRound': 1 },
+      driverVersion: '0.4.1',
+      estimate: { estimatedMicros: 25, windows: [{ windowId: 'w2', reservedBps: 100 }] },
+      credentialRefs: { [f.nodeAScope.scopeId!]: ['cred-a'], [f.nodeBScope.scopeId!]: ['cred-b'] },
+      credentialNames: { [f.nodeAScope.scopeId!]: { 'cred-a': 'ENV_A' }, [f.nodeBScope.scopeId!]: { 'cred-b': 'ENV_B' } },
+    };
+    const peerPort: PeerExecutionPort = {
+      async connect() { return peerLink; },
+      async open(channel, frame) {
+        expect(checkRemoteOpenRound(channel, frame.launch, frame)).toBeUndefined();
+        openedFrames.push(frame);
+        return { state: 'accepted', launch: frame.launch };
+      },
+      async lookup(channel, launch) { return { state: 'accepted', launch }; },
+      async release() { throw new Error('Unused'); },
+    };
+
+    const peerDeps = {
+      world: f.worldAddr, db: f.db, commit: f.commit, peer: peerPort,
+      options: { buildId: f.options.buildId }, state: { active: true, closing: false, relinquished: false },
+      prepareWake: prepareMailWake, now: () => f.clock.now,
+    };
+    await drivePeerRound(peerDeps, f.member);
+    expect(openedFrames).toHaveLength(1);
+    const r1Launch = openedFrames[0]!.launch;
+    const r1Round = r1Launch.permit.binding.round;
+    const peerWireLink = { local: host, peer: peerHost, engineLaunchId: f.options.launch, connectionGeneration: 1 };
+    f.commit('remote-r1-finish', tx => {
+      const ch = tx.readRow({ domain: 'execution.send', id: r1Round.attemptId })!.value.challenge as {
+        header: typeof r1Launch.header;
+        challenge: string;
+      };
+      confirmTree(tx, r1Round.attemptId, peerWireLink, {
+        kind: 'tree.identity', tree: r1Launch.tree,
+        header: { ...ch.header, sender: ch.header.receiver, receiver: ch.header.sender },
+        challenge: ch.challenge,
+        bootId: 'boot', executableDigest: 'a'.repeat(64), fileDescriptorLimit: 1024, unconfirmedBytes: 0, positions: [],
+        agent: { pid: 401, parentPid: 99, processGroupId: 99, startedAtUnixMicros: 2 },
+        proxy: { pid: 99, parentPid: 1, processGroupId: 99, startedAtUnixMicros: 1 },
+      });
+      const remoteBudget = createBudgetPort();
+      consumeOpenPermit(tx, remoteBudget, r1Launch.permit);
+      ingestInterventionReport(f.db, tx, remoteBudget, peerWireLink, r1Launch.tree, {
+        kind: 'driver.roundOpenedV2',
+        target: { round: r1Round, vendorSessionId: 'vs-remote-1', vendorConnectionGeneration: 1 },
+        openRequestId: r1Launch.header.requestId,
+        sourceRef: 'open/' + r1Round.attemptId,
+        header: { ...r1Launch.header, sender: peerHost, receiver: host, requestId: 'open-remote/' + r1Round.attemptId },
+        workspaceIdentity: { workspace: remoteOffice, volumeId: 'v', fileId: 'f' },
+        session: { tree: r1Launch.tree, driverLaunchId: 'dl-r', vendorInstanceId: 'vi-r' },
+        runtime: {
+          driverId: 'codex', platform: 'linux', authMode: 'subscription', execution: peerHost,
+          actualDriverVersion: '0.4.1', configurationDigest: 'cfg',
+          accountRef: remoteRef, accountConfigVersion: r1Launch.permit.binding.accountConfigVersion,
+        },
+      }, f.clock.now);
+      ingestInterventionReport(f.db, tx, remoteBudget, peerWireLink, r1Launch.tree, {
+        kind: 'driver.terminal',
+        header: { ...r1Launch.header, sender: peerHost, receiver: host, requestId: 'term-remote/' + r1Round.attemptId },
+        target: { round: r1Round, vendorSessionId: 'vs-remote-1', vendorConnectionGeneration: 1 },
+        state: 'completed',
+        finalText: 'remote r1 done',
+        sourceRef: 'term-remote/' + r1Round.attemptId,
+      }, f.clock.now);
+    });
+
+    expect(await remotePlacement.handlers.get('occupancy.replace')!({
+      protocolMajor: 1,
+      commandId: 'remote-replace-summary',
+      method: 'occupancy.replace',
+      target: f.member,
+      params: { occupancyGeneration: 1, selection: { accountRef: f.getSecondaryRef() }, carryContext: false },
+    }, owner)).toMatchObject({ status: 'received' });
+
+    expect(execute(f.writer, {
+      protocolMajor: 1,
+      commandId: 'move-remote-before-summary',
+      method: 'organization.update',
+      target: f.worldAddr,
+      expectedVersion: 1,
+      params: { subject: { kind: 'role', id: f.member.roleId }, changes: { executionScope: f.nodeBScope } },
+    }, owner, f.orgHandlers['organization.update']).status).toBe('applied');
+
+    await drivePeerRound(peerDeps, f.member);
+    expect(openedFrames).toHaveLength(2);
+    const sumLaunch = openedFrames[1]!.launch;
+    const sumAttemptId = sumLaunch.permit.binding.round.attemptId;
+    const sumIntent = JSON.parse(String((f.db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.mailIntent' AND id=?").get(sumAttemptId) as { value_json: string }).value_json));
+    const sumGrants = JSON.parse(String((f.db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.peerGrantSelection' AND id=?").get(sumAttemptId) as { value_json: string }).value_json));
+    const sumCtx = JSON.parse(String((f.db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.peerOpenContext' AND id=?").get(sumAttemptId) as { value_json: string }).value_json));
+    expect(sumLaunch.permit.binding).toMatchObject({ ...f.nodeBScope, grantVersion: 1 });
+    expect(sumIntent.scope).toEqual(f.nodeBScope);
+    expect(sumIntent.credentials).toEqual([['cred-b', 1]]);
+    expect(sumGrants.resources).toEqual([{ credentialRef: 'cred-b', resourceKind: 'credential', version: 1 }]);
+    expect(sumCtx.credentialNames).toEqual({ 'cred-b': 'ENV_B' });
   });
 
   it('keeps a non-RAW world role on the world office folder even when owner sends studioA workspace on multi-recipient mail', async () => {

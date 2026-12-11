@@ -362,8 +362,8 @@ export type WakeRequest = {
   };
   summary?: { handoffId: string; nowMs: number };
   syncAccountWindows?: boolean;
-  // Adopt this held vendor turn, in the scope and under the command of its parent round.
-  vendorTurn?: { id: string; parentRound: RoundRef; scope: ExecutionScope; commandId: string };
+  // Adopt this held vendor turn in the seat's current scope and under its parent command.
+  vendorTurn?: { id: string; parentRound: RoundRef; commandId: string };
 };
 
 // A summary handoff waiting for its round in the original session, with a writing request ready.
@@ -610,10 +610,9 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   const adopting = !summary && request.vendorTurn;
   const trigger = !summary && !adopting && request.occurrence && occurrenceSelection(db, tx, round.role, request.occurrence);
   const mailWake = summary || adopting || request.occurrence ? undefined : currentMailWake(db, tx, round.role, request.mailSelection);
-  // A summary round runs in the seat's current scope; only an adopted already-running vendor turn keeps its parent scope.
-  const seatScope = adopting ? adopting.scope : seatExecutionScope(tx, round.role);
-  const selected = summary ? { scope: seatScope, workspace: request.workspace } :
-    adopting ? { scope: adopting.scope, workspace: request.workspace } : trigger || mailWake?.selection;
+  // Every round—including summary handoffs and adopted vendor turns—runs in the seat's current scope.
+  const seatScope = seatExecutionScope(tx, round.role);
+  const selected = summary || adopting ? { scope: seatScope, workspace: request.workspace } : trigger || mailWake?.selection;
   if (!selected) return;
   const { scope, workspace } = selected;
   const { roleInput } = request;
@@ -632,7 +631,7 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   const versions = new Map<string, number>();
   let grantVersion = 0;
   const canCarryCredentials = scopeCarriesCredentials(tx, seatScope);
-  const credentialOwner = request.credentialScope ?? readExecutionScope(tx.world.worldId, binding);
+  const credentialOwner = request.credentialScope ?? seatScope;
   for (const credentialRef of new Set(canCarryCredentials && isDeepStrictEqual(seatScope, credentialOwner) ? request.credentialRefs : [])) {
     const grant = tx.readRow(grantRef({ ...seatScope, execution, credentialRef }));
     versions.set(credentialRef, grant?.version ?? 0);

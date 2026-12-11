@@ -311,7 +311,6 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     async attach(identity) {
       pipe = await openAttachedPipe(initial.sockets, open.tree, header);
       launchEnvironment = initial.recovery!.environment;
-      const managedCli = managedCliPathFromSearchPath(boot.wrapperPath);
       const staged = stageTreeSkills({ treeDir: dirname(boot.checkpoint), skills: boot.config.skills, forClaude: true });
       const config = initial.recovery!.config ?? { ...claudeLaunchConfig(boot.config, boot.open.permit.binding.model), cwd: boot.cwd, tree: open.tree,
         ...(staged.claudePluginDir && { plugins: [{ type: 'local' as const, path: staged.claudePluginDir }] }),

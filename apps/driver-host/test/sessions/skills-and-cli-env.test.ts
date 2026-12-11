@@ -283,6 +283,30 @@ it('deduplicates colliding skill dir names, clears removed skills when reusing a
 
   // Missing wrapperPath never fabricates RAWDESK_CLI from system PATH.
   expect(managedCliPathFromSearchPath(undefined)).toBeUndefined();
+
+  // Case-insensitive & trailing-dot directory collisions (macOS APFS / Windows NTFS) never overwrite rawdesk-batch or sibling skills.
+  const caseTree = join(root, 'case-tree');
+  const caseSkills = [
+    { name: 'RAWDESK-BATCH', packageId: 'p-batch', installedPath: srcA },
+    { name: 'Review', packageId: 'p-rev-upper', installedPath: srcB },
+    { name: 'review', packageId: 'p-rev-lower', installedPath: srcC },
+    { name: 'foo.', packageId: 'p-foo-dot', installedPath: srcD },
+    { name: 'foo', packageId: 'p-foo', installedPath: srcA },
+  ];
+  const caseTreeStaged = stageTreeSkills({ treeDir: caseTree, forClaude: true, skills: caseSkills });
+  const caseDirs = readdirSync(caseTreeStaged.skillsRoot).sort();
+  expect(caseDirs).toEqual(['RAWDESK-BATCH-2', 'Review', 'foo', 'foo-2', 'rawdesk-batch', 'review-2']);
+  expect(readFileSync(join(caseTreeStaged.skillsRoot, 'rawdesk-batch/SKILL.md'), 'utf8')).toContain('rawdesk');
+  expect(readFileSync(join(caseTreeStaged.skillsRoot, 'RAWDESK-BATCH-2/SKILL.md'), 'utf8')).toContain('Skill A');
+  expect(readFileSync(join(caseTreeStaged.skillsRoot, 'Review/SKILL.md'), 'utf8')).toContain('Skill B');
+  expect(readFileSync(join(caseTreeStaged.skillsRoot, 'review-2/SKILL.md'), 'utf8')).toContain('Skill C');
+  expect(readFileSync(join(caseTreeStaged.skillsRoot, 'foo/SKILL.md'), 'utf8')).toContain('Skill D');
+  expect(readFileSync(join(caseTreeStaged.skillsRoot, 'foo-2/SKILL.md'), 'utf8')).toContain('Skill A');
+
+  const caseInstanceStaged = stageInstanceSkills({ rootDir: join(root, 'case-instance-skills'), skills: caseSkills });
+  expect(readdirSync(caseInstanceStaged.skillsRoot).sort()).toEqual(caseDirs);
+  expect(readFileSync(join(caseInstanceStaged.skillsRoot, 'Review/SKILL.md'), 'utf8')).toContain('Skill B');
+  expect(readFileSync(join(caseInstanceStaged.skillsRoot, 'review-2/SKILL.md'), 'utf8')).toContain('Skill C');
 });
 
 it('treats rawdesk commands identically to other commands according to each Agent permission mode', async () => {

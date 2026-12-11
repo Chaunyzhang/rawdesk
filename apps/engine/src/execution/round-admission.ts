@@ -314,7 +314,7 @@ function prepareRemote(deps: PeerWake, tx: WriteTransaction, role: RoleAddress, 
   const requested = (canCarryScopeCredentials(tx, seatScope) ? link.credentialRefs?.[scopeKey] ?? [] : []).map(item =>
     typeof item === 'string' ? { credentialRef: item, resourceKind: 'credential' as const } : item);
   const intent = deps.prepareWake(db, tx, budgetFor(), { round, tree, workspace: profile.workspace, ...(resume && { resume }),
-    credentialRefs: requested.filter(item => item.resourceKind !== 'browserIdentity').map(item => item.credentialRef),
+    credentialRefs: requested.filter(item => item.resourceKind !== 'browserIdentity').map(item => item.credentialRef), credentialScope: seatScope,
     ...(summary ? { summary: { handoffId: summary.handoffId, nowMs: (deps.now ?? Date.now)() } } : { roleInput: input }),
     ...(mailWake && { mailSelection: mailWake }), ...(trigger && { occurrence: trigger }), estimate: {
       intentId: unsent?.intentId ?? orderedUuid(), estimatedMicros: estimate.estimatedMicros, currency,

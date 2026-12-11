@@ -137,10 +137,16 @@ async function waitForEvents<T>(
   }
 }
 
-const macTest = it.runIf(process.platform === 'darwin');
+type VendorDriver = 'claude' | 'codex' | 'agy';
 
-macTest('drives native permission modes, agy full-access vs asking switch, Claude PreToolUse brake, and Codex native policies via public commands', async () => {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), 'rd-pm-e2e-')));
+const VENDOR_SPECS: Record<VendorDriver, { name: string; version: string; model: string; driverVersion: string }> = {
+  claude: { name: 'Claude', version: '2.1.316', model: 'claude-sonnet-x', driverVersion: '0.3.316' },
+  codex: { name: 'Codex', version: '0.171.0', model: 'gpt-5', driverVersion: '0.171.0' },
+  agy: { name: 'Antigravity', version: '1.5.27', model: 'gemini-4-hydrogen-high', driverVersion: '1.5.27' },
+};
+
+async function createPermissionHarness(driver: VendorDriver) {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), `rd-pm-${driver}-`)));
   const root = join(home, 'instances', 'perm-e2e');
   const officeDir = join(home, 'workspace');
   const bin = join(root, 'bin');
@@ -177,61 +183,52 @@ macTest('drives native permission modes, agy full-access vs asking switch, Claud
   const engineEntry = join(repoRoot, 'apps/engine/target/src/main.js');
   writeFileSync(join(bin, 'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(hostEntry).href) + ');');
   writeFileSync(join(bin, 'cli.js'), 'import(' + JSON.stringify(pathToFileURL(join(repoRoot, 'apps/cli/target/src/main.js')).href) + ');');
-  const mkVendor = (driver: 'claude' | 'codex' | 'agy') => {
-    const exe = join(bin, driver);
-    const cfg = join(root, 'configs', driver);
-    mkdirSync(cfg, { recursive: true });
-    writeFileSync(exe, `#!${process.execPath}\nprocess.env.RAWDESK_TEST_DRIVER=${JSON.stringify(driver)};\nprocess.env.RAWDESK_TEST_TRACE=${JSON.stringify(traceFile)};\nrequire(${JSON.stringify(vendorScript)});\n`);
-    chmodSync(exe, 0o700);
-    return { executable: exe, configDir: cfg };
-  };
-  const claudePaths = mkVendor('claude');
-  const codexPaths = mkVendor('codex');
-  const agyPaths = mkVendor('agy');
+
+  const exe = join(bin, driver);
+  const cfg = join(root, 'configs', driver);
+  mkdirSync(cfg, { recursive: true });
+  writeFileSync(exe, `#!${process.execPath}\nprocess.env.RAWDESK_TEST_DRIVER=${JSON.stringify(driver)};\nprocess.env.RAWDESK_TEST_TRACE=${JSON.stringify(traceFile)};\nrequire(${JSON.stringify(vendorScript)});\n`);
+  chmodSync(exe, 0o700);
+  const paths = { executable: exe, configDir: cfg };
+  const spec = VENDOR_SPECS[driver];
+  const reg = { execution: local, driverId: driver, authMode: 'subscription' as const, configRef: driver };
+  const localAgents = [{ name: spec.name, state: 'available' as const, version: spec.version, ...paths, registration: reg }];
 
   // Probe Claude and Codex via the real driver-host binary to populate agent-models.json cleanly,
   // leaving agy absent until agy's first real session opens and reports observedModels.
-  const probeDriver = async (driverId: 'claude' | 'codex', paths: { executable: string; configDir: string }) => {
+  const entries: Record<string, unknown> = {};
+  if (driver !== 'agy') {
     const { stdout } = await runExec(process.execPath, [
-      hostEntry, '--models', JSON.stringify({ driverId, ...paths }),
+      hostEntry, '--models', JSON.stringify({ driverId: driver, ...paths }),
     ], { cwd: root, env: { ...process.env, HOME: home, USERPROFILE: home } });
-    return JSON.parse(stdout);
-  };
-  const claudeProbe = await probeDriver('claude', claudePaths);
-  const codexProbe = await probeDriver('codex', codexPaths);
+    entries[driver] = { driverId: driver, ...paths, table: { state: 'listed', ...JSON.parse(stdout) } };
+  }
 
-  const claudeReg = { execution: local, driverId: 'claude', authMode: 'subscription' as const, configRef: 'claude' };
-  const codexReg = { execution: local, driverId: 'codex', authMode: 'subscription' as const, configRef: 'codex' };
-  const agyReg = { execution: local, driverId: 'agy', authMode: 'subscription' as const, configRef: 'agy' };
+  let extraAccountFields: Record<string, unknown> = {};
+  if (driver === 'agy') {
+    const agySharedRoot = join(root, 'shared', 'agy');
+    mkdirSync(agySharedRoot, { recursive: true });
+    extraAccountFields = { sharedRoot: agySharedRoot };
+  }
 
-  const localAgents = [
-    { name: 'Claude', state: 'available' as const, version: '2.1.316', ...claudePaths, registration: claudeReg },
-    { name: 'Codex', state: 'available' as const, version: '0.171.0', ...codexPaths, registration: codexReg },
-    { name: 'Antigravity', state: 'available' as const, version: '1.5.27', ...agyPaths, registration: agyReg },
-  ];
-
-  const agySharedRoot = join(root, 'shared', 'agy');
-  mkdirSync(agySharedRoot, { recursive: true });
   writeFileSync(join(root, 'execution.json'), JSON.stringify({
     accounts: {
-      claude: { driverId: 'claude', ...claudePaths, model: 'claude-sonnet-x', driverVersion: '0.3.316', currency: 'USD',
-        estimatedMicros: 0, estimateSource: 'fixture', windows: [],
-        contextCapacity: { model: 'claude-sonnet-x', contextTokens: 16000, outputReserveTokens: 256, estimateMarginTokens: 256 } },
-      codex: { driverId: 'codex', ...codexPaths, model: 'gpt-5', driverVersion: '0.171.0', currency: 'USD',
-        estimatedMicros: 0, estimateSource: 'fixture', windows: [],
-        contextCapacity: { model: 'gpt-5', contextTokens: 16000, outputReserveTokens: 256, estimateMarginTokens: 256 } },
-      agy: { driverId: 'agy', ...agyPaths, sharedRoot: agySharedRoot, model: 'gemini-4-hydrogen-high', driverVersion: '1.5.27', currency: 'USD',
-        estimatedMicros: 0, estimateSource: 'fixture', windows: [],
-        contextCapacity: { model: 'gemini-4-hydrogen-high', contextTokens: 16000, outputReserveTokens: 256, estimateMarginTokens: 256 } },
+      [driver]: {
+        driverId: driver,
+        ...paths,
+        ...extraAccountFields,
+        model: spec.model,
+        driverVersion: spec.driverVersion,
+        currency: 'USD',
+        estimatedMicros: 0,
+        estimateSource: 'fixture',
+        windows: [],
+        contextCapacity: { model: spec.model, contextTokens: 16000, outputReserveTokens: 256, estimateMarginTokens: 256 },
+      },
     },
     localAgents,
   }));
-  writeFileSync(join(root, 'agent-models.json'), JSON.stringify({
-    entries: {
-      claude: { driverId: 'claude', ...claudePaths, table: { state: 'listed', ...claudeProbe } },
-      codex: { driverId: 'codex', ...codexPaths, table: { state: 'listed', ...codexProbe } },
-    },
-  }));
+  writeFileSync(join(root, 'agent-models.json'), JSON.stringify({ entries }));
 
   const hosts = new Map<string, Host>();
   const connections = new Set<Socket>();
@@ -283,7 +280,7 @@ macTest('drives native permission modes, agy full-access vs asking switch, Claud
       const models = (m.params as { models?: Parameters<typeof recordObservedModels>[2] })?.models;
       if (models) {
         await recordObservedModels(root, {
-          configRef: 'agy', driverId: 'agy', ...agyPaths, driverVersion: '1.5.27',
+          configRef: driver, driverId: driver, ...paths, driverVersion: spec.driverVersion,
         }, models, { testSkipSync: true });
         hub.bump();
       }
@@ -448,7 +445,7 @@ macTest('drives native permission modes, agy full-access vs asking switch, Claud
     protocolMajor: 1, commandId: randomUUID(), method, target, params,
   } as any) as Promise<any>;
 
-  // 1. Create world and organization via public commands.
+  // Create world and organization via public commands.
   const created = await cmd('organization.create', local, { workspace: office });
   expect(created.status).toBe('applied');
   world = created.result.world;
@@ -467,7 +464,7 @@ macTest('drives native permission modes, agy full-access vs asking switch, Claud
     return cmd(method, world, { ...params, proof: { challenge, signature } }, expectedVersion);
   };
 
-  const applyId = 'pm-e2e-org';
+  const applyId = `pm-e2e-${driver}`;
   expect((await cmd('organization.apply', world, { requestId: applyId, steps: companyLikeApplySteps() })).status).toBe('applied');
   const ids = companyLikeIds(world.worldId, applyId);
   const scope = { scope: 'node' as const, worldId: world.worldId, scopeId: ids.nodeId };
@@ -475,30 +472,15 @@ macTest('drives native permission modes, agy full-access vs asking switch, Claud
   const pm: RoleAddress = { ...world, roleId: ids.coordinatorId };
   const executor: RoleAddress = { ...world, roleId: ids.executorId };
 
-  // Register all 3 accounts via occupancy.registerAccount.
-  expect((await cmd('occupancy.registerAccount', world, claudeReg)).status).toBe('applied');
-  expect((await cmd('occupancy.registerAccount', world, codexReg)).status).toBe('applied');
-  expect((await cmd('occupancy.registerAccount', world, agyReg)).status).toBe('applied');
+  expect((await cmd('occupancy.registerAccount', world, reg)).status).toBe('applied');
 
-  // Verify initial agents.list for Claude (all 6 modes, default isDefault) & Codex (3 native modes, full-access isDefault).
-  const initialAgents = await query('agents.list', world, { view: 'agents' });
   const findAgent = (list: any, driverId: string) => list.catalog.find((a: any) => a.agent.driverId === driverId);
-  expect(findAgent(initialAgents, 'claude').models.permissionModes.map((m: any) => m.mode)).toEqual([
-    'default', 'acceptEdits', 'plan', 'auto', 'dontAsk', 'bypassPermissions',
-  ]);
-  expect(findAgent(initialAgents, 'claude').models.permissionModes.find((m: any) => m.isDefault)?.mode).toBe('default');
-  expect(findAgent(initialAgents, 'codex').models.permissionModes).toEqual([
-    { mode: 'read-only', displayName: expect.any(String), description: expect.any(String), asks: true },
-    { mode: 'auto', displayName: expect.any(String), description: expect.any(String), asks: true },
-    { mode: 'full-access', displayName: expect.any(String), description: expect.any(String), asks: false, isDefault: true },
-  ]);
-
   const waitUntil = <T>(label: string, check: () => T | Promise<T>) =>
     waitForEvents(hub, [traceFile, join(root, 'agent-models.json'), join(root, 'worlds'), join(root, 'worlds', world.worldId)], () => engine, label, check);
   const readTrace = () => existsSync(traceFile)
     ? readFileSync(traceFile, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
     : [];
-  const selectMode = async (role: RoleAddress, driverId: 'claude' | 'codex' | 'agy', permissionMode?: string | null) => {
+  const selectMode = async (role: RoleAddress, driverId: VendorDriver, permissionMode?: string | null) => {
     const bindings = await query('agents.bindings', world, { scope, view: 'agents' });
     const row = bindings.roles.find((r: any) => r.role.roleId === role.roleId);
     const res = await cmd('occupancy.selectAgent', role, {
@@ -523,8 +505,24 @@ macTest('drives native permission modes, agy full-access vs asking switch, Claud
     });
   };
   const openInboxItems = async () => ((await query('inbox.list', world, {})).items as InboxItem[]).filter(i => i.status === 'open');
+  const previousWriter = () => ({ world, writerEpoch: 1, build: { buildId, artifactDigest: '1'.repeat(64) }, engineLaunchId: currentLaunch });
 
-  // --- CASE 1: agy omitted runs Full Access (--dangerously-skip-permissions, restores ACP default from plan) -> full-access -> switch accept-edits (asks, inbox.reply) ---
+  return {
+    officeDir, office, world, scope, leader, pm, executor, errors,
+    cmd, query, signedCmd, bootEngine, stopEngine, closeActiveHosts, previousWriter,
+    findAgent, waitUntil, readTrace, selectMode, sendAndWaitRound, openInboxItems,
+  };
+}
+
+const macTest = it.runIf(process.platform === 'darwin');
+
+macTest('drives Antigravity native permission modes and full-access vs asking switch via public commands', async () => {
+  const {
+    officeDir, office, world, scope, executor, errors,
+    cmd, query, bootEngine, stopEngine, closeActiveHosts, previousWriter,
+    findAgent, waitUntil, readTrace, selectMode, sendAndWaitRound, openInboxItems,
+  } = await createPermissionHarness('agy');
+
   await selectMode(executor, 'agy');
   await sendAndWaitRound(executor, 'discover-agy', 0);
 
@@ -548,10 +546,10 @@ macTest('drives native permission modes, agy full-access vs asking switch, Claud
 
   // Restart engine with agy reporting currentModeId='plan' on session/resume while permissionMode is omitted: resets ACP mode back to 'default' (real Full Access).
   writeFileSync(join(officeDir, 'agy-resume-plan'), '');
-  const previousWriter = { world, writerEpoch: 1, build: { buildId, artifactDigest: '1'.repeat(64) }, engineLaunchId: currentLaunch };
+  const prevWriter = previousWriter();
   await stopEngine();
   await closeActiveHosts();
-  await bootEngine([previousWriter]);
+  await bootEngine([prevWriter]);
   await sendAndWaitRound(executor, 'agy-omitted-resume', 1);
   const agyAfterOmittedResume = readTrace().filter((e: any) => e.driver === 'agy');
   expect(agyAfterOmittedResume.some((e: any) => e.event === 'session/resume' && e.currentModeId === 'plan')).toBe(true);
@@ -597,17 +595,44 @@ macTest('drives native permission modes, agy full-access vs asking switch, Claud
   const agyAskingPrompt = readTrace().findLast((e: any) => e.driver === 'agy' && e.event === 'session/prompt' && e.promptText === 'agy-asking-run');
   expect(agyAskingPrompt.argv).not.toContain('--dangerously-skip-permissions');
   expect(agyAskingPrompt.currentModeId).toBe('accept-edits');
+  expect(readTrace().findLast((e: any) => e.driver === 'agy' && e.event === 'permission_reply')?.result).toEqual({
+    outcome: { outcome: 'selected', optionId: 'yes' },
+  });
 
-  // --- CASE 2: Claude default stays default -> bypassPermissions allows unlisted Read via PreToolUse AND pauses irreversible Bash -> signed approvals.approve -> switch to auto asks via can_use_tool ---
-  expect((await signedCmd('approvals.setRules', 'approvals.rules:' + world.worldId, {
-    rules: [{ ruleId: 'deploy-prod', operation: 'Bash', parameters: { command: 'deploy-release --prod' } }],
-  }, 0)).status).toBe('applied');
+  expect(errors).toEqual([]);
+}, 30_000);
+
+macTest('drives Claude default permission mode selection and mode list via public commands', async () => {
+  const {
+    world, leader, errors,
+    query, findAgent, readTrace, selectMode, sendAndWaitRound,
+  } = await createPermissionHarness('claude');
+
+  const initialAgents = await query('agents.list', world, { view: 'agents' });
+  expect(findAgent(initialAgents, 'claude').models.permissionModes.map((m: any) => m.mode)).toEqual([
+    'default', 'acceptEdits', 'plan', 'auto', 'dontAsk', 'bypassPermissions',
+  ]);
+  expect(findAgent(initialAgents, 'claude').models.permissionModes.find((m: any) => m.isDefault)?.mode).toBe('default');
 
   await selectMode(leader, 'claude');
   await sendAndWaitRound(leader, 'claude-default-check', 0);
   const claudeDefaultLaunch = readTrace().findLast((e: any) => e.driver === 'claude' && e.event === 'prompt' && e.promptText === 'claude-default-check');
   expect(claudeDefaultLaunch.argv).toContain('--allow-dangerously-skip-permissions');
   expect(claudeDefaultLaunch.argv.join(' ')).toMatch(/--permission-mode[= ]bypassPermissions/);
+
+  expect(errors).toEqual([]);
+}, 30_000);
+
+macTest('drives Claude bypassPermissions PreToolUse brake via public commands', async () => {
+  const {
+    office, world, scope, leader, errors,
+    cmd, query, signedCmd,
+    waitUntil, readTrace, selectMode, openInboxItems,
+  } = await createPermissionHarness('claude');
+
+  expect((await signedCmd('approvals.setRules', 'approvals.rules:' + world.worldId, {
+    rules: [{ ruleId: 'deploy-prod', operation: 'Bash', parameters: { command: 'deploy-release --prod' } }],
+  }, 0)).status).toBe('applied');
 
   await selectMode(leader, 'claude', 'bypassPermissions');
   expect((await query('agents.bindings', world, { scope, view: 'agents' })).roles.find((r: any) => r.role.roleId === leader.roleId).permissionMode).toBe('bypassPermissions');
@@ -627,10 +652,14 @@ macTest('drives native permission modes, agy full-access vs asking switch, Claud
       return read;
     }
     const { rounds } = await query('conversation.readRounds', leader, {});
-    if (rounds.length >= 2 && rounds[1].terminalSourceId) return null;
+    if (rounds.length >= 1 && rounds[0].terminalSourceId) return null;
     throw Error('Waiting for PreToolUse irreversible approval card');
   });
   if (!brakeCard) throw Error('Claude bypassPermissions completed irreversible Bash without PreToolUse brake card');
+  const readReply = readTrace().find((e: any) => e.driver === 'claude' && e.event === 'pretool_reply' && e.tool === 'Read');
+  expect(readReply?.response?.subtype).toBe('success');
+  expect(readReply?.response?.response?.hookSpecificOutput?.permissionDecision).not.toBe('deny');
+  expect(readReply?.response?.response).toEqual({});
   // Before owner approves, irreversible Bash has NOT been released through PreToolUse.
   expect(readTrace().filter((e: any) => e.driver === 'claude' && e.event === 'pretool_reply' && e.tool === 'Bash')).toEqual([]);
 
@@ -641,12 +670,21 @@ macTest('drives native permission modes, agy full-access vs asking switch, Claud
   }, brakeCard.version)).status).toBe('applied');
   await waitUntil('claude bypass brake round completes', async () => {
     const { rounds } = await query('conversation.readRounds', leader, {});
-    expect(rounds).toHaveLength(2);
-    expect(rounds[1].terminalSourceId).toBeTruthy();
+    expect(rounds).toHaveLength(1);
+    expect(rounds[0].terminalSourceId).toBeTruthy();
   });
   expect(readTrace().find((e: any) => e.driver === 'claude' && e.event === 'pretool_reply' && e.tool === 'Bash')).toBeDefined();
 
-  // Switch Claude to auto -> can_use_tool ordinary Write opens execution.permissionPending card -> inbox.reply completes round.
+  expect(errors).toEqual([]);
+}, 30_000);
+
+macTest('drives Claude auto can_use_tool approvals via public commands', async () => {
+  const {
+    office, world, scope, leader, errors,
+    cmd, query,
+    waitUntil, readTrace, selectMode, openInboxItems,
+  } = await createPermissionHarness('claude');
+
   await selectMode(leader, 'claude', 'auto');
   expect(await cmd('conversation.send', world, {
     ...scope, workspace: office, recipients: [leader], mentions: [leader], messageId: randomUUID(), conversationId: leader.roleId, body: 'claude-auto-ask',
@@ -655,7 +693,7 @@ macTest('drives native permission modes, agy full-access vs asking switch, Claud
     const item = (await openInboxItems()).find(i => i.kind === 'execution.permissionPending' && i.sourceRole.roleId === leader.roleId);
     if (item) return item;
     const { rounds } = await query('conversation.readRounds', leader, {});
-    if (rounds.length >= 3 && rounds[2].terminalSourceId) return null;
+    if (rounds.length >= 1 && rounds[0].terminalSourceId) return null;
     throw Error('Waiting for Claude auto can_use_tool card');
   });
   if (!claudeAutoCard) throw Error('Claude auto completed can_use_tool without asking owner');
@@ -664,11 +702,31 @@ macTest('drives native permission modes, agy full-access vs asking switch, Claud
   }, (claudeAutoCard as any).version ?? 1)).status).toBe('applied');
   await waitUntil('claude auto round completes', async () => {
     const { rounds } = await query('conversation.readRounds', leader, {});
-    expect(rounds).toHaveLength(3);
-    expect(rounds[2].terminalSourceId).toBeTruthy();
+    expect(rounds).toHaveLength(1);
+    expect(rounds[0].terminalSourceId).toBeTruthy();
+  });
+  expect(readTrace().findLast((e: any) => e.driver === 'claude' && e.event === 'can_use_tool_reply')?.response).toMatchObject({
+    subtype: 'success',
+    response: { behavior: 'allow' },
   });
 
-  // --- CASE 3: Codex omitted lands on Full Access (danger-full-access + never), auto -> workspace-write + on-request without approvalsReviewer & forwards requests with no reason, read-only -> read-only + on-request ---
+  expect(errors).toEqual([]);
+}, 30_000);
+
+macTest('drives Codex native permission modes and approvals via public commands', async () => {
+  const {
+    office, world, scope, pm, errors,
+    cmd, query,
+    findAgent, waitUntil, readTrace, selectMode, sendAndWaitRound, openInboxItems,
+  } = await createPermissionHarness('codex');
+
+  const initialAgents = await query('agents.list', world, { view: 'agents' });
+  expect(findAgent(initialAgents, 'codex').models.permissionModes).toEqual([
+    { mode: 'read-only', displayName: expect.any(String), description: expect.any(String), asks: true },
+    { mode: 'auto', displayName: expect.any(String), description: expect.any(String), asks: true },
+    { mode: 'full-access', displayName: expect.any(String), description: expect.any(String), asks: false, isDefault: true },
+  ]);
+
   await selectMode(pm, 'codex');
   await sendAndWaitRound(pm, 'codex-default-check', 0);
   const codexDefaultThread = readTrace().findLast((e: any) => e.driver === 'codex' && e.event === 'thread/start');
@@ -707,4 +765,4 @@ macTest('drives native permission modes, agy full-access vs asking switch, Claud
   expect(codexReadOnlyThread.params).not.toHaveProperty('approvalsReviewer');
 
   expect(errors).toEqual([]);
-}, 60_000);
+}, 30_000);

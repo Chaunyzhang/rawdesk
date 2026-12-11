@@ -44,7 +44,6 @@ if (driver === 'claude') {
   const sessionId = argValue('--resume') || argValue('--session-id') || 'claude-sess';
   let callbackId;
   let initialized = false;
-  let pendingHook;
   const controlWaiters = new Map();
 
   const requestControl = (requestId, request) => new Promise(resolve => {
