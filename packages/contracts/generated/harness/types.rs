@@ -129,8 +129,8 @@ pub struct HarnessSelection {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
 
-    /// The Agent's permission mode, by the ID its driver exposes; null clears it, so the Agent
-    /// starts in its default mode (marked by isDefault, Full Access).
+    /// The Agent's own permission mode, by the ID the Agent reports; null clears it, so the
+    /// Agent starts in its usual setup and RawDesk answers its permission questions.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
 
@@ -1487,8 +1487,8 @@ pub struct SelectAgentParams {
 
     pub occupancy_generation: i64,
 
-    /// The Agent's permission mode, by the ID its driver exposes; null clears it, so the Agent
-    /// starts in its default mode (marked by isDefault, Full Access).
+    /// The Agent's own permission mode, by the ID the Agent reports; null clears it, so the
+    /// Agent starts in its usual setup and RawDesk answers its permission questions.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
 
@@ -1520,8 +1520,8 @@ pub struct AgentBinding {
 
     pub occupancy_generation: i64,
 
-    /// The Agent's permission mode, by the ID its driver exposes; null clears it, so the Agent
-    /// starts in its default mode (marked by isDefault, Full Access).
+    /// The Agent's own permission mode, by the ID the Agent reports; null clears it, so the
+    /// Agent starts in its usual setup and RawDesk answers its permission questions.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
 
@@ -1899,8 +1899,8 @@ pub struct RoleAgentBinding {
 
     pub occupancy_generation: i64,
 
-    /// The Agent's permission mode, by the ID its driver exposes; null clears it, so the Agent
-    /// starts in its default mode (marked by isDefault, Full Access).
+    /// The Agent's own permission mode, by the ID the Agent reports; null clears it, so the
+    /// Agent starts in its usual setup and RawDesk answers its permission questions.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
 

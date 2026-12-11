@@ -56,27 +56,29 @@ async function open(options: { permissionMode?: string; resume?: string;
   return { booting, observed, outgoing };
 }
 
-it('reports only verified asking agy modes (default and plan) and filters out accept-edits and auto', async () => {
+it('reports all agy ACP modes plus full-access while keeping default marked isDefault', async () => {
   const { booting, observed } = await open();
   await booting;
   expect(observed[0]!.permissionModes).toEqual([
-    { mode: 'default', displayName: 'Default', description: 'Ask before edits and commands.', asks: true },
+    { mode: 'default', displayName: 'Default', description: 'Ask before edits and commands.', asks: true, isDefault: true },
+    { mode: 'accept-edits', displayName: 'Accept edits', asks: true },
+    { mode: 'auto', displayName: 'Auto', description: 'Approve edits and safe commands; ask before irreversible actions.', asks: true },
     { mode: 'plan', displayName: 'Plan', asks: true },
-    { mode: 'full-access', displayName: 'Full Access', description: '这一档下 Antigravity 自己执行的命令不经审批', asks: false, isDefault: true }]);
+    { mode: 'full-access', displayName: 'Full Access', description: '这一档下 Antigravity 自己执行的命令不经审批', asks: false }]);
 });
 
-it('switches to a verified chosen mode after opening, sends nothing when already in it, and rejects unverified modes', async () => {
-  const chosen = await open({ permissionMode: 'plan', setMode: { result: {} } });
-  await chosen.booting;
-  expect(chosen.outgoing.map(frame => frame.method)).toEqual(['initialize', 'session/new', 'session/set_mode']);
+it('switches to any reported ACP mode after opening, sends nothing when already in it, and rejects unlisted modes', async () => {
+  for (const mode of ['plan', 'accept-edits', 'auto']) {
+    const chosen = await open({ permissionMode: mode, setMode: { result: {} } });
+    await chosen.booting;
+    expect(chosen.outgoing.map(frame => frame.method)).toEqual(['initialize', 'session/new', 'session/set_mode']);
+  }
   const same = await open({ permissionMode: 'default' });
   await same.booting;
   expect(same.outgoing.map(frame => frame.method)).toEqual(['initialize', 'session/new']);
-  for (const unverified of ['auto', 'accept-edits']) {
-    const rejected = await open({ permissionMode: unverified });
-    await expect(rejected.booting).rejects.toThrow('ACP mode not available');
-    expect(rejected.outgoing.map(frame => frame.method)).toEqual(['initialize', 'session/new']);
-  }
+  const rejected = await open({ permissionMode: 'nonexistent' });
+  await expect(rejected.booting).rejects.toThrow('ACP mode not available');
+  expect(rejected.outgoing.map(frame => frame.method)).toEqual(['initialize', 'session/new']);
 });
 
 it('fails the opening when agy refuses the chosen mode', async () => {
@@ -84,11 +86,10 @@ it('fails the opening when agy refuses the chosen mode', async () => {
   await expect(booting).rejects.toThrow();
 });
 
-it('switches a resumed agy session back to its default mode when no permissionMode is chosen', async () => {
-  const restored = await open({ resume: 'session-R', currentModeId: 'plan',
-    expectedMode: 'default', setMode: { result: {} } });
+it('leaves a resumed agy session in its current mode when no permissionMode is chosen', async () => {
+  const restored = await open({ resume: 'session-R', currentModeId: 'plan' });
   await restored.booting;
-  expect(restored.outgoing.map(frame => frame.method)).toEqual(['initialize', 'session/resume', 'session/set_mode']);
+  expect(restored.outgoing.map(frame => frame.method)).toEqual(['initialize', 'session/resume']);
 
   const alreadyDefault = await open({ resume: 'session-R', currentModeId: 'default' });
   await alreadyDefault.booting;

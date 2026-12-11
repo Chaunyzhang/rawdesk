@@ -4,9 +4,9 @@ import { nonEmptyString, object } from './events.js';
 export const agyArguments = ['acp', '--stdio', '--disable-telemetry', '--include-default-customizations=false'] as const;
 export const agyFullAccessArgument = '--dangerously-skip-permissions';
 
-// Host agy ACP implements Full Access via launch flag while keeping ACP session mode at default; probes use agyArguments only.
+// Host agy ACP implements Full Access via launch flag while keeping ACP session mode at default; omitted leaves agy's own default unchanged.
 export function agyLaunchArguments(permissionMode?: string): string[] {
-  return permissionMode === undefined || permissionMode === 'full-access'
+  return permissionMode === 'full-access'
     ? [...agyArguments, agyFullAccessArgument]
     : [...agyArguments];
 }

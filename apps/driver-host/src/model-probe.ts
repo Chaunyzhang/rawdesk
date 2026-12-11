@@ -127,7 +127,7 @@ export async function queryInstalledModels(input: string) {
     permissionModes = claudePermissionModes;
   } else if (config.driverId === 'codex') {
     models = await codexModels(config, cwd, timeoutMs);
-    permissionModes = codexPermissionModes.map(({ sandbox: _sandbox, ...mode }) => mode);
+    permissionModes = codexPermissionModes.map(({ sandbox: _sandbox, approvalPolicy: _approvalPolicy, ...mode }) => mode);
   } else if (config.driverId === 'agy') {
     ({ models, permissionModes } = await agyModels(config, cwd, timeoutMs));
   } else throw Error('This Agent has no model query');

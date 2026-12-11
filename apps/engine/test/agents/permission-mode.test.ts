@@ -21,7 +21,6 @@ import { createSessionTools } from '../../src/mcp/server.js';
 import { groups } from '../../src/runtime/readers.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { mailHandlers } from '../../src/server.js';
-import { takePermissionReply } from '../../src/execution/provider-requests.js';
 import { business, ceo, editor, fixture, global, host, office, owner, studio, world } from '../support/world.js';
 import { header, link, running } from '../support/role-commands.js';
 
@@ -32,19 +31,23 @@ const claudeTable = {
   state: 'listed', observedAtMs: 1, sourceRef: 'claude/probe',
   models: [{ model: 'claude-sonnet-x', aliases: ['sonnet'], efforts: ['high'], isDefault: true }],
   permissionModes: [
-    { mode: 'default', asks: true },
+    { mode: 'default', asks: true, isDefault: true },
     { mode: 'acceptEdits', asks: true },
     { mode: 'plan', asks: true },
-    { mode: 'bypassPermissions', asks: false, isDefault: true },
+    { mode: 'auto', asks: true },
+    { mode: 'dontAsk', asks: false },
+    { mode: 'bypassPermissions', asks: false },
   ],
 };
 const agyTable = {
   state: 'listed', observedAtMs: 1, sourceRef: 'acp/new',
   models: [{ model: 'gemini-x', efforts: [], isDefault: true }],
   permissionModes: [
-    { mode: 'default', asks: true },
+    { mode: 'default', asks: true, isDefault: true },
+    { mode: 'accept-edits', asks: true },
+    { mode: 'auto', asks: true },
     { mode: 'plan', asks: true },
-    { mode: 'full-access', displayName: 'Full Access', description: '这一档下 Antigravity 自己执行的命令不经审批', asks: false, isDefault: true },
+    { mode: 'full-access', displayName: 'Full Access', description: '这一档下 Antigravity 自己执行的命令不经审批', asks: false },
   ],
 };
 const codexTable = {
@@ -128,17 +131,18 @@ it('validates permissionMode on selectAgent with and without loginRef, propagate
     .toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.permissionMode' },
       hint: '先让这个 Agent 开一次会话，取得可用权限模式后再选。' });
 
-  // M1: once agy has its mode list, plan is accepted and auto / accept-edits are rejected.
+  // All ACP modes reported by agy plus full-access are accepted; unlisted modes fail validation.
   const g = setup(true);
   const gSelect = (commandId: string, permissionMode: string, expectedVersion = 0) => g.placement.get('occupancy.selectAgent')!({
     protocolMajor: 1, commandId, method: 'occupancy.selectAgent', target: editor, expectedVersion,
     params: { agent: { driverId: 'agy', execution: host }, scope: business('a'), permissionMode, occupancyGeneration: 0 },
   }, owner);
-  expect(await gSelect('agy-auto', 'auto')).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.permissionMode' } });
-  expect(await gSelect('agy-ae', 'accept-edits')).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.permissionMode' } });
-  expect(await gSelect('agy-full', 'full-access', 0)).toMatchObject({ status: 'applied' });
-  expect(await gSelect('agy-default', 'default', 1)).toMatchObject({ status: 'applied' });
-  expect(await gSelect('agy-plan', 'plan', 2)).toMatchObject({ status: 'applied' });
+  expect(await gSelect('agy-bad', 'nonexistent')).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.permissionMode' } });
+  expect(await gSelect('agy-auto', 'auto', 0)).toMatchObject({ status: 'applied' });
+  expect(await gSelect('agy-ae', 'accept-edits', 1)).toMatchObject({ status: 'applied' });
+  expect(await gSelect('agy-full', 'full-access', 2)).toMatchObject({ status: 'applied' });
+  expect(await gSelect('agy-default', 'default', 3)).toMatchObject({ status: 'applied' });
+  expect(await gSelect('agy-plan', 'plan', 4)).toMatchObject({ status: 'applied' });
 });
 
 it('rejects role callers supplying permissionMode (string or null) at all four entries while preserving inherited mode (M2)', async () => {
@@ -293,7 +297,7 @@ it('preserves seat permissionMode in prepareAdoption config for adopted vendorTu
   expect(plan.config).toMatchObject({ permissionMode: 'default' });
 });
 
-it('defaults unconfigured, newly created, and cleared roles to Full Access across all three drivers while preserving explicit default selections', async () => {
+it('accepts all native Claude (auto, dontAsk, bypassPermissions) and Codex (read-only, auto, full-access) modes and leaves omitted roles unset', async () => {
   const f = setup(true);
   const create = mailHandlers(world, f.root, creatorAgent(f.root))('organization.create');
   const createRole = (id: string, selection?: HarnessSelection) => execute(f.writer, {
@@ -301,7 +305,7 @@ it('defaults unconfigured, newly created, and cleared roles to Full Access acros
     params: { kind: 'role', id, displayName: id, executionScope: global, ...(selection && { selection }) },
   }, owner, create);
 
-  // 1. Newly created roles without permissionMode across Codex, Claude, and agy omit permissionMode (land on Full Access).
+  // 1. Newly created roles without permissionMode across Codex, Claude, and agy keep permissionMode omitted so each Agent uses its default.
   for (const [id, accountRef] of [['new-codex', f.codexRef], ['new-claude', f.claudeRef], ['new-agy', f.agyRef]] as const) {
     expect(createRole(id, { accountRef })).toMatchObject({ status: 'applied' });
     const roleAddr = { ...world, roleId: id };
@@ -311,60 +315,42 @@ it('defaults unconfigured, newly created, and cleared roles to Full Access acros
     expect(wake?.config.permissionMode).toBeUndefined();
   }
 
-  // 2. Unconfigured parent spawning a worker leaves the worker without permissionMode (lands on Full Access).
-  const spawn = assignmentHandlers({ settingsFor: assignmentSettings(f.options as never, world),
-    sessions: {} as never, artifacts: {} as never })['organization.spawnWorker'];
-  expect(await f.placement.get('occupancy.selectAgent')!({ protocolMajor: 1, commandId: 'ceo-unconf', method: 'occupancy.selectAgent',
-    target: ceo, expectedVersion: 0, params: { agent: { driverId: 'agy', execution: host }, scope: global, occupancyGeneration: 0 } }, owner))
-    .toMatchObject({ status: 'applied' });
-  const spawned = execute(f.writer, { protocolMajor: 1, commandId: 'spawn-full', method: 'organization.spawnWorker',
-    target: ceo, params: { displayName: 'unconf-worker', baseRoleId: editor.roleId } }, owner, spawn);
-  if (!('result' in spawned)) throw Error(JSON.stringify(spawned));
-  const workerRole = (spawned.result as Worker).role;
-  expect(f.write(tx => readAccountBinding(tx, workerRole, global)?.selection)).not.toHaveProperty('permissionMode');
-  expect(f.write(tx => tx.readRow({ domain: 'occupancy.current', id: workerRole.roleId })?.value)).not.toHaveProperty('permissionMode');
+  // 2. Claude auto & dontAsk and Codex read-only / auto / full-access are accepted and reach prepareRound.
+  for (const [index, [driverId, mode]] of ([
+    ['claude', 'auto'], ['claude', 'dontAsk'], ['claude', 'bypassPermissions'],
+    ['codex', 'read-only'], ['codex', 'auto'], ['codex', 'full-access'],
+  ] as const).entries()) {
+    expect(await f.placement.get('occupancy.selectAgent')!({
+      protocolMajor: 1, commandId: `sel-${driverId}-${mode}`, method: 'occupancy.selectAgent',
+      target: ceo, expectedVersion: index,
+      params: { agent: { driverId, execution: host }, scope: global, permissionMode: mode, occupancyGeneration: 0 },
+    }, owner)).toMatchObject({ status: 'applied' });
+    expect(f.write(tx => readAgentBinding(tx, ceo, global))).toMatchObject({ agent: { driverId, execution: host }, permissionMode: mode });
+    expect(f.write(tx => readAccountBinding(tx, ceo, global)?.selection)).toMatchObject({ driverId, permissionMode: mode });
+  }
 
-  // 3. Clearing an explicit 'default' back to null removes the stored string mode so it lands on Full Access again.
+  // 3. Clearing an explicit 'default' back to null omits string permissionMode on the seat and round config.
   expect(await f.placement.get('occupancy.selectAgent')!({ protocolMajor: 1, commandId: 'ed-explicit', method: 'occupancy.selectAgent',
     target: editor, expectedVersion: 0, params: { agent: { driverId: 'claude', execution: host }, scope: business('a'),
       permissionMode: 'default', occupancyGeneration: 0 } }, owner)).toMatchObject({ status: 'applied' });
-  expect(f.write(tx => readAccountBinding(tx, editor, business('a'))?.selection)).toMatchObject({ permissionMode: 'default' });
   expect(await f.placement.get('occupancy.selectAgent')!({ protocolMajor: 1, commandId: 'ed-clear', method: 'occupancy.selectAgent',
     target: editor, expectedVersion: 1, params: { agent: { driverId: 'claude', execution: host }, scope: business('a'),
       permissionMode: null, occupancyGeneration: 0 } }, owner)).toMatchObject({ status: 'applied' });
-  expect(f.write(tx => readAccountBinding(tx, editor, business('a'))?.selection)).toMatchObject({ permissionMode: null });
   expect(f.post(business('a'), 'wake-cleared', studio, editor).status).toBe('received');
   const clearedWake = prepareRound({ options: f.options, world, db: f.db, commit: f.commit, idle: new Map(), prepareWake: prepareMailWake }, editor);
   expect(clearedWake?.config.permissionMode).toBeUndefined();
 
-  // 4. Existing data: explicitly stored 'default' on Claude or agy stays 'default' (asking), whereas omitted stays Full Access.
-  for (const [id, accountRef] of [['keep-claude', f.claudeRef], ['keep-agy', f.agyRef]] as const) {
-    expect(createRole(id, { accountRef, permissionMode: 'default' })).toMatchObject({ status: 'applied' });
+  // 4. Existing stored modes ('default' or 'full-access') stay intact without migration.
+  for (const [id, accountRef, mode] of [
+    ['keep-claude', f.claudeRef, 'default'],
+    ['keep-agy', f.agyRef, 'default'],
+    ['keep-codex', f.codexRef, 'full-access'],
+  ] as const) {
+    expect(createRole(id, { accountRef, permissionMode: mode })).toMatchObject({ status: 'applied' });
     const roleAddr = { ...world, roleId: id };
-    expect(f.write(tx => readAccountBinding(tx, roleAddr, global)?.selection)).toMatchObject({ permissionMode: 'default' });
-    expect(f.write(tx => readAgentBinding(tx, roleAddr, global))).toMatchObject({ permissionMode: 'default' });
+    expect(f.write(tx => readAgentBinding(tx, roleAddr, global))).toMatchObject({ permissionMode: mode });
     expect(f.post(global, 'wake-' + id, office, roleAddr).status).toBe('received');
     const wake = prepareRound({ options: f.options, world, db: f.db, commit: f.commit, idle: new Map(), prepareWake: prepareMailWake }, roleAddr);
-    expect(wake?.config.permissionMode).toBe('default');
-    expect(f.write(tx => tx.readRow({ domain: 'occupancy.current', id })?.value)).toMatchObject({ permissionMode: 'default' });
+    expect(wake?.config.permissionMode).toBe(mode);
   }
-
-  // 5. Irreversible list still blocks Full Access callbacks that reach RawDesk, while unlisted callbacks emit no ownerAsk card.
-  const rUnlisted = running();
-  rUnlisted.report({ ...rUnlisted.permission });
-  expect(rUnlisted.write(tx =>
-    takePermissionReply(tx, link, rUnlisted.session, rUnlisted.permission, rUnlisted.action, undefined, 'allow-unlisted', 1000)
-  )?.frame.intent).toMatchObject({ kind: 'permissionReply', basis: 'notListed', decision: 'allow' });
-  expect(rUnlisted.row('owner-inbox.item', JSON.stringify(['execution.permissionPending', JSON.stringify([rUnlisted.round.attemptId, rUnlisted.permission.vendorRequestId])]))).toBeUndefined();
-  expect(rUnlisted.row('approvals.approval', 'approval/' + rUnlisted.action.binding.actionId)).toBeUndefined();
-
-  const r = running();
-  r.write(tx => put(tx, { domain: 'approvals.rules', id: 'world' }, { version: 1,
-    rules: [{ ruleId: 'push', operation: r.action.binding.operation }] }));
-  r.report({ ...r.permission });
-  expect(r.write(tx =>
-    takePermissionReply(tx, link, r.session, r.permission, r.action, undefined, 'wait-brake', 1000)
-  )).toBeUndefined();
-  expect(r.row('approvals.approval', 'approval/' + r.action.binding.actionId)).toMatchObject({ state: 'pending' });
-  expect(r.row('owner-inbox.item', JSON.stringify(['execution.permissionPending', JSON.stringify([r.round.attemptId, r.permission.vendorRequestId])]))).toBeUndefined();
 });

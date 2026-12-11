@@ -1,4 +1,4 @@
-import { codexAsksOwner, codexSandbox, codexThreadPolicy } from './capabilities.js';
+import { codexAsksOwner, codexThreadSettings } from './capabilities.js';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { canonicalJson } from '@rawdesk/contracts/base';
@@ -41,9 +41,10 @@ export class CodexResumeRefused extends Error {
 export async function openCodexThread(io: CodexStdio, settings: ThreadSettings, resumeId?: string) {
   const { roleMcp, skillPaths } = settings;
   const baseInstructions = [settings.baseInstructions, ...skillPaths].join('\n');
+  const { sandbox, approvalPolicy } = codexThreadSettings(settings.permissionMode);
   const { result, evidence } = await io.request(resumeId ? 'thread/resume' : 'thread/start', {
     ...(resumeId && { threadId: resumeId }), cwd: settings.cwd, ...(settings.model && { model: settings.model }),
-    ...codexThreadPolicy, sandbox: codexSandbox(settings.permissionMode), baseInstructions,
+    approvalPolicy, sandbox, baseInstructions,
     config: {
       ['mcp_servers.' + roleMcp.name]: { url: roleMcp.url, enabled: true },
       'features.default_mode_request_user_input': false,
@@ -237,7 +238,7 @@ export class CodexAppServer implements TrustedExecutionPort {
         report = { kind: 'driver.formPending', ...base, session: this.host.session, fields: questions };
       } else if (permissionMethods.has(method)) {
         report = { kind: 'driver.approvalPending', ...base, toolCallId: string(p.itemId), toolName: method, input: p,
-          ...(codexAsksOwner(this.permissionMode, method, p) && { ownerAsk: true as const }) };
+          ...(codexAsksOwner(this.permissionMode) && { ownerAsk: true as const }) };
       } else return this.unsupported(frame, evidence, binding.target);
       const prior = this.pending.get(vendorRequestId);
       if (prior && !prior.closed) {

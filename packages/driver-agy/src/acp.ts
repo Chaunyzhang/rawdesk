@@ -124,7 +124,7 @@ export class AgyConnection implements TrustedExecutionPort {
     return this.request({ method: 'session/set_model', sessionId }, { sessionId, modelId });
   }
 
-  // ACP session modes: only modes retained in s.modes (filtered by models.ts) may be selected.
+  // ACP session modes: any mode listed in availableModes (kept verbatim in s.modes) may be selected.
   setMode(sessionId: string, modeId: string) {
     const s = this.sessions.get(sessionId);
     if (!s || s.active || s.recovery || s.changing || s.ambiguousTail || !s.modes?.includes(modeId))

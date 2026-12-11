@@ -60,8 +60,8 @@ export type HarnessSelection = {
     driverId?:  string;
     model?:     null | string;
     /**
-     * The Agent's permission mode, by the ID its driver exposes; null clears it, so the Agent
-     * starts in its default mode (marked by isDefault, Full Access).
+     * The Agent's own permission mode, by the ID the Agent reports; null clears it, so the
+     * Agent starts in its usual setup and RawDesk answers its permission questions.
      */
     permissionMode?: null | string;
     /**
@@ -813,8 +813,8 @@ export type SelectAgentParams = {
     model?:              null | string;
     occupancyGeneration: number;
     /**
-     * The Agent's permission mode, by the ID its driver exposes; null clears it, so the Agent
-     * starts in its default mode (marked by isDefault, Full Access).
+     * The Agent's own permission mode, by the ID the Agent reports; null clears it, so the
+     * Agent starts in its usual setup and RawDesk answers its permission questions.
      */
     permissionMode?: null | string;
     /**
@@ -835,8 +835,8 @@ export type AgentBinding = {
     model?:              null | string;
     occupancyGeneration: number;
     /**
-     * The Agent's permission mode, by the ID its driver exposes; null clears it, so the Agent
-     * starts in its default mode (marked by isDefault, Full Access).
+     * The Agent's own permission mode, by the ID the Agent reports; null clears it, so the
+     * Agent starts in its usual setup and RawDesk answers its permission questions.
      */
     permissionMode?: null | string;
     /**
@@ -1023,8 +1023,8 @@ export type RoleAgentBinding = {
     model?:              null | string;
     occupancyGeneration: number;
     /**
-     * The Agent's permission mode, by the ID its driver exposes; null clears it, so the Agent
-     * starts in its default mode (marked by isDefault, Full Access).
+     * The Agent's own permission mode, by the ID the Agent reports; null clears it, so the
+     * Agent starts in its usual setup and RawDesk answers its permission questions.
      */
     permissionMode?: null | string;
     /**

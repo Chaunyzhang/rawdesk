@@ -165,7 +165,6 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
   let launch: ClaudeLaunchEvidence | undefined;
   let nativeSessionId: string | undefined;
   const maxBudgetUsd = claudeMaxBudgetUsd(config.apiBudget);
-  const permissionMode = (config.permissionMode ?? 'bypassPermissions') as PermissionMode;
   const sdk = (config.testQuery ?? query)({ prompt: input, options: {
     ...(config.resumeSession ? { resume: sessionId } : { sessionId }), cwd: config.cwd, pathToClaudeCodeExecutable: config.executable,
     ...(callbacks.hooks && { hooks: callbacks.hooks }),
@@ -173,9 +172,9 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
     // The append belongs to this query. To change it, reopen at a round
     // boundary with the new settings and resume the original session.
     ...(config.model && { model: config.model }), ...(config.reasoningEffort && { effort: config.reasoningEffort as EffortLevel }),
-    // Omitted permissionMode defaults to bypassPermissions (Full Access); PreToolUse still checks the owner's irreversible list first.
-    permissionMode,
-    ...(permissionMode === 'bypassPermissions' && { allowDangerouslySkipPermissions: true }),
+    // The SDK passes it as --permission-mode; bypassPermissions also needs the explicit opt-in.
+    ...(config.permissionMode && { permissionMode: config.permissionMode as PermissionMode }),
+    ...(config.permissionMode === 'bypassPermissions' && { allowDangerouslySkipPermissions: true }),
     systemPrompt: { type: 'preset', preset: 'claude_code', append: config.systemPrompt },
     tools: { type: 'preset', preset: 'claude_code' }, disallowedTools: ['AskUserQuestion'], mcpServers: {}, strictMcpConfig: true, settingSources: [],
     settings: { autoMemoryEnabled: false }, includePartialMessages: true,

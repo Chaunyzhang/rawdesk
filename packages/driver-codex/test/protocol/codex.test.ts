@@ -115,11 +115,11 @@ it('uses the same thread for settings and resume, returning the history only to 
   await initializeCodex(io);
   expect(io.initialized).toHaveBeenCalledOnce();
   const history = [{ id: 'old', items: [{ type: 'commandExecution' }] }];
-  vi.mocked(io.request).mockResolvedValue({ result: { thread: { id: 't', turns: history }, approvalPolicy: 'untrusted' }, evidence });
+  vi.mocked(io.request).mockResolvedValue({ result: { thread: { id: 't', turns: history }, approvalPolicy: 'never' }, evidence });
   const result = await openCodexThread(io, settings, 't');
   expect(result.history).toEqual(history);
   expect(io.request).toHaveBeenCalledWith('thread/resume', expect.objectContaining({ threadId: 't',
-    approvalPolicy: 'untrusted', sandbox: 'danger-full-access', baseInstructions: 'new instructions\n/work/SKILL.md' }));
+    approvalPolicy: 'never', sandbox: 'danger-full-access', baseInstructions: 'new instructions\n/work/SKILL.md' }));
   await driver.setModel('new');
   await driver.reloadMcp();
   expect(io.request).toHaveBeenCalledWith('thread/settings/update', { threadId: 't', model: 'new' });
