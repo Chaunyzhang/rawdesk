@@ -273,6 +273,78 @@ export const operations = {
       "call"
     ],
     "mcp": "tools_call"
+  },
+  "mcp.list": {
+    "description": "List the MCP servers registered in this world and which of them each role uses.",
+    "kind": "query",
+    "owner": "extensions",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/WorldAddress",
+    "params": "#/definitions/ListToolServersParams",
+    "result": "#/definitions/ToolServerRegistry",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "mcp",
+      "list"
+    ],
+    "mcp": "mcp_list"
+  },
+  "mcp.setServer": {
+    "description": "Register an MCP server in this world, or change one. expectedVersion 0 registers a new name. Secrets go in by credential name only; the owner grants the credential.",
+    "kind": "command",
+    "owner": "extensions",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/WorldAddress",
+    "params": "#/definitions/SetToolServerParams",
+    "result": "#/definitions/ToolServerEntry",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "mcp",
+      "set-server"
+    ],
+    "mcp": "mcp_set_server"
+  },
+  "mcp.removeServer": {
+    "description": "Remove an MCP server from this world. Roles that used it stop using it.",
+    "kind": "command",
+    "owner": "extensions",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/WorldAddress",
+    "params": "#/definitions/RemoveToolServerParams",
+    "result": "#/definitions/RemovedToolServer",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "mcp",
+      "remove-server"
+    ],
+    "mcp": "mcp_remove_server"
+  },
+  "mcp.select": {
+    "description": "Choose which registered MCP servers the target role uses, from its next round. Servers left out are not connected.",
+    "kind": "command",
+    "owner": "extensions",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/RoleAddress",
+    "params": "#/definitions/SelectToolServersParams",
+    "result": "#/definitions/RoleToolServers",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "mcp",
+      "select"
+    ],
+    "mcp": "mcp_select"
   }
 } as const;
 
@@ -356,5 +428,25 @@ export interface OperationTypes {
     target: import("./types.js").PluginToolTarget;
     params: import("./types.js").CallPluginToolParams;
     result: import("./types.js").CallPluginToolResult;
+  };
+  "mcp.list": {
+    target: import("../base/types.js").WorldAddress;
+    params: Record<string, never>;
+    result: import("./types.js").ToolServerRegistry;
+  };
+  "mcp.setServer": {
+    target: import("../base/types.js").WorldAddress;
+    params: import("./types.js").SetToolServerParams;
+    result: import("./types.js").ToolServerEntry;
+  };
+  "mcp.removeServer": {
+    target: import("../base/types.js").WorldAddress;
+    params: import("./types.js").RemoveToolServerParams;
+    result: import("./types.js").RemovedToolServer;
+  };
+  "mcp.select": {
+    target: import("../base/types.js").RoleAddress;
+    params: import("./types.js").SelectToolServersParams;
+    result: import("./types.js").RoleToolServers;
   };
 }

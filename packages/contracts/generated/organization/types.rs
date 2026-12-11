@@ -3,6 +3,132 @@
 use serde::{Serialize, Deserialize};
 use std::collections::HashMap;
 
+pub type ToolServerName = String;
+
+/// servers sorted by name; roles lists the live roles that chose at least once, sorted by
+/// roleId.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolServerRegistry {
+    pub roles: Vec<RoleToolServers>,
+
+    pub servers: Vec<ToolServerEntry>,
+}
+
+/// servers are names in the registry, sorted. version 0 means the role never chose and uses
+/// none.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleToolServers {
+    pub role_id: String,
+
+    pub servers: Vec<String>,
+
+    pub version: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolServerEntry {
+    pub server: ToolServer,
+
+    pub version: i64,
+}
+
+/// stdio starts command with args on the computer that runs the role; http connects to url.
+/// Each env or header name appears once.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolServer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub args: Option<Vec<String>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env: Option<Vec<ToolServerEnv>>,
+
+    pub name: String,
+
+    pub transport: Transport,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub headers: Option<Vec<ToolServerHeader>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// An environment variable of a local server: plain text for settings that are not secret,
+/// or a credential by name.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolServerEnv {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential_ref: Option<String>,
+
+    pub name: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// An HTTP header of a remote server: plain text for values that are not secret, or a
+/// credential by name.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolServerHeader {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential_ref: Option<String>,
+
+    pub name: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Transport {
+    Http,
+
+    Stdio,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ListToolServersParams {
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetToolServerParams {
+    pub expected_version: i64,
+
+    pub server: ToolServer,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveToolServerParams {
+    pub expected_version: i64,
+
+    pub name: String,
+}
+
+/// roles are the roles that stopped using the server, sorted.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemovedToolServer {
+    pub name: String,
+
+    pub roles: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectToolServersParams {
+    pub expected_version: i64,
+
+    pub servers: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApplyOrgStep {
