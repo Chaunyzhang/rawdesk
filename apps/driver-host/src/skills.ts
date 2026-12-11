@@ -28,15 +28,15 @@ interface PreparedSkill {
 }
 
 function uniqueSkillDirectoryName(name: string, index: number, usedNames: Set<string>): string {
-  const sanitized = name.replace(/[^A-Za-z0-9_.-]+/g, '-').replace(/^-+|-+$/g, '');
-  const base = !sanitized || sanitized === '.' || sanitized === '..' ? `skill-${index + 1}` : sanitized;
+  const sanitized = name.replace(/[^A-Za-z0-9_.-]+/g, '-').replace(/^[.-]+|[.-]+$/g, '');
+  const base = !sanitized ? `skill-${index + 1}` : sanitized;
   let candidate = base;
   let suffix = 2;
-  while (usedNames.has(candidate)) {
+  while (usedNames.has(candidate.toLowerCase())) {
     candidate = `${base}-${suffix}`;
     suffix++;
   }
-  usedNames.add(candidate);
+  usedNames.add(candidate.toLowerCase());
   return candidate;
 }
 

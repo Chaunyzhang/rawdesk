@@ -237,7 +237,7 @@ export function prepareAdoption({ db, idle, prepareWake, now = Date.now }: Adopt
     occupancyGeneration: seat.occupancyGeneration };
   const request: WakeRequest = {
     round, tree: row.tree, workspace, ...(parent.intent.launchProfile && { launchProfile: parent.intent.launchProfile }),
-    credentialRefs: Object.keys(credentials), vendorTurn: { id: vendorTurnId, parentRound: row.parentRound, scope: seatScope,
+    credentialRefs: Object.keys(credentials), credentialScope: seatScope, vendorTurn: { id: vendorTurnId, parentRound: row.parentRound,
       commandId: parent.intent.commandId },
     estimate: {
       intentId: unsent?.intentId ?? orderedUuid(), currency: profile.currency, estimatedMicros: profile.estimatedMicros,

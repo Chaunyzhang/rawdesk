@@ -93,7 +93,7 @@ function prepareSummaryInput({ options, db, idle, now = Date.now }: Pick<LocalRo
   const request: WakeRequest = {
     round, ...(resume && { resume }), summary: { handoffId: summary.handoffId, nowMs: now() },
     tree: reuse?.tree ?? { treeId: orderedUuid(), launchId: orderedUuid(), treeGeneration: 1 },
-    workspace, ...(config.account && { launchProfile: config }), credentialRefs: Object.keys(credentials), estimate: {
+    workspace, ...(config.account && { launchProfile: config }), credentialRefs: Object.keys(credentials), credentialScope: seatScope, estimate: {
       intentId: orderedUuid(), currency: config.currency,
       estimatedMicros: config.estimatedMicros, ...(config.estimatedCredits && { estimatedCredits: config.estimatedCredits }),
       windows: summaryWindows, basis: {
@@ -233,7 +233,7 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
   const request: WakeRequest = {
     round, ...(resume && { resume }), ...(trigger && { occurrence: trigger }), ...(mailWake && { mailSelection: mailWake }),
     tree: unsent?.tree ?? reuse?.tree ?? { treeId: orderedUuid(), launchId: orderedUuid(), treeGeneration: 1 },
-    workspace, roleInput: input, ...(appointed && { launchProfile: config }), credentialRefs: Object.keys(credentials), estimate: {
+    workspace, roleInput: input, ...(appointed && { launchProfile: config }), credentialRefs: Object.keys(credentials), credentialScope: seatScope, estimate: {
       intentId: unsent?.intentId ?? orderedUuid(), currency: config.currency,
       estimatedMicros: config.estimatedMicros, ...(config.estimatedCredits && { estimatedCredits: config.estimatedCredits }),
       windows: resolvedWindows, basis: {
