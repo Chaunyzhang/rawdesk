@@ -276,6 +276,11 @@ pub struct OwnerChallenge {
 
     pub request: ChallengeRequest,
 
+    /// Display names for role IDs referenced in a settings challenge, supplied by the issuing
+    /// world.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role_names: Option<HashMap<String, String>>,
+
     pub world: WorldAddress,
 }
 

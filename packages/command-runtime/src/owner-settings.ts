@@ -52,10 +52,16 @@ function applyItem(tx: TransactionReader, command: Save, item: SettingsChange, d
       return { version: expectedVersion + 1, changes: grantChanges(tx, grant, decision(grantTargetId(grant))) };
     }
     case 'notifications.configure': {
+      const before = item.before as NotificationSettings;
+      const next = params as NotificationSettings;
+      if ((next.events !== undefined && before.events === undefined) ||
+          (next.mutedRoles !== undefined && before.mutedRoles === undefined)) {
+        throw new OwnerDenial('INVALID_ARGUMENT', 'before');
+      }
       const previous = notificationStatus(tx);
-      // A before without events or mutedRoles was read before they existed and does not compare them.
-      checkPrevious({ ...item, before: fullSettings(item.before as NotificationSettings, previous.settings) }, previous.version, previous.settings);
-      const { result, rows } = configureNotifications(tx, params as NotificationSettings);
+      // An older caller that omits events and mutedRoles in both before and params leaves them unchanged.
+      checkPrevious({ ...item, before: fullSettings(before, previous.settings) }, previous.version, previous.settings);
+      const { result, rows } = configureNotifications(tx, next);
       return { version: result.version, changes: { rows } };
     }
   }

@@ -125,18 +125,27 @@ it.runIf(process.platform === 'darwin')('executes rebuilt macOS RawDeskKeyAgent 
       return { details, binding, cppChallenge: mk(cppReg.controlId), macChallenge: mk('owner') };
     };
 
+    const workerUuid = '84a3c0eb-4d55-4ae3-bd9c-ca060927e855';
+    const fallbackUuid = '11111111-1111-4111-8111-111111111111';
+    const events = { ownerAction: true, done: false, problems: true, system: false };
     const batchChanges = [
       { method: 'budget.setLimit', expectedVersion: 2, before: { limit: { scope: nodeScope, limit: 500_000 } },
         params: { limit: { scope: nodeScope, limit: 1_500_000 } } },
       { method: 'privacy.setGrant', expectedVersion: 0, before: { grant: { ...grantCred, granted: false } }, params: { grant: grantCred } },
       { method: 'privacy.setGrant', expectedVersion: 1, before: { grant: { ...grantBrowser, granted: true } }, params: { grant: grantBrowser } },
       { method: 'approvals.setRules', expectedVersion: 0, before: { rules: [] }, params: { rules: [rule] } },
+      { method: 'notifications.configure', expectedVersion: 0,
+        before: { enabled: true, sound: false, events, mutedRoles: [] },
+        params: { enabled: true, sound: true, events: { ...events, done: true }, mutedRoles: [workerUuid, fallbackUuid] } },
     ];
     const acceptedCases = [
-      { label: 'batch settings', ...makeChallenges('owner.applySettings', 'owner.settings:studio', { changes: batchChanges }, undefined),
+      { label: 'batch settings', ...makeChallenges('owner.applySettings', 'owner.settings:studio', { changes: batchChanges }, undefined, '',
+        { roleNames: { [workerUuid]: '临时校对' } }),
         trust: false, expectedFragments: ['保存世界「studio」的设置', '节点「news」预算上限从0.5 USD改为1.5 USD',
           '设备「device-a」的实例「exec-1」使用凭据「api-key」从不允许改为允许',
-          '设备「device-b」的实例「exec-2」使用浏览身份「cookie-id」从允许改为不允许'] },
+          '设备「device-b」的实例「exec-2」使用浏览身份「cookie-id」从允许改为不允许',
+          '通知的事从「要老板出面、出问题」改为「要老板出面、做完了、出问题」',
+          `静音的岗位从「无」改为「临时校对、${fallbackUuid}」`] },
       { label: 'standalone node budget edit',
         ...makeChallenges('budget.setLimit', 'budget.limit:node:news', { limit: { scope: nodeScope, limit: 2_500_000 } }, 4),
         trust: false, expectedFragments: ['世界「studio」的预算设置（实例「test」，版本 4）', '节点「news」预算上限改为2.5 USD'] },
@@ -237,6 +246,12 @@ it.runIf(process.platform === 'darwin')('executes rebuilt macOS RawDeskKeyAgent 
       { label: 'mixed world and device challenge', expectedError: 'INSTANCE_MISMATCH', trust: true,
         ...makeChallenges('devices.pair', 'devices.trust:["device-b","exec-2"]', { subject: peer, pairingId: 'p' }, 0, '',
           { kind: 'device', device: instAddr }) },
+      { label: 'batch notifications missing before.events', expectedError: 'INVALID_ARGUMENT',
+        ...badBatch([{ method: 'notifications.configure', expectedVersion: 0, before: { enabled: true, sound: false },
+          params: { enabled: true, sound: true, events } }]) },
+      { label: 'batch notifications missing before.mutedRoles', expectedError: 'INVALID_ARGUMENT',
+        ...badBatch([{ method: 'notifications.configure', expectedVersion: 0, before: { enabled: true, sound: false },
+          params: { enabled: true, sound: true, mutedRoles: [workerUuid] } }]) },
     ];
 
     const logSizeBeforeRejects = readFileSync(reviewLog).length;

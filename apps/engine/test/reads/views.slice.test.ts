@@ -432,7 +432,7 @@ it('rejects stale notification versions and applies configuration updates at the
     // A world that never set notifications has them on for what the owner must act on and what went wrong.
     expect(initial).toMatchObject({ version: 0, settings: { enabled: true, sound: false,
       events: { ownerAction: true, done: false, problems: true, system: false }, mutedRoles: [] },
-      kinds: { ownerAction: expect.arrayContaining(['approval', 'question']), system: ['runtime.failed', 'runtime.buildFailed'] } });
+      kinds: { ownerAction: expect.arrayContaining(['approval', 'question']), system: ['runtime.failed'] } });
 
     await expect(client.command(req('notifications.configure', { enabled: true, sound: true }, world, { expectedVersion: 9 }) as Parameters<typeof client.command>[0]))
       .rejects.toMatchObject({ error: { code: 'WRITE_CONFLICT' } });

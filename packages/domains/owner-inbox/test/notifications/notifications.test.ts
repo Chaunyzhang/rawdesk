@@ -1,13 +1,25 @@
 import { expect, it } from 'vitest';
-import { configureNotifications, defaultNotificationSettings, notificationEvent, notificationStatus, notifies } from '../../src/notifications.js';
+import ownerSchema from '@rawdesk/contracts/schema/owner.json' with { type: 'json' };
+import { configureNotifications, defaultNotificationSettings, notificationEvent, notificationKinds, notificationStatus, notifies } from '../../src/notifications.js';
+import { agentItem } from '../../src/system-messages.js';
 
 const world = { worldId: 'studio' };
 const reader = (value?: Record<string, unknown>) => ({ world, readRow: () => value && { version: 3, value } });
 
 it('sorts inbox kinds into events, and leaves organization notices out', () => {
   expect(['question', 'material', 'execution.permissionPending', 'budget.alert', 'execution.ACCOUNT_QUOTA_EXHAUSTED',
-    'execution.accountMissing', 'runtime.buildFailed', 'organization.changed'].map(kind => notificationEvent(kind) ?? null))
+    'execution.accountMissing', 'runtime.failed', 'organization.changed'].map(kind => notificationEvent(kind) ?? null))
     .toEqual(['ownerAction', 'ownerAction', 'ownerAction', 'problems', 'problems', 'problems', 'system', null]);
+});
+
+it('classifies every inbox item kind from the owner contract except non-notifying organization notices', () => {
+  const contractKinds = ownerSchema.definitions.InboxItem.properties.kind.examples;
+  const nonNotifying = ['organization.changed'];
+  const classified = Object.values(notificationKinds).flat();
+  expect(new Set(classified).size).toBe(classified.length);
+  expect([...classified, ...nonNotifying].sort()).toEqual([...contractKinds].sort());
+  for (const kind of classified) expect(agentItem({ kind } as Parameters<typeof agentItem>[0])).toBe(notificationEvent(kind) === 'ownerAction');
+  for (const kind of nonNotifying) expect(notificationEvent(kind)).toBeUndefined();
 });
 
 it('notifies only of events that are on, from roles that are not muted, and only while notifications or sound are on', () => {

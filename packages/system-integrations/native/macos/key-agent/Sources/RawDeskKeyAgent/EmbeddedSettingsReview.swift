@@ -44,6 +44,10 @@ function settingsReview(raw, details, detailsHash) {
             Object.keys(value).every(key => required.includes(key) || optional.includes(key)));
     }
     const name = settingsName;
+    function clean(value) {
+        check(typeof value === 'string' && value.length > 0);
+        return value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, ' ');
+    }
     function version(value) { check(typeof value === 'number' && Number.isSafeInteger(value) && value >= 0); }
     function on(value) { check(typeof value === 'boolean'); return value ? '开' : '关'; }
     function describe(value) {
@@ -101,7 +105,10 @@ function settingsReview(raw, details, detailsHash) {
     }
     function roles(list) {
         check(Array.isArray(list));
-        return list.map(name).join('、') || '无';
+        return list.map(id => {
+            const fallback = clean(id);
+            return roleNames && Object.hasOwn(roleNames, id) ? clean(roleNames[id]) : fallback;
+        }).join('、') || '无';
     }
     function budget(edit, previous) {
         fields(edit, ['scope', 'limit'], ['creditsEnabled']);
@@ -173,13 +180,17 @@ function settingsReview(raw, details, detailsHash) {
             case 'notifications.configure': {
                 fields(before, ['enabled', 'sound'], ['events', 'mutedRoles']);
                 fields(params, ['enabled', 'sound'], ['events', 'mutedRoles']);
+                check(!('events' in params) || 'events' in before);
+                check(!('mutedRoles' in params) || 'mutedRoles' in before);
+                if ('events' in before && !('events' in params))
+                    events(before.events);
+                if ('mutedRoles' in before && !('mutedRoles' in params))
+                    roles(before.mutedRoles);
                 const parts = ['系统通知从' + on(before.enabled) + '改为' + on(params.enabled) + '，声音从' + on(before.sound) + '改为' + on(params.sound)];
-                // A before without events or mutedRoles was read before they existed: only the new value is shown.
-                const from = (key, show) => key in before ? '从「' + show(before[key]) + '」' : '';
                 if ('events' in params)
-                    parts.push('通知的事' + from('events', events) + '改为「' + events(params.events) + '」');
+                    parts.push('通知的事从「' + events(before.events) + '」改为「' + events(params.events) + '」');
                 if ('mutedRoles' in params)
-                    parts.push('静音的岗位' + from('mutedRoles', roles) + '改为「' + roles(params.mutedRoles) + '」');
+                    parts.push('静音的岗位从「' + roles(before.mutedRoles) + '」改为「' + roles(params.mutedRoles) + '」');
                 return parts.join('，');
             }
             default: throw new Error('INVALID_ARGUMENT');
@@ -191,6 +202,14 @@ function settingsReview(raw, details, detailsHash) {
     const { request, world: issuer } = challenge;
     const batch = request?.operation === 'owner.applySettings';
     check(!('device' in challenge) && (batch ? challenge.kind === 'settings' : !('kind' in challenge)));
+    const roleNames = challenge.roleNames;
+    if ('roleNames' in challenge) {
+        check(batch && roleNames && typeof roleNames === 'object' && !Array.isArray(roleNames));
+        for (const [id, label] of Object.entries(roleNames)) {
+            check(id.length > 0);
+            clean(label);
+        }
+    }
     fields(request, ['operation', 'operationDigest', 'targetId', 'targetVersion', ...(batch ? ['settingsBytes'] : [])]);
     fields(issuer, ['deviceId', 'instanceId', 'worldId']);
     name(challenge.challengeId);

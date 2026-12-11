@@ -202,9 +202,22 @@ it('rejects different budget and grant targets before issuing a challenge', () =
   expect(rows('owner.challenge')).toEqual([]);
 });
 
-it('compares events and muted roles only when the before shown to the owner has them', () => {
+it('requires before events and muted roles when params sets them, while keeping legacy saves without either', () => {
   const events = { ownerAction: true, done: false, problems: true, system: false };
-  const mute: SettingsChange = { ...notice, params: { enabled: true, sound: true, mutedRoles: ['editor'] } };
+  const missingEvents: SettingsChange = { ...notice, params: { enabled: true, sound: true, events } };
+  const missingMuted: SettingsChange = { ...notice, params: { enabled: true, sound: true, mutedRoles: ['editor'] } };
+  for (const invalid of [missingEvents, missingMuted]) {
+    expect(executeSettings(writer, batch(invalid), caller, undefined, budget, units))
+      .toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.changes[0].before' } });
+    expect(issueOwnerChallenge(writer, { ...batch(limitEdit, invalid), commandId: 'bad-ch-' + Object.keys(invalid.params).join(','),
+      method: 'owner.challenge', params: challengeRequest(batch(limitEdit, invalid), 'owner.settings:studio') }, caller, control))
+      .toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.changes[1]' } });
+  }
+  expect(rows('notifications.settings')).toEqual([]);
+  expect(rows('owner.challenge')).toEqual([]);
+
+  const mute: SettingsChange = { ...notice, before: { ...notice.before, mutedRoles: [] },
+    params: { enabled: true, sound: true, mutedRoles: ['editor'] } };
   expect(executeSettings(writer, batch(mute), caller, undefined, budget, units)).toMatchObject({ result: { versions: [1] } });
   const stale: SettingsChange = { method: 'notifications.configure', expectedVersion: 1,
     before: { enabled: true, sound: true, events, mutedRoles: [] }, params: { enabled: false, sound: true } };
@@ -214,4 +227,32 @@ it('compares events and muted roles only when the before shown to the owner has 
   expect(executeSettings(writer, { ...batch(older), commandId: 'older' }, caller, undefined, budget, units))
     .toMatchObject({ result: { versions: [2] } });
   expect(rows('notifications.settings')).toEqual([{ enabled: false, sound: true, events, mutedRoles: ['editor'] }]);
+});
+
+it('attaches display names for muted roles on owner settings challenges and commits signed saves', () => {
+  const workerId = '84a3c0eb-4d55-4ae3-bd9c-ca060927e855';
+  const missingId = '11111111-1111-4111-8111-111111111111';
+  db!.prepare('INSERT INTO current_rows (domain, id, version, value_json, commit_sequence) VALUES (?, ?, 1, ?, 0)')
+    .run('organization.role', workerId, JSON.stringify({
+      displayName: '临时校对',
+      organization: { archived: false, values: { displayName: '临时校对', executionScope: { scope: 'world', worldId: target.worldId } } },
+    }));
+  const muteWorkers: SettingsChange = {
+    method: 'notifications.configure', expectedVersion: 0,
+    before: { enabled: true, sound: false, mutedRoles: [] },
+    params: { enabled: true, sound: false, mutedRoles: [workerId, missingId] },
+  };
+  const command = batch(limitEdit, muteWorkers);
+  const issued = issueOwnerChallenge(writer, { ...command, commandId: 'issue-roles', method: 'owner.challenge',
+    params: challengeRequest(command, 'owner.settings:studio') }, caller, control);
+  if ('error' in issued) throw Error(issued.error.location);
+  expect(owner('#/definitions/OwnerChallenge')(issued.result)).toBe(true);
+  expect(issued.result.roleNames).toEqual({ [workerId]: '临时校对' });
+  const signedCmd = { ...command, params: { ...command.params,
+    proof: { challenge: issued.result, signature: sig(ownerChallengeBytes(issued.result)) } } };
+  expect(owner()(signedCmd)).toBe(true);
+  expect(submit(signedCmd)).toMatchObject({ status: 'applied', result: { versions: [1, 1] } });
+  expect(rows('notifications.settings')).toEqual([{ enabled: true, sound: false,
+    events: { ownerAction: true, done: false, problems: true, system: false },
+    mutedRoles: [missingId, workerId].sort() }]);
 });

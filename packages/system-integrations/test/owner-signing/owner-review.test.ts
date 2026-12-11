@@ -100,9 +100,8 @@ it('keeps TS, Windows/Linux review-source.h, and Swift EmbeddedSettingsReview id
     { method: 'privacy.setGrant', expectedVersion: 1, before: { grant: { ...grantA, granted: false } }, params: { grant: grantA } },
     { method: 'privacy.setGrant', expectedVersion: 3, before: { grant: { ...grantB, granted: true } }, params: { grant: grantB } },
     { method: 'approvals.setRules', expectedVersion: 0, before: { rules: [] }, params: { rules: [rule] } },
-    // A before read before events and mutedRoles existed shows only their new values.
     { method: 'notifications.configure', expectedVersion: 0, before: { enabled: true, sound: false },
-      params: { enabled: true, sound: true, events: { ownerAction: true, done: true, problems: true, system: false }, mutedRoles: ['writer', 'editor'] } },
+      params: { enabled: true, sound: true } },
     { method: 'notifications.configure', expectedVersion: 1,
       before: { enabled: true, sound: true, events: { ownerAction: true, done: true, problems: true, system: false }, mutedRoles: ['editor'] },
       params: { enabled: false, sound: true, events: { ownerAction: false, done: false, problems: false, system: false }, mutedRoles: [] } },
@@ -119,7 +118,7 @@ it('keeps TS, Windows/Linux review-source.h, and Swift EmbeddedSettingsReview id
     '节点「news」在设备「laptop-a」的实例「worker-1」使用凭据「api-key」从不允许改为允许',
     '节点「news」在设备「edge-b」的实例「worker-2」使用浏览身份「browser-id」从允许改为不允许',
     '需要本人批准的操作从「无」改为「合并代码，仓库 org/repo，分支 main」',
-    '系统通知从开改为开，声音从关改为开，通知的事改为「要老板出面、做完了、出问题」，静音的岗位改为「writer、editor」',
+    '系统通知从开改为开，声音从关改为开',
     '系统通知从开改为关，声音从开改为开，通知的事从「要老板出面、做完了、出问题」改为「都不通知」，静音的岗位从「editor」改为「无」',
   ].join('\n');
 
@@ -141,6 +140,25 @@ it('keeps TS, Windows/Linux review-source.h, and Swift EmbeddedSettingsReview id
   const accepted = [
     { label: 'batch settings (node budget + per-device cred/browser grants + rules)',
       challenge: batchChallenge, details: batchDetails, binding: '', trust: false, prompt: batchExpectedPrompt },
+    { label: 'batch notifications muting UUID worker with display name and fallback UUID',
+      ...(() => {
+        const workerUuid = '84a3c0eb-4d55-4ae3-bd9c-ca060927e855';
+        const fallbackUuid = '11111111-1111-4111-8111-111111111111';
+        const d = canonicalJson({ method: 'owner.applySettings', target, params: { changes: [{
+          method: 'notifications.configure', expectedVersion: 1,
+          before: { enabled: true, sound: false, mutedRoles: [fallbackUuid] },
+          params: { enabled: true, sound: false, mutedRoles: [workerUuid, fallbackUuid] },
+        }] } });
+        return {
+          details: d, binding: '', trust: false,
+          challenge: canonicalJson({
+            kind: 'settings', world: target, controlId, challengeId: 'batch-roles', expiresAtMs: Number.MAX_SAFE_INTEGER,
+            roleNames: { [workerUuid]: '临时校对' },
+            request: settingsChallengeRequest(target, d, hash(d)),
+          }),
+          prompt: '保存世界「studio」的设置\n系统通知从开改为开，声音从关改为关，静音的岗位从「11111111-1111-4111-8111-111111111111」改为「临时校对、11111111-1111-4111-8111-111111111111」',
+        };
+      })() },
     { label: 'standalone world budget edit',
       ...(() => {
         const d = ownerOperationBytes({ method: 'budget.setLimit', target, expectedVersion: 1,
@@ -298,6 +316,23 @@ it('keeps TS, Windows/Linux review-source.h, and Swift EmbeddedSettingsReview id
     { label: 'mixed world and device challenge', error: 'INSTANCE_MISMATCH', trust: true,
       ...single('devices.pair', 'devices.trust:["peer-1","exec-1"]',
         { subject: { peer, connectionGeneration: 4 }, pairingId: 'p' }, '', { kind: 'device', device: config.address }) },
+    { label: 'batch notifications params.events without before.events', error: 'INVALID_ARGUMENT',
+      ...batchBad([{ method: 'notifications.configure', expectedVersion: 0, before: { enabled: true, sound: false },
+        params: { enabled: true, sound: true, events: { ownerAction: true, done: true, problems: true, system: false } } }]) },
+    { label: 'batch notifications params.mutedRoles without before.mutedRoles', error: 'INVALID_ARGUMENT',
+      ...batchBad([{ method: 'notifications.configure', expectedVersion: 0, before: { enabled: true, sound: false },
+        params: { enabled: true, sound: true, mutedRoles: ['editor'] } }]) },
+    { label: 'batch notifications invalid before.events when params omits events', error: 'INVALID_ARGUMENT',
+      ...batchBad([{ method: 'notifications.configure', expectedVersion: 0, before: { enabled: true, sound: false, events: { ownerAction: true } },
+        params: { enabled: true, sound: false } }]) },
+    { label: 'standalone challenge with roleNames', error: 'INVALID_ARGUMENT',
+      ...single('budget.setLimit', 'budget.limit:world:studio',
+        { limit: { scope: worldScope, limit: 100 } }, '', { roleNames: { editor: '编辑' } }) },
+    { label: 'batch challenge with empty roleNames entry', error: 'INVALID_ARGUMENT',
+      ...(() => {
+        const b = batchBad([batchChanges[4]]);
+        return { ...b, ch: canonicalJson({ ...JSON.parse(b.ch), roleNames: { editor: '' } }) };
+      })() },
   ];
 
   for (const r of rejected) {

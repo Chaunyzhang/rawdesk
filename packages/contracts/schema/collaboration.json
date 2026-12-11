@@ -1093,13 +1093,14 @@
       "required": ["ownerAction", "done", "problems", "system"]
     },
     "NotificationStatus": {
-      "description": "settings always carries events and mutedRoles. kinds lists the inbox item kinds that belong to each event; kinds not listed never notify. done has no inbox kinds: deliveries and RAW replies are found in conversations.",
+      "description": "settings always carries events and mutedRoles. kinds lists the inbox item kinds that belong to each event; kinds not listed never notify. The engine only records NotificationIntent for question (including decision asks) and material request cards; the desktop classifies all other categories using kinds. done has no inbox kinds: deliveries and RAW replies are found in conversations.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "settings": {"$ref": "#/definitions/NotificationSettings"},
         "version": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
         "kinds": {
+          "description": "Inbox item kinds belonging to each event. The engine only records NotificationIntent for question and material cards (inbox.ask and inbox.requestMaterial); the desktop classifies all other categories using kinds.",
           "type": "object", "additionalProperties": false,
           "properties": {
             "ownerAction": {"type": "array", "items": {"type": "string", "minLength": 1}},
@@ -1113,7 +1114,7 @@
     },
     "NotificationStatusParams": {"type": "object", "additionalProperties": false, "properties": {}},
     "NotificationIntent": {
-      "description": "Deduplicate by itemId, itemVersion and target. Resolve visible content only for its authenticated reader.",
+      "description": "Emitted only for question (including decision asks) and material request cards (inbox.ask, inbox.requestMaterial, and their replies); the desktop classifies other categories using NotificationStatus.kinds. Deduplicate by itemId, itemVersion and target. Resolve visible content only for its authenticated reader.",
       "type": "object",
       "additionalProperties": false,
       "properties": {

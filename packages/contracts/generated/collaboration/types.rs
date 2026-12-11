@@ -1240,10 +1240,15 @@ pub enum WaitRegistrationStatus {
 }
 
 /// settings always carries events and mutedRoles. kinds lists the inbox item kinds that
-/// belong to each event; kinds not listed never notify. done has no inbox kinds: deliveries
+/// belong to each event; kinds not listed never notify. The engine only records
+/// NotificationIntent for question (including decision asks) and material request cards; the
+/// desktop classifies all other categories using kinds. done has no inbox kinds: deliveries
 /// and RAW replies are found in conversations.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NotificationStatus {
+    /// Inbox item kinds belonging to each event. The engine only records NotificationIntent for
+    /// question and material cards (inbox.ask and inbox.requestMaterial); the desktop classifies
+    /// all other categories using kinds.
     pub kinds: Kinds,
 
     pub settings: NotificationSettings,
@@ -1251,6 +1256,9 @@ pub struct NotificationStatus {
     pub version: i64,
 }
 
+/// Inbox item kinds belonging to each event. The engine only records NotificationIntent for
+/// question and material cards (inbox.ask and inbox.requestMaterial); the desktop classifies
+/// all other categories using kinds.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Kinds {
@@ -1300,8 +1308,10 @@ pub struct NotificationEvents {
 pub struct NotificationStatusParams {
 }
 
-/// Deduplicate by itemId, itemVersion and target. Resolve visible content only for its
-/// authenticated reader.
+/// Emitted only for question (including decision asks) and material request cards
+/// (inbox.ask, inbox.requestMaterial, and their replies); the desktop classifies other
+/// categories using NotificationStatus.kinds. Deduplicate by itemId, itemVersion and target.
+/// Resolve visible content only for its authenticated reader.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NotificationIntent {

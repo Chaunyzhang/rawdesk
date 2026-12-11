@@ -27,7 +27,7 @@ export const notificationKinds: NotificationStatus['kinds'] = {
   ownerAction: ['approval', 'material', 'question', 'decision', 'execution.formPending', 'execution.permissionPending'],
   problems: ['execution.VENDOR_ERROR', 'execution.ACCOUNT_LOGIN_REQUIRED', 'execution.ACCOUNT_QUOTA_EXHAUSTED',
     'execution.accountMissing', 'execution.invalidReport', 'execution.unsent', 'execution.processStopFailed', 'budget.alert'],
-  system: ['runtime.failed', 'runtime.buildFailed'],
+  system: ['runtime.failed'],
 };
 
 export function notificationEvent(kind: string): Event | undefined {
