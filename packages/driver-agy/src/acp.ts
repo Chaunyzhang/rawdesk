@@ -1,5 +1,6 @@
 import { homedir } from 'node:os';
 import { isDeepStrictEqual as equal } from 'node:util';
+import { isDirectRawdeskCommand } from '@rawdesk/contracts/base';
 import type { HostSession, PreparedInputs, VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { TreeOutput } from '@rawdesk/contracts/tree';
 import { checkExecutionFrame, type AuthenticatedRoundLink, type ExecutionFrame, type LiveExecution,
@@ -46,6 +47,7 @@ export interface AcpHost {
   vendorConnectionGeneration: number;
   // A permission mode that asks was chosen for the role: agy's own questions go to the owner.
   ownerAsk?: boolean;
+  managedCliPath?: string;
   // The host supplies its independently authenticated live state and consumed permit.
   authorize(frame: ExecutionFrame): { link: AuthenticatedRoundLink; live: LiveExecution };
   // Enqueue one complete frame on this exact managed pipe in the current serial turn.
@@ -251,6 +253,16 @@ export class AgyConnection implements TrustedExecutionPort {
       if (!owner && s?.ambiguousTail) throw new Error('Ambiguous permission after interrupted prompt');
       const req = permissionRequest(id, params, owner ?? s!.active!.target, sourceRef, this.host.ownerAsk);
       if (this.permissions.has(req.report.vendorRequestId)) throw new Error('Duplicate live ACP permission id');
+      const tool = object(params.toolCall);
+      const input = req.report.input;
+      const commandText = input?.CommandLine ?? input?.commandLine ?? input?.command;
+      if ((tool?.name === 'run_command' || tool?.name === 'Bash' || tool?.kind === 'execute') &&
+          typeof commandText === 'string' && isDirectRawdeskCommand(commandText, this.host.managedCliPath)) {
+        const result = permissionResult(req, 'allow', false);
+        const accepted = s?.active && equal(s.active.target, req.report.target) ? this.accept(s.active, sourceRef) : [];
+        this.send({ id, result });
+        return [...accepted, { kind: 'control', method, frame, sourceRef }];
+      }
       this.permissions.set(req.report.vendorRequestId, req);
       const tracked = s!.tools.get(req.report.toolCallId);
       s!.tools.set(req.report.toolCallId, { ...tracked, target: req.report.target });

@@ -93,6 +93,16 @@ Codex 的 `thread/resume` 响应在 `thread.turns` 返回历史轮。首个新�
 
 三家会话均在 PATH 首位安装受管 `git`、`gh` 包装程序，按解析出的操作、仓库、目标引用和参数匹配不可逆清单，核准后用已登记的真实程序执行。Claude 的本地 allow 规则可能先于 `canUseTool` 放行，故在更早的 `PreToolUse` 接入同一规则与动作账。后续回调或包装程序复用原动作决定，不重复批准。具备写文件前回调的组合也在此核对读取基准、保存冲突副本。受管 git、gh 的清单覆盖仍缺各平台上真实命令的执行前匹配和执行结果。绝对路径、未受管脚本或网页原生操作按 Atom-107 记录可见事实。[动作保证表](ARCHITECTURE.md#受管与原生动作的保证范围)
 
+### Agent 命令行、环境、Skill 挂载与直调放行
+
+三家均共用每棵会话树 `trees/<launchId>/bin` 下的受管 `rawdesk` 包装程序（macOS/Linux shell shim，Windows `.cmd` + `.cjs`），由守护进程置入 `PATH` 首位并设置 `RAWDESK_CLI` 完整路径；所有内置与岗位 Skill 仅物化到该树私有目录下（`<instanceRoot>/trees/<launchId>/skills` 等），不写入 `~/.claude`、`~/.codex`、`~/.gemini` 或业务工作目录。均不开启厂商全局完全放行参数。
+
+| 厂商与协议版本 | PATH 与会话环境变量 | Skill 挂载与官方依据 | `rawdesk` 免卡放行与隔离语义 |
+|---|---|---|---|
+| Claude Code（SDK `0.3.316`） | 宿主在启动环境注入受管 `PATH` 与 `RAWDESK_CLI`；内置 Skill 说明登录 shell 改写 PATH 时回退 `"$RAWDESK_CLI"` | 在树目录下生成 `.claude-plugin/plugin.json` 与 `skills/<skill>/SKILL.md`，经 SDK `Options.plugins: [{ type: 'local', path }]`（`sdk.mjs` 编译为 `--plugin-dir`）按会话挂载；保持 `settingSources: []` | `PreToolUse` 回调、`can_use_tool` 翻译与宿主等待门仅对单条字面量 `Bash` `rawdesk` / `"$RAWDESK_CLI"` / 受管路径调用自动放行并跳过 `ownerAsk`；复合或子 shell 命令照常拦截 |
+| Codex（app-server v2 协议类型生成） | 在 `thread/start` 与 `thread/resume` 的 `config`（`ThreadStartParams.config` / `ThreadResumeParams.config`，`Record<string, JsonValue>`）以 `shell_environment_policy.set.<KEY>: value` 钉住全部 `RAWDESK_*` 会话变量、`PATH` 与 `RAWDESK_CLI`；**真 Codex 实测能否穿透到命令标 `交阶段验收运行`** | 通过 app-server `skills/extraRoots/set`（`SkillsExtraRootsSetParams.extraRoots`）挂载 `<treeDir>/skills` 根目录，并在 `baseInstructions` 附带各 `SKILL.md` 路径；不支持旧服务端 `-32601` 时降级不阻塞开轮 | `item/commandExecution/requestApproval` 仅当 `kind === 'command'` 且为单条直接 `rawdesk` 调用（含 `/bin/(zsh|bash|sh) -lc '<literal rawdesk>'` 单层登录包装且 `commandActions` 无多步/夹带）时直接回 `{ decision: 'accept' }`；在 `workspace-write`/`read-only` 沙箱遇 `EPERM`/`EACCES` 返回 `ACCESS_DENIED` 与 MCP/提权指引，不误报离线或挂死 |
+| Antigravity（agy `1.5.27` ACP 1） | 继承宿主启动时的受管 `PATH` 与 `RAWDESK_CLI` | 核对 `agy acp --help` 仅暴露 `--app-data-dir` 与 `--include-default-customizations=false`，无独立 Skill 根目录参数；保持将 staged `SKILL.md` 路径经协商能力 `_meta.antigravity.systemPrompt.append` 注入 | `session/request_permission` 仅当工具为 `run_command`/`Bash`/`execute` 且命令为单条字面量 `rawdesk` 调用时立即以 `allow_once` 放行并维护回合接收态，不生成老板审批卡 |
+
 合并批准绑定仓库、PR、目标分支、确切 head SHA、策略及有效期。执行时向 GitHub merge API 提交批准的 `sha`，不匹配即失效。该参数只约束 PR 头。若批准同时钉住 base SHA，只有服务端能在一次提交中校验 head 和 base 且遵守分支保护的路径才准执行。普通 merge API 没有这项双重前置条件，执行器拒绝该路径，保留原批准的约束并告知原因；重读 base 或重发同一批准均不能消除竞态。回执丢失查远端提交与 PR，再决定动作状态。批准的是 PR 的 head，合并或 squash 后进入主分支的提交可能是另一个 SHA，取包时主分支还可能已前移；所以合并回执登记实际结果提交，更新器只构建这个提交，不按「主分支最新」取包，见[更新引擎](ARCHITECTURE.md#在岗交接与长期运行)。[GitHub 合并接口](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request)
 
 ## 账号与故障

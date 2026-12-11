@@ -186,6 +186,9 @@ if (driver === 'claude') {
     if (method === 'account/rateLimits/read') {
       return send({ id, result: { ordinaryUsageAllowed: true, rateLimits: {} } });
     }
+    if (method === 'skills/extraRoots/set') {
+      return send({ id, error: { code: -32601, message: 'Method not found' } });
+    }
     if (method === 'thread/start') {
       thread = randomUUID();
       writeFileSync(join(sessionsDir, thread), 'active\n', { mode: 0o600 });

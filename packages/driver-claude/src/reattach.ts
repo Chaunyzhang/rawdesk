@@ -36,7 +36,7 @@ interface Callbacks {
   io<T>(work: () => Promise<T>): Promise<T>;
 }
 
-export function attachClaude(config: Pick<SessionConfig, 'executable' | 'cwd' | 'model' | 'systemPrompt' | 'testQuery'>,
+export function attachClaude(config: Pick<SessionConfig, 'executable' | 'cwd' | 'model' | 'systemPrompt' | 'plugins' | 'testQuery'>,
   sessionId: string, pipe: AttachedPipe, callbacks: Callbacks) {
   const prompt = new PassThrough({ objectMode: true });
   const events = new EventEmitter();
@@ -84,7 +84,7 @@ export function attachClaude(config: Pick<SessionConfig, 'executable' | 'cwd' | 
   const sdk = (config.testQuery ?? query)({ prompt, options: {
     sessionId, cwd: config.cwd, ...(config.model && { model: config.model }), pathToClaudeCodeExecutable: config.executable,
     systemPrompt: { type: 'preset', preset: 'claude_code', append: config.systemPrompt },
-    settingSources: [], strictMcpConfig: true, hooks: callbacks.hooks,
+    settingSources: [], strictMcpConfig: true, ...(config.plugins?.length && { plugins: [...config.plugins] }), hooks: callbacks.hooks,
     canUseTool: (tool, input, ctx) => callbacks.permission({ tool, input, toolUseId: ctx.toolUseID,
       requestId: ctx.requestId, signal: ctx.signal }),
     // The proxy already owns both descriptors. SDK shutdown can release only this subscription.

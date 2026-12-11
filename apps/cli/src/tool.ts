@@ -50,7 +50,7 @@ export const catalog = { ...base, ...accounting, ...round, ...owner, ...work, ..
     'occupancy.reset': harness['occupancy.reset'],
     'occupancy.recoveryStatus': harness['occupancy.recoveryStatus'], };
 
-export type ConnectSessionCli = (instanceId: string, secret: string) => Promise<{
+export type ConnectSessionCli = (instanceId: string, secret: string, commandId?: string) => Promise<{
   instance: InstanceAddress;
   call(command: WireCommandEnvelope): Promise<unknown>;
 }>;
@@ -181,21 +181,31 @@ export async function runToolCli(connect: ConnectSessionCli, argv = process.argv
   if (!(op.callers as readonly string[]).includes('role')) throw localFailure('ACCESS_DENIED', id);
   const secret = env.RAWDESK_SESSION_TOKEN;
   if (!secret) throw localFailure('ACCESS_DENIED', id);
-  if (!values.instance) throw localFailure('INSTANCE_MISMATCH', id);
+  const envInstanceId = env.RAWDESK_INSTANCE_ID;
+  const envInstance = env.RAWDESK_INSTANCE;
+  if (envInstanceId !== undefined && envInstance !== undefined && envInstanceId !== envInstance) {
+    throw localFailure('INSTANCE_MISMATCH', id);
+  }
+  const defaultedInstance = envInstanceId ?? envInstance;
+  if (values.instance !== undefined && defaultedInstance !== undefined && values.instance !== defaultedInstance) {
+    throw localFailure('INSTANCE_MISMATCH', id);
+  }
+  const instance = values.instance ?? defaultedInstance;
+  if (!instance) throw localFailure('INSTANCE_MISMATCH', id);
   const defaulted = values.target === undefined && env.RAWDESK_ROLE !== undefined
     ? defaultCliTarget(method, 'target' in op ? op.target : undefined, env.RAWDESK_ROLE, id)
     : undefined;
   const target = defaulted ?? jsonObject(values.target, 'target', id);
   const params = jsonObject(values.params ?? '{}', 'params', id);
   const localTarget = !executor && !isWorkspaceTool(method);
-  if (localTarget && values.instance !== target.instanceId) throw localFailure('INSTANCE_MISMATCH', id);
+  if (localTarget && instance !== target.instanceId) throw localFailure('INSTANCE_MISMATCH', id);
   const expected = values['expected-version'];
-  const client = await connect(values.instance, secret);
-  if (client.instance.instanceId !== values.instance ||
+  const client = connect.length >= 3 ? await connect(instance, secret, id) : await connect(instance, secret);
+  if (client.instance.instanceId !== instance ||
       (localTarget && target.deviceId !== client.instance.deviceId)) {
     throw localFailure('INSTANCE_MISMATCH', id);
   }
-  process.stderr.write(`RawDesk · ${values.instance}\n`);
+  process.stderr.write(`RawDesk · ${instance}\n`);
   const result = await client.call({ protocolMajor: 1, method, commandId: id, target, params,
     ...(expected !== undefined && { expectedVersion: Number(expected) }) });
   process.stdout.write(JSON.stringify(result) + '\n');

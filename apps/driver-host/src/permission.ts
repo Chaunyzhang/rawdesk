@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { isDirectRawdeskBash } from '@rawdesk/contracts/base';
 import type { ActionBinding, ApprovalCard, ApprovalConsumption, CoverageObservation, VendorInvocation } from '@rawdesk/contracts/approval';
 import { getValidator } from '@rawdesk/contracts/approval/validate';
 import { parameterDigest, withdrawRequest } from '@rawdesk/driver-claude/events';
@@ -136,7 +137,8 @@ export class ClaudePermissions {
     private admit: Admit, private flush: () => void,
     // If the original call enters Task-22's wrapper, bind this fresh dispatch to that
     // invocation's trusted executor. A later lookup of the consumption cannot dispatch.
-    private bindWrapperDispatch?: (action: ClaudeToolAction, dispatch: ClaudeDispatch) => void | string | Promise<void | string>) {}
+    private bindWrapperDispatch?: (action: ClaudeToolAction, dispatch: ClaudeDispatch) => void | string | Promise<void | string>,
+    private managedCliPath?: () => string | undefined) {}
 
   // Detaching the engine leaves the vendor connection and the SDK callback alive.
   engineDetached() {
@@ -164,7 +166,9 @@ export class ClaudePermissions {
       if (error instanceof HostDenial) return denyPreToolUse(denialText(error.reason));
       throw error;
     }
-    const decision = await this.decideOriginal(action, call);
+    const decision = isDirectRawdeskBash(call.tool, call.input, this.managedCliPath?.())
+      ? allowPreToolUse()
+      : await this.decideOriginal(action, call);
     const ownerApproved = decision !== 'unlisted' && decision.hookSpecificOutput.permissionDecision === 'allow';
     const updated = decision !== 'unlisted' && 'updatedInput' in decision.hookSpecificOutput ? decision.hookSpecificOutput.updatedInput : undefined;
     const updatedDigest = updated ? parameterDigest(call.tool, updated) : undefined;

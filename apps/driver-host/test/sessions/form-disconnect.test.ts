@@ -52,6 +52,7 @@ it.each(['disconnect', 'reattach', 'open', 'report failure'])('releases an unans
       if (packet.kind === 'tree.stdin') {
         const message = JSON.parse(Buffer.from(packet.bytesBase64, 'base64').toString());
         if (message.method === 'initialize') vendor({ id: message.id, result: {} });
+        else if (message.method === 'skills/extraRoots/set') vendor({ id: message.id, error: { code: -32601, message: 'Method not found' } });
         else if (message.method === 'thread/start') vendor({ id: message.id, result: { thread: { id: 'thread' } } });
         else if (message.method === 'turn/start') vendor({ id: message.id, result: { turn: { id: 'turn' } } });
         else if (!message.method) vendorReplies.push(message);

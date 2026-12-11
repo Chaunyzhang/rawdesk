@@ -11,7 +11,7 @@ import { hostObservationRequest, type HostMessageHandler, type HostSession, type
 import type { hostTools } from './host-tools.js';
 import type { WriterCall } from './runtime/engine-control.js';
 import { nativeProgram } from '@rawdesk/process-platform/process-identity';
-import { managedToolShellEnvironment } from '@rawdesk/system-integrations/git/managed-tools';
+import { managedCliPathFromSearchPath, managedToolShellEnvironment } from '@rawdesk/system-integrations/git/managed-tools';
 import * as startTreeMod from './start-tree.js';
 
 export function holderLaunchMessages(deps: { local: InstanceAddress; instanceRoot: string; stopping(): boolean }) {
@@ -37,8 +37,9 @@ export function holderLaunchMessages(deps: { local: InstanceAddress; instanceRoo
       }
       if (message.method === 'launch' && start.cwd !== workspace.cwd) throw new Error('CLI workspace mismatch');
       if (message.method === 'launch') {
+        const managedCli = managedCliPathFromSearchPath(wrapperPath);
         current.environment = { ...hostSystemEnvironment(), ...start.env as NodeJS.ProcessEnv,
-          ...managedToolShellEnvironment(), PATH: wrapperPath };
+          ...managedToolShellEnvironment(), PATH: wrapperPath, ...(managedCli && { RAWDESK_CLI: managedCli }) };
         start.env = current.environment;
       }
       const bootstrap = {

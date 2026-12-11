@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDirectRawdeskBash } from '@rawdesk/contracts/base';
 import type { SDKAssistantMessageError, SDKControlRequest, SDKMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
 import type * as D from '@rawdesk/contracts/driver';
 import { observeActivity, type ActivityOwners } from './activity.js';
@@ -55,6 +56,8 @@ export interface AppliedConfig {
   opening?: ClaudeOpeningContext;
   // The role's chosen permission mode. In a mode that asks, can_use_tool is put to the owner.
   permissionMode?: string;
+  // Managed session rawdesk CLI path allowed without escalating to an owner card.
+  managedCliPath?: string;
   // Returns true when PreToolUse for this exact tool call was already released by a signed owner approval,
   // so the subsequent can_use_tool skips opening a second card.
   ownerApproved?(toolCallId: string, parameterDigest: string): boolean;
@@ -327,8 +330,9 @@ export function translateLine(round: ClaudeRound, config: AppliedConfig, line: s
   if (round.live.pendingRequests.some(item => item.vendorRequestId === vendorRequestId)) return [];
   round.live.pendingRequests.push({ vendorRequestId, toolCallId, parameterDigest: digest });
   // PreToolUse already checked the owner's list for this call. Claude asks here only when its mode wants the user
-  // and PreToolUse was not already released by a signed owner approval for this exact call.
-  const ask = claudeAsksOwner(config.permissionMode) && !config.ownerApproved?.(toolCallId, digest);
+  // and PreToolUse was not already released by a signed owner approval or direct managed rawdesk call.
+  const ask = !isDirectRawdeskBash(req.tool_name, req.input, config.managedCliPath) &&
+    claudeAsksOwner(config.permissionMode) && !config.ownerApproved?.(toolCallId, digest);
   return [{ kind: 'driver.approvalPending', target: round.live.target, vendorRequestId, toolCallId,
     parameterDigest: digest, toolName: req.tool_name, input: req.input, sourceRef: round.live.target.vendorSessionId + '/' + vendorRequestId,
     ...(ask && { ownerAsk: true, brakeChecked: true }) }];

@@ -5,6 +5,7 @@ import { chmod, lstat, mkdir, realpath, writeFile } from 'node:fs/promises';
 import { constants } from 'node:os';
 import { delimiter, join, posix, resolve, win32 } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
+import { managedCliPath, managedCliPathFromSearchPath } from '@rawdesk/process-platform/managed-cli';
 import type { ActionResult, ApprovalCard, MergeTarget, Strategy } from '@rawdesk/contracts/approval';
 import type { CommandError, WorldAddress } from '@rawdesk/contracts/base';
 import { getValidator as approvalValidator } from '@rawdesk/contracts/approval/validate';
@@ -113,41 +114,51 @@ export function bindManagedTool(original: OriginalToolRequest, observed: ToolObs
 
 // The instance supplies its fixed, authenticated session bridge (executable and
 // optional fixed arguments). The bridge receives tool, argv, and the actual cwd.
+async function writeManagedShim(directory: string, tool: string, command: readonly [string, ...string[]],
+  platform: NodeJS.Platform) {
+  const quote = (word: string) => "'" + word.replaceAll("'", "'\\''") + "'";
+  const entry = join(directory, tool);
+  const windows = platform === 'win32';
+  const [program, ...args] = command;
+  const shellBridge = [windows ? program.replaceAll('\\', '/') : program, ...args];
+  await writeFile(entry, '#!/bin/sh\n' + (windows ? 'export MSYS2_ARG_CONV_EXCL="*"\n' : '') +
+    'exec ' + shellBridge.map(quote).join(' ') + ' "$@"\n', { mode: 0o755 });
+  await chmod(entry, 0o755);
+  if (windows) {
+    // Keep literal paths out of CMD text. It only launches an ASCII-named
+    // shim; the bridge and its fixed arguments are data passed without a shell.
+    await writeFile(entry + '.cjs', [
+      "const { spawnSync } = require('node:child_process');",
+      'const [program, ...fixed] = ' + JSON.stringify([...command]) + ';',
+      "const child = spawnSync(program, [...fixed, ...process.argv.slice(2)], { stdio: 'inherit', windowsHide: true });",
+      'if (child.error) throw child.error;',
+      'process.exitCode = child.status ?? 1;',
+      '',
+    ].join('\n'));
+    await writeFile(entry + '.cmd', [
+      '@echo off',
+      'setlocal DisableDelayedExpansion',
+      '"%RAWDESK_MANAGED_NODE%" "%~dp0' + tool + '.cjs" %*',
+      'exit /b %ERRORLEVEL%',
+      '',
+    ].join('\r\n'));
+  }
+}
+
+export { managedCliPath, managedCliPathFromSearchPath };
+
 export async function installManagedTools(directory: string, bridge: readonly [string, ...string[]],
-  searchPath = process.env.PATH ?? '', platform: NodeJS.Platform = process.platform): Promise<string> {
+  searchPath = process.env.PATH ?? '', platform: NodeJS.Platform = process.platform,
+  cli?: readonly [string, ...string[]]): Promise<string> {
   const path = platform === 'win32' ? win32 : posix;
   if (!path.isAbsolute(directory) || !path.isAbsolute(bridge[0])) throw new Error('Expected absolute wrapper and bridge paths');
-  const quote = (word: string) => "'" + word.replaceAll("'", "'\\''") + "'";
+  if (cli && !path.isAbsolute(cli[0])) throw new Error('Expected absolute rawdesk CLI path');
+  const managedFlag = bridge.indexOf('--managed-tool');
+  const resolvedCli = cli ?? (managedFlag >= 1 ? (bridge.slice(0, managedFlag) as [string, ...string[]]) : undefined);
   await mkdir(directory, { recursive: true });
   await writeFile(join(directory, wrapperMarker), '');
-  for (const tool of ['git', 'gh']) {
-    const entry = join(directory, tool);
-    const windows = platform === 'win32';
-    const [program, ...args] = bridge;
-    const shellBridge = [windows ? program.replaceAll('\\', '/') : program, ...args, tool];
-    await writeFile(entry, '#!/bin/sh\n' + (windows ? 'export MSYS2_ARG_CONV_EXCL="*"\n' : '') +
-      'exec ' + shellBridge.map(quote).join(' ') + ' "$@"\n', { mode: 0o755 });
-    await chmod(entry, 0o755);
-    if (windows) {
-      // Keep literal paths out of CMD text. It only launches an ASCII-named
-      // shim; the bridge and its fixed arguments are data passed without a shell.
-      await writeFile(entry + '.cjs', [
-        "const { spawnSync } = require('node:child_process');",
-        'const [program, ...fixed] = ' + JSON.stringify([...bridge, tool]) + ';',
-        "const child = spawnSync(program, [...fixed, ...process.argv.slice(2)], { stdio: 'inherit', windowsHide: true });",
-        'if (child.error) throw child.error;',
-        'process.exitCode = child.status ?? 1;',
-        '',
-      ].join('\n'));
-      await writeFile(entry + '.cmd', [
-        '@echo off',
-        'setlocal DisableDelayedExpansion',
-        '"%RAWDESK_MANAGED_NODE%" "%~dp0' + tool + '.cjs" %*',
-        'exit /b %ERRORLEVEL%',
-        '',
-      ].join('\r\n'));
-    }
-  }
+  for (const tool of ['git', 'gh']) await writeManagedShim(directory, tool, [...bridge, tool], platform);
+  if (resolvedCli) await writeManagedShim(directory, 'rawdesk', resolvedCli, platform);
   return [directory, searchPath].filter(Boolean).join(platform === 'win32' ? ';' : delimiter);
 }
 

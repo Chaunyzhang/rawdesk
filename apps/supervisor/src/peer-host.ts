@@ -171,12 +171,13 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
       ...(permit.binding.permissionMode && { permissionMode: permit.binding.permissionMode }),
       accountRef: account.accountRef, accountConfigVersion: String(account.version), authMode: selected.authMode,
       officialDefaultModel: selected.officialDefaultModel, systemPrompt: context.systemPrompt, settingsVersion: context.settingsVersion,
-      ...(selected.sharedRoot && { sharedRoot: selected.sharedRoot }) };
+      ...(context.skills?.length && { skills: context.skills }), ...(selected.sharedRoot && { sharedRoot: selected.sharedRoot }) };
     const resolved = await resolveWorkspace(root, local, workspace);
     const dir = join(sockets, tree.launchId);
     await mkdir(dir, { mode: 0o700, recursive: true });
     const wrapperPath = await installManagedTools(join(root, 'trees', tree.launchId, 'bin'),
-      [process.execPath, join(versionRoot, 'bin/cli.js'), '--managed-tool', localIpcPath(dir, 'git.sock')], process.env.PATH);
+      [process.execPath, join(versionRoot, 'bin/cli.js'), '--managed-tool', localIpcPath(dir, 'git.sock')],
+      process.env.PATH, process.platform, [process.execPath, join(versionRoot, 'bin/cli.js')]);
     signal.throwIfAborted();
     const open = { kind: 'driver.openRoundV2' as const, ...launch, inputs: frame.inputs };
     const registration = { ...header.sender, engineLaunchId: header.engineLaunchId };
@@ -265,7 +266,7 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
           if (cliTokenDigest) await rpc?.bind({ launch, cli: cliTokenDigest, mcp });
           signal.throwIfAborted();
           current.environment = cliSecret ? { ...hostSystemEnvironment(process.platform, current.environment),
-            ...Object.fromEntries(['HOME', 'USER', 'LOGNAME', 'TMPDIR', 'PATH', 'LANG', 'LC_ALL', 'RAWDESK_MANAGED_NODE']
+            ...Object.fromEntries(['HOME', 'USER', 'LOGNAME', 'TMPDIR', 'PATH', 'LANG', 'LC_ALL', 'RAWDESK_MANAGED_NODE', 'RAWDESK_CLI']
               .flatMap(name => current.environment[name] === undefined ? [] : [[name, current.environment[name]]])),
             ...grants.environment, RAWDESK_SESSION_TOKEN: cliSecret } : {};
           grants = undefined;

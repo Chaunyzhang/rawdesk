@@ -5,7 +5,7 @@ import { isAbsolute, join, relative } from 'node:path';
 import { homedir, userInfo } from 'node:os';
 import { PassThrough, Readable, Writable } from 'node:stream';
 import type { EventEmitter } from 'node:events';
-import { query, type EffortLevel, type PermissionMode, type SDKUserMessage, type SpawnedProcess, type SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
+import { query, type EffortLevel, type PermissionMode, type SdkPluginConfig, type SDKUserMessage, type SpawnedProcess, type SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
 import type * as Tree from '@rawdesk/contracts/tree';
 import type { PreparedImage, ResolvedWorkspace } from '@rawdesk/contracts/driver';
 import { claudeMaxBudgetUsd, claudePromptDigest, type ClaudeApiBudget, type ClaudeLaunchEvidence } from './capabilities.js';
@@ -32,6 +32,7 @@ export interface SessionConfig {
   apiBudget?: ClaudeApiBudget;
   // Already selected on the holder. Never inherit the shared host's environment.
   environment: Record<string, string>;
+  plugins?: readonly SdkPluginConfig[];
   /** Test-only override for the SDK query entrypoint. Production callers leave this unset. */
   testQuery?: typeof query;
   /** Test-only override for the resolved home directory. Production callers use `os.homedir()`. */
@@ -177,6 +178,7 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
     ...(config.permissionMode === 'bypassPermissions' && { allowDangerouslySkipPermissions: true }),
     systemPrompt: { type: 'preset', preset: 'claude_code', append: config.systemPrompt },
     tools: { type: 'preset', preset: 'claude_code' }, disallowedTools: ['AskUserQuestion'], mcpServers: {}, strictMcpConfig: true, settingSources: [],
+    ...(config.plugins?.length && { plugins: [...config.plugins] }),
     settings: { autoMemoryEnabled: false }, includePartialMessages: true,
     ...(maxBudgetUsd !== undefined && { maxBudgetUsd }),
     extraArgs: { 'system-prompt-snapshot': 'off', 'replay-user-messages': null },
@@ -195,8 +197,8 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
       // setting switches from this spawn and refer to the prompt by digest.
       const args = options.args.flatMap((arg, index) => {
         if (['--strict-mcp-config', '--replay-user-messages', '--allow-dangerously-skip-permissions'].includes(arg)) return [arg];
-        if (['--setting-sources=', '--max-budget-usd=', '--effort=', '--permission-mode=', '--disallowedTools='].some(flag => arg.startsWith(flag))) return [arg];
-        if (['--setting-sources', '--system-prompt-snapshot', '--max-budget-usd', '--settings', '--permission-mode'].includes(arg))
+        if (['--setting-sources=', '--max-budget-usd=', '--effort=', '--permission-mode=', '--disallowedTools=', '--plugin-dir='].some(flag => arg.startsWith(flag))) return [arg];
+        if (['--setting-sources', '--system-prompt-snapshot', '--max-budget-usd', '--settings', '--permission-mode', '--plugin-dir'].includes(arg))
           return [arg, options.args[index + 1] ?? ''];
         return [];
       });

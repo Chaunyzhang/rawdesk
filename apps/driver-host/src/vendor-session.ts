@@ -2,7 +2,9 @@ import { prepareAttachments } from './attachments.js';
 import { prepareSpeechDrafts } from '@rawdesk/contracts/harness';
 import { sameInstance } from '@rawdesk/contracts/devices';
 import { localIpcPath } from '@rawdesk/device-transport/local';
+import { managedCliPathFromSearchPath } from '@rawdesk/process-platform/managed-cli';
 import { installedDriver } from './installed-runtime.js';
+import { stageTreeSkills, type RoleSkillRef } from './skills.js';
 import { agyChildren, childForTool, codexChildNotification, codexChildren, observeChild } from './child-observations.js';
 import { agyAccountStatus } from './account-probe.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -30,14 +32,15 @@ export interface VendorBoot {
   meterSource?: { tree: TreeChallenge['tree']; checkpoint: string };
   resume?: { vendorSessionId: string; generation: number };
   open: Pick<HarnessOpen, 'tree' | 'header' | 'permit'>; challenge: TreeChallenge; registration: EngineEndpointRegistration; checkpoint: string; cwd: string;
-  workspaceIdentity: ResolvedWorkspace; sockets: string;
+  workspaceIdentity: ResolvedWorkspace; sockets: string; wrapperPath?: string;
   config: { account: RegisteredAccount; executable: string; configDir: string; driverVersion: string; model: string;
-    settingsVersion: string; systemPrompt: string; officialDefaultModel?: boolean; reasoningEffort?: string; permissionMode?: string };
+    settingsVersion: string; systemPrompt: string; officialDefaultModel?: boolean; reasoningEffort?: string; permissionMode?: string;
+    skills?: readonly RoleSkillRef[] };
 }
 type Call = <T>(method: string, params?: unknown) => Promise<T>;
 type Reply = { open?: HarnessOpen; issued?: Awaited<ReturnType<SessionAuthority['issuedOpen']>> };
 
-function immutableConfig({ systemPrompt: _prompt, settingsVersion: _settings, ...identity }: VendorBoot['config']) {
+function immutableConfig({ systemPrompt: _prompt, settingsVersion: _settings, skills: _skills, ...identity }: VendorBoot['config']) {
   return identity;
 }
 
@@ -155,6 +158,15 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     const { environment: credentials, systemPrompt } = await readCredentials(boot.open, !!input, config.systemPrompt);
     credentialsEnv = credentials;
     const env = await officialEnvironment(driver, config.configDir, instanceRoot);
+    const staged = stageTreeSkills({ treeDir: dirname(initial.checkpoint), skills: config.skills, forClaude: false });
+    const searchPath = boot.wrapperPath ?? env.PATH ?? process.env.PATH;
+    const managedCli = managedCliPathFromSearchPath(searchPath);
+    const codexShellEnv = driver === 'codex' ? {
+      ...Object.fromEntries(Object.entries(credentials).filter(([key, value]) => key.startsWith('RAWDESK_') && typeof value === 'string')),
+      ...(searchPath && { PATH: searchPath }),
+      ...(managedCli && { RAWDESK_CLI: managedCli }),
+      ...(process.platform === 'win32' && { RAWDESK_MANAGED_NODE: process.execPath }),
+    } : undefined;
     const args = driver === 'codex' ? await codexLaunchArgs(config.configDir, ['rawdesk']) :
       [...agyArguments, ...agyDataArguments(env, config.configDir)];
     const url = await call<string>('launch', { command: config.executable, args, cwd: boot.cwd,
@@ -167,6 +179,9 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     const lines = createInterface({ input: reader });
     adapter = vendorAdapter(driver as 'codex' | 'agy', {
       generation: store.snapshot().vendorConnectionGeneration, meterCheckpoint: store.snapshot().codexMeter, ...(initial.resume && { resume: initial.resume }), session: address, cwd: boot.cwd, accountRef: binding.accountRef, url, systemPrompt,
+      skillPaths: staged.skillPaths, skillRoots: [staged.skillsRoot],
+      ...(codexShellEnv && { shellEnv: codexShellEnv }),
+      ...(managedCli && { managedCliPath: managedCli }),
       ...(!config.officialDefaultModel && { model: config.model }), ...(config.reasoningEffort && { reasoningEffort: config.reasoningEffort }),
       ...(config.permissionMode && { permissionMode: config.permissionMode }),
       milestone: step => call('resource', { milestone: step }),

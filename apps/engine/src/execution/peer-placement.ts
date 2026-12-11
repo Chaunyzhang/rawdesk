@@ -66,6 +66,7 @@ export type PeerLink = PeerRoute & {
 // resume names the vendor session this round continues and the tree that last held it.
 export type PeerOpenContext = { account: RegisteredAccount; systemPrompt: string; settingsVersion: string;
   challenge: TreeChallenge; credentialNames: Record<string, string>;
+  skills?: readonly { name: string; packageId: string; installedPath: string }[];
   resume?: { vendorSessionId: string; generation: number; sourceTree: TreeRef } };
 export type Launch = RemoteOpenRound['launch'];
 // sourceRetired: a launch refused for missing source-tree evidence was looked up again, and that tree is now retired.

@@ -56,11 +56,30 @@ export function localFailure(code: ErrorCode, id?: unknown, location = 'local'):
   return { error: { code, retry, location, correlationId } };
 }
 
+function errnoCode(reason: unknown): 'EPERM' | 'EACCES' | undefined {
+  let current = reason;
+  for (let depth = 0; depth < 4 && current && typeof current === 'object'; depth++) {
+    const code = (current as { code?: unknown }).code;
+    if (code === 'EPERM' || code === 'EACCES') return code;
+    current = (current as { cause?: unknown }).cause;
+  }
+}
+
+export function sandboxAccessDenied(reason: unknown, id?: string, env: NodeJS.ProcessEnv = process.env): { error: CommandError; hint: string } | undefined {
+  const code = errnoCode(reason);
+  if (!code) return undefined;
+  const codex = Boolean(env.CODEX_SANDBOX);
+  const hint = codex
+    ? `Codex 沙箱拦截了连接 RawDesk 运行时（${code}）。请改用 RawDesk MCP 工具（tools_call）调用同一操作，或在会话允许时申请提权；不要重装或重启 RawDesk。`
+    : `沙箱或系统权限拦截了连接 RawDesk 运行时（${code}）。请改用 RawDesk MCP 工具（tools_call）调用同一操作，或在权限允许的环境重试；不要重启 RawDesk。`;
+  return { ...localFailure('ACCESS_DENIED', id, 'sandbox.' + code), hint };
+}
+
 function failure(reason: unknown, fallback: ErrorCode, id?: string): { error: CommandError; hint?: string } {
   if (reason && typeof reason === 'object' && 'error' in reason && reason.error) {
     return reason as { error: CommandError; hint?: string };
   }
-  return localFailure(fallback, id);
+  return sandboxAccessDenied(reason, id) ?? localFailure(fallback, id);
 }
 
 export function readLocalIdentity(endpoint: LocalEndpoint): LocalIdentity {
@@ -166,18 +185,23 @@ export function socketPath(endpoint: LocalEndpoint, service: string): string {
 function channel(socket: Socket) {
   const input = createInterface({ input: socket, crlfDelay: Infinity });
   const lines = input[Symbol.asyncIterator]();
-  // A peer can cancel after its reader has closed but before our last write completes.
-  socket.on('error', () => input.close());
+  let socketError: unknown;
+  // Preserve underlying socket errors (such as EPERM/EACCES from a sandbox) while closing the reader.
+  socket.on('error', error => {
+    socketError ??= error;
+    input.close();
+  });
   async function readFrame() {
     const line = await lines.next();
-    if (line.done) throw localFailure('HOST_OFFLINE');
+    if (line.done) throw socketError ?? localFailure('HOST_OFFLINE');
     return JSON.parse(line.value);
   }
   return {
     readFrame,
+    error: () => socketError,
     send(value: unknown) {
       return new Promise<void>((resolve, reject) =>
-        socket.write(JSON.stringify(value) + '\n', error => error ? reject(error) : resolve()));
+        socket.write(JSON.stringify(value) + '\n', error => error ? reject(socketError ?? error) : resolve()));
     },
     async read() {
       const frame = await readFrame();
@@ -269,7 +293,7 @@ async function open(endpoint: LocalEndpoint, identity: LocalIdentity, service: s
     return { socket, wire };
   } catch (reason) {
     socket.destroy();
-    throw reason;
+    throw wire.error() ?? reason;
   }
 }
 
@@ -362,12 +386,12 @@ function clientFor(endpoint: LocalEndpoint, identity: LocalIdentity, fixedServic
   };
 }
 
-export async function connectLocal(endpoint: LocalEndpoint): Promise<LocalClient> {
+export async function connectLocal(endpoint: LocalEndpoint, commandId?: string): Promise<LocalClient> {
   try {
     const identity = readLocalIdentity(endpoint);
     await discover(endpoint, identity);
     return clientFor(endpoint, identity);
-  } catch (reason) { throw failure(reason, 'HOST_OFFLINE'); }
+  } catch (reason) { throw failure(reason, 'HOST_OFFLINE', commandId); }
 }
 
 // The supervisor and candidate preflight can address a specific launch before discovery changes.
@@ -416,6 +440,8 @@ export async function connectExecutorSession(endpoint: LocalEndpoint) {
       if (reply === null || typeof reply !== 'object' || Array.isArray(reply)) throw localFailure('EFFECT_UNKNOWN');
     } catch (error) {
       if (!sent && error && typeof error === 'object' && 'error' in error) throw error;
+      const denied = !sent ? sandboxAccessDenied(error, command.commandId) : undefined;
+      if (denied) throw denied;
       const problem = localFailure(sent ? 'EFFECT_UNKNOWN' : 'HOST_OFFLINE', command.commandId);
       if (sent) problem.error.retry = 'reconcileFirst';
       throw problem;

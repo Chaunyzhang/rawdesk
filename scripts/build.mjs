@@ -346,6 +346,7 @@ export function buildTestFixtures(only) {
     ...globSync(['apps/*/package.json', 'packages/*/package.json', 'packages/domains/*/package.json', 'plugins/*/package.json'], { cwd: root }).sort(),
     ...globSync('packages/system-integrations/native/macos/**/*.*', { cwd: root, exclude: p => p.includes('/.build/') }).sort(),
     ...globSync('plugins/*/plugin.json', { cwd: root }).sort(),
+    ...globSync('skills/**/*.*', { cwd: root }).sort(),
   ].map(rel => join(root, rel));
   const pkgCheckFile = join(openSourcePkg, 'runtime/compatibility.json');
   buildIfChanged('open-source-package', [openSourcePkg, pkgCheckFile], pkgInputs, () => {

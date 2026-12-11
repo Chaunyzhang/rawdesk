@@ -336,10 +336,11 @@ function prepareRemote(deps: PeerWake, tx: WriteTransaction, role: RoleAddress, 
   if (error) throw Error('Invalid remote launch: ' + error);
   const first = intent.summary ? undefined : claimHandoffInput(tx, round)?.input;
   const challenge = tx.readRow({ domain: 'execution.send', id: round.attemptId })!.value.challenge;
+  const skills = input.skills.map(({ name, packageId, installedPath }) => ({ name, packageId, installedPath }));
   put(tx, { domain: 'execution.peerOpenContext', id: round.attemptId }, { account, challenge,
     systemPrompt: first ? handoffPrompt(first) : input.prompt, settingsVersion: input.settingsVersion,
     credentialNames: canCarryScopeCredentials(tx, seatScope) ? link.credentialNames?.[scopeKey] ?? {} : {},
-    ...(resume && { resume }), open });
+    ...(skills.length && { skills }), ...(resume && { resume }), open });
   put(tx, launchRef(round.attemptId), launch);
   return frame;
 }
@@ -446,7 +447,7 @@ async function remoteReceipt(deps: PeerWake, link: PeerRoute | PeerLink, launch:
     const context = deps.commit('execution.originalOpenContext', tx => {
       const saved = tx.readRow({ domain: 'execution.peerOpenContext', id: original.originalId })?.value as PeerOpenContext | undefined;
       return saved && { account: saved.account, challenge: saved.challenge, credentialNames: saved.credentialNames,
-        systemPrompt: saved.systemPrompt, settingsVersion: saved.settingsVersion, ...(saved.resume && { resume: saved.resume }) };
+        systemPrompt: saved.systemPrompt, settingsVersion: saved.settingsVersion, ...(saved.skills?.length && { skills: saved.skills }), ...(saved.resume && { resume: saved.resume }) };
     });
     observation = await peerObservation(launch, () => deps.peer!.open(link, frame, context));
   } else {

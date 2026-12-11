@@ -1,7 +1,7 @@
 import { prepareAttachments } from './attachments.js';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { canonicalJson, type EngineEndpointRegistration } from '@rawdesk/contracts/base';
+import { canonicalJson, isDirectRawdeskBash, type EngineEndpointRegistration } from '@rawdesk/contracts/base';
 import type * as D from '@rawdesk/contracts/driver';
 import { getValidator } from '@rawdesk/contracts/driver/validate';
 import { hostOpenDigest, type DeclineVendorTurn, type ExecutionFrame, type HostOpen, type OpenRound, type SendEvidence } from '@rawdesk/contracts/harness';
@@ -181,7 +181,7 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
       });
     }
     this.permissions = new ClaudePermissions(store, this.disconnected.signal, ports.admit,
-      () => this.engine.flush(), ports.bindWrapperDispatch);
+      () => this.engine.flush(), ports.bindWrapperDispatch, () => this.config?.managedCliPath);
   }
 
   async stopTask(taskId: string, sourceRef: string) {
@@ -547,7 +547,7 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
     const consumptionId = state.active?.live.consumptionId;
     const asks = claudeAsksOwner(this.config?.permissionMode ?? state.admission?.permit.binding.permissionMode);
     // A background subagent's callback, or one with no open round, is not this round's request.
-    if (claudeControlRequest(state, JSON.parse(line), observedAtMs, reportSession(state, opening?.session), asks)) return;
+    if (claudeControlRequest(state, JSON.parse(line), observedAtMs, reportSession(state, opening?.session), asks, this.config?.managedCliPath)) return;
     const hadActive = !!state.active, turn = state.selfWake?.turn?.id;
     const baseConfig = opening ? { ...this.config!, opening, accountState: (report: Omit<D.AccountReport, 'header'>) =>
       enqueueHarnessReport(state, report) } : this.config!;
@@ -641,7 +641,8 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
     if (!round || !request || request.toolCallId !== call.toolUseId ||
         request.parameterDigest !== digest) throw new Error('Permission request mismatch');
     const key = childRequestKey(round.live.target, call.requestId);
-    const ask = claudeAsksOwner(this.permissionMode(state)) &&
+    const ask = !isDirectRawdeskBash(call.tool, call.input, this.config?.managedCliPath) &&
+      claudeAsksOwner(this.permissionMode(state)) &&
       !hasApprovedPreToolUse(state, round.live.target.round.attemptId, call.toolUseId, digest);
     try {
       const decision = ask ? await this.awaitOwner(round.live.target, call.requestId, signal)
@@ -711,9 +712,9 @@ export class HostedSession<Frame extends OpenRound = OpenRound> {
     const child = claudeRequests(state).find(([, entry]) => entry.kind === 'claudeCanUseTool' &&
       entry.state === 'waiting' && entry.vendorRequestId === call.requestId &&
       isDeepStrictEqual(entry.target, target))?.[1];
-    const ask = child ? !!child.ownerAsk
-      : claudeAsksOwner(this.permissionMode(state, permissionMode)) &&
-        !hasApprovedPreToolUse(state, target.round.attemptId, call.toolUseId, digest);
+    const ask = !isDirectRawdeskBash(call.tool, call.input, this.config?.managedCliPath) &&
+      (child ? !!child.ownerAsk : claudeAsksOwner(this.permissionMode(state, permissionMode)) &&
+        !hasApprovedPreToolUse(state, target.round.attemptId, call.toolUseId, digest));
     return ask ? this.awaitOwner(target, call.requestId, call.signal) : this.ports.decide(target, call);
   }
 
