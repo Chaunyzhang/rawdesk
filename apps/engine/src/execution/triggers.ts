@@ -139,13 +139,12 @@ export function recordTerminalLoops(db: DatabaseSync, tx: WriteTransaction, role
   const terminal = tx.readRow({ domain: 'execution.finalEvidence', id: sourceId })?.value;
   const workspace = tx.readRow({ domain: 'execution.mailIntent', id: attemptId })?.value.workspace as WorkspaceRef | undefined;
   if (!workspace || typeof terminal?.occurredAtMs !== 'number' || typeof terminal.commandId !== 'string') return;
-  const scope = seatExecutionScope(tx, role);
   const loops = db.prepare(`SELECT l.value_json FROM current_rows l JOIN current_rows e
     ON e.domain='execution.finalEvidence' AND e.id=? AND l.commit_sequence < e.commit_sequence
     WHERE l.domain='wakeups.loop' AND l.value_json ->> '$.loop.active'=1 AND l.value_json ->> '$.role.roleId'=?`).all(sourceId, role.roleId);
   for (const row of loops) {
     const registration = JSON.parse(String(row.value_json)) as LoopRegistration;
-    if (!isDeepStrictEqual(registration.role, role) || !isDeepStrictEqual(registration.loop.scope, scope)) continue;
+    if (!isDeepStrictEqual(registration.role, role)) continue;
     const changes = loopOccurrence(registration, { attemptId, terminalSourceId: attempt.terminalSourceId, role,
       occurredAt: terminal.occurredAtMs, workspace }, { commandId: terminal.commandId, commitSequence: tx.commitSequence });
     if (!tx.readRow(changes.rows[0]!.ref)) tx.apply(changes);

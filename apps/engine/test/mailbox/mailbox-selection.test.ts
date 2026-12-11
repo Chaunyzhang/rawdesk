@@ -93,7 +93,7 @@ it('keeps non-waking mail (origin copies, wrong instanceId, mailSource, occupied
   }
 });
 
-it('selects earliest mention trigger in immutable commit order, filters batch by scope/workspace, and routes in-round mail identically', () => {
+it('selects earliest mention trigger in immutable commit order, filters batch by workspace without splitting by message scope, and routes in-round mail identically', () => {
   const { f, sendGroup } = setupTeamMailbox();
   try {
     f.post(business('b'), 'other-scope', shop, editor);

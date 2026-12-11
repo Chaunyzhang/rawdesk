@@ -392,11 +392,16 @@ export function dispatchWorkspace(tx: TransactionReader, role: RoleAddress, mail
   if (mail.causeKind !== 'assignment') {
     if (!mail.workspace || role.roleId === BUILTIN_RAW_ROLE_ID) return;
     readExecutionScope(tx.world.worldId, mail);
-    if (isDeepStrictEqual(mailScope(tx, role, mail, preloadedAssignment), seatScope)) return mail.workspace;
     const office = organizationReadPort.office(tx)?.value;
-    if (office && isDeepStrictEqual(mail.workspace, office)) return;
-    const node = seatScope.scope === 'node' ? organizationReadPort.roots(tx, seatScope)?.value : undefined;
-    return node?.roots.some(entry => withinWorkspace(entry.workspace, mail.workspace!)) ? mail.workspace : undefined;
+    if (seatScope.scope === 'world') {
+      return office && withinWorkspace(office, mail.workspace) ? mail.workspace : undefined;
+    }
+    const node = organizationReadPort.roots(tx, seatScope)?.value;
+    if (node?.roots.some(entry => withinWorkspace(entry.workspace, mail.workspace!))) return mail.workspace;
+    return isDeepStrictEqual(mailScope(tx, role, mail, preloadedAssignment), seatScope) &&
+        office && withinWorkspace(office, mail.workspace)
+      ? mail.workspace
+      : undefined;
   }
   const assignment = preloadedAssignment ?? mailAssignment(tx, mail);
   if (!assignment) return;
@@ -605,13 +610,13 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   const adopting = !summary && request.vendorTurn;
   const trigger = !summary && !adopting && request.occurrence && occurrenceSelection(db, tx, round.role, request.occurrence);
   const mailWake = summary || adopting || request.occurrence ? undefined : currentMailWake(db, tx, round.role, request.mailSelection);
-  // The summary round runs in the scope frozen at handoff, wherever the original seat works.
-  const selected = summary ? { scope: summary.session.scope, workspace: request.workspace } :
+  // A summary round runs in the seat's current scope; only an adopted already-running vendor turn keeps its parent scope.
+  const seatScope = adopting ? adopting.scope : seatExecutionScope(tx, round.role);
+  const selected = summary ? { scope: seatScope, workspace: request.workspace } :
     adopting ? { scope: adopting.scope, workspace: request.workspace } : trigger || mailWake?.selection;
   if (!selected) return;
   const { scope, workspace } = selected;
   const { roleInput } = request;
-  const seatScope = summary || adopting ? scope : seatExecutionScope(tx, round.role);
   if (roleInput && (!isDeepStrictEqual(roleInput.scope, seatScope) || !isDeepStrictEqual(roleInput.workspace, workspace))) {
     throw new Error('Configured role input differs from the selected wake');
   }

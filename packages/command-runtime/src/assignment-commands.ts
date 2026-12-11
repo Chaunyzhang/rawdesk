@@ -226,10 +226,6 @@ function mail(tx: TransactionReader, request: WireCommandEnvelope, sender: Messa
 
 type DispatchOrigin = { target: RoleAddress; sender: MessageAuthor; ownerFields: OwnerFields };
 
-function sessionOwnerFields(caller: AuthenticatedCaller): OwnerFields {
-  return (caller as AuthenticatedCaller & { session?: SessionToken }).session ?? {};
-}
-
 function hasOwnership(fields: OwnerFields) {
   return fields.scope !== undefined || fields.scopeId !== undefined || fields.worldId !== undefined;
 }
@@ -306,7 +302,7 @@ function assignmentAction(tx: TransactionReader, request: CollaborationRequest<'
   }
   if (toRole) {
     const { assignment } = work.readAssignment(tx, assignmentId);
-    roleAssignmentRelations(tx, toRole, readExecutionScope(tx.world.worldId, assignment), assignment);
+    roleAssignmentRelations(tx, toRole, seatExecutionScope(tx, toRole), assignment);
   }
   // recordedAssignmentAction has checked the expected ownership version in this transaction.
   return work.recordAction(tx, { actionId, assignmentId, actor, reason,
@@ -413,9 +409,9 @@ function setGraph(tx: TransactionReader, request: CollaborationRequest<'assignme
   const dispatches = params.edges.flatMap(edge => edge.dispatch ? [edge.dispatch] : []);
   if (!dispatches.length) return saved;
 
-  // Implicit dispatch ownership belongs to the session that configured the graph.
+  // Implicit dispatch ownership belongs to the dispatching role's seat execution scope.
   const ownerFields = dispatches.some(dispatch => !hasOwnership(dispatch))
-    ? dispatchOwnership(tx, target, sessionOwnerFields(caller)).ownership : {};
+    ? dispatchOwnership(tx, target, {}).ownership : {};
   const origin: DispatchOrigin = { target, sender: author(tx, caller), ownerFields };
   const ref = graphOriginRef(params.assignmentId);
   return { result: saved.result, changes: combine(saved.changes, { rows: [{
@@ -560,7 +556,7 @@ function delegate(tx: TransactionReader, request: WorkRequest<'assignments.deleg
     });
     if (blocked) return blocked;
   }
-  const source = { target: request.target, sender: author(tx, caller), ownerFields: sessionOwnerFields(caller) };
+  const source = { target: request.target, sender: author(tx, caller), ownerFields: {} };
   // Same directory the dispatch would choose: the caller's selected root, else its node default, else the office.
   const owner = assertSelectableExecutionScope(staged, seatExecutionScope(staged, request.target));
   const directory = workDirectory(staged, owner, request.target, workspace);
@@ -616,7 +612,7 @@ export function assignmentHandlers(services: AssignmentServices) {
     'occupancy.resume': handler('occupancy.resume', workers.setDispatch, r => dispatchRef(r.target)),
     'assignments.dispatch': handler<'assignments.dispatch', AssignmentView>('assignments.dispatch', (tx, request, caller) => {
       ownRole(caller, request.target);
-      const source = { target: request.target, sender: author(tx, caller), ownerFields: sessionOwnerFields(caller) };
+      const source = { target: request.target, sender: author(tx, caller), ownerFields: {} };
       if ('dispatch' in request.params) {
         const { dispatch, attachments } = request.params;
         const peer = pairedRoute(tx, services.peerMail, dispatch.offeredTo);
@@ -667,7 +663,7 @@ export function assignmentHandlers(services: AssignmentServices) {
     'assignments.claim': handler('assignments.claim', (tx, request, caller) => {
       ownRole(caller, request.target);
       const { assignment } = work.readAssignment(tx, request.params.assignmentId);
-      roleAssignmentRelations(tx, request.target, readExecutionScope(tx.world.worldId, assignment), assignment);
+      roleAssignmentRelations(tx, request.target, seatExecutionScope(tx, request.target), assignment);
       return work.claim(tx, request.params.assignmentId, request.expectedVersion, request.commandId, participant(tx, request.target, caller));
     }, key),
     'assignments.transfer': handler('assignments.transfer', assignmentAction),

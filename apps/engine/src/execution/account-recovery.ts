@@ -400,7 +400,7 @@ export function readOriginalAccountSnapshot(tx: TransactionReader, round: MailIn
       !equal(binding.execution, intent.execution) || attempt?.tree && !equal(attempt.tree, intent.tree)) return;
   let scope: ExecutionScope;
   try { scope = readExecutionScope(tx.world.worldId, binding); } catch { return; }
-  const expectedRoleScope = round.role.roleId === 'raw' ? { scope: 'world' as const, worldId: tx.world.worldId } : scope;
+  const expectedRoleScope = seatExecutionScope(round.role, scope);
   if (intent.scope && !equal(intent.scope, scope) || intent.roleInput &&
       (!equal(intent.roleInput.scope, expectedRoleScope) || !equal(intent.roleInput.workspace, intent.workspace))) return;
   const contents = !intent.launchProfile && tx.readRow(accountProfileSnapshotRef(binding))?.value.contents;

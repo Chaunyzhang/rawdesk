@@ -542,7 +542,7 @@ describe('in-session Agent configuration switches and RAW world lock', () => {
     expect(connectedModels).toEqual(['codex-pro']);
   });
 
-  it('keeps RAW occupancy.current, session.token scope, credentials, and occurrence workspace locked on world while billing initiating node budget on local and remote paths', async () => {
+  it('keeps RAW occupancy.current, session.token scope, credentials, budget billing, and occurrence workspace strictly on world on local and remote paths', async () => {
     const f = buildFixture();
     const raw: RoleAddress = { ...f.worldAddr, roleId: BUILTIN_RAW_ROLE_ID };
     const worldScope = { scope: 'world' as const, worldId: f.worldAddr.worldId };

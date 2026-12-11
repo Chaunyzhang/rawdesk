@@ -4,14 +4,17 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it, onTestFinished } from 'vitest';
 import { execute } from '@rawdesk/command-runtime/execute';
 import type { AccountCommandPorts } from '@rawdesk/command-runtime/account-commands';
-import { createBudgetPort, settleRound } from '@rawdesk/command-runtime/admit-round';
+import { createBudgetPort } from '@rawdesk/command-runtime/admit-round';
+import { assignmentHandlers, workReadDomains, workViews } from '@rawdesk/command-runtime/assignment-commands';
 import { groupHandlers } from '@rawdesk/command-runtime/group-commands';
 import { organizationHandlers } from '@rawdesk/command-runtime/organization-commands';
 import { issueOwnerChallenge } from '@rawdesk/command-runtime/owner-authorize';
-import { checkSessionWrite, issueSessionToken, sessionCaller } from '@rawdesk/command-runtime/session-caller';
+import { checkSessionWrite, issueSessionToken, revokeSessionTokens, sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import { canonicalJson, type ConversationSnapshot, type ExecutionScope, type MessageAuthor, type RoleAddress, type WorkspaceRef, type WorldAddress } from '@rawdesk/contracts/base';
-import type { AgentBindings } from '@rawdesk/contracts/harness';
+import type { AgentBindings, LocalAgent, LocalAgentList } from '@rawdesk/contracts/harness';
 import type { LedgerScope } from '@rawdesk/contracts/round';
+import type { AssignmentView } from '@rawdesk/contracts/work';
+import { registered as registeredArtifacts } from '@rawdesk/artifact-store/delivery';
 import { BUILTIN_RAW_ROLE_ID, worldAddressFor } from '@rawdesk/organization/world';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
@@ -21,9 +24,11 @@ import { prepareRound } from '../../src/execution/prepare-round.js';
 import { confirmTree, consumeOpenPermit, prepareDispatch } from '../../src/execution/dispatch.js';
 import { placementExecution } from '../../src/execution/handoff-worker.js';
 import { ingestInterventionReport, interventionMailHandler, takeInterventionMail } from '../../src/execution/intervene.js';
+import type { OccurrenceRequest } from '../../src/execution/round-admission.js';
 import type { IdleRound } from '../../src/execution/round-preparation.js';
-import { budgetCommands } from '../../src/execution/round-config.js';
-import { prepareMailWake, refreshWake } from '../../src/execution/wake.js';
+import { assignmentSettings, budgetCommands } from '../../src/execution/round-config.js';
+import { recoverWakeWork, triggerHandlers } from '../../src/execution/triggers.js';
+import { prepareMailWake } from '../../src/execution/wake.js';
 import { readWorldView } from '../../src/runtime/world-views.js';
 import { worldReaders } from '../../src/runtime/readers.js';
 import { mailHandlers } from '../../src/server.js';
@@ -52,15 +57,28 @@ function createScopeFixture() {
   };
   const worldAddr: WorldAddress = worldAddressFor(create, owner);
   const { root: dir, db, release } = borrowDiskWorldDb('seat-scope:' + worldAddr.worldId, worldAddr, 'world.sqlite', [], false);
-  for (const sub of ['office', 'studio-a', 'studio-b', 'cfg-claude']) {
+  for (const sub of ['office', 'studio-a', 'studio-b', 'cfg-claude', 'cfg-codex']) {
     mkdirSync(join(dir, sub), { recursive: true });
   }
-  const options = { instance: host, launch: 'launch-seat-scope', buildId: 'build-1', endpoint: { instanceId: host.instanceId, instanceRoot: dir } } as Start;
+  const localAgents: LocalAgent[] = [
+    { name: 'Claude Code', executable: 'claude', configDir: join(dir, 'cfg-claude'), state: 'available', version: '0.3.316',
+      registration: { execution: host, driverId: 'claude', authMode: 'subscription', configRef: 'primary' } },
+    { name: 'Codex', executable: 'codex', configDir: join(dir, 'cfg-codex'), state: 'available', version: '0.4.1',
+      registration: { execution: host, driverId: 'codex', authMode: 'subscription', configRef: 'secondary' } },
+  ];
+  const options = {
+    instance: host, launch: 'launch-seat-scope', buildId: 'build-1',
+    endpoint: { instanceId: host.instanceId, instanceRoot: dir },
+    testBroker: async () => ({ scannedAtMs: 1, agents: localAgents }),
+  } as unknown as Start;
   onTestFinished(() => release());
 
   const claudeModels = [
     { model: 'claude-sonnet-x', aliases: ['sonnet'], efforts: ['low', 'medium', 'high'], isDefault: true },
     { model: 'claude-opus-x', aliases: ['opus'], efforts: ['low', 'medium', 'high'] },
+  ];
+  const codexModels = [
+    { model: 'codex-mini', aliases: ['mini'], efforts: ['low', 'medium', 'high'], isDefault: true },
   ];
   const executionConfig = {
     accounts: {
@@ -76,6 +94,18 @@ function createScopeFixture() {
         estimateSource: 'test',
         windows: [{ windowId: 'w', reservedBps: 100 }],
       },
+      secondary: {
+        driverId: 'codex',
+        authMode: 'subscription' as const,
+        executable: 'codex',
+        configDir: join(dir, 'cfg-codex'),
+        driverVersion: '0.4.1',
+        model: 'codex-mini',
+        currency: 'USD',
+        estimatedMicros: 30,
+        estimateSource: 'test',
+        windows: [{ windowId: 'w2', reservedBps: 100 }],
+      },
     },
   };
   writeFileSync(join(dir, 'workspace-roots.json'), JSON.stringify([
@@ -87,6 +117,7 @@ function createScopeFixture() {
   writeFileSync(join(dir, 'agent-models.json'), JSON.stringify({
     entries: {
       primary: { driverId: 'claude', table: { state: 'listed', observedAtMs: 1, sourceRef: 'claude/1', models: claudeModels } },
+      secondary: { driverId: 'codex', table: { state: 'listed', observedAtMs: 1, sourceRef: 'codex/1', models: codexModels } },
     },
   }));
   refreshExecutionConfig(dir);
@@ -97,6 +128,19 @@ function createScopeFixture() {
   const send = interventionMailHandler(mailHandlers(worldAddr, dir)('conversation.send'));
   const groups = groupHandlers({ readBlindReply: () => undefined, trustedOwner: caller => caller.principal === 'owner' });
   const idle = new Map<string, IdleRound>();
+  const clock = { now: 1_000_000 };
+  const assignments = assignmentHandlers({
+    settingsFor: assignmentSettings(options, worldAddr, db),
+    sessions: {
+      revoke: (tx, role, generation) => revokeSessionTokens(
+        tx,
+        db.prepare(`SELECT id FROM current_rows WHERE domain='session.token' AND value_json ->> '$.role.roleId'=? AND value_json ->> '$.occupancyGeneration'=?`)
+          .all(role.roleId, generation).map(row => String(row.id)),
+      ),
+    },
+    artifacts: { registered: registeredArtifacts },
+  });
+  const triggers = triggerHandlers(() => clock.now);
 
   const commit = <T>(method: string, fn: (tx: Parameters<Parameters<typeof writer.commit>[2]>[0]) => T): T => {
     let out!: T;
@@ -108,46 +152,57 @@ function createScopeFixture() {
   };
 
   const registration = { execution: host, driverId: 'claude', authMode: 'subscription' as const, configRef: 'primary' };
+  const secondaryRegistration = { execution: host, driverId: 'codex', authMode: 'subscription' as const, configRef: 'secondary' };
   const services: Parameters<typeof placementExecution>[3] & Pick<AccountCommandPorts, 'agentLogin' | 'modelFacts' | 'resolvedModel'> = {
-    agentLogin: (_tx, _agent, _prev, loginRef) => ({
-      registration,
+    now: () => clock.now,
+    agentLogin: (_tx, agent, _prev, loginRef) => ({
+      registration: agent.driverId === 'codex' ? secondaryRegistration : registration,
       ...(loginRef && { accountRef: loginRef }),
     }),
-    modelFacts: () => ({
-      table: { state: 'listed', observedAtMs: 1, sourceRef: 'claude/1', models: claudeModels },
-      omitted: 'claude-sonnet-x',
-    }),
-    resolvedModel: () => 'claude-sonnet-x',
+    modelFacts: (_tx, account) => account.registration.driverId === 'codex'
+      ? { table: { state: 'listed', observedAtMs: 1, sourceRef: 'codex/1', models: codexModels }, omitted: 'codex-mini' }
+      : { table: { state: 'listed', observedAtMs: 1, sourceRef: 'claude/1', models: claudeModels }, omitted: 'claude-sonnet-x' },
+    resolvedModel: (_tx, account) => account.registration.driverId === 'codex' ? 'codex-mini' : 'claude-sonnet-x',
     hasResumeRefusal: () => false,
     identityEvidence: () => undefined,
     closeWorker: orgHandlers['organization.archive']!,
     canReadArtifact: () => true,
-    resolveTarget: (_tx, target) => ({
-      accountRef: target.selection.accountRef,
-      accountConfigVersion: String(target.account?.version ?? 1),
-      driverId: 'claude',
-      driverVersion: '0.3.316',
-      model: typeof target.selection.model === 'string' ? target.selection.model : 'claude-sonnet-x',
-      execution: host,
-      accountWindowIds: ['w'],
-      carry: { configurationDigest: 'target-config', contextTokens: 6000, outputReserveTokens: 100, estimateMarginTokens: 50, toolDescriptions: '' },
-    }),
+    resolveTarget: (_tx, target) => {
+      const driverId = target.account?.registration.driverId ?? 'claude';
+      const isCodex = driverId === 'codex';
+      return {
+        accountRef: target.selection.accountRef,
+        accountConfigVersion: String(target.account?.version ?? 1),
+        driverId,
+        driverVersion: isCodex ? '0.4.1' : '0.3.316',
+        model: typeof target.selection.model === 'string' ? target.selection.model : (isCodex ? 'codex-mini' : 'claude-sonnet-x'),
+        execution: host,
+        accountWindowIds: [isCodex ? 'w2' : 'w'],
+        carry: { configurationDigest: 'target-config', contextTokens: 6000, outputReserveTokens: 100, estimateMarginTokens: 50, toolDescriptions: '' },
+      };
+    },
   };
   const placement = placementExecution(db, writer, commit, services, async () => {});
 
   let primaryRef = '';
-  async function registerPrimaryAccount() {
+  let secondaryRef = '';
+  async function registerAccountKind(which: 'primary' | 'secondary') {
+    const reg = which === 'primary' ? registration : secondaryRegistration;
     const receipt = await placement.handlers.get('occupancy.registerAccount')!({
       protocolMajor: 1,
-      commandId: 'reg-primary',
+      commandId: 'reg-' + which,
       method: 'occupancy.registerAccount',
       target: worldAddr,
-      params: registration,
+      params: reg,
     }, owner);
     expect(receipt).toMatchObject({ status: 'applied' });
-    primaryRef = (receipt as unknown as { result: { accountRef: string } }).result.accountRef;
-    return primaryRef;
+    const ref = (receipt as unknown as { result: { accountRef: string } }).result.accountRef;
+    if (which === 'primary') primaryRef = ref;
+    else secondaryRef = ref;
+    return ref;
   }
+  const registerPrimaryAccount = () => registerAccountKind('primary');
+  const registerSecondaryAccount = () => registerAccountKind('secondary');
 
   const worldScope: ExecutionScope = { scope: 'world', worldId: worldAddr.worldId };
   const applyRes = execute(writer, {
@@ -221,21 +276,33 @@ function createScopeFixture() {
     expect(receipt).toMatchObject({ status: 'applied' });
   }
 
-  async function bindRole(role: RoleAddress, scope: ExecutionScope) {
-    if (!primaryRef) await registerPrimaryAccount();
+  async function bindRole(role: RoleAddress, scope: ExecutionScope, which: 'primary' | 'secondary' = 'primary',
+    opts?: { expectedVersion?: number; occupancyGeneration?: number; carryContext?: boolean }) {
+    const loginRef = which === 'primary'
+      ? (primaryRef || await registerPrimaryAccount())
+      : (secondaryRef || await registerSecondaryAccount());
+    const driverId = which === 'primary' ? 'claude' : 'codex';
     const res = await placement.handlers.get('occupancy.selectAgent')!({
       protocolMajor: 1,
-      commandId: 'bind-' + role.roleId,
+      commandId: randomUUID(),
       method: 'occupancy.selectAgent',
       target: role,
-      expectedVersion: 0,
-      params: { agent: { execution: host, driverId: 'claude' }, loginRef: primaryRef, scope, occupancyGeneration: 0 },
+      expectedVersion: opts?.expectedVersion ?? 0,
+      params: {
+        agent: { execution: host, driverId },
+        loginRef,
+        scope,
+        occupancyGeneration: opts?.occupancyGeneration ?? 0,
+        ...(opts?.carryContext !== undefined && { carryContext: opts.carryContext }),
+      },
     }, owner);
     expect(res).toMatchObject({ status: 'applied' });
+    return res;
   }
 
-  function startRound(role: RoleAddress, vendorSessionId: string, gen: number) {
-    const wake = prepareRound({ options, world: worldAddr, db, commit, idle, prepareWake: prepareMailWake }, role);
+  function startRound(role: RoleAddress, vendorSessionId: string, gen: number, occurrence?: OccurrenceRequest) {
+    const wake = prepareRound({ options, world: worldAddr, db, commit, idle, prepareWake: prepareMailWake, now: () => clock.now },
+      role, undefined, occurrence);
     if (!wake) return undefined;
     const link = { local: host, peer: host, engineLaunchId: options.launch, connectionGeneration: gen };
     const dispatch = commit('test.dispatch', tx => prepareDispatch(tx, wake.intent, link, options.buildId))!;
@@ -280,7 +347,7 @@ function createScopeFixture() {
         workspaceIdentity: { workspace: frame.workspace, volumeId: 'v', fileId: 'f' },
         session: { tree: frame.tree, driverLaunchId: 'dl-1', vendorInstanceId: 'vi-1' },
         runtime: {
-          driverId: 'claude',
+          driverId: frame.permit.binding.accountRef === secondaryRef ? 'codex' : 'claude',
           platform: process.platform,
           authMode: 'subscription',
           execution: host,
@@ -289,7 +356,7 @@ function createScopeFixture() {
           accountRef: frame.permit.binding.accountRef,
           accountConfigVersion: frame.permit.binding.accountConfigVersion,
         },
-      });
+      }, clock.now);
       const messageIds = frame.inputs.flatMap(input => 'messageId' in input ? [input.messageId] : []);
       if (messageIds.length) {
         ingestInterventionReport(db, tx, wake.budget, link, frame.tree, {
@@ -299,21 +366,21 @@ function createScopeFixture() {
           messageIds: messageIds as [string, ...string[]],
           vendorRequestId: 'req/' + round.attemptId,
           evidenceRef: 'echo/' + round.attemptId,
-        });
+        }, clock.now);
       }
     });
 
     const caller = () => sessionCaller(sessionRow as Parameters<typeof sessionCaller>[0]);
 
-    const finish = () => commit('test.finish', tx => {
-      tx.apply(settleRound(tx, wake.budget, frame.permit.consumptionId, {
+    const finish = (finalText = 'done') => commit('test.finish', tx => {
+      ingestInterventionReport(db, tx, wake.budget, link, frame.tree, {
         kind: 'driver.terminal',
         header: { ...frame.header, requestId: 'term/' + round.attemptId },
         target: { round, vendorSessionId, vendorConnectionGeneration: gen },
         state: 'completed',
+        finalText,
         sourceRef: 'term/' + round.attemptId,
-      }));
-      refreshWake(db, tx, role);
+      }, clock.now);
     });
 
     return { wake, dispatch, frame, round, finish, caller };
@@ -370,10 +437,35 @@ function createScopeFixture() {
     return bindings.roles.find(r => r.role.roleId === role.roleId)!;
   }
 
+  async function publicAgentsList() {
+    const signal = new AbortController().signal;
+    const req = {
+      protocolMajor: 1 as const,
+      commandId: randomUUID(),
+      method: 'agents.list' as const,
+      target: worldAddr,
+      params: { view: 'agents' as const },
+    };
+    const it = aReaders['agents.list']!(req, { signal, caller: owner, world: () => ({ changed: signal, read: async (q = {}) => snap(q) }) });
+    return (await it[Symbol.asyncIterator]().next()).value as LocalAgentList;
+  }
+
+  function publicAssignmentRead(assignmentId: string) {
+    const req = {
+      protocolMajor: 1 as const,
+      commandId: randomUUID(),
+      method: 'assignments.read' as const,
+      target: worldAddr,
+      params: { assignmentId },
+    };
+    return workViews(snap({ domains: workReadDomains['assignments.read'] }), () => undefined)['assignments.read'](req);
+  }
+
   return {
-    db, worldAddr, worldScope, nodeAScope, nodeBScope, raw, lead, member, writer, send, groups, orgHandlers,
-    placement, commit, registerPrimaryAccount, setPublicBudgetLimit, bindRole, startRound,
-    publicBudgetRead, publicConversationRead, publicRoleBinding, getPrimaryRef: () => primaryRef,
+    db, options, clock, worldAddr, worldScope, nodeAScope, nodeBScope, raw, lead, member, writer, send, groups, orgHandlers,
+    assignments, triggers, placement, commit, registerPrimaryAccount, registerSecondaryAccount, setPublicBudgetLimit, bindRole,
+    startRound, publicBudgetRead, publicConversationRead, publicRoleBinding, publicAgentsList, publicAssignmentRead,
+    getPrimaryRef: () => primaryRef, getSecondaryRef: () => secondaryRef,
   };
 }
 
@@ -639,5 +731,486 @@ describe('seat execution scope invariants', () => {
     expect(r3.wake.config.model).toBe('claude-opus-x');
     expect(r3.wake.scope).toEqual(f.nodeBScope);
     r3.finish();
+  });
+
+  it('allows department roles in a node to claim and transfer cross-scope dispatches and delegations from RAW using seat relations', async () => {
+    const f = createScopeFixture();
+    await f.bindRole(f.raw, f.worldScope);
+
+    const deptInit = execute(f.writer, {
+      protocolMajor: 1,
+      commandId: 'apply-dept-org',
+      method: 'organization.apply',
+      target: f.worldAddr,
+      params: {
+        requestId: 'dept-org-req',
+        steps: [
+          { op: 'org', key: 'biz', displayName: '部门测试组织' },
+          { op: 'node', key: 'unitA', org: { key: 'biz' }, displayName: 'Unit A', kind: 'unit', carriesBudget: true, carriesCredentials: true, executionScope: { key: 'unitA' } },
+          { op: 'node', key: 'deptA', org: { key: 'biz' }, displayName: 'Dept A', kind: 'department', carriesBudget: false, carriesCredentials: false, executionScope: { key: 'unitA' } },
+          { op: 'role', key: 'deptLead', org: { key: 'biz' }, node: { key: 'deptA' }, displayName: '部门主管', executionScope: { key: 'unitA' }, responsibility: '统筹部门', prompt: '你是部门主管。' },
+          { op: 'role', key: 'deptMate', org: { key: 'biz' }, node: { key: 'deptA' }, displayName: '部门同事', executionScope: { key: 'unitA' }, responsibility: '协同执行', prompt: '你是部门同事。' },
+          { op: 'link', org: { key: 'biz' }, kind: 'member', from: { key: 'deptA' }, to: { key: 'deptLead' }, responsibility: '主管部门工作' },
+          { op: 'link', org: { key: 'biz' }, kind: 'member', from: { key: 'deptA' }, to: { key: 'deptMate' }, responsibility: '协助部门工作' },
+        ],
+      },
+    }, owner, f.orgHandlers['organization.apply']);
+    expect(deptInit, JSON.stringify(deptInit)).toMatchObject({ status: 'applied' });
+    const dKeys = (deptInit as unknown as { result: { keys: Record<string, string> } }).result.keys;
+    const unitAScope: ExecutionScope = { scope: 'node', worldId: f.worldAddr.worldId, scopeId: dKeys.unitA! };
+    const deptLead: RoleAddress = { ...f.worldAddr, roleId: dKeys.deptLead! };
+    const deptMate: RoleAddress = { ...f.worldAddr, roleId: dKeys.deptMate! };
+    expect(execute(f.writer, {
+      protocolMajor: 1,
+      commandId: 'roots-unitA',
+      method: 'organization.update',
+      target: f.worldAddr,
+      expectedVersion: 1,
+      params: { subject: { kind: 'node', id: dKeys.unitA! }, changes: { roots: { preferredRoot: studioA, roots: [{ kind: 'folder', workspace: studioA }] } } },
+    }, owner, f.orgHandlers['organization.update']).status).toBe('applied');
+    await f.bindRole(deptLead, unitAScope);
+    await f.bindRole(deptMate, unitAScope);
+
+    // RAW opens a world session and dispatches to deptLead (no groupId passed; auto-selected in node unitA).
+    expect(execute(f.writer, {
+      protocolMajor: 1,
+      commandId: 'raw-open-dept',
+      method: 'conversation.send',
+      target: f.worldAddr,
+      params: { ...f.worldScope, conversationId: 'owner/' + f.raw.roleId, recipients: [f.raw], messageId: 'raw-open-dept', body: 'open' },
+    }, owner, f.send).status).toBe('received');
+    const rRaw = f.startRound(f.raw, 'vs-raw-dept', 1)!;
+
+    const dispatched = execute(f.writer, {
+      protocolMajor: 1,
+      commandId: 'raw-dispatch-dept',
+      method: 'assignments.dispatch',
+      target: f.raw,
+      params: { offeredTo: deptLead, messageId: 'm-raw-dept', body: '部门任务', workspace: office },
+    }, rRaw.caller(), f.assignments['assignments.dispatch']);
+    expect(dispatched, JSON.stringify(dispatched)).toMatchObject({ status: 'applied' });
+    const assignment = (dispatched as unknown as { result: AssignmentView }).result.assignment;
+    expect(assignment).toMatchObject({ ...f.worldScope, groupId: dKeys.deptA! });
+    rRaw.finish();
+
+    // deptLead opens its round, claims the RAW assignment, and transfers it to deptMate in the same department.
+    const rLead = f.startRound(deptLead, 'vs-dlead-1', 1)!;
+    expect(rLead.wake.scope).toEqual(unitAScope);
+    const claimed = execute(f.writer, {
+      protocolMajor: 1,
+      commandId: 'dept-claim',
+      method: 'assignments.claim',
+      target: deptLead,
+      expectedVersion: 1,
+      params: { assignmentId: assignment.assignmentId },
+    }, rLead.caller(), f.assignments['assignments.claim']);
+    expect(claimed, JSON.stringify(claimed)).toMatchObject({ status: 'applied' });
+
+    const transferred = execute(f.writer, {
+      protocolMajor: 1,
+      commandId: 'dept-transfer',
+      method: 'assignments.transfer',
+      target: deptLead,
+      params: { assignmentId: assignment.assignmentId, actionId: 'xfer-1', stateVersion: 2, toRole: deptMate, reason: '转交同部门同事' },
+    }, rLead.caller(), f.assignments['assignments.transfer']);
+    expect(transferred, JSON.stringify(transferred)).toMatchObject({ status: 'applied' });
+    expect(f.publicAssignmentRead(assignment.assignmentId).state).toMatchObject({ assignee: deptMate });
+    rLead.finish();
+
+    // Also verify assignments.delegate with explicit to: deptMate follows the same seat relation claim/transfer chain.
+    const delegated = execute(f.writer, {
+      protocolMajor: 1,
+      commandId: 'raw-delegate-dept',
+      method: 'assignments.delegate',
+      target: f.raw,
+      params: { to: deptMate.roleId, task: '委托部门同事', prompt: '处理部门事项' },
+    }, { source: host, principal: 'role', subjectId: f.raw.roleId, sourceGeneration: 1 }, f.assignments['assignments.delegate']);
+    expect(delegated, JSON.stringify(delegated)).toMatchObject({ status: 'applied' });
+    const delId = (delegated as unknown as { result: { assignmentId: string } }).result.assignmentId;
+    const rMate = f.startRound(deptMate, 'vs-dmate-1', 1)!;
+    expect(rMate.wake.scope).toEqual(unitAScope);
+    expect(execute(f.writer, {
+      protocolMajor: 1,
+      commandId: 'mate-claim',
+      method: 'assignments.claim',
+      target: deptMate,
+      expectedVersion: 1,
+      params: { assignmentId: delId },
+    }, rMate.caller(), f.assignments['assignments.claim'])).toMatchObject({ status: 'applied' });
+    rMate.finish();
+  });
+
+  it('ignores stale caller.session scope in assignments.delegate (without workspace) and inherits the role new-node Agent binding after moving', async () => {
+    const f = createScopeFixture();
+    await f.bindRole(f.lead, f.nodeAScope, 'primary');
+    await f.registerSecondaryAccount();
+
+    expect(execute(f.writer, {
+      protocolMajor: 1,
+      commandId: 'lead-open-before-move',
+      method: 'conversation.send',
+      target: f.worldAddr,
+      params: { ...f.nodeAScope, conversationId: 'owner/' + f.lead.roleId, recipients: [f.lead], messageId: 'lead-open-before-move', body: 'open' },
+    }, owner, f.send).status).toBe('received');
+    const rLead = f.startRound(f.lead, 'vs-lead-del', 1)!;
+    expect(rLead.wake.scope).toEqual(f.nodeAScope);
+
+    // Move lead from node A -> node B while rLead's nodeA session token is still held by caller.
+    expect(execute(f.writer, {
+      protocolMajor: 1,
+      commandId: 'move-lead-for-del',
+      method: 'organization.update',
+      target: f.worldAddr,
+      expectedVersion: 1,
+      params: { subject: { kind: 'role', id: f.lead.roleId }, changes: { executionScope: f.nodeBScope } },
+    }, owner, f.orgHandlers['organization.update']).status).toBe('applied');
+
+    // Call assignments.delegate with omitted workspace using rLead.caller() (whose session still carries nodeA).
+    const delegated1 = execute(f.writer, {
+      protocolMajor: 1,
+      commandId: 'del-after-move-no-ws',
+      method: 'assignments.delegate',
+      target: f.lead,
+      params: { baseRoleId: f.member.roleId, task: '迁移后不传目录委托', prompt: '直接在节点 B 运行' },
+    }, rLead.caller(), f.assignments['assignments.delegate']);
+    expect(delegated1, JSON.stringify(delegated1)).toMatchObject({ status: 'applied' });
+    const delView1 = f.publicAssignmentRead((delegated1 as unknown as { result: { assignmentId: string } }).result.assignmentId);
+    expect(delView1.assignment).toMatchObject({ ...f.nodeBScope, workspace: studioB });
+    const worker1 = (delegated1 as unknown as { result: { worker: RoleAddress } }).result.worker;
+    expect(await f.publicRoleBinding(worker1)).toMatchObject({
+      scope: f.nodeBScope,
+      source: 'explicit',
+      selection: { accountRef: f.getPrimaryRef() },
+    });
+    const rW1 = f.startRound(worker1, 'vs-w1-1', 1)!;
+    expect(rW1.wake.scope).toEqual(f.nodeBScope);
+    expect(rW1.frame.workspace).toEqual(studioB);
+    expect(rW1.frame.permit.binding).toMatchObject({ ...f.nodeBScope, accountRef: f.getPrimaryRef() });
+    rW1.finish();
+    rLead.finish();
+
+    // Rebind lead on node B to secondary (Codex) with carryContext and verify subsequent delegate inherits Codex on node B.
+    const movedBinding = await f.publicRoleBinding(f.lead);
+    await f.bindRole(f.lead, f.nodeBScope, 'secondary', {
+      expectedVersion: movedBinding.bindingVersion,
+      occupancyGeneration: 1,
+      carryContext: true,
+    });
+    await f.placement.advance(f.clock.now);
+    const delegated2 = execute(f.writer, {
+      protocolMajor: 1,
+      commandId: 'del-after-rebind-b',
+      method: 'assignments.delegate',
+      target: f.lead,
+      params: { baseRoleId: f.member.roleId, task: '换绑 Codex 后委托', prompt: '继承 B 层 Codex' },
+    }, owner, f.assignments['assignments.delegate']);
+    expect(delegated2, JSON.stringify(delegated2)).toMatchObject({ status: 'applied' });
+    const worker2 = (delegated2 as unknown as { result: { worker: RoleAddress } }).result.worker;
+    expect(await f.publicRoleBinding(worker2)).toMatchObject({
+      scope: f.nodeBScope,
+      source: 'explicit',
+      selection: { accountRef: f.getSecondaryRef() },
+    });
+    const rW2 = f.startRound(worker2, 'vs-w2-1', 1)!;
+    expect(rW2.wake.scope).toEqual(f.nodeBScope);
+    expect(rW2.frame.workspace).toEqual(studioB);
+    expect(rW2.frame.permit.binding).toMatchObject({ ...f.nodeBScope, accountRef: f.getSecondaryRef() });
+    rW2.finish();
+  });
+
+  it('deletes previous-scope bindings on role move, preserves same-login session continuity, and lists only the current node placement in agents.list after rebinding', async () => {
+    const f = createScopeFixture();
+    await f.bindRole(f.lead, f.nodeAScope, 'primary');
+    await f.registerSecondaryAccount();
+
+    expect(execute(f.writer, {
+      protocolMajor: 1,
+      commandId: 'seed-clean-move',
+      method: 'conversation.send',
+      target: f.worldAddr,
+      params: { ...f.nodeAScope, conversationId: 'owner/' + f.lead.roleId, recipients: [f.lead], messageId: 'seed-clean-move', body: 'hi' },
+    }, owner, f.send).status).toBe('received');
+    const r1 = f.startRound(f.lead, 'vs-clean-1', 1)!;
+    const session1 = r1.round.sessionId;
+    r1.finish();
+
+    // Move lead A -> B. Same login stays on the same session when model is edited in B.
+    expect(execute(f.writer, {
+      protocolMajor: 1,
+      commandId: 'move-a-to-b-clean',
+      method: 'organization.update',
+      target: f.worldAddr,
+      expectedVersion: 1,
+      params: { subject: { kind: 'role', id: f.lead.roleId }, changes: { executionScope: f.nodeBScope } },
+    }, owner, f.orgHandlers['organization.update']).status).toBe('applied');
+
+    const movedBinding = await f.publicRoleBinding(f.lead);
+    const modelEdit = await f.placement.handlers.get('occupancy.selectAgent')!({
+      protocolMajor: 1,
+      commandId: 'keep-session-after-delete',
+      method: 'occupancy.selectAgent',
+      target: f.lead,
+      expectedVersion: movedBinding.bindingVersion,
+      params: {
+        agent: { execution: host, driverId: 'claude' },
+        loginRef: f.getPrimaryRef(),
+        scope: f.nodeBScope,
+        occupancyGeneration: 1,
+        model: 'claude-opus-x',
+      },
+    }, owner);
+    expect(modelEdit).toMatchObject({ status: 'applied', result: { state: 'active', sessionId: session1, occupancyGeneration: 1 } });
+
+    // Switch Agent on node B from Claude -> Codex. agents.list({ view: 'agents' }) must show zero ghost nodeA placement on Claude and only nodeB on Codex.
+    const editedBinding = await f.publicRoleBinding(f.lead);
+    await f.bindRole(f.lead, f.nodeBScope, 'secondary', {
+      expectedVersion: editedBinding.bindingVersion,
+      occupancyGeneration: 1,
+      carryContext: true,
+    });
+    await f.placement.advance(f.clock.now);
+
+    const listView = await f.publicAgentsList();
+    const claudeEntry = listView.catalog!.find(entry => entry.agent.driverId === 'claude')!;
+    const codexEntry = listView.catalog!.find(entry => entry.agent.driverId === 'codex')!;
+    const claudeLeadPlacements = claudeEntry.logins.flatMap(l => l.placements ?? []).filter(p => p.role.roleId === f.lead.roleId);
+    const codexLeadPlacements = codexEntry.logins.flatMap(l => l.placements ?? []).filter(p => p.role.roleId === f.lead.roleId);
+    expect(claudeLeadPlacements).toEqual([]);
+    expect(codexLeadPlacements).toEqual([{ role: f.lead, scope: f.nodeBScope }]);
+    expect(await f.publicRoleBinding(f.lead)).toMatchObject({ scope: f.nodeBScope, selection: { accountRef: f.getSecondaryRef() } });
+  });
+
+  it('keeps active wakeups.setLoop running across a role move and opens the next loop occurrence on the new node with updated occurrence scope', async () => {
+    const f = createScopeFixture();
+    await f.bindRole(f.lead, f.nodeAScope, 'primary');
+
+    expect(execute(f.writer, {
+      protocolMajor: 1,
+      commandId: 'seed-loop-1',
+      method: 'conversation.send',
+      target: f.worldAddr,
+      params: { ...f.nodeAScope, conversationId: 'owner/' + f.lead.roleId, recipients: [f.lead], messageId: 'seed-loop-1', body: 'loop' },
+    }, owner, f.send).status).toBe('received');
+    const r1 = f.startRound(f.lead, 'vs-loop-1', 1)!;
+    expect(r1.wake.scope).toEqual(f.nodeAScope);
+
+    // Enable self-loop while Lead sits on node A.
+    const setLoop = execute(f.writer, {
+      protocolMajor: 1,
+      commandId: 'enable-loop',
+      method: 'wakeups.setLoop',
+      target: f.lead,
+      expectedVersion: 0,
+      params: { loopId: 'loop-lead', active: true, scope: f.nodeAScope, prompt: '继续节点巡检' },
+    }, r1.caller(), f.triggers['wakeups.setLoop']);
+    expect(setLoop, JSON.stringify(setLoop)).toMatchObject({ status: 'applied' });
+
+    // Move Lead to node B while r1 finishes; loop terminal trigger must emit occurrence and open next round on node B.
+    expect(execute(f.writer, {
+      protocolMajor: 1,
+      commandId: 'move-before-loop-end',
+      method: 'organization.update',
+      target: f.worldAddr,
+      expectedVersion: 1,
+      params: { subject: { kind: 'role', id: f.lead.roleId }, changes: { executionScope: f.nodeBScope } },
+    }, owner, f.orgHandlers['organization.update']).status).toBe('applied');
+
+    r1.finish('第一轮巡检完成');
+    const pending = recoverWakeWork(f.db, f.clock.now);
+    const loopOcc = pending.occurrences.find(o => o.kind === 'loop' && o.role.roleId === f.lead.roleId);
+    expect(loopOcc).toBeDefined();
+
+    const r2 = f.startRound(f.lead, 'vs-loop-1', 2, { id: loopOcc!.occurrenceId, nowMs: f.clock.now })!;
+    expect(r2).toBeDefined();
+    expect(r2.wake.scope).toEqual(f.nodeBScope);
+    expect(r2.frame.permit.binding).toMatchObject(f.nodeBScope);
+    expect(r2.frame.workspace).toEqual(studioB);
+    expect(r2.frame.inputs[0]).toMatchObject({ kind: 'occurrence', occurrenceId: loopOcc!.occurrenceId, scope: f.nodeBScope });
+    r2.finish('新节点巡检完成');
+
+    expect((await f.publicBudgetRead(f.nodeAScope)).node?.used).toBe(30);
+    expect((await f.publicBudgetRead(f.nodeBScope)).node?.used).toBe(30);
+  });
+
+  it('runs a summary handoff writing round in the role current moved node scope and budgets while keeping an already-running vendorTurn adoption on its frozen scope', async () => {
+    const f = createScopeFixture();
+    await f.bindRole(f.lead, f.nodeAScope, 'primary');
+    await f.bindRole(f.member, f.nodeAScope, 'primary');
+    await f.registerSecondaryAccount();
+
+    expect(execute(f.writer, {
+      protocolMajor: 1,
+      commandId: 'seed-sum-1',
+      method: 'conversation.send',
+      target: f.worldAddr,
+      params: { ...f.nodeAScope, conversationId: 'owner/' + f.lead.roleId, recipients: [f.lead], messageId: 'seed-sum-1', body: 'work' },
+    }, owner, f.send).status).toBe('received');
+    const r1 = f.startRound(f.lead, 'vs-sum-1', 1)!;
+    const session1 = r1.round.sessionId;
+    expect(r1.wake.scope).toEqual(f.nodeAScope);
+
+    // Initiate summary handoff (carryContext: false) while Lead is on node A -> summary.session.scope = nodeA.
+    const replaceReceipt = await f.placement.handlers.get('occupancy.replace')!({
+      protocolMajor: 1,
+      commandId: 'replace-with-summary',
+      method: 'occupancy.replace',
+      target: f.lead,
+      params: { occupancyGeneration: 1, selection: { accountRef: f.getSecondaryRef() }, carryContext: false },
+    }, owner);
+    expect(replaceReceipt, JSON.stringify(replaceReceipt)).toMatchObject({ status: 'received' });
+
+    r1.finish('round 1 work finished');
+    await f.placement.advance(f.clock.now);
+
+    // Move Lead from node A -> node B BEFORE the summary writing round opens.
+    expect(execute(f.writer, {
+      protocolMajor: 1,
+      commandId: 'move-before-summary-write',
+      method: 'organization.update',
+      target: f.worldAddr,
+      expectedVersion: 1,
+      params: { subject: { kind: 'role', id: f.lead.roleId }, changes: { executionScope: f.nodeBScope } },
+    }, owner, f.orgHandlers['organization.update']).status).toBe('applied');
+
+    const rSum = f.startRound(f.lead, 'vs-sum-1', 2)!;
+    expect(rSum).toBeDefined();
+    expect(rSum.round.sessionId).toBe(session1);
+    expect(rSum.wake.scope).toEqual(f.nodeBScope);
+    expect(rSum.wake.intent.scope).toEqual(f.nodeBScope);
+    expect(rSum.frame.permit.binding).toMatchObject(f.nodeBScope);
+    rSum.finish('总结：已完成节点 A 前期核对，可继续在节点 B 接手。');
+    await f.placement.advance(f.clock.now);
+
+    expect((await f.publicBudgetRead(f.nodeAScope)).node?.used).toBe(30);
+    expect((await f.publicBudgetRead(f.nodeBScope)).node?.used).toBe(30);
+    expect((await f.publicBudgetRead(f.worldScope)).world.used).toBe(60);
+
+    // By contrast, an already-running vendorTurn adoption (started on node A before move) retains its frozen parent scope.
+    expect(execute(f.writer, {
+      protocolMajor: 1,
+      commandId: 'seed-adopt-parent',
+      method: 'conversation.send',
+      target: f.worldAddr,
+      params: { ...f.nodeAScope, conversationId: 'owner/' + f.member.roleId, recipients: [f.member], messageId: 'seed-adopt-parent', body: 'parent' },
+    }, owner, f.send).status).toBe('received');
+    const rParent = f.startRound(f.member, 'vs-adopt-1', 1)!;
+    rParent.finish('parent turn ended');
+    expect(execute(f.writer, {
+      protocolMajor: 1,
+      commandId: 'move-member-during-adopt',
+      method: 'organization.update',
+      target: f.worldAddr,
+      expectedVersion: 1,
+      params: { subject: { kind: 'role', id: f.member.roleId }, changes: { executionScope: f.nodeBScope } },
+    }, owner, f.orgHandlers['organization.update']).status).toBe('applied');
+    const adoptIntent = f.commit('test.adopt-wake', tx => prepareMailWake(f.db, tx, rParent.wake.budget, {
+      round: { role: f.member, sessionId: rParent.round.sessionId, occupancyGeneration: rParent.round.occupancyGeneration, attemptId: randomUUID(), roundId: randomUUID() },
+      tree: rParent.frame.tree,
+      workspace: rParent.frame.workspace,
+      credentialRefs: [],
+      vendorTurn: { id: 'vt-frozen', parentRound: rParent.round, scope: f.nodeAScope, commandId: 'vt-cmd' },
+      estimate: { intentId: randomUUID(), currency: 'USD', estimatedMicros: 15, windows: [{ windowId: 'w', reservedBps: 1 }],
+        basis: { kind: 'estimated', observedAtMs: f.clock.now, sourceRef: 'estimate' } },
+    }));
+    expect(adoptIntent?.scope).toEqual(f.nodeAScope);
+  });
+
+  it('keeps a non-RAW world role on the world office folder even when owner sends studioA workspace on multi-recipient mail', async () => {
+    const f = createScopeFixture();
+    const worldCeo: RoleAddress = { ...f.worldAddr, roleId: 'world-ceo' };
+    expect(execute(f.writer, {
+      protocolMajor: 1,
+      commandId: 'create-world-ceo',
+      method: 'organization.create',
+      target: f.worldAddr,
+      expectedVersion: 0,
+      params: { kind: 'role', id: worldCeo.roleId, displayName: 'World CEO', executionScope: f.worldScope },
+    }, owner, f.orgHandlers['organization.create']).status).toBe('applied');
+    await f.bindRole(worldCeo, f.worldScope, 'primary');
+    await f.bindRole(f.lead, f.nodeAScope, 'primary');
+
+    // Owner sends a group mail with studioA workspace to [worldCeo (world), f.lead (node A)].
+    expect(execute(f.writer, {
+      protocolMajor: 1,
+      commandId: 'open-mixed-grp',
+      method: 'conversation.open',
+      target: f.worldAddr,
+      params: {
+        conversationId: 'mixed-world-node',
+        members: [
+          { ...f.worldAddr, kind: 'role', subjectId: worldCeo.roleId },
+          { ...f.worldAddr, kind: 'role', subjectId: f.lead.roleId },
+        ],
+      },
+    }, owner, f.groups['conversation.open']).status).toBe('applied');
+
+    expect(execute(f.writer, {
+      protocolMajor: 1,
+      commandId: 'send-mixed-grp',
+      method: 'conversation.send',
+      target: f.worldAddr,
+      params: {
+        kind: 'post',
+        conversationId: 'mixed-world-node',
+        messageId: 'm-mixed-ws',
+        body: '带节点目录发多人',
+        workspace: studioA,
+        mentions: [worldCeo, f.lead],
+      },
+    }, owner, f.groups['conversation.send']).status).toBe('received');
+
+    // Non-RAW world role MUST ignore studioA and run in world / office.
+    const rCeo = f.startRound(worldCeo, 'vs-ceo-1', 1)!;
+    expect(rCeo.wake.scope).toEqual(f.worldScope);
+    expect(rCeo.frame.workspace).toEqual(office);
+    rCeo.finish();
+
+    // Node A role uses studioA in node A.
+    const rLead = f.startRound(f.lead, 'vs-lead-1', 1)!;
+    expect(rLead.wake.scope).toEqual(f.nodeAScope);
+    expect(rLead.frame.workspace).toEqual(studioA);
+    rLead.finish();
+
+    // Also test owner direct/channel send (via mail-routes extraRoots) to [worldCeo, f.lead] with studioA workspace.
+    const dmReceipt = execute(f.writer, {
+      protocolMajor: 1,
+      commandId: 'send-mixed-dm',
+      method: 'conversation.send',
+      target: f.worldAddr,
+      params: {
+        conversationId: 'owner-multi-dm',
+        recipients: [worldCeo, f.lead],
+        mentions: [worldCeo, f.lead],
+        messageId: 'm-mixed-dm',
+        body: '带节点目录发多人',
+        workspace: studioA,
+      },
+    }, owner, f.send);
+    expect(dmReceipt, JSON.stringify(dmReceipt)).toMatchObject({ status: 'received' });
+
+    const rCeoDm = f.startRound(worldCeo, 'vs-ceo-1', 2)!;
+    expect(rCeoDm.wake.scope).toEqual(f.worldScope);
+    expect(rCeoDm.frame.workspace).toEqual(office);
+    rCeoDm.finish();
+
+    const rLeadDm = f.startRound(f.lead, 'vs-lead-1', 2)!;
+    expect(rLeadDm.wake.scope).toEqual(f.nodeAScope);
+    expect(rLeadDm.frame.workspace).toEqual(studioA);
+    rLeadDm.finish();
+
+    // Foreign-world recipient matching a local roleId must not borrow local node roots during send validation (#8).
+    expect(execute(f.writer, {
+      protocolMajor: 1,
+      commandId: 'send-foreign-ws',
+      method: 'conversation.send',
+      target: f.worldAddr,
+      params: {
+        conversationId: 'owner/' + f.lead.roleId,
+        recipients: [{ ...f.lead, worldId: 'foreign-world' }],
+        messageId: 'm-foreign-ws',
+        body: '外世界同名岗位不得借本地节点目录',
+        workspace: studioA,
+      },
+    }, owner, f.send)).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.workspace' } });
   });
 });

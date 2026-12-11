@@ -117,7 +117,9 @@ export function accountHandlers(ports: AccountCommandPorts) {
     if (!occupied) return decision;
     const binding = decision.result;
     const originalScope = readExecutionScope(target.worldId, current);
-    const previousSelection = readAccountBinding(tx, target, originalScope)?.selection;
+    const sameScope = isDeepStrictEqual(scope, originalScope);
+    const previousSelection = (readAccountBinding(tx, target, scope)
+      ?? (!sameScope ? readAccountBinding(tx, target, originalScope) : undefined))?.selection;
     const liveMode = previousSelection?.permissionMode ?? current.permissionMode;
     if (caller.principal === 'role' && typeof liveMode === 'string' && typeof binding.selection.permissionMode !== 'string')
       return failure(commandId, 'ACCESS_DENIED', 'params.agent');
@@ -126,7 +128,6 @@ export function accountHandlers(ports: AccountCommandPorts) {
     if (placement?.state === 'pendingHandoff' || tx.readRow(summaryRef(target))) {
       return failure(commandId, 'WRITE_CONFLICT', 'params.occupancyGeneration');
     }
-    const sameScope = isDeepStrictEqual(scope, originalScope);
     const lifetime = registered
       ? decideSessionLifetime(
           current as Occupant,

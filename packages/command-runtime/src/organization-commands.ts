@@ -5,8 +5,8 @@ import { isCreateWorldRequest, readExecutionScope } from '@rawdesk/contracts/bas
 import type { CommandError, WorldAddress, ExecutionScope, FailedReceipt, MessageAuthor, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { HarnessSelection, RegisteredAccount } from '@rawdesk/contracts/harness';
 import {
-  accountBindingChange, accountBindingRef, inheritedBindingChange, inheritedBindingRef, readAccountBinding, readRegisteredAccount, seatExecutionScope,
-  type ModelFacts,
+  accountBindingChange, accountBindingRef, deleteScopeBindingChanges, inheritedBindingChange, inheritedBindingRef,
+  readAccountBinding, readRegisteredAccount, seatExecutionScope, type ModelFacts,
 } from '@rawdesk/occupancy/accounts';
 import type {
   ObjectSettings, OrganizationObject, OrganizationRevision, OrganizationSubject, RevisionList, RoleAvatarRef, RoleSettings,
@@ -53,10 +53,12 @@ type WriteReader = Parameters<CommandHandler['decide']>[0];
 export type CreatorAgent = ((tx: WriteReader, role: RoleAddress, scope: ExecutionScope) => HarnessSelection | undefined) &
   { modelFacts?(tx: WriteReader, account: RegisteredAccount): ModelFacts | undefined };
 
-function migratedRoleBindingRows(tx: WriteReader, role: RoleAddress, previousScope: ExecutionScope | undefined, nextScope: ExecutionScope | undefined): RowChange[] {
-  if (!previousScope || !nextScope || isDeepStrictEqual(previousScope, nextScope)) return [];
+function migratedRoleBindingRows(tx: WriteReader, role: RoleAddress, previousScope: ExecutionScope | undefined, nextScope: ExecutionScope | undefined):
+  { rows: RowChange[]; deletes: NonNullable<DomainChanges['deletes']>[number][] } {
+  if (!previousScope || !nextScope || isDeepStrictEqual(previousScope, nextScope)) return { rows: [], deletes: [] };
+  const { deletes } = deleteScopeBindingChanges(tx, role, previousScope);
   const oldBinding = readAccountBinding(tx, role, previousScope);
-  if (!oldBinding) return [];
+  if (!oldBinding) return { rows: [], deletes };
   const existingNew = tx.readRow(accountBindingRef(role, nextScope));
   const nextVersion = (existingNew?.version ?? 0) + 1;
   const rows: RowChange[] = [...accountBindingChange({ ...oldBinding, scope: nextScope, version: nextVersion }).rows];
@@ -66,7 +68,7 @@ function migratedRoleBindingRows(tx: WriteReader, role: RoleAddress, previousSco
     const inhRef = inheritedBindingRef(role, nextScope);
     rows.push({ ref: inhRef, expectedVersion: newInherited?.version ?? 0, next: { version: (newInherited?.version ?? 0) + 1, value: { bindingVersion: nextVersion } } });
   }
-  return rows;
+  return { rows, deletes };
 }
 export function appointCreatedRole(tx: WriteReader, commandId: string, role: RoleAddress, scope: ExecutionScope,
   selection: HarnessSelection, occupancyGeneration: number, previous?: HarnessSelection,
@@ -392,19 +394,19 @@ function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCa
   const orgIndexUpdate = subject.kind === 'org' && state.archived !== previous.archived
     ? orgIndexChange(tx, state.archived ? [] : [subject.id], state.archived ? [subject.id] : [])
     : undefined;
-  const migratedRows = subject.kind === 'role' && !state.archived
+  const migrated = subject.kind === 'role' && !state.archived
     ? migratedRoleBindingRows(
         tx,
         { ...tx.world, roleId: subject.id },
         previous.values.executionScope && readExecutionScope(tx.world.worldId, previous.values.executionScope),
         state.values.executionScope && readExecutionScope(tx.world.worldId, state.values.executionScope),
       )
-    : [];
+    : { rows: [], deletes: [] };
   const rows: RowChange[] = [
     { ref: organizationRef(subject), expectedVersion, next: { version: state.version, value: organizationValue(tx, state) } },
     ...(orgIndexUpdate ? [orgIndexUpdate] : []),
     ...change.changes.rows,
-    ...migratedRows,
+    ...migrated.rows,
   ];
   if (prepared) {
     const ref = roleAvatarRef(prepared.ref.digest);
@@ -415,6 +417,7 @@ function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCa
   }
   return { status: 'applied' as const, result: change.summary, changes: {
     rows,
+    ...(migrated.deletes.length && { deletes: migrated.deletes }),
     events: change.changes.events,
   } };
 }

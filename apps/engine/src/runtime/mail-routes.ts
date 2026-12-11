@@ -15,9 +15,8 @@ import type {
   CommandEnvelope, CommandError, ConversationUpdate, ExclusivePosition, FailedReceipt, WireCommandEnvelope, WorldAddress,
 } from '@rawdesk/contracts/base';
 import type { DirectMessageParams } from '@rawdesk/contracts/devices';
-import type { SessionToken } from '@rawdesk/contracts/work';
 import { membershipRef, sendMessage, type ConversationMembership } from '@rawdesk/conversations/mailbox';
-import { directConversation, rejectRoleOwnerReply } from '@rawdesk/conversations/members';
+import { directConversation, rejectRoleOwnerReply, sameWorld } from '@rawdesk/conversations/members';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { controlClockMs } from '@rawdesk/diagnostics/control-timing';
 import { deliveryTiming } from '@rawdesk/diagnostics/delivery-timing';
@@ -62,7 +61,6 @@ export function mailHandlers(world: WorldAddress, worldDirectory?: string,
     },
     decide(tx, wire, caller) {
       const request = wire as LocalSend;
-      const session = (caller as AuthenticatedCaller & { session?: SessionToken }).session;
       const conversationId = mailConversation(request, caller, tx, systemNotice);
       const senderRole = caller.principal === 'role' ? { ...tx.world, roleId: caller.subjectId } : undefined;
       const raw = request.params as Record<string, unknown>;
@@ -75,6 +73,7 @@ export function mailHandlers(world: WorldAddress, worldDirectory?: string,
       const owner = systemNotice ? rawOwner : assertSelectableExecutionScope(tx, rawOwner);
       const extraRoots = !explicit && !senderRole && request.params.workspace
         ? request.params.recipients.flatMap(recipient => {
+            if (!sameWorld(tx.world, recipient)) return [];
             const seatScope = seatExecutionScope(tx, recipient);
             if (seatScope.scope !== 'node') return [];
             const node = organizationObject(tx, { kind: 'node', id: seatScope.scopeId });

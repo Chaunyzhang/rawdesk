@@ -124,7 +124,7 @@ export function seatExecutionScope(
   const tx = txOrRole;
   const role = roleOrScope as RoleAddress;
   const worldId = tx.world?.worldId ?? role.worldId;
-  if (role.roleId === 'raw') return { scope: 'world', worldId: role.worldId };
+  if (role.roleId === 'raw' || (tx.world && role.worldId !== tx.world.worldId)) return { scope: 'world', worldId: role.worldId };
 
   const seat = tx.readRow({ domain: 'organization.role', id: role.roleId })?.value;
   const orgValues = seat?.organization && typeof seat.organization === 'object'
@@ -193,6 +193,35 @@ export function accountBindingChange(binding: AccountBinding) {
   const { handoffId: _handoffId, ...rawEffective } = binding;
   const effective = { ...rawEffective, scope: seatExecutionScope(rawEffective.role, rawEffective.scope) };
   return { rows: [rowChange(accountBindingRef(effective.role, effective.scope), effective.version - 1, effective)] };
+}
+
+// Clean up stale binding, agent projection, login route, and inheritance marker rows when a role leaves a scope.
+export function deleteScopeBindingChanges(tx: AccountReader, role: RoleAddress, scope: AccountBinding['scope']) {
+  const ref = accountBindingRef(role, scope);
+  const agentRef = agentBindingRef(role, scope);
+  const inheritedRef = inheritedBindingRef(role, scope);
+  const bindingRow = tx.readRow(ref);
+  const agentRow = tx.readRow(agentRef);
+  const inheritedRow = tx.readRow(inheritedRef);
+  const appointed = agentRow?.value as AgentBinding | undefined;
+  const binding = bindingRow?.value as AccountBinding | undefined;
+  const account = binding?.selection.accountRef ? readRegisteredAccount(tx, binding.selection.accountRef)?.account : undefined;
+  const routeIds = new Set<string>();
+  const addRoute = (execution?: AgentRef['execution'], driverId?: string) => {
+    if (execution && driverId) routeIds.add(JSON.stringify([execution.deviceId, execution.instanceId, driverId, ref.id]));
+  };
+  addRoute(appointed?.agent.execution, appointed?.agent.driverId);
+  addRoute(account?.registration.execution, account?.registration.driverId ?? binding?.selection.driverId);
+  const deletes: { ref: { domain: string; id: string }; expectedVersion: number }[] = [];
+  for (const [candidateRef, candidateRow] of [[ref, bindingRow], [agentRef, agentRow], [inheritedRef, inheritedRow]] as const) {
+    if (candidateRow) deletes.push({ ref: candidateRef, expectedVersion: candidateRow.version });
+  }
+  for (const id of routeIds) {
+    const routeRef = { domain: 'occupancy.agentLoginRoute', id };
+    const routeRow = tx.readRow(routeRef);
+    if (routeRow) deletes.push({ ref: routeRef, expectedVersion: routeRow.version });
+  }
+  return { deletes };
 }
 
 // An omitted model, effort or permission mode keeps the previous one for the same Agent and is cleared for another.

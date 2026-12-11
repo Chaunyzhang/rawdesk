@@ -4,7 +4,6 @@ import { isDeepStrictEqual } from 'node:util';
 import type { AccountBudgetState } from '@rawdesk/budget/reserve';
 import { atLimit, readLedger, ledgerId } from '@rawdesk/budget/limits';
 import { rejectRound } from '@rawdesk/command-runtime/admit-round';
-import { workScope } from '@rawdesk/command-runtime/assignment-commands';
 import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { checkInboundHeader, orderedUuid } from '@rawdesk/command-runtime/round-ports';
 import { readExecutionScope, type CommandError, type ExecutionScope, type WorldAddress, type RoleAddress } from '@rawdesk/contracts/base';
@@ -63,8 +62,9 @@ export function selectLocalMail(db: DatabaseSync, tx: WriteTransaction, role: Ro
   const mailWake = unsent || trigger || summary ? undefined : nextMail(db, tx, role);
   // The summary continues the original session in the workspace of its last round.
   const last = summary && typeof currentId === 'string' ? tx.readRow(intentRef(currentId))?.value as MailIntent | undefined : undefined;
+  const summaryScope = summary ? seatExecutionScope(tx, role) : undefined;
   const selected = unsent ? { scope: unsent.scope ?? seatExecutionScope(tx, role), workspace: unsent.workspace }
-    : summary ? { scope: summary.session.scope, workspace: last?.workspace ?? seatWorkspace(db, tx, role, summary.session.scope) }
+    : summary ? { scope: summaryScope!, workspace: last?.workspace ?? seatWorkspace(db, tx, role, summaryScope!) }
     : trigger ? occurrenceSelection(db, tx, role, trigger) : mailWake?.selection;
   if (!selected) return;
   return { selected, mailWake, prior, currentId, wait, trigger, summary };
@@ -100,18 +100,19 @@ export function reconcileInterruptedOpens(db: DatabaseSync, commit: Commit, writ
   }
 }
 
-export function admitLocalRound(deps: LocalRoundDeps, tx: WriteTransaction, { currentId, wait, selected: { scope } }: LocalMail,
+export function admitLocalRound(deps: LocalRoundDeps, tx: WriteTransaction, { currentId, wait }: LocalMail,
   { request, budget, accountRef }: { request: WakeRequest; budget: ReturnType<typeof budgetFor>; accountRef: string }, unsent?: MailIntent) {
   const { db, prepareWake } = deps;
   const { round } = request;
   const { role } = round;
   if (!unsent) {
-    const readiness = checkRoleReadiness(tx, role, seatExecutionScope(tx, role), {
+    const seatScope = seatExecutionScope(tx, role);
+    const readiness = checkRoleReadiness(tx, role, seatScope, {
       instance: deps.options.instance,
       instanceRoot: deps.options.endpoint.instanceRoot,
     });
     const status = tx.readRow({ domain: 'occupancy.accountStatus', id: accountRef })?.value;
-    const ref = accountRecheckRef(role, round.sessionId, scope, accountRef);
+    const ref = accountRecheckRef(role, round.sessionId, seatScope, accountRef);
     const pending = tx.readRow(ref)?.value.pending;
     if (pending || !readiness.ready) {
       // Another role may restore this account first, or budget may still hold this wake.
@@ -292,8 +293,9 @@ function prepareRemote(deps: PeerWake, tx: WriteTransaction, role: RoleAddress, 
   };
   const mailWake = unsent || trigger || summary ? undefined : nextMail(db, tx, role);
   const placed = currentPlacement(tx, role);
+  const seatScope = seatExecutionScope(tx, role);
   const selected = unsent ? { scope: unsent.scope, workspace: unsent.workspace } :
-    summary ? { scope: summary.session.scope, workspace: placed?.workspace } :
+    summary ? { scope: seatScope, workspace: placed?.workspace } :
     trigger ? occurrenceSelection(db, tx, role, trigger) : mailWake?.selection;
   if (!selected?.scope || !selected.workspace || !placed) return;
   const found: { resume?: MailIntent['resume']; verify?(): void } | 'blocked' | undefined = unsent ? { resume: unsent.resume } : remoteResume(db, tx, role, seat);
@@ -307,7 +309,6 @@ function prepareRemote(deps: PeerWake, tx: WriteTransaction, role: RoleAddress, 
   const prepared = preparePeerInput(db, tx, role, link, seat, { ...selected, scope: selected.scope, workspace: selected.workspace }, unsent, !!summary);
   if (!prepared) return;
   const { account, profile, estimate, windows, input, round, tree } = prepared;
-  const seatScope = seatExecutionScope(tx, role);
   const { currency } = moneyLedgers(tx, seatScope, seat.accountRef, account.registration.authMode === 'apiKey');
   const scopeKey = seatScope.scope === 'world' ? 'world' : seatScope.scopeId;
   const requested = (canCarryScopeCredentials(tx, seatScope) ? link.credentialRefs?.[scopeKey] ?? [] : []).map(item =>
@@ -515,10 +516,10 @@ export async function drivePeerRound(deps: PeerWake, role: RoleAddress, unsent?:
     if ((dispatchStatus(tx, role).paused && !summary && !unsent?.summary) || (live && (!unsent || unsent.round.attemptId !== attemptId ||
         attempt.inputState !== 'intentRecorded'))) return 'handled';
     if (tx.readRow({ domain: 'occupancy.placement', id: role.roleId })?.value.state === 'pendingHandoff') return 'handled';
-    const selected = summary ? summary.session : unsent ?? (occurrence ? pendingOccurrenceSelection(deps.db, tx, role,
+    const seatScope = seatExecutionScope(tx, role);
+    const selected = summary ? { scope: seatScope } : unsent ?? (occurrence ? pendingOccurrenceSelection(deps.db, tx, role,
       { ...occurrence, boundary: round => safeWakeBoundary(deps.db, tx, round) }) : nextMailSelection(deps.db, tx, role));
     if (!selected?.scope) return 'handled';
-    const seatScope = seatExecutionScope(tx, role);
     const appointed = !summary && !unsent ? roleAgent(tx, role, seatScope, true) : undefined;
     const selection = appointed?.source === 'explicit' ? appointed.selection : undefined;
     if (selection?.accountRef === seat.accountRef) {
