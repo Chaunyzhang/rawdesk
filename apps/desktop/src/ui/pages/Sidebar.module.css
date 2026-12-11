@@ -1,0 +1,133 @@
+.sidebar {
+  position: absolute;
+  inset-block: var(--layout-inset);
+  left: var(--layout-inset);
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  width: var(--layout-sidebar);
+  padding: var(--space-3);
+}
+
+/* 首页顶上一行：品牌名，右边“＋”、搜索钮、收起按钮（老板 2026-12-04；“＋”和搜索 2026-12-06） */
+.brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: var(--control-lg);
+  padding-left: var(--space-2);
+}
+
+/* 业务二级页顶上一行（老板 2026-12-06）：左返回、中间业务名、右“⋯”；两边等宽，名字在侧栏正中，太长就截断 */
+.head {
+  display: grid;
+  grid-template-columns: 1fr minmax(0, auto) 1fr;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--control-lg);
+}
+
+.start {
+  display: flex;
+  justify-self: start;
+}
+
+.finish {
+  display: flex;
+  justify-self: end;
+}
+
+.nav {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-1); /* 入口一组行间稍松于岗位行（老板 2026-12-04） */
+}
+
+.grow {
+  flex: 1;
+}
+
+/* 岗位、临时 Worker、业务：一个滚动区，块之间隔 12px（照 Claude 桌面端项目组之间的空） */
+.org {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.group {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+}
+
+/* 一个组织都没有时，或空组织还没有层时，侧栏组织区正中的新建入口 */
+.emptyOrg {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-4);
+}
+
+.firstLayer {
+  display: flex;
+  flex: none;
+  justify-content: center;
+  padding: var(--space-2);
+}
+
+.rowActions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.nodeTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 100%;
+  min-width: 0;
+}
+
+.nodeName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nodeDepth1 {
+  padding-left: var(--space-3);
+}
+
+.nodeDepth2 {
+  padding-left: var(--space-6);
+}
+
+.nodeDepth3 {
+  padding-left: var(--space-8);
+}
+
+/* 组织行行尾：最急的标记 + › */
+.end {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.foot {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-2);
+}

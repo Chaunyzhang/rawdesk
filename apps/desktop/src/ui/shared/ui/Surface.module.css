@@ -1,0 +1,117 @@
+.surface {
+  min-width: 0;
+  min-height: 0;
+}
+
+.canvas {
+  background: var(--color-bg-canvas);
+}
+
+/* 色阶分层：面板只比底布亮一档，没有边线、主光和投影（§7 第 3 批：老板定方案 C） */
+.panel {
+  background: var(--color-surface-panel);
+  border-radius: var(--radius-card);
+}
+
+/* 凹槽：空槽位、画布区（输入框不用它，见 .input）。所有框都不画边框、只靠底色（老板 2026-12-04） */
+.recessed {
+  background: var(--color-bg-well);
+  border-radius: var(--radius-overlay);
+}
+
+/* 输入框：比底布亮一档，带一道很淡的细边（老板定：输入框要比背景浅；全站不画框，输入框是 2026-12-04 点名加回的例外） */
+.input {
+  background: var(--color-surface-input);
+  border: var(--border-width) solid var(--color-border-input);
+  border-radius: var(--radius-overlay);
+}
+
+.overlay {
+  background: var(--color-surface-overlay);
+  border-radius: var(--radius-overlay);
+  box-shadow: var(--shadow-overlay);
+}
+
+/* 浮在页面上的控制层（侧栏）：磨砂下面的内容，不发光不带色（LIGHT 规则 2 例外一）；
+   只有半透明底、背景模糊和浮起落影，不画细线和顶光（CSS 不要立体感）。边框留着但透明：材质槽的画布按外边框对齐 */
+.glass {
+  background: var(--color-surface-chrome);
+  border: var(--border-width) solid transparent;
+  border-radius: var(--radius-overlay);
+  box-shadow: var(--shadow-float);
+  backdrop-filter: blur(var(--blur-chrome)) saturate(1.8);
+  isolation: isolate; /* 材质槽的画布垫在内容下面、宿主背景上面 */
+}
+
+.scrim {
+  background: var(--color-scrim);
+}
+
+/* 老板说的话：比底布深一档的平涂，没有框（老板 2026-12-06：色差不够明显，原来只亮一档）；大圆角，说话那一角收成控件圆角 */
+.bubble {
+  background: var(--color-surface-bubble);
+  border-radius: var(--radius-overlay) var(--radius-overlay) var(--radius-control) var(--radius-overlay);
+}
+
+/* 岗位之间传话的气泡：画在左边（Agent 那一侧），尖角在左下，和老板的气泡左右对称（老板 2026-12-06） */
+.relay {
+  background: var(--color-surface-relay);
+  border-radius: var(--radius-overlay) var(--radius-overlay) var(--radius-overlay) var(--radius-control);
+}
+
+/* 比所在的面再暗一档（设置左栏） */
+.sunken {
+  background: var(--color-surface-sunken);
+}
+
+/* 设置里的一组行：直接铺在弹窗底上，不垫底色、不加框、不留内边距（老板 2026-12-06：“直接把内容铺在上面就好”）。
+   每个直接子元素是一行：至少 44 高、上下留 8；行与行之间一道 0.5px 分隔线，和行里的字同一条左边线 */
+.rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.rows > * {
+  min-height: var(--layout-row);
+  padding-block: var(--space-2);
+}
+
+.rows > * + * {
+  border-top: var(--border-hairline) solid var(--color-border-separator);
+}
+
+/* 列表的隔行条：照访达，亮一档的底、控件圆角；另一行不垫、和背景同色（老板 2026-12-04） */
+.stripe {
+  background: var(--color-surface-panel);
+  border-radius: var(--radius-row);
+}
+
+/* 只有一圈细框、没有底色：对话里的决策卡（“所有框不画边框”的例外，老板 2026-12-04：不然滚进画面看不到） */
+.outline {
+  border: var(--border-width) solid var(--color-border-card);
+  border-radius: var(--radius-card);
+}
+
+/* 一边一道细线：对话页展开的停靠栏左边，和对话分开（老板 2026-12-04） */
+.edge-left {
+  border-left: var(--border-width) solid var(--color-border-card);
+}
+
+/* 没有底色，只当容器用 */
+.none {
+  background: transparent;
+}
+
+/* 材质槽接手（shared/material）：槽里的材质在这个元素上画出来时会打 data-material，CSS 材质整套撤掉，只由它画（Spec §7：替换不叠加） */
+.surface[data-material] {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  transition: none; /* 立刻撤，不淡出：淡出那一下 CSS 边线和画布的细线会同时在 */
+}
+
+/* 浮着的玻璃被接手后：画布画不到面板外面，落影留给 CSS（只是外投影，不和画布的材质重叠） */
+.glass[data-material] {
+  box-shadow: var(--shadow-float);
+}

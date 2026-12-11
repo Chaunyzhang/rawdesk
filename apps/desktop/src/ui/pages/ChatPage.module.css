@@ -1,0 +1,203 @@
+.stream {
+  display: flex;
+  flex: 1;
+  flex-direction: column-reverse;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  /* 两头渐隐：往上翻的字滚到窗口上沿、往下滚到输入框上沿时淡出，不被一刀切断；停着时两头是留白，不挡字 */
+  mask-image: linear-gradient(to bottom, transparent, black var(--space-6), black calc(100% - var(--space-4)), transparent);
+}
+
+.column {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  gap: var(--space-8);
+  width: 100%;
+  max-width: var(--layout-reading);
+  margin-inline: auto;
+  padding: var(--space-6);
+}
+
+.round {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.asked {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-1);
+}
+
+/* 岗位之间的传话：靠左（Agent 那一侧），收到的、发出去的都是（老板 2026-12-06） */
+.relayed {
+  align-items: flex-start;
+}
+
+/* 未发送 · 重试：和投递说明同一行位置，靠右 */
+.failed {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.ask {
+  max-width: 78%;
+  padding: var(--space-3) var(--space-4);
+}
+
+/* 话里带的图和文件：在气泡上面，跟气泡同一侧对齐。图按原比例缩小，文件是名字加大小的小卡 */
+.files {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  max-width: 78%;
+}
+
+.relayed .files {
+  justify-content: flex-start;
+}
+
+/* 输入框里、字的上面：等着发的文件。图是方形小缩略图，别的是带名字的小条；右上角 × 拿掉 */
+.tray {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+/* 传话收起：只露 3 行（老板 2026-12-10），量出放不下才出“展开全文”；放不下时最后一行淡出，不露半截字（同汇报的收起） */
+.fold {
+  max-height: calc(var(--font-size-reading) * var(--font-line-reading) * 3);
+  overflow: hidden;
+}
+
+.fold[data-over] {
+  mask-image: linear-gradient(to bottom, #000 calc(100% - var(--font-size-reading) * var(--font-line-reading)), transparent);
+}
+
+/* 展开 / 收起全文：气泡底部居中，同汇报的按钮（老板 2026-12-04：要有看得见的按钮、居中） */
+.foldToggle {
+  display: flex;
+  justify-content: center;
+  margin-top: var(--space-1);
+}
+
+.end {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--control-sm);
+}
+
+.empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  padding-block: var(--space-12);
+}
+
+/* 未连接 Agent 卡：对话区正中，宽同停靠栏，内边距与间距取已有变量 */
+.unconnected {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-4);
+  width: min(var(--layout-inspector), 100%);
+  padding: var(--space-8);
+}
+
+.dockline {
+  position: relative; /* “回到最新”按它定位 */
+  flex: none;
+  width: 100%;
+  max-width: var(--layout-reading);
+  margin-inline: auto;
+  padding: 0 var(--space-6) var(--space-6);
+}
+
+.tools,
+.target,
+.detailHead,
+.delivery {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.grow {
+  flex: 1;
+}
+
+/* 工具行里的状态图形：占一个小按钮的格子，和旁边的图标按钮同一条中线 */
+.notice {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--control-sm);
+  height: var(--control-sm);
+}
+
+.detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  overflow-y: auto;
+}
+
+.delivery {
+  height: var(--control-md);
+}
+
+.earlier {
+  display: flex;
+  justify-content: center;
+}
+
+.target {
+  min-width: 0;
+  gap: var(--space-1);
+}
+
+/* 对话里的决策卡：一圈细框，框里四周留 16px，卡里的字不和上下回复对齐（老板 2026-12-04） */
+.card {
+  padding: var(--space-4);
+}
+
+/* 一段回复 + 下面一行工具（复制）；工具平时藏着、悬停或键盘进来时出现，那一行一直占着 */
+.reply {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+/* 复制那一行：正在说的那段还没有“复制”，也占着同样高，说完换成整段时不跳 */
+.replyTools {
+  display: flex;
+  min-height: var(--control-sm);
+  visibility: hidden;
+}
+
+.reply:hover .replyTools,
+.reply:focus-within .replyTools {
+  visibility: visible;
+}
+
+/* 回到最新：输入框上方正中，离输入框 12 */
+.latest {
+  position: absolute;
+  bottom: calc(100% + var(--space-3));
+  left: 50%;
+  z-index: 1;
+  transform: translateX(-50%);
+}

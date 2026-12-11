@@ -1,0 +1,11 @@
+/* 计数是安静的数字，不加底：要不要看由状态点决定（等你的那一行的点会呼吸几下） */
+.count {
+  flex: none;
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.attention {
+  color: var(--color-text-secondary);
+}

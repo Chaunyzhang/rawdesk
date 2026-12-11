@@ -1,0 +1,509 @@
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { homedir, userInfo } from 'node:os';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron';
+import {
+  macOSLayout, operations as baseOperations,
+  type CommandEnvelope, type CommandError, type ConversationUpdate, type CreateWorldRequest, type CreatedOrganization, type ErrorCode,
+  type FailedReceipt, type InstanceAddress, type MethodOfKind, type OperationTypes, type Receipt,
+  type RegisteredWorkspaceRoot, type Retry, type RoleAddress, type SentMessage,
+} from '@rawdesk/contracts/base';
+import { operations as organizationOperations } from '@rawdesk/contracts/organization/operations';
+import { mailChannels, mailSnapshot, mailUpdate, type DeskState, type Draft, type MailSnapshot, type MailView, type Outcome } from '../preload/mail.js';
+import type { PickedFolder } from '../preload/desk.js';
+import { carriedHint } from '../shared/hint.js';
+
+export const protocolMajor = 1;
+
+export interface DesktopInstance {
+  instanceId: string;
+  instanceRoot: string;
+  // Electron user data. The single-instance lock lives here, so it is per instance as well.
+  userData: string;
+}
+
+// The launcher always names the instance. There is no default, so a build never attaches to prod by accident.
+export function selectInstance(argv: readonly string[], home: string, accountHome = home): DesktopInstance {
+  const at = argv.findIndex(arg => arg === '--instance' || arg.startsWith('--instance='));
+  const instanceId = at < 0 ? undefined : argv[at]!.includes('=') ? argv[at]!.slice('--instance='.length) : argv[at + 1];
+  if (!instanceId || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(instanceId)) {
+    throw new Error('Start RawDesk with --instance=<instanceId>.');
+  }
+  if (argv.includes('--instance-root')) throw new Error('INSTANCE_MISMATCH: use --instance-root=<absolute directory>');
+  const nativeDefault = macOSLayout.instanceRoot(instanceId === 'prod' ? userInfo().homedir : accountHome, instanceId);
+  const registered = instanceId === 'prod' ? nativeDefault : macOSLayout.instanceRoot(home, instanceId);
+  const roots = argv.filter(arg => arg.startsWith('--instance-root='));
+  const explicit = roots[0]?.slice('--instance-root='.length);
+  let instanceRoot = registered;
+  if (explicit !== undefined) {
+    if (roots.length !== 1 || !isAbsolute(explicit) || !statSync(explicit, { throwIfNoEntry: false })?.isDirectory()) {
+      throw new Error('INSTANCE_MISMATCH: --instance-root must name one existing absolute directory');
+    }
+    const actual = realpathSync.native(explicit);
+    if ((instanceId === 'prod' && (!existsSync(nativeDefault) || realpathSync.native(nativeDefault) !== actual)) ||
+        (existsSync(registered) && realpathSync.native(registered) !== actual)) {
+      throw new Error(`INSTANCE_MISMATCH: --instance-root ${explicit} differs from the root registered for ${instanceId}`);
+    }
+    if (basename(actual) === instanceId) instanceRoot = actual;
+    else if (!existsSync(registered)) throw new Error(`INSTANCE_MISMATCH: no registration for ${instanceId} at ${registered}`);
+  } else if (instanceId !== 'prod' && home !== accountHome &&
+      (!existsSync(home) || realpathSync.native(home) !== realpathSync.native(accountHome))) {
+    throw new Error(`INSTANCE_MISMATCH: start the desktop with --instance-root=${registered} for this HOME`);
+  }
+  return { instanceId, instanceRoot, userData: join(instanceRoot, 'desktop') };
+}
+
+// Supplied by the local transport. The handshake proves `instance`. A failed request rejects with
+// `{ error: CommandError }`; any other rejection means the transport lost the request.
+export interface LocalClient {
+  readonly instance: InstanceAddress;
+  command<M extends MethodOfKind<'command'>>(request: CommandEnvelope<M>): Promise<Receipt<OperationTypes[M]['result']>>;
+  query<M extends MethodOfKind<'query'>>(request: CommandEnvelope<M>): Promise<OperationTypes[M]['result']>;
+  subscribe<M extends MethodOfKind<'subscription'>>(request: CommandEnvelope<M>): AsyncIterable<OperationTypes[M]['result']>;
+}
+
+export type ConnectLocal = (endpoint: Pick<DesktopInstance, 'instanceId' | 'instanceRoot'>) => Promise<LocalClient>;
+
+// The holding device's mapping from root ids to local folders. Messages and rounds carry only WorkspaceRef.
+export const workspaceRootsFile = (instanceRoot: string) => join(instanceRoot, 'workspace-roots.json');
+
+function readJson<T>(file: string, empty: T): T {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8')) as T;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return empty;
+    throw error;
+  }
+}
+
+function writeJson(file: string, value: unknown): void {
+  mkdirSync(dirname(file), { recursive: true });
+  const staged = `${file}.${process.pid}.tmp`;
+  writeFileSync(staged, JSON.stringify(value, null, 2));
+  renameSync(staged, file);
+}
+
+export function readWorkspaceRoots(instanceRoot: string): RegisteredWorkspaceRoot[] {
+  return readJson<RegisteredWorkspaceRoot[]>(workspaceRootsFile(instanceRoot), []);
+}
+
+// The same folder on the same device keeps its root id.
+export function registerWorkspaceRoot(
+  instanceRoot: string, ownerDeviceId: string, chosenPath: string,
+): RegisteredWorkspaceRoot {
+  const localPath = realpathSync(chosenPath);
+  const roots = readWorkspaceRoots(instanceRoot);
+  const known = roots.find(root => root.ownerDeviceId === ownerDeviceId && root.localPath === localPath);
+  if (known) return known;
+  const root = { ownerDeviceId, rootId: randomUUID(), localPath };
+  writeJson(workspaceRootsFile(instanceRoot), [...roots, root]);
+  return root;
+}
+
+// A picked folder as a WorkspaceRef. Inside a registered root of this device it is that root plus the POSIX path
+// under it, the deepest root winning; anywhere else the folder itself is registered as a new root ('.').
+export function locateFolder(instanceRoot: string, ownerDeviceId: string, chosenPath: string): PickedFolder {
+  const path = realpathSync(chosenPath);
+  const within = (root: string) => path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
+  const inside = readWorkspaceRoots(instanceRoot)
+    .filter(root => root.ownerDeviceId === ownerDeviceId && within(root.localPath))
+    .sort((a, b) => b.localPath.length - a.localPath.length)[0];
+  const root = inside ?? registerWorkspaceRoot(instanceRoot, ownerDeviceId, path);
+  const relativePath = relative(root.localPath, path).split(sep).join('/') || '.';
+  return { ref: { ownerDeviceId, rootId: root.rootId, relativePath }, path };
+}
+
+// The owner writes to each role in one conversation. It also holds the role's replies addressed only to the owner.
+export const ownerConversationId = (role: Pick<RoleAddress, 'roleId'>) => `owner/${role.roleId}`;
+
+export function createCompanyRequest(
+  instance: InstanceAddress, root: RegisteredWorkspaceRoot,
+): CreateWorldRequest {
+  return {
+    protocolMajor, commandId: randomUUID(), method: 'organization.create', target: instance,
+    params: {
+      workspace: { ownerDeviceId: root.ownerDeviceId, rootId: root.rootId, relativePath: '.' },
+    },
+  };
+}
+
+export function sendRequest(company: CreatedOrganization, draft: Draft): CommandEnvelope<'conversation.send'> {
+  return {
+    protocolMajor, commandId: draft.commandId, method: 'conversation.send', target: company.world,
+    params: {
+      conversationId: ownerConversationId(draft.recipient),
+      messageId: draft.messageId,
+      body: draft.body,
+      // The role is named, so it wakes even after others joined the conversation.
+      recipients: [draft.recipient],
+      mentions: [draft.recipient],
+      // The world may have no workspace (optional in the contract); then the message carries none.
+      ...(company.workspace ? { workspace: company.workspace } : {}),
+      ...(draft.correctionOf === undefined ? {} : { causeKind: 'correction', causeId: draft.correctionOf }),
+      ...(draft.attachments?.length ? { attachments: draft.attachments } : {}),
+    },
+  };
+}
+
+export function readOrganizationRequest(instance: InstanceAddress): CommandEnvelope<'organization.read'> {
+  return { protocolMajor, commandId: randomUUID(), method: 'organization.read', target: instance, params: {} };
+}
+
+// 'mailbox' reads the role's whole mailbox. 'owner' reads the owner's conversation, including the role's own replies,
+// with the role's round activity so the text it is still speaking comes along.
+const viewFilter = (role: RoleAddress, view: MailView) =>
+  view === 'owner' ? { conversationId: ownerConversationId(role), includeRoundActivity: true } : {};
+
+export function readRequest(role: RoleAddress, view: MailView, cursor?: string): CommandEnvelope<'conversation.read'> {
+  return {
+    protocolMajor, commandId: randomUUID(), method: 'conversation.read', target: role,
+    params: { ...viewFilter(role, view), ...(cursor === undefined ? {} : { cursor }) },
+  };
+}
+
+export function followRequest(
+  role: RoleAddress, view: MailView, afterSequence: number,
+): CommandEnvelope<'conversation.subscribe'> {
+  return {
+    protocolMajor, commandId: randomUUID(), method: 'conversation.subscribe', target: role,
+    // The desk resumes after whole commits: everything up to the end of commit afterSequence is shown.
+    params: { ...viewFilter(role, view), after: { commitSequence: afterSequence, atCommitEnd: true } },
+  };
+}
+
+const localError = (code: ErrorCode, retry: Retry): CommandError =>
+  ({ code, retry, location: 'desktop.shell', correlationId: randomUUID() });
+
+const carriedError = (reason: unknown): CommandError | undefined =>
+  (reason as { error?: CommandError } | undefined)?.error;
+
+// Without a definite failure the outcome is unknown. Resending the same command reads the original receipt.
+const failedCommand = (commandId: string, error: CommandError | undefined, hint?: string): FailedReceipt =>
+  error && error.code !== 'EFFECT_UNKNOWN'
+    ? { commandId, status: 'failed', error, ...(hint !== undefined ? { hint } : {}) }
+    : { commandId, status: 'needsReconciliation', error: error ?? localError('EFFECT_UNKNOWN', 'sameCommand'), ...(hint !== undefined ? { hint } : {}) };
+
+// The roster's organization form. The preload passes the renderer's request through unchanged; the envelope
+// is built here. 'chooseFolder' resolves to the registered root of the folder the owner picked, or to
+// undefined when the owner picked none. 'folders' lists the registered roots of this instance.
+export const organizationChannels = {
+  query: 'organization:query',
+  command: 'organization:command',
+  chooseFolder: 'organization:choose-folder',
+  pickFolder: 'organization:pick-folder',
+  folders: 'organization:folders',
+} as const;
+
+// Organization changes, Skill packages and revision history (H-34～36, A-16), and members created in a company.
+const organizationCatalog: Readonly<Record<string, { kind: string }>> = {
+  ...organizationOperations, 'organization.create': baseOperations['organization.create'],
+  // The whole organization (objects, relations, settings) for the org page; mail.current only carries the roles.
+  'organization.read': baseOperations['organization.read'],
+};
+
+export type OrganizationRequest = {
+  method: string; target: unknown; params: unknown; expectedVersion?: number; commandId?: string;
+};
+
+const organizationKind = (method: string) =>
+  Object.hasOwn(organizationCatalog, method) ? organizationCatalog[method]!.kind : undefined;
+
+// A company is created only from the folder the owner picks (chooseWorkspace). Here organization.create
+// names a company and adds a member to it.
+const createsCompany = (request: OrganizationRequest) => request.method === 'organization.create' && !(
+  typeof request.target === 'object' && request.target !== null
+  && typeof (request.target as { worldId?: unknown }).worldId === 'string'
+  && (request.target as { worldId: string }).worldId.length > 0);
+
+const isOrganizationRequest = (request: unknown): request is OrganizationRequest =>
+  typeof request === 'object' && request !== null && typeof (request as { method?: unknown }).method === 'string';
+
+const organizationEnvelope = (request: OrganizationRequest, commandId: string) => ({
+  protocolMajor, commandId, method: request.method, target: request.target, params: request.params,
+  ...(request.expectedVersion === undefined ? {} : { expectedVersion: request.expectedVersion }),
+}) as never;
+
+// The local transport sends any method; its client type lists only the base group.
+type AnyClient = {
+  query(request: never): Promise<unknown>;
+  command(request: never): Promise<Receipt<Record<string, unknown>>>;
+};
+
+const stopIterator = (updates: AsyncIterator<unknown>) => {
+  void Promise.resolve(updates.return?.()).catch(() => {});
+};
+
+// Desktop modules mount further restricted channels on the same window, instance and client.
+export interface Shell {
+  instance: DesktopInstance;
+  handle<Args extends unknown[], Result>(
+    channel: string, run: (event: IpcMainInvokeEvent, ...args: Args) => Result,
+  ): void;
+  client(): Promise<LocalClient | CommandError>;
+}
+
+// Returns undefined when this process quits instead: no instance was named, or another process holds its lock.
+export function startShell(connect: ConnectLocal, argv: readonly string[] = process.argv): Shell | undefined {
+  let instance: DesktopInstance;
+  try {
+    instance = selectInstance(argv, homedir(), userInfo().homedir);
+  } catch (error) {
+    dialog.showErrorBox('RawDesk', (error as Error).message);
+    app.exit(1);
+    return undefined;
+  }
+  app.setPath('userData', instance.userData);
+  if (!app.requestSingleInstanceLock()) {
+    app.quit();
+    return undefined;
+  }
+
+  let window: BrowserWindow | undefined;
+  let closing = false;
+  let connecting: Promise<LocalClient> | undefined;
+  let live: LocalClient | undefined;
+  let unsettledCreate: CreateWorldRequest | undefined;
+  // Subscriptions still waiting for a client, those stopped meanwhile, and those running.
+  const pending = new Set<string>();
+  const stopped = new Set<string>();
+  const following = new Map<string, AsyncIterator<unknown>>();
+
+  async function client(): Promise<LocalClient | CommandError> {
+    const attempt = connecting ??= connect({ instanceId: instance.instanceId, instanceRoot: instance.instanceRoot });
+    try {
+      const connected = await attempt;
+      if (connected.instance.instanceId === instance.instanceId) {
+        if (connecting === attempt) live = connected;
+        return connected;
+      }
+      if (connecting === attempt) connecting = undefined;
+      return localError('INSTANCE_MISMATCH', 'none');
+    } catch (reason) {
+      if (connecting === attempt) connecting = undefined;
+      return carriedError(reason) ?? localError('HOST_OFFLINE', 'sameCommand');
+    }
+  }
+
+  // A rejection without a CommandError means the connection is gone. The next request connects again.
+  function failure(local: LocalClient, reason: unknown): CommandError | undefined {
+    const error = carriedError(reason);
+    if (!error && live === local) {
+      live = undefined;
+      connecting = undefined;
+    }
+    return error;
+  }
+
+  // Companies the engine reported in this session. Sending takes the workspace binding from here.
+  const companies = new Map<string, CreatedOrganization>();
+
+  function deskFor(company: CreatedOrganization | undefined): DeskState {
+    if (!company) return { instanceId: instance.instanceId };
+    companies.set(company.world.worldId, company);
+    const workspace = company.workspace;
+    const root = workspace && readWorkspaceRoots(instance.instanceRoot).find(entry =>
+      entry.ownerDeviceId === workspace.ownerDeviceId && entry.rootId === workspace.rootId);
+    return { instanceId: instance.instanceId, company, ...(root ? { workspacePath: root.localPath } : {}) };
+  }
+
+  // The desk opens the instance's first company. Stage-1 creates one per instance.
+  async function desk(): Promise<Outcome<DeskState>> {
+    const local = await client();
+    if ('code' in local) return { ok: false, error: local };
+    return local.query(readOrganizationRequest(local.instance)).then(
+      snapshot => ({ ok: true, value: deskFor(snapshot.worlds[0]) }),
+      reason => ({ ok: false, error: failure(local, reason) ?? localError('HOST_OFFLINE', 'sameCommand') }),
+    );
+  }
+
+  // The folder the owner actually picked. Closing the window, as quitting does, ends an open folder dialog
+  // with its default folder, not a choice.
+  async function pickFolder(): Promise<string | undefined> {
+    const picked = await dialog.showOpenDialog(window!, { properties: ['openDirectory', 'createDirectory'] });
+    const chosen = picked.filePaths[0];
+    return closing || picked.canceled || !chosen ? undefined : chosen;
+  }
+
+  async function chooseWorkspace(): Promise<Outcome<DeskState>> {
+    const chosen = await pickFolder();
+    if (!chosen) return desk();
+    const local = await client();
+    if ('code' in local) return { ok: false, error: local };
+    const root = registerWorkspaceRoot(instance.instanceRoot, local.instance.deviceId, chosen);
+    // After an unknown outcome, the same folder resends the same command and gets the original receipt.
+    const request = unsettledCreate?.params.workspace.rootId === root.rootId
+      ? unsettledCreate : createCompanyRequest(local.instance, root);
+    const receipt = await local.command(request)
+      .catch(reason => failedCommand(request.commandId, failure(local, reason), carriedHint(reason)));
+    unsettledCreate = receipt.status === 'needsReconciliation' ? request : undefined;
+    if ('error' in receipt) return { ok: false, error: receipt.error };
+    if (!('world' in receipt.result)) return { ok: false, error: localError('PROTOCOL_UNSUPPORTED', 'none') };
+    return { ok: true, value: deskFor(receipt.result) };
+  }
+
+  // The root is registered under the device id the handshake proved, before any request names it.
+  async function chooseFolder(): Promise<Outcome<RegisteredWorkspaceRoot | undefined>> {
+    const chosen = await pickFolder();
+    if (!chosen) return { ok: true, value: undefined };
+    const local = await client();
+    if ('code' in local) return { ok: false, error: local };
+    return { ok: true, value: registerWorkspaceRoot(instance.instanceRoot, local.instance.deviceId, chosen) };
+  }
+
+  // Only a folder the owner picked in the dialog is ever registered; the renderer never names a path.
+  async function pickWorkspaceFolder(): Promise<Outcome<PickedFolder | undefined>> {
+    const chosen = await pickFolder();
+    if (!chosen) return { ok: true, value: undefined };
+    const local = await client();
+    if ('code' in local) return { ok: false, error: local };
+    return { ok: true, value: locateFolder(instance.instanceRoot, local.instance.deviceId, chosen) };
+  }
+
+  async function organizationQuery(request: unknown): Promise<Outcome<unknown>> {
+    if (!isOrganizationRequest(request)) return { ok: false, error: localError('INVALID_ARGUMENT', 'correctInput') };
+    if (organizationKind(request.method) !== 'query') return { ok: false, error: localError('ACCESS_DENIED', 'none') };
+    const local = await client();
+    if ('code' in local) return { ok: false, error: local };
+    return (local as unknown as AnyClient).query(organizationEnvelope(request, randomUUID())).then(
+      value => ({ ok: true, value }),
+      reason => ({ ok: false, error: failure(local, reason) ?? localError('HOST_OFFLINE', 'sameCommand') }),
+    );
+  }
+
+  // The renderer keeps the command id until a committed receipt, so a resend repeats the same command.
+  async function organizationCommand(request: unknown): Promise<Receipt<Record<string, unknown>>> {
+    if (!isOrganizationRequest(request) || typeof request.commandId !== 'string' || request.commandId.length === 0) {
+      return { commandId: randomUUID(), status: 'failed', error: localError('INVALID_ARGUMENT', 'correctInput') };
+    }
+    const { commandId } = request;
+    if (organizationKind(request.method) !== 'command' || createsCompany(request)) {
+      return { commandId, status: 'failed', error: localError('ACCESS_DENIED', 'none') };
+    }
+    const local = await client();
+    if ('code' in local) return { commandId, status: 'failed', error: local };
+    return (local as unknown as AnyClient).command(organizationEnvelope(request, commandId))
+      .catch(reason => failedCommand(commandId, failure(local, reason), carriedHint(reason)));
+  }
+
+  async function send(draft: Draft): Promise<Receipt<SentMessage>> {
+    const company = companies.get(draft.recipient.worldId);
+    if (!company) {
+      return { commandId: draft.commandId, status: 'failed', error: localError('INVALID_ARGUMENT', 'correctInput') };
+    }
+    const local = await client();
+    if ('code' in local) return { commandId: draft.commandId, status: 'failed', error: local };
+    const request = sendRequest(company, draft);
+    return local.command(request).catch(reason => failedCommand(request.commandId, failure(local, reason), carriedHint(reason)));
+  }
+
+  async function read(role: RoleAddress, view: MailView, cursor?: string): Promise<Outcome<MailSnapshot>> {
+    const local = await client();
+    if ('code' in local) return { ok: false, error: local };
+    return local.query(readRequest(role, view, cursor)).then(
+      value => ({ ok: true, value: mailSnapshot(value) }),
+      reason => ({ ok: false, error: failure(local, reason) ?? localError('HOST_OFFLINE', 'sameCommand') }),
+    );
+  }
+
+  async function follow(sender: WebContents, id: string, role: RoleAddress, view: MailView, afterSequence: number) {
+    const end = (error?: CommandError) => {
+      if (!sender.isDestroyed()) sender.send(mailChannels.end, id, error);
+    };
+    pending.add(id);
+    const local = await client();
+    pending.delete(id);
+    if (stopped.delete(id)) return;
+    if ('code' in local) {
+      end(local);
+      return;
+    }
+    let ended: CommandError | undefined;
+    try {
+      const updates = local.subscribe(followRequest(role, view, afterSequence))[Symbol.asyncIterator]();
+      following.set(id, updates);
+      for (let next = await updates.next(); !next.done && following.has(id); next = await updates.next()) {
+        if (sender.isDestroyed()) {
+          stopIterator(updates);
+          break;
+        }
+        sender.send(mailChannels.update, id, mailUpdate(next.value as ConversationUpdate));
+      }
+    } catch (reason) {
+      ended = failure(local, reason) ?? localError('HOST_OFFLINE', 'sameCommand');
+    }
+    following.delete(id);
+    end(ended);
+  }
+
+  function unfollow(id: string) {
+    const updates = following.get(id);
+    if (updates) {
+      following.delete(id);
+      stopIterator(updates);
+    } else if (pending.has(id)) {
+      stopped.add(id);
+    }
+  }
+
+  // The page that started these subscriptions is gone.
+  function unfollowAll() {
+    for (const id of [...following.keys(), ...pending]) unfollow(id);
+  }
+
+  // Only the desk window may call these channels.
+  function handle<Args extends unknown[], Result>(channel: string, run: (event: IpcMainInvokeEvent, ...args: Args) => Result) {
+    ipcMain.handle(channel, (event, ...args) => {
+      if (event.sender !== window?.webContents) throw new Error(`Rejected ${channel} from another frame.`);
+      return run(event, ...(args as Args));
+    });
+  }
+
+  handle(mailChannels.current, desk);
+  handle(mailChannels.chooseWorkspace, chooseWorkspace);
+  handle(mailChannels.send, (_, draft: Draft) => send(draft));
+  handle(mailChannels.read, (_, role: RoleAddress, view: MailView, cursor?: string) => read(role, view, cursor));
+  handle(mailChannels.follow, (event, id: string, role: RoleAddress, view: MailView, afterSequence: number) => {
+    void follow(event.sender, id, role, view, afterSequence);
+  });
+  handle(mailChannels.unfollow, (_, id: string) => unfollow(id));
+  handle(organizationChannels.query, (_, request: unknown) => organizationQuery(request));
+  handle(organizationChannels.command, (_, request: unknown) => organizationCommand(request));
+  handle(organizationChannels.chooseFolder, chooseFolder);
+  handle(organizationChannels.pickFolder, pickWorkspaceFolder);
+  handle(organizationChannels.folders, () => readWorkspaceRoots(instance.instanceRoot));
+
+  app.on('second-instance', () => {
+    if (window?.isMinimized()) window.restore();
+    window?.focus();
+  });
+  app.on('window-all-closed', () => app.quit());
+
+  void app.whenReady().then(() => {
+    window = new BrowserWindow({
+      width: 1120, height: 760, title: `RawDesk · ${instance.instanceId}`,
+      webPreferences: {
+        preload: join(__dirname, '../preload/preload.cjs'),
+        contextIsolation: true, sandbox: true, nodeIntegration: false,
+      },
+    });
+    window.on('close', () => { closing = true; });
+    window.on('closed', unfollowAll);
+    window.webContents.on('render-process-gone', unfollowAll);
+    // The desk never leaves its own page: links open in the default browser through link:open instead.
+    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    // Reloading its own page is fine; going anywhere else is not.
+    const contents = window.webContents;
+    const page = (url: string) => url.split('#')[0];
+    contents.on('will-navigate', event => {
+      if (page(event.url) !== page(contents.getURL())) event.preventDefault();
+    });
+    window.webContents.on('did-start-navigation', details => {
+      if (details.isMainFrame && !details.isSameDocument) unfollowAll();
+    });
+    // The trusted desk only loads the renderer shipped beside it.
+    void window.loadFile(join(__dirname, '../renderer/index.html'));
+  });
+
+  return { instance, handle, client };
+}

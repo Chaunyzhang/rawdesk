@@ -1,0 +1,23 @@
+/* App 图标本身就是圆角方块，不另加框 */
+.logo {
+  display: block;
+  flex: none;
+}
+
+.sm {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+}
+
+.lg {
+  width: var(--control-sm);
+  height: var(--control-sm);
+}
+
+/* 没装 App 时的大号占位：凹槽底上放通用图标 */
+.blank {
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-row);
+  background: var(--color-surface-selected);
+}

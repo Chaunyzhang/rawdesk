@@ -1,0 +1,27 @@
+.track {
+  display: block;
+  overflow: hidden;
+  width: 100%;
+  height: var(--space-1);
+  border-radius: var(--radius-pill);
+  background: var(--color-bg-well);
+}
+
+.fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  transition: inline-size var(--motion-state) var(--motion-easing);
+}
+
+.ok {
+  background: var(--color-accent-default);
+}
+
+.near {
+  background: var(--color-status-warning);
+}
+
+.over {
+  background: var(--color-status-danger);
+}

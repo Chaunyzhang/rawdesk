@@ -1,0 +1,24 @@
+{
+  "name": "@rawdesk/desktop-pro",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "RawDesk 桌面端 Pro（闭源，只在产品仓）。一整套独立界面，经基础版的 shared/skin 登记，设置里和 CSS 版切换。依赖单独写在这里，不改基础版的 package.json；react 等和桌面端同版本，装出来是同一份。",
+  "exports": {},
+  "dependencies": {
+    "lucide-react": "1.86.0",
+    "motion": "14.14.0",
+    "react-markdown": "10.1.0",
+    "remark-gfm": "4.0.1"
+  },
+  "peerDependencies": {
+    "react": "19.2.8",
+    "react-dom": "19.2.8"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.7",
+    "@types/react-dom": "19.2.3",
+    "react": "19.2.8",
+    "react-dom": "19.2.8"
+  }
+}

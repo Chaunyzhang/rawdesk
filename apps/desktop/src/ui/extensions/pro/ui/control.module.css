@@ -1,0 +1,469 @@
+/*
+ * Pro 的控件外壳：按钮、图标按钮、分段、开关、输入。
+ * 质感照 UI 实验：没有边框，凸起只靠亮一档的底色；悬停垫一层很淡的面光，选中是实底，按下压暗一档。
+ * 高度三档 28 / 30 / 32，圆角 10.85（连续圆角）。
+ */
+
+/* 尺寸和 CSS 版的按钮一致（s = sm：28 高、左右 8；m = md：30、左右 12；l = lg：32、左右 16；图标和字隔 8，字 13） */
+.button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-shrink: 0;
+  height: var(--p-ctl-s);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--p-r-ctl);
+  corner-shape: squircle;
+  background: none;
+  color: var(--p-ink-2);
+  font-size: var(--p-t-ui);
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background var(--p-fast) var(--p-ease),
+    color var(--p-fast) var(--p-ease),
+    opacity var(--p-fast) var(--p-ease);
+}
+
+.button:hover:not(:disabled) {
+  background: var(--p-hover);
+  color: var(--p-ink);
+}
+
+.button:active:not(:disabled) {
+  background: var(--p-press);
+}
+
+.button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.m {
+  height: var(--p-ctl-m);
+  padding: 0 12px;
+}
+
+.l {
+  height: var(--p-ctl-l);
+  padding: 0 16px;
+}
+
+.soft {
+  background: var(--p-field);
+  color: var(--p-ink);
+}
+
+.soft:hover:not(:disabled) {
+  background: var(--p-press);
+}
+
+.primary {
+  background: var(--p-v2);
+  color: var(--p-on-accent);
+}
+
+.primary:hover:not(:disabled) {
+  background: var(--p-v1);
+  color: var(--p-on-accent);
+}
+
+.primary:active:not(:disabled) {
+  background: var(--p-v2);
+}
+
+/* 主按钮不能按时是灰的（不是淡掉的主题色），和 macOS 一样 */
+.primary:disabled {
+  background: var(--p-field);
+  color: var(--p-ink-3);
+  opacity: 1;
+}
+
+.danger {
+  color: var(--p-err);
+}
+
+.danger:hover:not(:disabled) {
+  color: var(--p-err);
+}
+
+.on {
+  background: var(--p-sel);
+  color: var(--p-ink);
+}
+
+.block {
+  width: 100%;
+  justify-content: flex-start;
+}
+
+.icon {
+  width: var(--p-ctl-s);
+  padding: 0;
+  color: var(--p-ink-3);
+}
+
+.icon.m {
+  width: var(--p-ctl-m);
+}
+
+.icon.l {
+  width: var(--p-ctl-l);
+}
+
+.round {
+  border-radius: 50%;
+  corner-shape: round;
+}
+
+/* 分段控件：一条压暗的槽，选中块是浮起来的一片，用弹簧滑过去 */
+.segmented {
+  position: relative;
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--p-r-pill);
+  background: var(--p-seg-track);
+}
+
+/* 一格 28 高、左右 12、字 13；轨道和选中片都是全圆角（老板 2026-12-06：切换按钮都换成全圆角） */
+.segment {
+  position: relative;
+  height: 28px;
+  padding: 0 12.5px;
+  border: 0;
+  border-radius: var(--p-r-pill);
+  background: none;
+  color: var(--p-ink-3);
+  font-size: var(--p-t-ui);
+  font-weight: 500;
+  /* 行高取整：13 × 1.5 = 19.5 放进 28 高，字上下各 4.25 */
+  line-height: 20px;
+  white-space: nowrap;
+  transition: color var(--p-fast) var(--p-ease);
+}
+
+.segment:hover {
+  color: var(--p-ink-2);
+}
+
+.segment[aria-checked='true'] {
+  color: var(--p-ink);
+}
+
+.segment > span {
+  position: relative;
+  z-index: 1;
+}
+
+.thumb {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  corner-shape: round;
+  background: var(--p-seg-thumb);
+  box-shadow: var(--p-seg-lift);
+}
+
+/* 铺满：整行宽、每格等宽，字在格里居中（表单里上下几行的分段共用左右两条边） */
+.segmented[data-fill] {
+  display: flex;
+  width: 100%;
+}
+
+/* 等宽格的宽度不跟字走，左右只留一点（六档的思考强度一格不到 50，两个字也放得下） */
+.segmented[data-fill] .segment {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0 4px;
+}
+
+/* 药丸：没有灰轨道，格间 4、圆头，选中垫一块实底（和 CSS 版的 Pills 同位置：找老板的事的待处理 / 已处理、统计的时间范围） */
+.segmented[data-pills] {
+  gap: 4px;
+  padding: 0;
+  background: none;
+}
+
+.segmented[data-pills] .segment {
+  border-radius: var(--p-r-pill);
+  font-weight: 400;
+}
+
+.segmented[data-pills] .segment:hover {
+  background: var(--p-hover);
+}
+
+.segmented[data-pills] .thumb {
+  background: var(--p-sel);
+  box-shadow: none;
+}
+
+/* 开关 */
+.switch {
+  position: relative;
+  width: 34px;
+  height: 20px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--p-r-pill);
+  background: var(--p-line-2);
+  transition: background 0.2s var(--p-ease);
+}
+
+.switch[aria-checked='true'] {
+  background: var(--p-v2);
+}
+
+.knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--p-knob);
+  box-shadow: var(--p-hair);
+}
+
+/* 输入：压暗一档的凹槽，聚焦只换一圈蓝 */
+/* 输入框：30 高，字离左边 9（CSS 版是 1px 边 + 8 内边距），切换时光标和字不跳 */
+.field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--p-ctl-m);
+  padding: 0 9px;
+  border-radius: var(--p-r-ctl);
+  corner-shape: squircle;
+  background: var(--p-field);
+  box-shadow: var(--p-hair);
+  color: var(--p-ink-3);
+  transition:
+    box-shadow var(--p-fast) var(--p-ease),
+    background var(--p-fast) var(--p-ease);
+}
+
+/* 输入时：边线深一点、底色浅一档，不套彩色光圈（老板 2026-12-06：“选中太土了”；照 ChatGPT / Claude 的设置框） */
+.field:focus-within {
+  background: var(--p-field-on);
+  box-shadow: inset 0 0 0 1px var(--p-field-edge);
+}
+
+.field[data-invalid='true'] {
+  box-shadow: inset 0 0 0 1px var(--p-err);
+}
+
+.input {
+  flex: 1;
+  min-width: 0;
+  height: var(--p-ctl-m);
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--p-ink);
+  font-size: var(--p-t-form);
+}
+
+.input::placeholder,
+.textarea::placeholder {
+  color: var(--p-ink-3);
+}
+
+.input:focus-visible,
+.textarea:focus-visible,
+/* 多行框：一行 21、上下 9（CSS 版是 1px 边 + 8 内边距），同样的行数和 CSS 版一样高 */
+.textarea {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--p-ink);
+  font-size: var(--p-t-form);
+  line-height: 21px;
+  resize: vertical;
+}
+
+/* 弹出按钮：平的灰底 + 右边上下箭头，宽度跟内容（至少 220），不撑满整行 */
+.popup {
+  position: relative;
+  display: inline-flex;
+  align-self: flex-end;
+  align-items: center;
+  min-width: 220px;
+  max-width: 100%;
+  height: var(--p-ctl-m);
+  padding: 0 34px 0 15px;
+  border: 0;
+  border-radius: var(--p-r-pill);
+  background: var(--p-field);
+  box-shadow: var(--p-hair);
+  color: var(--p-ink);
+  font-size: var(--p-t-form);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    box-shadow var(--p-fast) var(--p-ease),
+    background var(--p-fast) var(--p-ease);
+}
+
+/* 选中那项的小图（Agent 图标）：16 见方、离字 8；有图时左边收到 12，图和字一起看着居左 */
+.popup:has(.lead) {
+  padding-left: 12px;
+}
+
+.lead {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin-right: 8px;
+}
+
+.lead img {
+  border-radius: 4px;
+}
+
+.popup:hover:not(:disabled),
+.popup[aria-expanded='true'] {
+  background: var(--p-sel);
+}
+
+.popup:focus-visible {
+  outline: 0;
+  box-shadow: var(--p-hair), 0 0 0 3px var(--p-focus);
+}
+
+.popup:disabled {
+  color: var(--p-ink-3);
+  cursor: default;
+}
+
+/* 行高 20：放进 30 / 32 高的按钮里上下都是整数（原来 21，差半像素） */
+.shown {
+  flex: 1;
+  min-width: 0;
+  line-height: 20px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.chevron {
+  position: absolute;
+  right: 13px;
+  color: var(--p-ink-3);
+  pointer-events: none;
+}
+
+/*
+ * 思考强度滑钮（Slider）：现在这档的名字在上面一行居中（20 高、离槽 4），下面一条 32 高的胶囊槽，宽度铺满那一格，和下拉一样宽、一样高，滑块走满整条槽。
+ * 下面是没有 WebGL2 时的 CSS 画法（和 gl/EffortCanvas 同样的位置）：槽（分段的底槽色）、填充贴齐槽（32 高，右端圆头和滑块同心）、
+ * 每档一个 3.5 的点（填充外灰、填充里白）、28 的白圆钮；WebGL 画出第一帧（宿主打上 data-material="webgl"）后整组藏起来，档名不藏。
+ * --p-slider-t 是滑块在第一档到最后一档之间的位置，--p-slider-i 是每个点的位置；可走的长度 = 100% - 32px
+ */
+.slider {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+
+.sliderTrack {
+  --p-slider-run: calc(100% - 32px);
+
+  position: relative;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  height: var(--p-ctl-l);
+  border-radius: var(--p-r-pill);
+  outline: 0;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.sliderTrack:focus-visible {
+  box-shadow: 0 0 0 3px var(--p-focus);
+}
+
+.sliderTrack[data-dragging] {
+  cursor: grabbing;
+}
+
+.sliderCss {
+  position: absolute;
+  inset: 0;
+}
+
+.sliderTrack[data-material='webgl'] > .sliderCss {
+  visibility: hidden;
+}
+
+.sliderRail {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--p-r-pill);
+  background: var(--p-seg-track);
+}
+
+.sliderFill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: calc(32px + var(--p-slider-run) * var(--p-slider-t));
+  border-radius: var(--p-r-pill);
+  background: var(--p-v2);
+  transition: width var(--p-fast) var(--p-ease);
+}
+
+.sliderStop {
+  position: absolute;
+  top: calc(50% - 1.75px);
+  left: calc(14.25px + var(--p-slider-run) * var(--p-slider-i));
+  width: 3.5px;
+  height: 3.5px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--p-ink-3) 45%, transparent);
+}
+
+.sliderStop[data-on] {
+  background: rgb(255 255 255 / 0.42);
+}
+
+.sliderKnob {
+  position: absolute;
+  top: 2px;
+  left: calc(2px + var(--p-slider-run) * var(--p-slider-t));
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--p-knob);
+  box-shadow: var(--p-hair), var(--p-lift);
+  transition: left var(--p-fast) var(--p-ease);
+}
+
+.sliderTrack[data-dragging] .sliderKnob,
+.sliderTrack[data-dragging] .sliderFill {
+  transition: none;
+}
+
+.sliderValue {
+  display: block;
+  color: var(--p-ink);
+  font-size: var(--p-t-ui);
+  font-weight: 500;
+  line-height: 20px;
+  text-align: center;
+  pointer-events: none;
+}

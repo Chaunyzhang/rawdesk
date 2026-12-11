@@ -1,0 +1,1738 @@
+import type { ApprovalCard } from '@rawdesk/contracts/approval';
+import type { CommandError, CreatedOrganization, ExecutionScope, RoleAddress } from '@rawdesk/contracts/base';
+import type { InboxItem, SystemMessage } from '@rawdesk/contracts/owner';
+import type { BudgetSnapshot, OccupancyStatus } from '@rawdesk/contracts/round';
+import { adoptPreviews, agentLogin, desk, pickDirectory, uploadPending, type PendingFile } from '../../shared/api/index.js';
+import type { PickedFolder } from './actions.js';
+import { emptyManage, position, worlds, type AgentSeat, type AgentSource, type ChatWorld, type ManageData, type OrgChartData, type PermissionMode, type Sending, type TemplateInfo, type TemplatePluginItem, type World } from './fixtures.js';
+import { effortName, harnessName } from './agents.js';
+import { errorText, repeats, type EngineOp, type Notice, type Repeat, type Subject } from './ops.js';
+import { analyzeSubagents, DEFAULT_NODE_KIND_LABEL, hierarchyEdges, permissionAnswers, permissionAsk, relayOf } from './view.js';
+import { dispatchedIn } from './dispatch.js';
+import { staleDraft, type SeenDraft } from './draft-gate.js';
+import { mergeRounds } from './rounds.js';
+import type { NotificationStatus, WakeStatus } from '@rawdesk/contracts/collaboration';
+import type { RecoveryStatus } from '@rawdesk/contracts/harness';
+import type { AssignmentView } from '@rawdesk/contracts/work';
+import type { OrganizationRelation, PluginInfo, PluginListResult, PluginToolList, RevisionSummary } from '@rawdesk/contracts/organization';
+import type { Route } from './live.js';
+import { Levels } from './levels.js';
+import { engineSubject, ledgerKind, nodeOf, nodeScope, scopeOf, worldScope } from './scope.js';
+
+/*
+ * preload 的类型是 legacy 视图，页面的 view 函数按 wire 视图写；view 读的字段两边一样，这里在边界上转一次。
+ * 真引擎：和模拟引擎（live.ts）同一个样子，页面不用动。数据和动作全走 Electron preload 的接口（shared/api/desk），
+ * 调用方式照旧界面（src/renderer）里已经跑通的那一套：
+ *   公司和组织 mail.current；临时 Worker organization.listWorkers；状态 occupancy.status；
+ *   找老板的事 owner.inboxList + owner.systemMessages（引擎自己的提醒）+ approval.approval；对话 mail.read(owner) + conversation.deliveryStatus + conversation.readRounds；
+ *   说话 mail.send；打断 occupancy.interrupt；批准 / 驳回 owner.prepare + owner.confirm（主进程做本人确认）；
+ *   快捷回复当成对那个动作的纠正发给它（不算批准，和旧界面一样）。
+ * 当前对话的岗位订着对话推送（mail.follow，主进程那边是 conversation.subscribe）：有新消息、送达回执变了，马上补读这个岗位的对话和状态，
+ * 不等轮询（老板 2026-12-06：“界面不是实时反馈的吗”）。组织、收件箱、状态这些没有推送的，照旧每 1.5 秒整遍读一次，也给推送兜底。
+ * 窗口藏起来时每 1.5 秒只读弹通知要用的几样，露出来马上整遍读（见 refresh）。
+ */
+
+export type Phase = { kind: 'loading' } | { kind: 'setup' } | { kind: 'ready' } | { kind: 'error'; error: CommandError };
+
+const pollMs = 1500;
+
+/** 驳回不问理由（老板 2026-12-04 定），接口要求理由不能为空，先写明是老板没写理由（Spec §3 接口缺） */
+const noReason = '老板直接驳回，没写理由';
+
+const id = () => crypto.randomUUID();
+
+/** 还没读过的对话：loading 一直挂到第一次读回来（页面这时不画“空对话”，读回来的话也不当成刚发的） */
+function emptyChat(roleId: string): ChatWorld {
+  return {
+    roleId,
+    loading: true,
+    conversation: { messages: [], deliveries: [], position: position(`${roleId}-snapshot`) },
+    deliveries: { messages: [], corrections: [], processed: [], position: position(`${roleId}-deliveries`) },
+    rounds: { rounds: [], position: position(`${roleId}-rounds`) },
+  };
+}
+
+function ownSpeechMatches(r: ChatWorld['rounds']['rounds'][number], text: string): boolean {
+  const needle = text.trim();
+  if (!needle) return false;
+  return r.items.some((i) => {
+    if (i.activity.parentToolCallId) return false;
+    if (i.activity.kind === 'speech') return i.body.trim().startsWith(needle);
+    const relay = relayOf(i);
+    return !!relay && relay.recipients.length === 0 && relay.body.trim().startsWith(needle);
+  });
+}
+
+function hasNewOwnWork(r: ChatWorld['rounds']['rounds'][number], startCount: number): boolean {
+  const ownItems = r.items.filter((i) => !i.activity.parentToolCallId);
+  if (ownItems.length <= startCount) return false;
+  const sub = analyzeSubagents(r);
+  return ownItems
+    .slice(startCount)
+    .some((i) => ['toolCall', 'command', 'fileChange', 'subagent', 'backgroundTask'].includes(i.activity.kind) && !relayOf(i) && !sub.echo(i));
+}
+
+export class RealDesk {
+  world: World;
+  route: Route;
+  /** 侧栏跟到哪一层、每个业务上次打开的人 */
+  readonly levels = new Levels();
+  phase: Phase = { kind: 'loading' };
+  private company: CreatedOrganization | undefined;
+  private chats = new Map<string, ChatWorld>();
+  /** 每个岗位最近一单（停靠栏“派单与交货”），读过才有 */
+  private assignments = new Map<string, World['assignment']>();
+  /** 岗位设置、设置、用量的读数 */
+  private manage: ManageData = emptyManage();
+  private version = 0;
+  private listeners = new Set<() => void>();
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private reading = false;
+  /** 整遍读的时候又要读（发了话、换了页、推送来了）：读完马上再读一遍，不丢、也不等下一个 1.5 秒 */
+  private again = false;
+  /** 正订着推送的岗位；切岗位、离开对话页时退订，断了下一遍整读时重订 */
+  private following: { roleId: string; stop: () => void } | undefined;
+  /** 推送来的补读正在路上；路上又来推送就读完再补一遍 */
+  private pulling = false;
+  private pullAgain = false;
+  /** 每个岗位最后显示过的正在说的话；收掉以后也留着，记成 closed（见 staleDraft） */
+  private draftSeq = new Map<string, SeenDraft>();
+  /** 引擎已经说“清掉”或快照确认已无草稿、界面还留着的那段（见 draft） */
+  private draftEnded = new Set<string>();
+  /** 最近一次经推送写入草稿时的 ticket，避免更早发出的 readChat 误清空之后刚推送来的新草稿 */
+  private draftTicket = new Map<string, number>();
+  /** 草稿刚进入时这一轮已有的主岗位条目数，用来判断草稿清掉后模型是否已继续调工具 */
+  private draftStartItems = new Map<string, { roundId: string; count: number }>();
+  /** 已经历过一次无草稿快照核对（draftCleared 后若未落库 speech 且无新工作项，下一次读确认收起） */
+  private draftClearObserved = new Set<string>();
+  /** 撤回、转派、退回等操作成功后标记“要重读”的单号（不删缓存，避免重读回来前状态标签闪烁） */
+  private rereadDispatches = new Set<string>();
+  /** 同一样东西两遍读撞上（推送补读和整遍轮询）：先发出去的晚回来，不能盖掉后发出去的。key → 已用上的最新一遍的号 */
+  private ticket = 0;
+  private landed = new Map<string, number>();
+  /** 每个岗位的轮读到了哪（watermark）：有了以后只读变了的轮（见 rounds.ts） */
+  private roundsAt = new Map<string, number>();
+  /** 空闲时正在先读一个岗位的对话（见 prefetch） */
+  private prefetching = false;
+  /** 上次拉取模板列表与组织图时的插件/组织指纹，避免每次 1.5s 轮询重复发 tools.call */
+  private pluginFingerprint = '';
+  private orgChartFingerprint = '';
+  /** 进入架构页后是否已经做过一次补读（停留期间不再按 1.5s 无条件重读） */
+  private orgPageSynced = false;
+
+  constructor() {
+    const base = structuredClone(worlds.typical);
+    this.world = {
+      ...base,
+      organization: { worlds: [] },
+      occupancy: new Map(),
+      workers: { workers: [], position: position('workers') },
+      inbox: { items: [], position: position('inbox') },
+      systemMessages: [],
+      approvals: new Map(),
+      dispatches: new Map(),
+      dispatchesWorked: new Set(),
+      dispatchBaselines: new Map(),
+      rules: { version: 0, rules: [] },
+      grants: { grants: [], position: position('grants') },
+      chat: emptyChat(''),
+      now: Date.now(),
+    };
+    delete this.world.assignment; // 测试数据里的那一单不能带进真窗口；真的一单按岗位存在 assignments 里
+    this.route = { page: 'chat', roleId: '', inboxTab: 'pending', dock: false, sidebar: true, focus: 0 };
+    // 窗口又露出来：藏着时只读了弹通知要用的几样（见 refresh），马上整遍读一次，不等下一个 1.5 秒。没有页面（单元测试里）就不订
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') void this.refresh();
+      });
+    }
+    void this.start();
+  }
+
+  // ---------- 给 React 的订阅 ----------
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  snapshot = () => this.version;
+
+  private changed() {
+    this.version++;
+    for (const l of this.listeners) l();
+  }
+
+  private chatOf(roleId: string): ChatWorld {
+    const existing = this.chats.get(roleId);
+    if (existing) return existing;
+    const created = emptyChat(roleId);
+    this.chats.set(roleId, created);
+    return created;
+  }
+
+  worldFor(roleId: string): World {
+    const assignment = this.assignments.get(roleId);
+    return { ...this.world, manage: this.manage, chat: this.chats.get(roleId) ?? emptyChat(roleId), ...(assignment ? { assignment } : {}) };
+  }
+
+  go(route: Partial<Route>) {
+    const before = this.route;
+    const next = this.levels.follow(this.route, route, this.world);
+    if (next.page !== 'org') this.orgPageSynced = false;
+    this.route = next;
+    this.changed();
+    this.watch();
+    // 换到另一个人的对话：先单独读他的对话和状态、读到就显示，不排在整遍读（组织、收件箱……八样一起，可能还在等上一遍）后面
+    if (this.route.page === 'chat' && (before.page !== 'chat' || before.roleId !== this.route.roleId)) void this.pull();
+    void this.refresh();
+  }
+
+  // ---------- 开局：有没有公司 ----------
+
+  private async start() {
+    const outcome = await desk.mail().current();
+    if (!outcome.ok) return this.fail(outcome.error);
+    this.take(outcome.value.company);
+  }
+
+  /** 还没有公司：选一个工作目录，引擎在那里按默认预设建公司 */
+  async chooseWorkspace() {
+    const outcome = await desk.mail().chooseWorkspace();
+    if (!outcome.ok) return this.fail(outcome.error);
+    this.take(outcome.value.company);
+  }
+
+  private take(company: CreatedOrganization | undefined) {
+    this.company = company;
+    if (!company) {
+      this.phase = { kind: 'setup' };
+      this.changed();
+      return;
+    }
+    this.world.organization = { worlds: [company] };
+    if (!this.route.roleId) this.route = this.levels.follow(this.route, { roleId: company.roles[0]?.address.roleId ?? '' }, this.world);
+    this.phase = { kind: 'ready' };
+    this.changed();
+    void this.refresh();
+  }
+
+  private fail(error: CommandError) {
+    this.phase = { kind: 'error', error };
+    this.changed();
+  }
+
+  // ---------- 读：每 1.5 秒一遍（有推送时随到随读，见下面的 watch） ----------
+
+  private async refresh() {
+    const company = this.company;
+    if (!company) return;
+    if (this.reading) {
+      this.again = true;
+      return;
+    }
+    this.reading = true;
+    this.again = false;
+    clearTimeout(this.timer);
+    try {
+      // 窗口藏起来（最小化、被别的窗口整个挡住、在别的桌面）时谁也看不见界面，只读弹系统通知要用的：收件箱、通知开关，
+      // 和通知里写的岗位名、业务名（组织、临时 Worker）。新来的事照样 1.5 秒内提醒；对话、状态、设置这些不读，引擎和主进程不空转
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        await Promise.all([this.readOrganization(company), this.readWorkers(company), this.readInbox(company), this.readNotifications(company)]);
+        this.world.now = Date.now();
+        this.changed();
+        return;
+      }
+      await Promise.all([this.readOrganization(company), this.readWorkers(company), this.readAgents(company), this.readInbox(company), this.readChat(this.route.roleId), this.readAssignment(company, this.route.roleId), this.readManage(company), this.readNotifications(company)]);
+      const latest = this.company ?? company;
+      await Promise.all([this.readOccupancy(latest), this.readPluginsAndTemplates(latest)]);
+      this.world.now = Date.now();
+      this.changed();
+      void this.prefetch();
+    } catch (error) {
+      console.error('读引擎出错', error);
+    } finally {
+      this.reading = false;
+      this.timer = setTimeout(() => void this.refresh(), this.again ? 0 : pollMs);
+      this.watch();
+    }
+  }
+
+  // ---------- 推送：当前对话的岗位 ----------
+
+  /** 订上当前对话的岗位（不在对话页就不订）；已经订着它就不动 */
+  private watch() {
+    const roleId = this.route.page === 'chat' ? this.route.roleId : '';
+    if (this.following?.roleId === roleId) return;
+    this.following?.stop();
+    this.following = undefined;
+    const role = this.address(roleId);
+    if (!role) return;
+    // 从读过的那一版往后推；还没读过就从头推，头一下等于补读一遍
+    const after = this.chats.get(roleId)?.conversation.position.watermark ?? 0;
+    const stop = desk.mail().follow(
+      role,
+      'owner',
+      after,
+      (update) => {
+        // 正在说的话（流式输出）：推送里直接带着这一轮说到哪儿的整段文字，放进 drafts 马上显示，不用再读一遍
+        const drafted = this.draft(roleId, update, true);
+        if (drafted) this.changed();
+        // 纯 speechDraft 推送（不含 draftCleared / 轮变化 / 新消息 / 投递 / 事项）：无论是否被去重丢弃都不触发补读与全量刷新
+        const draftOnly =
+          update.speechDraft !== undefined &&
+          !update.draftCleared &&
+          !update.roundsChanged &&
+          update.messages.length === 0 &&
+          update.deliveries.length === 0 &&
+          !update.roundReplies?.length &&
+          !update.itemIds?.length &&
+          !update.blindReplies?.length;
+        if (draftOnly) return;
+        // 先只补读对话和状态，马上显示；再整遍读一次，带上跟着来的卡、侧栏状态、收件箱
+        void this.pull();
+        void this.refresh();
+      },
+      () => {
+        // 推送断了（引擎重启、连接掉了）：先空着，下一遍整读结束时重订（轮询还在，不会漏）
+        if (this.following?.stop === stop) this.following = undefined;
+      },
+    );
+    this.following = { roleId, stop };
+  }
+
+  /**
+   * 推送里的正在说的话（speechDraft：这一轮说到哪儿的累计文本，带序号）和“说完了 / 重订了，清掉”（draftCleared）记进 chat.drafts。
+   * 一个岗位同一时间只有一段在说；同一轮里序号比已经显示的旧就不要（推送乱序、读回来的比推送慢时不倒退）。有变化才返回 true
+   */
+  private draft(
+    roleId: string,
+    update: { speechDraft?: { roundId: string; attemptId?: string; sequence: number; text: string }; draftCleared?: boolean },
+    fromPush = false,
+  ) {
+    const chat = this.chats.get(roleId);
+    if (!chat) return false;
+    let changed = false;
+    // “清掉”不马上删（老板 2026-12-08：“一会消失，然后一会又出现……就跟出 BUG 似的”）：引擎每有一笔新记录就重算一遍推送，
+    // 赶上上一段刚记下、下一段还没放出来的空档也会发“清掉”，说完的那一下正式回复也要晚一点才读回来。先留着这段，
+    // 等读回来那一轮不在跑了、这段话已正式记下或模型已继续调工具再收掉（readChat），下一段来了直接换掉
+    if (update.draftCleared && chat.drafts) this.draftEnded.add(roleId);
+    const d = update.speechDraft;
+    if (!d) return changed;
+    const round = chat.rounds.rounds.find((r) => r.round.roundId === d.roundId);
+    const occRound = this.world.occupancy.get(roleId)?.attempt?.binding.round;
+    const attemptId = d.attemptId ?? (occRound?.roundId === d.roundId ? occRound.attemptId : undefined) ?? round?.round.attemptId;
+    const incoming = attemptId !== undefined ? { ...d, attemptId } : d;
+    const seen = this.draftSeq.get(roleId);
+    const said = (text: string) => !!round && ownSpeechMatches(round, text);
+    if (!staleDraft(incoming, seen, said) && chat.drafts?.[d.roundId] !== d.text) {
+      const sameSlot = chat.drafts?.[d.roundId] !== undefined;
+      chat.drafts = { [d.roundId]: d.text };
+      this.draftSeq.set(roleId, { roundId: d.roundId, ...(attemptId !== undefined ? { attemptId } : {}), sequence: d.sequence, text: d.text });
+      if (fromPush) this.draftTicket.set(roleId, ++this.ticket);
+      if (!sameSlot || this.draftEnded.has(roleId)) {
+        const ownCount = round ? round.items.filter((i) => !i.activity.parentToolCallId).length : 0;
+        this.draftStartItems.set(roleId, { roundId: d.roundId, count: ownCount });
+      }
+      this.draftEnded.delete(roleId);
+      this.draftClearObserved.delete(roleId);
+      changed = true;
+    }
+    return changed;
+  }
+
+  /** 推送来了、刚换到这个人的对话：只补读当前对话的岗位的对话和他的状态，马上显示（路上又换了人，读完接着读新的那个） */
+  private async pull() {
+    if (this.pulling) {
+      this.pullAgain = true;
+      return;
+    }
+    this.pulling = true;
+    try {
+      do {
+        this.pullAgain = false;
+        const roleId = this.route.roleId;
+        const role = this.address(roleId);
+        await Promise.all([this.readChat(roleId), role ? this.readStatus([role]) : undefined]);
+        this.world.now = Date.now();
+        this.changed();
+      } while (this.pullAgain);
+    } catch (error) {
+      console.error('读引擎出错', error);
+    } finally {
+      this.pulling = false;
+    }
+  }
+
+  /** 这一遍读回来的东西还能不能用：同一个 key 已经用上了更晚发出去的那遍，就扔掉 */
+  private fresh(key: string, seq: number) {
+    if (seq < (this.landed.get(key) ?? 0)) return false;
+    this.landed.set(key, seq);
+    return true;
+  }
+
+  /**
+   * 整个组织（业务、岗位、上下级、岗位设置）每遍都读：建公司那一下拿到的回执不带组织结构（侧栏会把业务里的岗位全排到公司级），
+   * CEO 加减岗位、改设置后侧栏也要跟着变。
+   */
+  private async readOrganization(company: CreatedOrganization) {
+    const { deviceId, instanceId } = company.world;
+    const read = await desk.organization().query({ method: 'organization.read', target: { deviceId, instanceId }, params: {} });
+    if (!read.ok) return;
+    const snapshot = read.value as World['organization'];
+    const mine = snapshot.worlds.find((c) => c.world.worldId === company.world.worldId);
+    if (!mine) return;
+    this.company = mine;
+    this.world.organization = { ...snapshot, worlds: [mine] };
+  }
+
+  /** 停靠栏开着时读当前岗位最近一单：assignments.list 取最后一单，再 assignments.read 读接单、交货 */
+  private async readAssignment(company: CreatedOrganization, roleId: string) {
+    const role = this.address(roleId);
+    if (!role || this.route.dock !== 'assignment' || this.route.page !== 'chat') return;
+    const list = await desk.work().query({ method: 'assignments.list', target: role, params: {} } as never);
+    if (!list.ok) return;
+    const last = (list.value as { assignments: { assignmentId: string }[] }).assignments.at(-1);
+    if (!last) return void this.assignments.delete(roleId);
+    const read = await desk.work().query({ method: 'assignments.read', target: company.world, params: { assignmentId: last.assignmentId } } as never);
+    if (read.ok) this.assignments.set(roleId, read.value as unknown as World['assignment']);
+  }
+
+  /** 通知开关每遍都读：新来的事要不要弹提醒看它（Spec §3 通知卡） */
+  private async readNotifications(company: CreatedOrganization) {
+    const x = await desk.collaboration().query({ method: 'notifications.status', target: company.world, params: {} });
+    if (x.ok) {
+      this.manage.notifications = x.value as NotificationStatus;
+      delete this.manage.errors.notifications;
+    } else this.manage.errors.notifications = `无法读取通知设置：${errorText(x.error)}`;
+  }
+
+  /**
+   * 岗位用的 Agent（agents.bindings）：没选的对话里出“未连接”卡，不用等唤醒它失败才知道。
+   * 用哪家、模型、思考强度、权限模式按 Agent 看（view: agents）才有；用的哪个登录只在默认看法的 selection 里，两种一起读。
+   * 各家能选的权限模式在 agents.list 里
+   */
+  private async readAgents(company: CreatedOrganization) {
+    type Row = { role: RoleAddress; source: AgentSource; bindingVersion: number; occupancyGeneration: number; scope: ExecutionScope };
+    type Chosen = { agent?: { driverId: string }; model?: string | null; reasoningEffort?: string | null; permissionMode?: string | null };
+    const [plain, chosen, listed] = await Promise.all([
+      desk.harness().query({ method: 'agents.bindings', target: company.world, params: {} }),
+      desk.harness().query({ method: 'agents.bindings', target: company.world, params: { view: 'agents' } }),
+      desk.harness().query({ method: 'agents.list', target: company.world, params: { view: 'agents' } }),
+    ]);
+    if (plain.ok) {
+      const { roles } = plain.value as { roles: (Row & { selection?: { accountRef: string } })[] };
+      const agents = new Map(chosen.ok ? (chosen.value as { roles: (Row & Chosen)[] }).roles.map((r) => [r.role.roleId, r] as const) : []);
+      this.world.agents = new Map(roles.map((r) => [r.role.roleId, r.source]));
+      this.world.seats = new Map(
+        roles.map((r) => {
+          const a = agents.get(r.role.roleId);
+          const seat: AgentSeat = {
+            bindingVersion: r.bindingVersion,
+            occupancyGeneration: r.occupancyGeneration,
+            scope: r.scope,
+            ...(a?.agent ? { driverId: a.agent.driverId } : {}),
+            ...(r.selection?.accountRef ? { loginRef: r.selection.accountRef } : {}),
+            ...(a?.model ? { model: a.model } : {}),
+            ...(a?.reasoningEffort ? { reasoningEffort: a.reasoningEffort } : {}),
+            ...(a?.permissionMode ? { permissionMode: a.permissionMode } : {}),
+          };
+          return [r.role.roleId, seat];
+        }),
+      );
+    }
+    if (listed.ok) {
+      type Mode = { mode: string; displayName?: string; description?: string; asks: boolean; isDefault?: boolean };
+      const { catalog = [] } = listed.value as { catalog?: { agent: { driverId: string }; models?: { permissionModes?: Mode[] } }[] };
+      this.world.permissionModes = new Map(
+        catalog.flatMap((c) => {
+          const modes: PermissionMode[] = (c.models?.permissionModes ?? []).map((m) => ({
+            mode: m.mode,
+            name: m.displayName ?? m.mode,
+            asks: m.asks,
+            ...(m.description ? { description: m.description } : {}),
+            ...(m.isDefault ? { isDefault: true } : {}),
+          }));
+          return modes.length ? [[c.agent.driverId, modes] as const] : [];
+        }),
+      );
+    }
+  }
+
+  private async readWorkers(company: CreatedOrganization) {
+    const page = await desk.work().query({ method: 'organization.listWorkers', target: company.world, params: {} });
+    if (page.ok) this.world.workers = page.value as unknown as World['workers'];
+  }
+
+  private async readOccupancy(company: CreatedOrganization) {
+    await this.readStatus([...company.roles.map((r) => r.address), ...this.world.workers.workers.map((w) => w.worker.role)]);
+  }
+
+  private async readStatus(roles: RoleAddress[]) {
+    const seq = ++this.ticket;
+    const reads = await Promise.all(roles.map((role) => desk.work().query({ method: 'occupancy.status', target: role, params: {} })));
+    reads.forEach((r, i) => {
+      const role = roles[i];
+      if (r.ok && role && this.fresh(`status:${role.roleId}`, seq)) this.world.occupancy.set(role.roleId, r.value as unknown as OccupancyStatus);
+    });
+    this.trackDispatchWork();
+  }
+
+  /** 记录每张派单的目标岗位是否已经开过工（见过运行，或出现不同于派单初见基线的新 attemptId） */
+  private trackDispatchWork() {
+    const dispatches = this.world.dispatches;
+    if (!dispatches?.size) return;
+    const worked = (this.world.dispatchesWorked ??= new Set());
+    const baselines = (this.world.dispatchBaselines ??= new Map());
+    for (const [assignmentId, a] of dispatches) {
+      if (worked.has(assignmentId)) continue;
+      const to = a.state?.assignee?.roleId ?? a.claim?.claimant.role.roleId ?? a.assignment.offeredTo?.roleId;
+      if (!to || !this.world.occupancy.has(to)) continue;
+      const attempt = this.world.occupancy.get(to)?.attempt;
+      const attemptId = attempt?.binding?.round?.attemptId ?? null;
+      const running = attempt?.state === 'starting' || attempt?.state === 'inRound';
+      if (running) {
+        worked.add(assignmentId);
+        continue;
+      }
+      if (!baselines.has(assignmentId)) {
+        baselines.set(assignmentId, attemptId);
+      } else if (attemptId !== null && attemptId !== baselines.get(assignmentId)) {
+        worked.add(assignmentId);
+      }
+    }
+  }
+
+  private async readInbox(company: CreatedOrganization) {
+    const [agent, system] = await Promise.all([this.readAgentItems(company), this.readSystemMessages(company).catch(() => undefined)]);
+    // 引擎系统消息独立存进 world.systemMessages，不并入“找老板的事”（老板 2026-12-06）；单次读取失败保留上次结果，不清空
+    if (system !== undefined) this.world.systemMessages = system;
+    if (!agent) return;
+    // 批准类的卡：待处理的每次都读（状态会变），处理过的读一次留着
+    await Promise.all(
+      agent
+        .filter((i) => i.kind === 'approval' && (i.status === 'open' || !this.world.approvals.has(i.itemId)))
+        .map(async (i) => {
+          const card = await desk.approval().approval(company.world, { itemId: i.itemId });
+          if (card.ok) this.world.approvals.set(i.itemId, card.value as unknown as ApprovalCard);
+        }),
+    );
+    this.world.inbox = { ...this.world.inbox, items: agent };
+  }
+
+  /** Agent 找老板的事（inbox.list），一页页读完；读不到给 undefined，收件箱留着上一遍的 */
+  private async readAgentItems(company: CreatedOrganization) {
+    const items: InboxItem[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await desk.owner().inboxList(company.world, cursor === undefined ? {} : { cursor });
+      if (!page.ok) return undefined;
+      items.push(...(page.value.items as unknown as InboxItem[]));
+      cursor = page.value.position.nextCursor;
+    } while (cursor !== undefined);
+    return items;
+  }
+
+  /** 引擎自己发的系统消息（system.messages），保留全部字段含可选 sourceRole；读取失败返回 undefined 保留上次数据 */
+  private async readSystemMessages(company: CreatedOrganization): Promise<SystemMessage[] | undefined> {
+    const messages: SystemMessage[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await desk.owner().systemMessages(company.world, cursor === undefined ? {} : { cursor });
+      if (!page.ok) return undefined;
+      messages.push(...page.value.messages);
+      cursor = page.value.position.nextCursor;
+    } while (cursor !== undefined);
+    return messages;
+  }
+
+  /** 读一个岗位的对话；ahead = 空闲时先读好的别的岗位（不在对话页也读，见 prefetch） */
+  private async readChat(roleId: string, ahead = false) {
+    const role = this.address(roleId);
+    if (!role || (!ahead && this.route.page !== 'chat')) return;
+    const seq = ++this.ticket;
+    // 读过整份的只读变了的轮（见 rounds.ts）
+    const since = this.roundsAt.get(roleId);
+    const [conversation, deliveries, rounds, mailbox] = await Promise.all([
+      desk.mail().read(role, 'owner'),
+      desk.intervention().query({ method: 'conversation.deliveryStatus', target: role, params: { conversationId: `owner/${role.roleId}` } }),
+      desk.originals().rounds(role, since === undefined ? {} : { afterSequence: since }),
+      desk.mail().read(role, 'mailbox'),
+    ]);
+    const elsewhere = mailbox.ok ? await this.elsewhere(role, mailbox.value as unknown as ChatWorld['conversation']) : undefined;
+    if (!this.fresh(`chat:${roleId}`, seq)) return;
+    const chat = this.chats.get(roleId) ?? emptyChat(roleId);
+    if (conversation.ok) chat.conversation = conversation.value as unknown as ChatWorld['conversation'];
+    if (deliveries.ok) chat.deliveries = deliveries.value as unknown as ChatWorld['deliveries'];
+    if (rounds.ok) {
+      const read = rounds.value as unknown as ChatWorld['rounds'];
+      chat.rounds = since === undefined ? read : mergeRounds(chat.rounds, read);
+      this.roundsAt.set(roleId, chat.rounds.position.watermark);
+    } else this.roundsAt.delete(roleId); // 读不了变了的（引擎不认、出错）：下一遍整份读
+    if (conversation.ok && rounds.ok) delete chat.loading;
+    if (elsewhere) chat.elsewhere = elsewhere;
+    // 读对话时引擎也带着正在说的话（打开对话时岗位正说到一半）。收掉正在说的那段：那一轮已经不在跑了（错过了“说完了”的推送也不留半截），
+    // 或者引擎说过“清掉”、这段话也已经正式记进这一轮（和正式回复同一次读回来，中间不空一下）
+    this.chats.set(roleId, chat);
+    if (conversation.ok) this.draft(roleId, conversation.value, false);
+    // 引擎快照确认当前无在说草稿（且本次读发起后没有新草稿推入）：补置 draftEnded，防止错过 draftCleared 推送导致草稿整轮卡住或回弹
+    const snapshotNoDraft = conversation.ok && !conversation.value.speechDraft && (this.draftTicket.get(roleId) ?? 0) <= seq;
+    if (snapshotNoDraft && chat.drafts) this.draftEnded.add(roleId);
+    for (const [roundId, text] of Object.entries(chat.drafts ?? {})) {
+      const r = chat.rounds.rounds.find((x) => x.round.roundId === roundId);
+      const ended = this.draftEnded.has(roleId);
+      const needle = text.trim();
+      const replied = !!needle && (chat.conversation.roundReplies ?? []).some((rr) => rr.round.roundId === roundId && rr.body.trim().startsWith(needle));
+      const recorded = ended && ((!!r && ownSpeechMatches(r, text)) || replied);
+      const start = this.draftStartItems.get(roleId);
+      const progressed = !!r && ended && snapshotNoDraft && hasNewOwnWork(r, start?.roundId === roundId ? start.count : 0);
+      const roundDone = !!r && r.state !== 'starting' && r.state !== 'inRound';
+      const empty = text.trim().length === 0;
+      const confirmedGone = ended && snapshotNoDraft && rounds.ok && (!r || this.draftClearObserved.has(roleId));
+      if (roundDone || recorded || progressed || empty || confirmedGone) {
+        delete chat.drafts;
+        const seen = this.draftSeq.get(roleId);
+        if (seen) seen.closed = true;
+        this.draftEnded.delete(roleId);
+        this.draftStartItems.delete(roleId);
+        this.draftClearObserved.delete(roleId);
+      } else if (ended && snapshotNoDraft && rounds.ok) {
+        this.draftClearObserved.add(roleId);
+      }
+    }
+    // 先显示的话：引擎数据里对话已收下且投递状态（在途或已处理）也已接上，就交给引擎数据显示（同一个 id，气泡不重挂）
+    if (chat.sending?.length) {
+      const known = new Set(chat.conversation.messages.map((m) => m.messageId));
+      const settled = new Set([
+        ...chat.deliveries.messages.map((d) => d.message.messageId),
+        ...chat.deliveries.processed.map((d) => d.messageId),
+        ...(chat.conversation.processed ?? []),
+      ]);
+      const shown = (p: Sending) => known.has(p.messageId) && settled.has(p.messageId);
+      for (const p of chat.sending) if (shown(p) && p.files?.length) adoptPreviews(p.files, p.attachments);
+      chat.sending = chat.sending.filter((p) => !shown(p));
+    }
+    this.chats.set(roleId, chat);
+    await this.readDispatches(chat);
+  }
+
+  /**
+   * 空闲时先读好侧栏里别的岗位（和没收回的临时 Worker）的对话：每整遍读完读一个，没读过的先读。
+   * 第一次点开就有东西看（老板 2026-12-08：“打开 Agent 会有一段加载时间”），点开时只补读变了的。
+   */
+  private async prefetch() {
+    if (this.prefetching || !this.company) return;
+    const ids = [...this.company.roles.map((r) => r.address.roleId), ...this.world.workers.workers.filter((w) => !w.worker.archived).map((w) => w.worker.role.roleId)];
+    const next = ids.find((id) => id !== this.route.roleId && !this.roundsAt.has(id));
+    if (!next) return;
+    this.prefetching = true;
+    try {
+      await this.readChat(next, true);
+    } catch (error) {
+      console.error('预读对话出错', error);
+    } finally {
+      this.prefetching = false;
+    }
+  }
+
+  /**
+   * 对话里派出去的单子（派单工具的结果里带单号）各读一遍 assignments.read，工作现场“派单给 X”那一行带上状态。
+   * 已撤回的单子是终态，不再重读；已交货的单子不再每 1.5 秒重读，只在撤回/转派/退回后经 rereadDispatches 标记重读一次
+   */
+  private async readDispatches(chat: ChatWorld) {
+    const company = this.company;
+    const known = this.world.dispatches ?? new Map();
+    this.world.dispatches = known;
+    if (!company) return;
+    const settled = (id: string) => {
+      const existing = known.get(id);
+      if (!existing) return false;
+      if (existing.state?.status === 'withdrawn') return true;
+      return existing.deliveries.length > 0 && !this.rereadDispatches.has(id);
+    };
+    const ids = [...new Set(chat.rounds.rounds.flatMap((r) => [...dispatchedIn(r).values()]))].filter((id) => !settled(id));
+    await Promise.all(
+      ids.map(async (assignmentId) => {
+        const read = await desk.work().query({ method: 'assignments.read', target: company.world, params: { assignmentId } } as never);
+        if (read.ok) {
+          known.set(assignmentId, read.value as unknown as AssignmentView);
+          this.rereadDispatches.delete(assignmentId);
+        }
+      }),
+    );
+    this.trackDispatchWork();
+  }
+
+  /**
+   * 别的对话里发给这个岗位的话（见 ChatWorld.elsewhere）：mailbox 视图里收件人是它、又不在老板那条对话里的；
+   * 投递状态只能按对话查（conversation.deliveryStatus 必须带 conversationId），一条对话查一次，查不到的那条对话这次先不显示
+   */
+  private async elsewhere(role: RoleAddress, box: ChatWorld['conversation']): Promise<NonNullable<ChatWorld['elsewhere']>> {
+    const own = `owner/${role.roleId}`;
+    const mine = new Set(box.deliveries.filter((d) => d.recipient.roleId === role.roleId).map((d) => d.messageId));
+    const sameRole = (r: RoleAddress) =>
+      r.roleId === role.roleId && r.worldId === role.worldId && r.deviceId === role.deviceId && r.instanceId === role.instanceId;
+    const messages = box.messages.filter((m) => m.conversationId !== own && (mine.has(m.messageId) || m.recipients.some(sameRole)));
+    const conversations = [...new Set(messages.map((m) => m.conversationId))];
+    const status = await Promise.all(
+      conversations.map((conversationId) => desk.intervention().query({ method: 'conversation.deliveryStatus', target: role, params: { conversationId } })),
+    );
+    const deliveries = status.flatMap((s) => (s.ok ? (s.value as unknown as ChatWorld['deliveries']).messages : []));
+    const processed = [
+      ...new Set([
+        ...(box.processed ?? []),
+        ...status.flatMap((s) => (s.ok ? (s.value as unknown as ChatWorld['deliveries']).processed.map((p) => p.messageId) : [])),
+      ]),
+    ];
+    const messagePositions = box.messagePositions
+      ? Object.fromEntries(messages.flatMap((m) => (box.messagePositions?.[m.messageId] ? [[m.messageId, box.messagePositions[m.messageId]!] as const] : [])))
+      : undefined;
+    const hasPositions = !!messagePositions && Object.keys(messagePositions).length > 0;
+    return {
+      messages,
+      deliveries,
+      ...(processed.length ? { processed } : {}),
+      ...(hasPositions ? { messagePositions } : {}),
+    };
+  }
+
+  /**
+   * 给岗位选 Agent（occupancy.selectAgent）：哪家、哪个登录、模型、思考强度、权限模式。
+   * 引擎把这一次给的当成岗位用的全部，没带的模型、思考强度、权限模式会清掉；所以只改一样时，调用方把其余几样从 agents.bindings 读到的照抄过来。
+   * 开过会话的带着上下文换（carry）
+   */
+  private selectAgent(
+    company: CreatedOrganization,
+    roleId: string,
+    role: RoleAddress | undefined,
+    roleObject: ReturnType<RealDesk['object']>,
+    generation: number,
+    pick: { driverId: string; loginRef?: string | undefined; model?: string | undefined; effort?: string | undefined; permissionMode?: string | undefined },
+  ) {
+    const { deviceId, instanceId } = company.world;
+    const seat = this.world.seats?.get(roleId);
+    const scope = seat?.scope ?? roleObject?.values.executionScope ?? worldScope(company.world.worldId);
+    const occupancyGeneration = seat?.occupancyGeneration ?? generation;
+    return this.command(
+      'harness',
+      'occupancy.selectAgent',
+      role,
+      {
+        agent: { driverId: pick.driverId, execution: { deviceId, instanceId } },
+        ...(pick.loginRef ? { loginRef: pick.loginRef } : {}),
+        model: pick.model || null,
+        reasoningEffort: pick.effort || null,
+        permissionMode: pick.permissionMode || null,
+        scope,
+        occupancyGeneration,
+        ...(occupancyGeneration > 0 ? { mode: 'carry' } : {}),
+      },
+      seat?.bindingVersion ?? 0,
+    );
+  }
+
+  /**
+   * 就地连接（EngineOp role.connect）：给岗位选这台机器上的那家 Agent、模型和思考强度（引擎自己把本机登录登记成账号、绑给岗位）。
+   * 选上以后引擎下一次扫等着的唤醒就会接着跑
+   */
+  private async connect(company: CreatedOrganization, op: Extract<EngineOp, { kind: 'role.connect' }>, role: RoleAddress | undefined, roleObject: ReturnType<RealDesk['object']>, generation: number) {
+    if (!role) return { ok: false as const, text: '无法连接：找不到这个岗位' };
+    // 原来选过同一家才留着它的权限模式；换了一家，那家的模式名对不上
+    const seat = this.world.seats?.get(op.roleId);
+    const permissionMode = seat?.driverId === op.driverId ? seat.permissionMode : undefined;
+    return this.selectAgent(company, op.roleId, role, roleObject, generation, { driverId: op.driverId, model: op.model, effort: op.effort, permissionMode });
+  }
+
+  /** 岗位或临时 Worker 的完整地址 */
+  private address(roleId: string): RoleAddress | undefined {
+    return (
+      this.company?.roles.find((r) => r.address.roleId === roleId)?.address ??
+      this.world.workers.workers.find((w) => w.worker.role.roleId === roleId)?.worker.role
+    );
+  }
+
+  // ---------- 动作 ----------
+
+  /** 先显示、后确认：按回车就记进 chat.sending、马上通知页面出气泡，再等引擎回执（老板 2026-12-06：“不是我摁完回车就弹出去”） */
+  async send(roleId: string, text: string, correctionOf?: string, files?: readonly PendingFile[]) {
+    const role = this.address(roleId);
+    const body = text.trim();
+    if (!role || (!body && !files?.length)) return;
+    const chat = this.chats.get(roleId) ?? emptyChat(roleId);
+    this.chats.set(roleId, chat);
+    const sending: Sending = { messageId: id(), commandId: id(), text: body, ...(correctionOf ? { correctionOf } : {}),
+      ...(files?.length ? { files: [...files] } : {}) };
+    chat.sending = [...(chat.sending ?? []), sending];
+    this.changed();
+    await this.deliver(role, chat, sending);
+  }
+
+  /** 气泡下写“未发送”的那句再发一次：同一个 commandId、messageId，引擎已经收过的按重复命令处理 */
+  async resend(roleId: string, messageId: string) {
+    const role = this.address(roleId);
+    const chat = this.chats.get(roleId);
+    const failed = chat?.sending?.find((p) => p.messageId === messageId && p.failed);
+    if (!role || !chat || !failed) return;
+    const again: Sending = { messageId: failed.messageId, commandId: failed.commandId, text: failed.text, ...(failed.correctionOf ? { correctionOf: failed.correctionOf } : {}),
+      ...(failed.files ? { files: failed.files } : {}), ...(failed.attachments ? { attachments: failed.attachments } : {}) };
+    chat.sending = (chat.sending ?? []).map((p) => (p === failed ? again : p));
+    this.changed();
+    await this.deliver(role, chat, again);
+  }
+
+  private async deliver(role: RoleAddress, chat: ChatWorld, sending: Sending) {
+    let error: CommandError | undefined;
+    let hint: string | undefined;
+    let failed = false;
+    try {
+      // 带着文件：先一个个传给引擎，传上了记在这一条上（重试不再传）；有一个传不上整句就不发
+      let attachments = sending.attachments;
+      if (!attachments && sending.files?.length) {
+        const uploaded = await uploadPending({ deviceId: role.deviceId, instanceId: role.instanceId, worldId: role.worldId }, sending.files);
+        if (!uploaded.ok) throw uploaded.error ?? new Error(`附件没传上：${uploaded.name}`);
+        const sent = uploaded.value;
+        attachments = sent;
+        chat.sending = (chat.sending ?? []).map((p) => (p.messageId === sending.messageId ? { ...p, attachments: sent } : p));
+      }
+      const receipt = await desk.mail().send({ commandId: sending.commandId, messageId: sending.messageId, body: sending.text, recipient: role,
+        ...(sending.correctionOf ? { correctionOf: sending.correctionOf } : {}), ...(attachments?.length ? { attachments } : {}) });
+      if ('error' in receipt) {
+        failed = true;
+        error = receipt.error;
+        hint = receipt.hint;
+      }
+    } catch (reason) {
+      failed = true;
+      console.error('发送没成功', reason);
+    }
+    if (failed) {
+      if (error) console.error('发送没成功', error);
+      const isConstraint = error?.code === 'CONSTRAINT_REJECTED' || error?.code === 'CONSTRAINT_UNAVAILABLE';
+      const failReason = isConstraint || hint ? errorText(error, hint) : undefined;
+      chat.sending = (chat.sending ?? []).map((p) => (p.messageId === sending.messageId ? { ...p, failed: true, ...(failReason ? { failReason } : {}) } : p));
+      if (isConstraint && failReason) this.say({ tone: 'error', text: failReason });
+      else this.changed();
+    }
+    void this.refresh();
+  }
+
+  async interrupt(roleId: string) {
+    const attempt = this.world.occupancy.get(roleId)?.attempt;
+    if (!attempt) return;
+    const round = attempt.binding.round;
+    const receipt = await desk.intervention().command({ method: 'occupancy.interrupt', target: round.role, params: { round }, commandId: id() } as never);
+    if ('error' in receipt) console.error('打断没成功', receipt.error);
+    void this.refresh();
+  }
+
+  approve(itemId: string) {
+    void this.decide(itemId, undefined);
+  }
+
+  reject(itemId: string, reason: string) {
+    void this.decide(itemId, reason.trim() || noReason);
+  }
+
+  private async decide(itemId: string, reason: string | undefined) {
+    const card = this.world.approvals.get(itemId);
+    if (!card || !this.company) return;
+    const params = { approvalId: card.approval.approvalId, actionId: card.approval.actionId, bindingDigest: card.action.bindingDigest };
+    const change =
+      reason === undefined
+        ? { operation: 'approvals.approve', commandId: id(), company: this.company.world, params, expectedVersion: card.version }
+        : { operation: 'approvals.reject', commandId: id(), company: this.company.world, params: { ...params, reason }, expectedVersion: card.version };
+    const preview = await desk.owner().prepare(change);
+    if (!preview.ok) return console.error('拍板没成功（准备）', preview.error);
+    const result = await desk.owner().confirm(change, preview.value.digest);
+    if ('error' in result) console.error('拍板没成功', result.error);
+    void this.refresh();
+  }
+
+  /** 快捷回复：当成对那个动作的纠正，发给原岗位（不算批准，和旧界面一样） */
+  option(itemId: string, text: string) {
+    const card = this.world.approvals.get(itemId);
+    const source = card?.action.binding.originalAction;
+    if (!source) return;
+    void this.send(source.round.role.roleId, text, source.sourceId);
+  }
+
+  /** 选工作目录：主进程弹框、换算或登记（渲染进程不经手路径登记）；新登记的目录马上进“这台电脑登记的目录” */
+  async pickFolder(): Promise<PickedFolder | undefined> {
+    const x = await desk.organization().pickFolder();
+    if (!x.ok) {
+      this.say({ tone: 'error', text: errorText(x.error) });
+      return undefined;
+    }
+    if (x.value) {
+      this.manage.folders = await desk.organization().folders();
+      this.changed();
+    }
+    return x.value;
+  }
+
+  /** 选本机路径（模板文件夹、账号档案）：只回路径，不登记 */
+  pickPath(): Promise<string | undefined> {
+    return pickDirectory();
+  }
+
+  /** 主动刷新可用模板列表（打开「新建组织…」弹窗时调用） */
+  async refreshTemplates(): Promise<void> {
+    const company = this.company;
+    if (!company) return;
+    await this.readTemplates(company);
+    this.changed();
+  }
+
+  reply(roleId: string) {
+    this.go({ page: 'chat', roleId, settings: undefined, company: undefined, focus: this.route.focus + 1 });
+  }
+
+  // ---------- 管理类：读（老板 2026-12-05：引擎支持的能力都要有界面可以操作） ----------
+
+  /** 只读当前看得见的那一块：概况栏或岗位设置开着读这个岗位的派活、定时、历史；设置、业务设置开着读它们要的；用量页读预算 */
+  private async readManage(company: CreatedOrganization) {
+    const r = this.route;
+    const role = this.address(r.roleId);
+    const m = this.manage;
+    const jobs: Promise<unknown>[] = [];
+    if (((r.page === 'chat' && r.dock === 'role') || r.roleSettings) && role) {
+      jobs.push(
+        desk.work().query({ method: 'occupancy.dispatchStatus', target: role, params: {} } as never).then((x) => {
+          if (x.ok) m.dispatch.set(role.roleId, x.value as { paused: boolean; version: number });
+        }),
+        desk.collaboration().query({ method: 'wakeups.status', target: role, params: {} }).then((x) => {
+          if (x.ok) {
+            m.wakes.set(role.roleId, x.value as WakeStatus);
+            delete m.errors.wakes;
+          } else m.errors.wakes = `无法读取定时：${errorText(x.error)}`;
+        }),
+      );
+      jobs.push(desk.organization().folders().then((x) => (m.folders = x)));
+      // 概况栏开着：读这一轮还活着的子 Agent（停子 Agent 要编号和父轮）
+      if (r.page === 'chat' && r.dock === 'role') {
+        jobs.push(
+          desk.harness().query({ method: 'occupancy.recoveryStatus', target: role, params: {} }).then((x) => {
+            m.live.set(role.roleId, x.ok ? ((x.value as RecoveryStatus).blockers ?? []) : []);
+          }),
+        );
+      }
+      if (this.object('role', role.roleId)) jobs.push(this.readRevisions(company, { kind: 'role', id: role.roleId }));
+    }
+    if (r.settings) {
+      jobs.push(
+        desk.runtime().status().then((x) => {
+          if (x.status.ok) {
+            const s = x.status.value as { stage?: string; updateId?: string; running?: { buildId?: string }; selection?: { previousHealthyBuild?: { buildId?: string } } };
+            m.runtime = {
+              ...(s.running?.buildId ? { build: s.running.buildId } : x.desktopBuild ? { build: x.desktopBuild } : {}),
+              ...(s.stage ? { stage: s.stage } : {}),
+              ...(s.updateId ? { updateId: s.updateId } : {}),
+              ...(s.selection?.previousHealthyBuild?.buildId ? { previous: s.selection.previousHealthyBuild.buildId } : {}),
+            };
+            delete m.errors.runtime;
+          } else m.errors.runtime = `无法读取版本：${errorText(x.status.error)}`;
+        }),
+        desk.organization().folders().then((x) => {
+          m.folders = x;
+        }),
+      );
+    }
+    // 公司设置（老板 2026-12-06 按主体分层）：基本要本机目录（挑默认目录），用量读预算，审批规则、修改记录打开时才读
+    if (r.company) {
+      jobs.push(desk.organization().folders().then((x) => (m.folders = x)));
+      if (r.company === 'rules') {
+        jobs.push(
+          desk.approval().rules(company.world).then((x) => {
+            if (x.ok) {
+              this.world.rules = x.value as unknown as World['rules'];
+              delete m.errors.rules;
+            } else m.errors.rules = `无法读取审批规则：${errorText(x.error)}`;
+          }),
+        );
+      }
+      if (r.company === 'usage') jobs.push(this.readBudget(company));
+      if (r.company === 'history') jobs.push(this.readRevisions(company, { kind: 'company', id: company.world.worldId }));
+    }
+    // 业务页（老板 2026-12-08）：基本信息里有本业务的预算和工作目录
+    if (r.page === 'business' && r.node) jobs.push(this.readBudget(company), desk.organization().folders().then((x) => (m.folders = x)));
+    if (r.business) {
+      const businessId = r.business.id;
+      jobs.push(desk.organization().folders().then((x) => (m.folders = x)));
+      if (r.business.section === 'grants') {
+        jobs.push(
+          desk.owner().grants(company.world, nodeScope(company.world.worldId, businessId)).then((x) => {
+            if (!x.ok) {
+              m.errors.grants = `无法读取凭据：${errorText(x.error)}`;
+              return;
+            }
+            const mine = x.value.grants as unknown as World['grants']['grants'];
+            this.world.grants = { ...this.world.grants, grants: [...this.world.grants.grants.filter((g) => nodeOf(g.grant) !== businessId), ...mine] };
+            delete m.errors.grants;
+          }),
+        );
+      }
+      // 基本里有本业务的预算那一行（只显示）；修改记录打开时才读
+      if (r.business.section === 'basics') jobs.push(this.readBudget(company));
+      if (r.business.section === 'history') jobs.push(this.readRevisions(company, { kind: 'node', id: businessId }));
+    }
+    await Promise.all(jobs);
+  }
+
+  /** revisions.list：岗位、业务、公司的修改记录，按“kind:id”存 */
+  private readRevisions(company: CreatedOrganization, subject: Subject) {
+    const m = this.manage;
+    return desk.organization().query({ method: 'revisions.list', target: company.world, params: { subject: engineSubject(subject) } }).then((x) => {
+      if (x.ok) {
+        m.revisions.set(`${subject.kind}:${subject.id}`, (x.value as { revisions: RevisionSummary[] }).revisions);
+        delete m.errors.revisions;
+      } else m.errors.revisions = `${subject.kind === 'role' ? '无法读取历史版本' : '无法读取修改记录'}：${errorText(x.error)}`;
+    });
+  }
+
+  private async readBudget(company: CreatedOrganization) {
+    const m = this.manage;
+    const worldId = company.world.worldId;
+    const read = (params: ReturnType<typeof scopeOf>) => desk.owner().budget({ company: company.world, params });
+    const whole = await read(worldScope(worldId));
+    if (!whole.ok) {
+      m.errors.budget = `无法读取预算：${errorText(whole.error)}`;
+      return;
+    }
+    if (whole.value.snapshot) m.budget = whole.value.snapshot as unknown as BudgetSnapshot;
+    delete m.errors.budget;
+    await Promise.all(
+      this.businesses().map(async (businessId) => {
+        const x = await read(nodeScope(worldId, businessId));
+        if (x.ok && x.value.snapshot) m.businessBudgets.set(businessId, x.value.snapshot as unknown as BudgetSnapshot);
+      }),
+    );
+  }
+
+  /** 读取插件列表、插件工具清单、可用模板及各组织的组织图 */
+  private async readPluginsAndTemplates(company: CreatedOrganization) {
+    const instance = { deviceId: company.world.deviceId, instanceId: company.world.instanceId };
+    const needUninstalled = this.route.settings === 'templates';
+    const [activeRes, allRes, toolsRes] = await Promise.all([
+      desk.organization().query({ method: 'plugins.list', target: instance, params: {} }),
+      needUninstalled ? desk.organization().query({ method: 'plugins.list', target: instance, params: { includeUninstalled: true } }) : Promise.resolve(undefined),
+      desk.organization().query({ method: 'tools.list', target: instance, params: {} }),
+    ]);
+    if (!activeRes.ok) {
+      if (needUninstalled) this.manage.errors.plugins = `无法读取模板列表：${errorText(activeRes.error)}`;
+      return;
+    }
+    const activeVal = activeRes.value as Partial<PluginListResult> | undefined;
+    if (!Array.isArray(activeVal?.plugins)) return;
+
+    const activePlugins: PluginInfo[] = activeVal.plugins;
+    const activeIds = new Set(activePlugins.map((p) => p.id));
+    const merged: TemplatePluginItem[] = activePlugins.map((p) => ({
+      id: p.id,
+      version: p.version,
+      name: p.name,
+      description: p.description,
+      kind: p.kind,
+      source: p.source,
+      status: p.available ? 'available' : 'unavailable',
+      ...(p.reason ? { reason: p.reason } : {}),
+      ...(p.location ? { location: p.location } : {}),
+      ...(p.missingRequires?.length ? { missingRequires: p.missingRequires } : {}),
+    }));
+    const allVal = allRes?.ok ? (allRes.value as Partial<PluginListResult> | undefined) : undefined;
+    if (Array.isArray(allVal?.plugins)) {
+      for (const p of allVal.plugins) {
+        if (activeIds.has(p.id)) continue;
+        merged.push({
+          id: p.id,
+          version: p.version,
+          name: p.name,
+          description: p.description,
+          kind: p.kind,
+          source: p.source,
+          status: 'uninstalled',
+          ...(p.reason ? { reason: p.reason } : {}),
+          ...(p.location ? { location: p.location } : {}),
+        });
+      }
+    } else if (this.manage.plugins) {
+      // 非设置页轮询没带 includeUninstalled：保留上次读到的已卸预装项（若现已重新装回则去掉）
+      for (const prev of this.manage.plugins) {
+        if (prev.status === 'uninstalled' && !activeIds.has(prev.id)) merged.push(prev);
+      }
+    }
+    this.manage.plugins = merged;
+    this.manage.pluginErrors = Array.isArray(allVal?.errors) ? allVal.errors : Array.isArray(activeVal.errors) ? activeVal.errors : [];
+    delete this.manage.errors.plugins;
+
+    const rawTools = toolsRes.ok ? (toolsRes.value as Partial<PluginToolList> | undefined)?.tools : undefined;
+    const toolNames = new Set(Array.isArray(rawTools) ? rawTools.map((t) => t.name) : []);
+    const hasTemplatesList = toolNames.has('templates.list');
+    const hasOrgChart = toolNames.has('templates.orgChart');
+
+    const fingerprint = JSON.stringify({
+      plugins: activePlugins.map((p) => [p.id, p.version, p.available]),
+      tools: [...toolNames].sort(),
+    });
+    if (fingerprint !== this.pluginFingerprint || this.manage.templates === undefined) {
+      this.pluginFingerprint = fingerprint;
+      if (hasTemplatesList) {
+        await this.readTemplates(company);
+      } else {
+        this.manage.templates = [];
+        delete this.manage.errors.templates;
+      }
+    }
+
+    const activeOrgs = (company.structure?.orgs ?? []).filter((o) => !o.archived);
+    const activeOrgIds = new Set(activeOrgs.map((o) => o.id));
+    for (const id of [...this.manage.orgCharts.keys()]) {
+      if (!activeOrgIds.has(id)) this.manage.orgCharts.delete(id);
+    }
+    if (!activeOrgs.length) {
+      this.orgChartFingerprint = '';
+      return;
+    }
+    if (!hasOrgChart) {
+      this.manage.orgCharts.clear();
+      this.orgChartFingerprint = `${fingerprint}|no-orgchart`;
+      return;
+    }
+    const objects = company.structure?.objects ?? [];
+    const relKey = (rels: readonly OrganizationRelation[] | undefined) =>
+      (rels ?? []).map((e) => `${e.relationId}:${e.kind}:${e.from.kind}/${e.from.id}->${e.to.kind}/${e.to.id}`).sort().join(';');
+    const orgFp = `${fingerprint}|${activeOrgs
+      .map((o) => {
+        const orgObj = objects.find((obj) => obj.subject.kind === 'org' && obj.subject.id === o.id);
+        const orgNodes = objects.filter((obj) => obj.subject.kind === 'node' && obj.orgId === o.id);
+        const orgNodeIds = new Set(orgNodes.map((n) => n.subject.id));
+        const orgRoles = objects.filter(
+          (obj) =>
+            obj.subject.kind === 'role' &&
+            (obj.orgId === o.id || (nodeOf(obj.values.executionScope) !== undefined && orgNodeIds.has(nodeOf(obj.values.executionScope)!))),
+        );
+        const nodeFp = orgNodes.map((n) => `${n.subject.id}:${n.version}:${n.archived ? 1 : 0}:${n.parentId ?? ''}:${relKey(n.values.relations)}`).sort().join(',');
+        const roleFp = orgRoles.map((r) => `${r.subject.id}:${r.version}:${r.archived ? 1 : 0}:${r.nodeId ?? ''}:${r.kind ?? ''}:${relKey(r.values.relations)}`).sort().join(',');
+        return `${o.id}:${o.revision}:${o.plugin?.id ?? ''}:${orgObj?.version ?? 0}:${relKey(orgObj?.values.relations)}|${nodeFp}|${roleFp}`;
+      })
+      .join('||')}`;
+    const enteringOrgPage = this.route.page === 'org' && !this.orgPageSynced;
+    if (this.route.page === 'org') this.orgPageSynced = true;
+    if (enteringOrgPage || orgFp !== this.orgChartFingerprint || activeOrgs.some((o) => !this.manage.orgCharts.has(o.id))) {
+      this.orgChartFingerprint = orgFp;
+      await this.readOrgCharts(company, activeOrgs.map((o) => o.id));
+    }
+  }
+
+  private async readTemplates(company: CreatedOrganization) {
+    const res = await this.command('organization', 'tools.call', company.world, { name: 'templates.list', input: {} });
+    if (!res.ok) {
+      this.manage.templates = [];
+      this.manage.errors.templates = errorText(res.error, res.hint);
+      return;
+    }
+    const out = (res.value as { output?: { templates?: unknown } } | undefined)?.output;
+    this.manage.templates = Array.isArray(out?.templates) ? (out.templates as TemplateInfo[]) : [];
+    delete this.manage.errors.templates;
+  }
+
+  private async readOrgCharts(company: CreatedOrganization, orgIds: string[]) {
+    await Promise.all(
+      orgIds.map(async (orgId) => {
+        const res = await this.command('organization', 'tools.call', company.world, { name: 'templates.orgChart', input: { orgId } });
+        if (!res.ok) {
+          this.manage.orgCharts.delete(orgId);
+          return;
+        }
+        const output = (res.value as { output?: OrgChartData } | undefined)?.output;
+        if (output && typeof output.templateInstalled === 'boolean') {
+          this.manage.orgCharts.set(orgId, output);
+        } else {
+          this.manage.orgCharts.delete(orgId);
+        }
+      }),
+    );
+  }
+
+  /** 组织里承载预算的节点 ID（与引擎一致，严格 === true） */
+  private businesses(): string[] {
+    const objects = this.company?.structure?.objects ?? [];
+    return objects.filter((o) => o.subject.kind === 'node' && !o.archived && o.carriesBudget === true).map((o) => o.subject.id);
+  }
+
+  /** 组织在已安装模板中声明的层级链接种类（来自 templates.orgChart） */
+  private hierarchyLinkKindsOf(orgId: string | undefined): readonly string[] {
+    if (!orgId) return [];
+    const chart = this.manage.orgCharts.get(orgId);
+    return chart?.templateInstalled ? chart.hierarchyLinkKinds : [];
+  }
+
+  private object(kind: Subject['kind'], objectId: string) {
+    const engineKind = engineSubject({ kind, id: objectId }).kind;
+    return this.company?.structure?.objects.find((o) => o.subject.kind === engineKind && o.subject.id === objectId);
+  }
+
+  // ---------- 管理类：做 ----------
+
+  notice: Notice | undefined;
+  private noticeTimer: ReturnType<typeof setTimeout> | undefined;
+
+  private say(notice: Notice) {
+    this.notice = notice;
+    clearTimeout(this.noticeTimer);
+    this.noticeTimer = setTimeout(() => {
+      this.notice = undefined;
+      this.changed();
+    }, 4000);
+    this.changed();
+  }
+
+  private async command(view: 'organization' | 'harness' | 'collaboration' | 'work', method: string, target: unknown, params: unknown, expectedVersion?: number) {
+    const request = { method, target, params, commandId: id(), ...(expectedVersion === undefined ? {} : { expectedVersion }) };
+    const api = view === 'organization' ? desk.organization() : view === 'harness' ? desk.harness() : view === 'collaboration' ? desk.collaboration() : desk.work();
+    const receipt = (await (api.command as (r: unknown) => Promise<{ error?: CommandError; hint?: string; result?: unknown }>)(request)) ?? {};
+    return receipt.error
+      ? { ok: false as const, error: receipt.error, ...(receipt.hint ? { hint: receipt.hint } : {}) }
+      : { ok: true as const, value: receipt.result };
+  }
+
+  /** 要老板本人确认的改动：主进程先算出要签的内容，再弹系统确认 */
+  private async ownerChange(operation: string, params: Record<string, unknown>, expectedVersion: number) {
+    if (!this.company) return { ok: false as const, error: undefined };
+    const change = { operation, commandId: id(), company: this.company.world, params, expectedVersion };
+    const preview = await desk.owner().prepare(change);
+    if (!preview.ok) return { ok: false as const, error: preview.error };
+    const result = await desk.owner().confirm(change, preview.value.digest);
+    if ('status' in result && result.status === 'cancelled') return { ok: false as const, error: undefined, cancelled: true };
+    return 'error' in result && result.error
+      ? { ok: false as const, error: result.error, ...(result.hint ? { hint: result.hint } : {}) }
+      : { ok: true as const, value: result };
+  }
+
+  /**
+   * 换上级：使用模板在 templates.orgChart 里声明的 hierarchyLinkKinds[0] 写入所属组织对象的 relations；
+   * 拿不到层级链接种类（模板已卸或非模板组织）时只读不写，避免猜模板链接名。
+   */
+  private async setSupervisor(company: CreatedOrganization, roleId: string, supervisorId: string | undefined, explicitOrgId?: string) {
+    const target = company.world;
+    const self = this.object('role', roleId);
+    const orgId = explicitOrgId ?? self?.orgId;
+    const kinds = this.hierarchyLinkKindsOf(orgId);
+    const primaryKind = kinds[0];
+    if (!orgId || !primaryKind) {
+      return { ok: false as const, text: '无法修改上级：所属组织模板未安装或未声明层级链接' };
+    }
+    const kindSet = new Set(kinds);
+    const pointsHere = (e: OrganizationRelation) => kindSet.has(e.kind) && e.to.kind === 'role' && e.to.id === roleId;
+    const selfEdges = self?.values.relations ?? [];
+    if (self && selfEdges.some(pointsHere)) {
+      const x = await this.command('organization', 'organization.update', target, { subject: { kind: 'role', id: roleId }, changes: { relations: selfEdges.filter((e) => !pointsHere(e)) } }, self.version);
+      if (!x.ok) return x;
+    }
+    const orgObj = this.object('org', orgId);
+    const holder = orgObj ?? this.object('company', target.worldId);
+    const holderSubject = orgObj ? { kind: 'org' as const, id: orgId } : { kind: 'world' as const, id: target.worldId };
+    const kept = (holder?.values.relations ?? []).filter((e) => !pointsHere(e));
+    const edge: OrganizationRelation[] = supervisorId
+      ? [{ relationId: JSON.stringify([primaryKind, supervisorId, roleId]), orgId, kind: primaryKind, from: { kind: 'role', id: supervisorId }, to: { kind: 'role', id: roleId } }]
+      : [];
+    return this.command('organization', 'organization.update', target, { subject: holderSubject, changes: { relations: [...kept, ...edge] } }, holder?.version);
+  }
+
+  /** 这个岗位最近一单（停靠栏读过的那张） */
+  private findAssignment(assignmentId: string) {
+    return this.world.dispatches?.get(assignmentId) ?? [...this.assignments.values()].find((a) => a?.assignment.assignmentId === assignmentId);
+  }
+
+  /** 本机登记的目录里一个子文件夹的引用 */
+  private folderRef(company: CreatedOrganization, rootId: string, relativePath: string) {
+    const ownerDeviceId = this.manage.folders.find((f) => f.rootId === rootId)?.ownerDeviceId ?? company.world.deviceId;
+    return { ownerDeviceId, rootId, relativePath: relativePath || '.' };
+  }
+
+  /** 定时规则：“HH:MM”换成下一次的本地日期时间（今天过了就明天），加上重复方式 */
+  private scheduleTime(clock: string, repeat: Repeat) {
+    const now = new Date();
+    const [h, mm] = clock.split(':').map(Number);
+    const first = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h ?? 9, mm ?? 0);
+    if (first <= now) first.setDate(first.getDate() + 1);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const localTime = `${first.getFullYear()}-${pad(first.getMonth() + 1)}-${pad(first.getDate())}T${pad(first.getHours())}:${pad(first.getMinutes())}`;
+    const recurrence = repeats.find((r) => r.value === repeat)?.rule;
+    return { localTime, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, ...(recurrence ? { recurrence } : {}) };
+  }
+
+  /** 引擎操作的入口：做完说一句结果，再读一遍 */
+  async engine(op: EngineOp) {
+    const company = this.company;
+    if (!company) return;
+    let outcome: { ok: boolean; error?: CommandError | undefined; hint?: string | undefined; cancelled?: boolean };
+    let done = '已完成';
+    const role = 'roleId' in op ? this.address(op.roleId) : undefined;
+    const roleObject = 'roleId' in op ? this.object('role', op.roleId) : undefined;
+    const generation = 'roleId' in op ? (this.world.occupancy.get(op.roleId)?.occupancyGeneration ?? 0) : 0;
+    const subject = 'roleId' in op ? { kind: 'role', id: op.roleId } : undefined;
+    switch (op.kind) {
+      case 'role.basics':
+        outcome = await this.command('organization', 'organization.update', company.world, { subject, changes: { displayName: op.displayName, responsibility: op.responsibility } }, roleObject?.version);
+        done = '已保存';
+        break;
+      case 'role.supervisor': {
+        const res = await this.setSupervisor(company, op.roleId, op.supervisorId);
+        if ('text' in res) return this.say({ tone: 'error', text: res.text });
+        outcome = res;
+        done = op.supervisorId ? '已更新上级' : '已移除上级';
+        break;
+      }
+      case 'role.defaultRoot':
+        outcome = await this.command('organization', 'organization.update', company.world, { subject, changes: { defaultRoot: op.root } }, roleObject?.version);
+        done = '已更新默认目录';
+        break;
+      case 'role.settings':
+        outcome = await this.command('organization', 'organization.reviseSettings', company.world, { subject, settings: op.settings }, roleObject?.settingsVersion ?? 0);
+        done = '已保存，下一轮生效';
+        break;
+      case 'role.model':
+      case 'role.permission': {
+        // 只改一样：Agent、登录和另外几样照 agents.bindings 读到的抄过去，不然引擎会把它们清掉
+        const seat = this.world.seats?.get(op.roleId);
+        if (!seat?.driverId) return this.say({ tone: 'error', text: '无法切换：这个岗位还没连接 Agent' });
+        const model = op.kind === 'role.model' && op.model ? op.model : seat.model;
+        const effort = op.kind === 'role.model' && op.effort !== undefined ? op.effort : seat.reasoningEffort;
+        const permissionMode = op.kind === 'role.permission' ? op.mode : seat.permissionMode;
+        outcome = await this.selectAgent(company, op.roleId, role, roleObject, generation, { driverId: seat.driverId, loginRef: seat.loginRef, model, effort, permissionMode });
+        done =
+          op.kind === 'role.permission'
+            ? `已切换到 ${this.world.permissionModes?.get(seat.driverId)?.find((m) => m.mode === op.mode)?.name ?? '自动批准'}，下一轮生效`
+            : `已切换到 ${model || 'Agent 默认模型'}${effort ? ` · ${effortName(effort)}` : ''}，下一轮生效`;
+        break;
+      }
+      case 'role.pause':
+      case 'role.resume': {
+        // 要带派活开关的版本号；从侧栏菜单来时停靠栏没读过，先读一次
+        let version = this.manage.dispatch.get(op.roleId)?.version;
+        if (version === undefined) {
+          const x = await desk.work().query({ method: 'occupancy.dispatchStatus', target: role, params: {} } as never);
+          if (x.ok) version = (x.value as { version: number }).version;
+        }
+        outcome = await this.command('work', op.kind === 'role.pause' ? 'occupancy.pause' : 'occupancy.resume', role, {}, version ?? 0);
+        done = op.kind === 'role.pause' ? '已暂停派活' : '已恢复派活';
+        break;
+      }
+      case 'role.reset':
+        if (generation < 1) {
+          this.say({ tone: 'ok', text: '暂无会话' });
+          return;
+        }
+        outcome = await this.command('harness', 'occupancy.reset', role, { occupancyGeneration: generation });
+        done = '已重开会话';
+        break;
+      case 'worker.close': {
+        // 要带 Worker 的版本号；没跑过的 Worker 占用代数在 Worker 列表里
+        const worker = this.world.workers.workers.find((x) => x.worker.role.roleId === op.roleId);
+        const occupancyGeneration = worker?.occupancyGeneration ?? worker?.occupancy.occupancyGeneration ?? generation;
+        outcome = await this.command('work', 'occupancy.close', role, { occupancyGeneration }, worker?.worker.version);
+        done = '已收回 Worker';
+        // 正开着它的对话：收回后侧栏里没有它了，回到派它的那个岗位（对话记录照旧留档）
+        const parent = worker?.worker.initiatorRole.roleId;
+        if (outcome.ok && parent && this.route.page === 'chat' && this.route.roleId === op.roleId) this.go({ page: 'chat', roleId: parent });
+        break;
+      }
+      case 'role.agent':
+        outcome = await this.selectAgent(company, op.roleId, role, roleObject, generation, op);
+        done = `已选用 ${harnessName(op.driverId)}，下一轮生效`;
+        break;
+      case 'agent.login': {
+        const mark = (state?: 'pending' | 'done') => {
+          const chat = this.chatOf(op.roleId);
+          if (state) chat.login = state;
+          else delete chat.login;
+          this.changed();
+        };
+        mark('pending');
+        const result = await agentLogin(company.world, op.driverId);
+        mark(result.ok ? 'done' : undefined);
+        outcome = result;
+        done = `已登录 ${harnessName(op.driverId)}`;
+        break;
+      }
+      case 'agent.rescan': {
+        const rescanned = await this.command('harness', 'agents.rescan', company.world, {});
+        if (rescanned.ok) {
+          const chat = this.chatOf(op.roleId);
+          chat.scans = (chat.scans ?? 0) + 1;
+          this.changed();
+        }
+        return;
+      }
+      case 'role.connect': {
+        const mark = (state?: 'pending' | 'done') => {
+          const chat = this.chatOf(op.roleId);
+          if (state) chat.connect = state;
+          else delete chat.connect;
+          this.changed();
+        };
+        mark('pending');
+        const result = await this.connect(company, op, role, roleObject, generation);
+        mark(result.ok ? 'done' : undefined);
+        if ('text' in result) return this.say({ tone: 'error', text: result.text });
+        outcome = result;
+        done = `已连接 ${harnessName(op.driverId)}`;
+        break;
+      }
+      case 'wake.add': {
+        const scope = roleObject?.values.executionScope ?? worldScope(company.world.worldId);
+        const rule = { ruleId: id(), scope, ...this.scheduleTime(op.localTime, op.repeat), overlap: 'earlier', gap: 'nextValid', missed: 'coalesce', prompt: op.prompt };
+        outcome = await this.command('collaboration', 'wakeups.schedule', role, rule);
+        done = '已添加定时';
+        break;
+      }
+      case 'wake.edit': {
+        const registration = this.manage.wakes.get(op.roleId)?.schedules.find((x) => x.rule.ruleId === op.ruleId);
+        if (!registration) return this.say({ tone: 'error', text: '无法读取定时，请刷新后重试' });
+        const old = registration.rule;
+        // 只拨了开关：时间和重复不动（不然下一次会被挪到明天）
+        const same = op.prompt === old.prompt && op.localTime === old.localTime.slice(11, 16) && repeats.find((r) => r.value === op.repeat)?.rule === old.recurrence;
+        const base = { ...old };
+        delete base.recurrence;
+        const rule = same ? old : { ...base, ...this.scheduleTime(op.localTime, op.repeat), prompt: op.prompt };
+        outcome = await this.command('collaboration', 'wakeups.update', role, { kind: 'schedule', rule, active: op.active }, registration.version);
+        done = !same ? '已更新定时' : op.active ? '已恢复定时' : '已暂停定时';
+        break;
+      }
+      case 'wake.remove': {
+        const registration = this.manage.wakes.get(op.roleId)?.schedules.find((x) => x.rule.ruleId === op.ruleId);
+        outcome = await this.command('collaboration', 'wakeups.remove', role, { ruleId: op.ruleId }, registration?.version);
+        done = '已删除定时';
+        break;
+      }
+      case 'loop.add': {
+        const scope = roleObject?.values.executionScope ?? worldScope(company.world.worldId);
+        outcome = await this.command('collaboration', 'wakeups.setLoop', role, { loopId: id(), scope, active: true, ...(op.prompt ? { prompt: op.prompt } : {}) });
+        done = '已添加循环';
+        break;
+      }
+      case 'loop.set': {
+        const registration = this.manage.wakes.get(op.roleId)?.loops.find((x) => x.loop.loopId === op.loopId);
+        if (!registration) return this.say({ tone: 'error', text: '无法读取循环，请刷新后重试' });
+        outcome = await this.command('collaboration', 'wakeups.update', role, { kind: 'loop', loop: { ...registration.loop, active: op.active } }, registration.version);
+        done = op.active ? '已恢复循环' : '已暂停循环';
+        break;
+      }
+      case 'loop.remove': {
+        const registration = this.manage.wakes.get(op.roleId)?.loops.find((x) => x.loop.loopId === op.loopId);
+        outcome = await this.command('collaboration', 'wakeups.remove', role, { loopId: op.loopId }, registration?.version);
+        done = '已删除循环';
+        break;
+      }
+      case 'role.scope': {
+        const worldId = company.world.worldId;
+        const executionScope = scopeOf(worldId, op.businessId);
+        outcome = await this.command('organization', 'organization.update', company.world, { subject, changes: { executionScope } }, roleObject?.version);
+        done = op.businessId ? '已更新所属范围' : '已改为世界直属';
+        if (outcome.ok) {
+          // 上级要是不在新的范围、也不是世界直属，一并去掉，到“上级”重挑
+          await this.readOrganization(company);
+          const objects = this.company?.structure?.objects ?? [];
+          const orgId = objects.find((o) => o.subject.kind === 'role' && o.subject.id === op.roleId)?.orgId;
+          const kinds = this.hierarchyLinkKindsOf(orgId);
+          const boss = hierarchyEdges(objects, orgId, kinds).find((e) => e.to.id === op.roleId)?.from.id;
+          const bossNode = boss ? nodeOf(objects.find((o) => o.subject.kind === 'role' && o.subject.id === boss)?.values.executionScope) : undefined;
+          if (boss && bossNode !== undefined && bossNode !== op.businessId) {
+            const cut = await this.setSupervisor(this.company ?? company, op.roleId, undefined, orgId);
+            if ('text' in cut) done = `${done}，${cut.text}`;
+            else done = cut.ok ? `${done}，已移除原上级` : `${done}，无法移除原上级：${errorText(cut.error, cut.hint)}`;
+          }
+        }
+        break;
+      }
+      case 'role.tags':
+        outcome = await this.command('organization', 'organization.update', company.world, { subject, changes: { permissionTags: op.tags } }, roleObject?.version);
+        done = '已更新权限标签';
+        break;
+      case 'role.replace': {
+        // 换的是同一家的另一个登录：思考强度、权限模式照旧带上（selection 是整份换掉的）
+        const seat = this.world.seats?.get(op.roleId);
+        const same = seat?.driverId === op.driverId;
+        const selection = {
+          accountRef: op.accountRef,
+          driverId: op.driverId,
+          ...(op.model ? { model: op.model } : {}),
+          ...(same && seat.reasoningEffort ? { reasoningEffort: seat.reasoningEffort } : {}),
+          ...(same && seat.permissionMode ? { permissionMode: seat.permissionMode } : {}),
+        };
+        outcome = await this.command('harness', 'occupancy.replace', role, { occupancyGeneration: generation, selection, mode: op.mode });
+        done = op.mode === 'carry' ? '已更换 Agent，保留上下文' : '已更换 Agent，清空上下文';
+        break;
+      }
+      case 'role.stopSubagent': {
+        const child = this.manage.live.get(op.roleId)?.find((b) => b.kind === 'subagent' && b.subagentId === op.subagentId);
+        if (!child) return this.say({ tone: 'error', text: '子 Agent 已停止' });
+        outcome = await this.command('harness', 'occupancy.stopSubagent', role, { parent: child.target, subagentId: op.subagentId });
+        done = '已停止子 Agent';
+        break;
+      }
+      case 'skill.update': {
+        const source = this.folderRef(company, op.rootId, op.relativePath);
+        const x = await this.command('organization', 'extensions.updateSkill', company.world, { packageId: op.packageId, source, roleIds: [op.roleId] });
+        const skill = x.ok ? (x.value as { version?: string } | undefined) : undefined;
+        done = `已更新技能${skill?.version ? `：${op.packageId} ${skill.version}` : ''}`;
+        outcome = x;
+        break;
+      }
+      case 'skill.export': {
+        const destination = this.folderRef(company, op.rootId, op.relativePath);
+        outcome = await this.command('organization', 'extensions.shareSkill', company.world, { skill: { packageId: op.packageId, version: op.version }, destination });
+        done = `已导出：${op.packageId} ${op.version}`;
+        break;
+      }
+      case 'assignment.withdraw':
+      case 'assignment.transfer': {
+        const a = this.findAssignment(op.assignmentId);
+        if (!a) return this.say({ tone: 'error', text: '无法读取任务，请刷新后重试' });
+        const toRole = op.kind === 'assignment.transfer' ? this.address(op.toRoleId) : undefined;
+        if (op.kind === 'assignment.transfer' && !toRole) return this.say({ tone: 'error', text: '未找到目标岗位' });
+        const params = { actionId: id(), assignmentId: op.assignmentId, stateVersion: a.state?.version ?? a.version ?? 1, reason: op.reason, ...(toRole ? { toRole } : {}) };
+        outcome = await this.command('collaboration', op.kind === 'assignment.withdraw' ? 'assignments.withdraw' : 'assignments.transfer', a.assignment.origin.role, params);
+        if (outcome.ok) this.rereadDispatches.add(op.assignmentId);
+        done = op.kind === 'assignment.withdraw' ? '已撤回任务' : '已转派';
+        break;
+      }
+      case 'assignment.rework': {
+        const a = this.findAssignment(op.assignmentId);
+        if (!a) return this.say({ tone: 'error', text: '无法读取任务，请刷新后重试' });
+        outcome = await this.command('work', 'assignments.returnForRework', a.assignment.origin.role, { assignmentId: op.assignmentId, messageId: id(), body: op.body });
+        if (outcome.ok) this.rereadDispatches.add(op.assignmentId);
+        done = '已退回返工';
+        break;
+      }
+      case 'revision.restore': {
+        const object = this.object(op.subject.kind, op.subject.id);
+        outcome = op.what === 'object'
+          ? await this.command('organization', 'organization.update', company.world, { subject: engineSubject(op.subject), restoreVersion: op.version }, object?.version)
+          : await this.command('organization', 'organization.reviseSettings', company.world, { subject: engineSubject(op.subject), restoreVersion: op.version }, object?.settingsVersion ?? 0);
+        done = `已恢复到第 ${op.version} 版`;
+        break;
+      }
+      case 'account.register': {
+        const { deviceId, instanceId } = company.world;
+        const x = await this.command('harness', 'occupancy.registerAccount', company.world, { execution: { deviceId, instanceId }, driverId: op.driverId, configRef: op.configRef, authMode: op.authMode });
+        if (x.ok) {
+          const ref = (x.value as { accountRef?: string } | undefined)?.accountRef ?? op.configRef;
+          this.manage.accounts.push({ accountRef: ref, driverId: op.driverId, configRef: op.configRef, authMode: op.authMode });
+          done = `已添加 Agent：${ref}`;
+        }
+        outcome = x;
+        break;
+      }
+      case 'notifications':
+        // 带上刚读到的版本号引擎也报写冲突，不带才收（Chaunyzhang/rawdesk#7）
+        outcome = await this.command('collaboration', 'notifications.configure', company.world, { enabled: op.enabled, sound: op.sound });
+        done = '已保存';
+        break;
+      case 'company.rename': {
+        const object = this.object('company', company.world.worldId);
+        outcome = await this.command('organization', 'organization.update', company.world, { subject: { kind: 'world', id: company.world.worldId }, changes: { displayName: op.name } }, object?.version);
+        done = '已更新世界名称';
+        break;
+      }
+      case 'company.office': {
+        const object = this.object('company', company.world.worldId);
+        outcome = await this.command('organization', 'organization.update', company.world, { subject: { kind: 'world', id: company.world.worldId }, changes: { office: op.office } }, object?.version);
+        done = '已更新默认目录';
+        break;
+      }
+      case 'business.rename': {
+        const object = this.object('node', op.businessId);
+        outcome = await this.command('organization', 'organization.update', company.world, { subject: { kind: 'node', id: op.businessId }, changes: { displayName: op.name } }, object?.version);
+        done = '已更新名称';
+        break;
+      }
+      case 'business.rules': {
+        const object = this.object('node', op.businessId);
+        outcome = await this.command('organization', 'organization.reviseSettings', company.world, { subject: { kind: 'node', id: op.businessId }, settings: { rules: op.rules } }, object?.settingsVersion ?? 0);
+        done = '已保存，下一轮生效';
+        break;
+      }
+      case 'business.roots': {
+        const object = this.object('node', op.businessId);
+        outcome = await this.command('organization', 'organization.update', company.world, { subject: { kind: 'node', id: op.businessId }, changes: { roots: op.roots } }, object?.version);
+        done = '已更新工作目录';
+        break;
+      }
+      case 'runtime.rollback': {
+        const updateId = this.manage.runtime?.updateId;
+        const x = await desk.runtime().rollback(id(), updateId ? { updateId } : {});
+        outcome = 'error' in x && x.error ? { ok: false, error: x.error } : { ok: true };
+        done = '正在回退';
+        break;
+      }
+      case 'folder.add': {
+        const x = await desk.organization().chooseFolder();
+        if (x.ok && !x.value) return;
+        outcome = x.ok ? { ok: true } : { ok: false, error: x.error };
+        done = '已添加目录';
+        break;
+      }
+      case 'rules.set':
+        outcome = await this.ownerChange('approvals.setRules', { rules: op.rules }, this.world.rules.version);
+        done = '已更新审批规则';
+        break;
+      case 'grant.set': {
+        const current = this.world.grants.grants.find((g) => nodeOf(g.grant) === op.businessId && g.grant.credentialRef === op.credentialRef);
+        const { deviceId, instanceId } = company.world;
+        const grant = { ...nodeScope(company.world.worldId, op.businessId), credentialRef: op.credentialRef, execution: current?.grant.execution ?? { deviceId, instanceId }, granted: op.granted };
+        outcome = await this.ownerChange('privacy.setGrant', { grant }, current?.version ?? 0);
+        done = op.granted ? '已授权' : '已取消授权';
+        break;
+      }
+      case 'item.answer': {
+        const item = this.world.inbox.items.find((i) => i.itemId === op.itemId);
+        if (!item) return;
+        // Agent 在它自己的权限模式下问的（execution.permissionPending）：针对的是那次工具调用，回 allow / deny
+        const permission = item.kind === permissionAsk;
+        const option = permission ? permissionAnswers.find((a) => a.label === op.option)?.value : op.option;
+        const params = {
+          kind: item.kind === 'decision' ? 'decision' : 'answer', itemId: item.itemId, messageId: id(), causeKind: permission ? 'action' : 'message', causeId: item.sourceId,
+          ...(option ? { option } : {}), ...(op.body ? { body: op.body } : {}),
+        };
+        outcome = await this.command('collaboration', 'inbox.reply', company.world, params, item.version);
+        done = '已发送';
+        break;
+      }
+      case 'limit.set': {
+        const scope = op.scope;
+        const balance =
+          'windowId' in scope
+            ? this.manage.budget?.accountWindows.find((b) => b.scope.scopeId === scope.scopeId && b.scope.windowId === scope.windowId)
+            : scope.kind === 'company'
+              ? this.manage.budget?.world
+              : this.manage.businessBudgets.get(scope.scopeId)?.node;
+        const ledger = 'windowId' in scope ? scope : { kind: ledgerKind(scope.kind), scopeId: scope.scopeId };
+        outcome = await this.ownerChange('budget.setLimit', { limit: { scope: ledger, limit: op.limit } }, balance?.limitVersion ?? 0);
+        done = '已更新上限';
+        break;
+      }
+      case 'org.create': {
+        outcome = await this.command('organization', 'tools.call', company.world, {
+          name: 'templates.createOrganization',
+          input: { templateId: op.templateId, name: op.name },
+        });
+        if (outcome.ok) this.orgChartFingerprint = '';
+        done = `已创建组织“${op.name}”`;
+        break;
+      }
+      case 'org.addNode': {
+        outcome = await this.command('organization', 'tools.call', company.world, {
+          name: 'templates.addNode',
+          input: {
+            orgId: op.orgId,
+            kind: op.nodeKind,
+            name: op.name,
+            ...(op.parentNodeId ? { parentNodeId: op.parentNodeId } : {}),
+          },
+        });
+        if (outcome.ok) this.orgChartFingerprint = '';
+        done = `已添加${op.kindLabel ?? DEFAULT_NODE_KIND_LABEL}“${op.name}”`;
+        break;
+      }
+      case 'org.addTemplateRole': {
+        const roleName = op.name?.trim();
+        outcome = await this.command('organization', 'tools.call', company.world, {
+          name: 'templates.addRole',
+          input: {
+            orgId: op.orgId,
+            kind: op.roleKind,
+            ...(op.nodeId ? { nodeId: op.nodeId } : {}),
+            ...(roleName ? { name: roleName } : {}),
+          },
+        });
+        if (outcome.ok) this.orgChartFingerprint = '';
+        done = `已添加岗位“${roleName || op.roleKindLabel || op.roleKind}”`;
+        break;
+      }
+      case 'org.addRole': {
+        const executionScope = scopeOf(company.world.worldId, op.nodeId);
+        const roleId = `role-${id().slice(0, 8)}`;
+        outcome = await this.command(
+          'organization',
+          'organization.create',
+          company.world,
+          {
+            kind: 'role',
+            id: roleId,
+            ...(op.orgId ? { orgId: op.orgId } : {}),
+            displayName: op.name,
+            executionScope,
+            ...(op.responsibility ? { responsibility: op.responsibility } : {}),
+          },
+          0,
+        );
+        done = `已创建岗位“${op.name}”`;
+        if (outcome.ok && op.supervisorId) {
+          await this.readOrganization(company);
+          const linked = await this.setSupervisor(this.company ?? company, roleId, op.supervisorId, op.orgId);
+          if (!linked.ok) {
+            done = 'text' in linked ? `已创建岗位“${op.name}”，${linked.text}` : `已创建岗位“${op.name}”，无法设置上级：${errorText(linked.error, linked.hint)}`;
+          }
+        }
+        if (outcome.ok) this.orgChartFingerprint = '';
+        break;
+      }
+      case 'org.archive': {
+        const object = this.object(op.subject.kind, op.subject.id);
+        const version = object?.version ?? (op.subject.kind === 'org' ? company.structure?.orgs?.find((o) => o.id === op.subject.id)?.revision : undefined);
+        outcome = await this.command('organization', 'organization.archive', company.world, { subject: engineSubject(op.subject) }, version);
+        if (outcome.ok) this.orgChartFingerprint = '';
+        done = '已归档';
+        break;
+      }
+      case 'skill.install': {
+        const source = { ownerDeviceId: company.world.deviceId, rootId: op.rootId, relativePath: op.relativePath || '.' };
+        const x = await this.command('organization', 'extensions.installSkill', company.world, { source, roleIds: [op.roleId] });
+        const skill = x.ok ? (x.value as { name?: string; version?: string } | undefined) : undefined;
+        done = `已安装技能${skill?.name ? `：${skill.name} ${skill.version ?? ''}` : ''}`;
+        outcome = x;
+        break;
+      }
+      case 'worker.spawn': {
+        const parent = this.address(op.parentRoleId);
+        outcome = await this.command('work', 'organization.spawnWorker', parent, { displayName: op.displayName, baseRoleId: op.baseRoleId });
+        done = `已派出临时 Worker“${op.displayName}”`;
+        break;
+      }
+      case 'plugin.install': {
+        const instance = { deviceId: company.world.deviceId, instanceId: company.world.instanceId };
+        outcome = await this.command('organization', 'plugins.install', instance, { path: op.path });
+        if (outcome.ok) {
+          this.pluginFingerprint = '';
+          this.orgChartFingerprint = '';
+        }
+        done = '已安装模板';
+        break;
+      }
+      case 'plugin.uninstall': {
+        const instance = { deviceId: company.world.deviceId, instanceId: company.world.instanceId };
+        outcome = await this.command('organization', 'plugins.uninstall', instance, { id: op.id });
+        if (outcome.ok) {
+          this.pluginFingerprint = '';
+          this.orgChartFingerprint = '';
+        }
+        done = '已卸载模板';
+        break;
+      }
+      case 'plugin.restore': {
+        const instance = { deviceId: company.world.deviceId, instanceId: company.world.instanceId };
+        outcome = await this.command('organization', 'plugins.restore', instance, { id: op.id });
+        if (outcome.ok) {
+          this.pluginFingerprint = '';
+          this.orgChartFingerprint = '';
+        }
+        done = '已装回模板';
+        break;
+      }
+    }
+    if (outcome.cancelled) this.say({ tone: 'error', text: '已取消，未更改' });
+    else this.say(outcome.ok ? { tone: 'ok', text: done } : { tone: 'error', text: errorText(outcome.error, outcome.hint) });
+    void this.refresh();
+  }
+}

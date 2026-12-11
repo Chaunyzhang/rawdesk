@@ -1,0 +1,529 @@
+{
+  "font": {
+    "family": {
+      "sans": {
+        "$type": "fontFamily",
+        "$value": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", sans-serif"
+      },
+      "mono": {
+        "$type": "fontFamily",
+        "$value": "\"SF Mono\", \"JetBrains Mono\", ui-monospace, Menlo, Consolas, monospace"
+      }
+    },
+    "size": {
+      "caption": {
+        "$type": "dimension",
+        "$value": "12px"
+      },
+      "secondary": {
+        "$type": "dimension",
+        "$value": "13px"
+      },
+      "body": {
+        "$type": "dimension",
+        "$value": "14px"
+      },
+      "reading": {
+        "$type": "dimension",
+        "$value": "15px"
+      },
+      "title": {
+        "$type": "dimension",
+        "$value": "17px"
+      },
+      "page": {
+        "$type": "dimension",
+        "$value": "20px"
+      },
+      "figure": {
+        "$type": "dimension",
+        "$value": "28px",
+        "$description": "用量页的大数字（Spec §3 用量 · 大数字：上排 4 个大数字）"
+      }
+    },
+    "weight": {
+      "regular": {
+        "$type": "fontWeight",
+        "$value": "400"
+      },
+      "medium": {
+        "$type": "fontWeight",
+        "$value": "500"
+      },
+      "semibold": {
+        "$type": "fontWeight",
+        "$value": "600"
+      },
+      "bold": {
+        "$type": "fontWeight",
+        "$value": "700",
+        "$description": "侧栏顶上的品牌名、设置类弹窗右边的页标题（老板 2026-12-04：品牌名加粗加大；2026-12-06 照 macOS 系统设置）"
+      }
+    },
+    "line": {
+      "body": {
+        "$type": "number",
+        "$value": "1.5"
+      },
+      "reading": {
+        "$type": "number",
+        "$value": "1.75"
+      },
+      "heading": {
+        "$type": "number",
+        "$value": "1.25"
+      }
+    }
+  },
+  "space": {
+    "1": {
+      "$type": "dimension",
+      "$value": "4px"
+    },
+    "2": {
+      "$type": "dimension",
+      "$value": "8px"
+    },
+    "3": {
+      "$type": "dimension",
+      "$value": "12px"
+    },
+    "4": {
+      "$type": "dimension",
+      "$value": "16px"
+    },
+    "6": {
+      "$type": "dimension",
+      "$value": "24px"
+    },
+    "8": {
+      "$type": "dimension",
+      "$value": "32px"
+    },
+    "12": {
+      "$type": "dimension",
+      "$value": "48px"
+    }
+  },
+  "control": {
+    "xs": {
+      "$type": "dimension",
+      "$value": "20px",
+      "$description": "一行小字高的文字按钮（卡底的展开 / 收起）"
+    },
+    "sm": {
+      "$type": "dimension",
+      "$value": "28px"
+    },
+    "md": {
+      "$type": "dimension",
+      "$value": "30px"
+    },
+    "lg": {
+      "$type": "dimension",
+      "$value": "32px"
+    }
+  },
+  "radius": {
+    "$description": "圆角四档 + 胶囊（老板 2026-12-06：“圆角都大一点……尤其是这种切换按钮，都换成那种全圆角”）。支持 corner-shape 的环境画成超椭圆（corner.module.css）。切换类控件（分段、药丸、开关、弹出按钮）一律用 pill",
+    "row": {
+      "$type": "dimension",
+      "$value": "10.85px",
+      "$description": "列表行、菜单项、隔行条、小方块（Agent 头像、App 图标占位）、深浅预览小窗"
+    },
+    "control": {
+      "$type": "dimension",
+      "$value": "14px",
+      "$description": "按钮、图标按钮、输入框、多行框、菜单外框、提示条"
+    },
+    "card": {
+      "$type": "dimension",
+      "$value": "22px",
+      "$description": "卡：面板、对话里的决策卡、架构页的卡"
+    },
+    "overlay": {
+      "$type": "dimension",
+      "$value": "28px",
+      "$description": "弹窗、侧栏、抽屉、凹槽画布、对话输入框、老板说的话的气泡"
+    },
+    "pill": {
+      "$type": "dimension",
+      "$value": "999px"
+    }
+  },
+  "shadow": {
+    "popover": {
+      "$type": "other",
+      "$value": "0 6px 16px rgba(0,0,0,.16), 0 1px 2px rgba(0,0,0,.12)"
+    },
+    "modal": {
+      "$type": "other",
+      "$value": "0 16px 40px rgba(0,0,0,.25)"
+    },
+    "overlay": {
+      "$type": "other",
+      "$value": "0 1px 3px rgba(0,0,0,.18), 0 20px 48px -16px rgba(0,0,0,.4)",
+      "$description": "弹层：只有外投影"
+    },
+    "float": {
+      "$type": "shadow",
+      "$value": "0 1px 2px rgba(0,0,0,.18), 0 16px 40px -20px rgba(0,0,0,.4)",
+      "$description": "浮层（侧栏玻璃、抽屉、提示条）浮在页面上的接触影 + 落影"
+    },
+    "lift": {
+      "$type": "shadow",
+      "$value": "0 12px 28px -16px rgba(0,0,0,.4)",
+      "$description": "输入框聚焦时浮起"
+    },
+    "hollow": {
+      "$type": "shadow",
+      "$value": "inset 0 0 0 1px var(--color-text-tertiary)",
+      "$description": "空闲状态点：空心圈"
+    }
+  },
+  "motion": {
+    "state": {
+      "$type": "duration",
+      "$value": "120ms"
+    },
+    "overlay": {
+      "$type": "duration",
+      "$value": "200ms"
+    },
+    "afterglow": {
+      "$type": "duration",
+      "$value": "650ms"
+    },
+    "breath": {
+      "$type": "duration",
+      "$value": "4.8s"
+    },
+    "easing": {
+      "$type": "other",
+      "$value": "cubic-bezier(.2, .8, .2, 1)"
+    },
+    "spin": {
+      "$type": "duration",
+      "$value": "1.2s",
+      "$description": "“在干活”那一圈光转一周"
+    },
+    "typing": {
+      "$type": "duration",
+      "$value": "1.2s",
+      "$description": "对话里“思考中”三个点起伏一圈"
+    },
+    "typing-step": {
+      "$type": "duration",
+      "$value": "150ms",
+      "$description": "三个点依次错开的时间"
+    }
+  },
+  "border": {
+    "width": {
+      "$type": "dimension",
+      "$value": "1px"
+    },
+    "hairline": {
+      "$type": "dimension",
+      "$value": "0.5px",
+      "$description": "设置卡的外框和行间分隔线（Retina 上是一个物理像素）"
+    }
+  },
+  "icon": {
+    "xs": {
+      "$type": "dimension",
+      "$value": "10px",
+      "$description": "头像角标里的小图标"
+    },
+    "sm": {
+      "$type": "dimension",
+      "$value": "16px"
+    },
+    "md": {
+      "$type": "dimension",
+      "$value": "18px"
+    },
+    "stroke": {
+      "$type": "number",
+      "$value": "2.2"
+    },
+    "popup": {
+      "$type": "dimension",
+      "$value": "13px",
+      "$description": "弹出按钮右边的上下箭头（lucide ChevronsUpDown，照 macOS）"
+    }
+  },
+  "layout": {
+    "sidebar": {
+      "$type": "dimension",
+      "$value": "248px"
+    },
+    "inset": {
+      "$type": "dimension",
+      "$value": "8px"
+    },
+    "head": {
+      "$type": "dimension",
+      "$value": "56px"
+    },
+    "rail": {
+      "$type": "dimension",
+      "$value": "56px"
+    },
+    "toast-lift": {
+      "$type": "dimension",
+      "$value": "168px",
+      "$description": "对话页上右下角提醒卡离窗口下沿的距离：抬到输入框上面"
+    },
+    "canvas-pad": {
+      "$type": "dimension",
+      "$value": "40px",
+      "$description": "铺满窗口的画布（架构页）：内容让开侧栏和页头以后，四周再留的空"
+    },
+    "inspector": {
+      "$type": "dimension",
+      "$value": "320px"
+    },
+    "reading": {
+      "$type": "dimension",
+      "$value": "760px"
+    },
+    "card": {
+      "$type": "dimension",
+      "$value": "760px"
+    },
+    "modal-w": {
+      "$type": "dimension",
+      "$value": "880px"
+    },
+    "modal-h": {
+      "$type": "dimension",
+      "$value": "600px"
+    },
+    "settings-nav": {
+      "$type": "dimension",
+      "$value": "200px"
+    },
+    "line": {
+      "$type": "dimension",
+      "$value": "21px"
+    },
+    "main-min": {
+      "$type": "dimension",
+      "$value": "440px",
+      "$description": "主区最窄多宽；放不下主区 + 详情栏时，详情栏改成浮在主区上面"
+    },
+    "window-min-w": {
+      "$type": "dimension",
+      "$value": "720px",
+      "$description": "支持的最小窗口宽（14 寸 MacBook 半屏）；Electron 的 minWidth 取它"
+    },
+    "window-min-h": {
+      "$type": "dimension",
+      "$value": "560px",
+      "$description": "支持的最小窗口高"
+    },
+    "drawer": {
+      "$type": "dimension",
+      "$value": "480px",
+      "$description": "从右边滑出的抽屉宽（找老板的事的详情，老板 2026-12-04）"
+    },
+    "widget-row": {
+      "$type": "dimension",
+      "$value": "176px",
+      "$description": "统计页小组件网格一行的高（四列等分；小 1×1、中 2×1、大 2×2、宽 4×1、特大 4×2，照 UI 实验的统计页）"
+    },
+    "org-card": {
+      "$type": "dimension",
+      "$value": "240px",
+      "$description": "架构页组织树上一张卡的宽（公司直属一张、一个业务一张、临时 Worker 一张）"
+    },
+    "label": {
+      "$type": "dimension",
+      "$value": "104px",
+      "$description": "表单一行左边名字那一列最窄多宽（FormRow）：放得下 7 个字"
+    },
+    "dialog": {
+      "$type": "dimension",
+      "$value": "440px",
+      "$description": "小弹窗宽（菜单里要填一两项的事，2026-12-05）"
+    },
+    "menu": {
+      "$type": "dimension",
+      "$value": "200px",
+      "$description": "弹出菜单最窄多宽（侧栏岗位菜单、切模型，2026-12-05）"
+    },
+    "jump": {
+      "$type": "dimension",
+      "$value": "560px",
+      "$description": "搜索 / 快速跳转弹窗的宽（⌘K）"
+    },
+    "row": {
+      "$type": "dimension",
+      "$value": "44px",
+      "$description": "设置卡里一行最矮多高（照 macOS 系统设置，2026-12-06）"
+    },
+    "group-gap": {
+      "$type": "dimension",
+      "$value": "22px",
+      "$description": "设置页里组与组之间的距离"
+    },
+    "popup": {
+      "$type": "dimension",
+      "$value": "220px",
+      "$description": "弹出按钮（Select）最窄多宽；比内容宽时按内容"
+    },
+    "field": {
+      "$type": "dimension",
+      "$value": "360px",
+      "$description": "表单控件那一列的宽：贴最右，窄的地方跟着缩；输入框占满这一列，几行的输入框左右边对齐（老板 2026-12-06）"
+    },
+    "popup-x": {
+      "$type": "dimension",
+      "$value": "14px",
+      "$description": "弹出按钮的左内边距（右边的上下箭头距右边 12）"
+    },
+    "amount": {
+      "$type": "dimension",
+      "$value": "180px",
+      "$description": "设置 › 用量里上限框的宽"
+    }
+  },
+  "blur": {
+    "chrome": {
+      "$type": "dimension",
+      "$value": "14px"
+    }
+  },
+  "dot": {
+    "$type": "dimension",
+    "$value": "12px",
+    "$description": "岗位状态图形（StatusDot）的边长：六种图形都画在 16 格里，按这个大小缩放"
+  },
+  "legend": {
+    "gap": {
+      "$type": "dimension",
+      "$value": "14px",
+      "$description": "状态图例（架构页页头）：项与项之间"
+    },
+    "mark": {
+      "$type": "dimension",
+      "$value": "4px",
+      "$description": "状态图例：图形和数量之间"
+    }
+  },
+  "tag": {
+    "md": {
+      "$type": "dimension",
+      "$value": "22px",
+      "$description": "设置行里的小标签（业务工作目录的“首选”）高度"
+    }
+  },
+  "typing": {
+    "dot": {
+      "$type": "dimension",
+      "$value": "5px",
+      "$description": "“思考中”的点（只有点、不写字，老板 2026-12-07）"
+    },
+    "gap": {
+      "$type": "dimension",
+      "$value": "4px",
+      "$description": "点和点之间"
+    },
+    "rise": {
+      "$type": "dimension",
+      "$value": "3px",
+      "$description": "每个点起伏的最高处上移多少"
+    },
+    "line": {
+      "$type": "dimension",
+      "$value": "24px",
+      "$description": "“思考中”那一行的行高"
+    }
+  },
+  "swatch": {
+    "$type": "dimension",
+    "$value": "20px",
+    "$description": "设置 › 外观里主题色色块的直径（照 macOS 外观设置）"
+  },
+  "ring": {
+    "attention": {
+      "$type": "dimension",
+      "$value": "3px"
+    }
+  },
+  "switch": {
+    "w": {
+      "$type": "dimension",
+      "$value": "36px",
+      "$description": "开关的槽宽（照 UI 实验设置页）"
+    },
+    "h": {
+      "$type": "dimension",
+      "$value": "22px"
+    },
+    "thumb": {
+      "$type": "dimension",
+      "$value": "18px"
+    },
+    "travel": {
+      "$type": "dimension",
+      "$value": "14px",
+      "$description": "拇指从关到开移动的距离 = 槽宽 - 拇指 - 2 × 2px 边距"
+    },
+    "inset": {
+      "$type": "dimension",
+      "$value": "2px"
+    }
+  },
+  "theme-tile": {
+    "$description": "设置 › 外观 › 深浅：三张小窗预览（跟随系统 / 浅色 / 深色），照 macOS 外观设置",
+    "w": {
+      "$type": "dimension",
+      "$value": "64px"
+    },
+    "h": {
+      "$type": "dimension",
+      "$value": "42px"
+    },
+    "gap": {
+      "$type": "dimension",
+      "$value": "14px",
+      "$description": "两张预览之间"
+    },
+    "label": {
+      "$type": "dimension",
+      "$value": "6px",
+      "$description": "预览和下面名字之间"
+    }
+  },
+  "color": {
+    "preview": {
+      "$description": "深浅预览小窗里画的颜色：浅色那张永远是浅的、深色那张永远是深的，不跟当前深浅变",
+      "light-canvas": {
+        "$type": "color",
+        "$value": "#e8e8eb"
+      },
+      "light-side": {
+        "$type": "color",
+        "$value": "#f8f8f9"
+      },
+      "light-line": {
+        "$type": "color",
+        "$value": "#c4c4ca"
+      },
+      "dark-canvas": {
+        "$type": "color",
+        "$value": "#1d1d1f"
+      },
+      "dark-side": {
+        "$type": "color",
+        "$value": "#2e2e31"
+      },
+      "dark-line": {
+        "$type": "color",
+        "$value": "#55555b"
+      }
+    }
+  }
+}

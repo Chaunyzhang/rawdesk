@@ -1,0 +1,1165 @@
+/* 对话页（照 UI 实验的 chat）：一列，消息流在页顶和输入框处淡出，输入框是浮在流上面的玻璃。
+ * 位置和 CSS 版一致：列最宽 760、四边留 24，轮间 32、轮内 12；回答没有头像，和老板的话同一条左右边线；输入框同宽、离底 24、内边距 12。 */
+
+.chat {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.stream {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden auto;
+  overflow-anchor: none;
+  overscroll-behavior: none;
+  mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 calc(100% - 28px), transparent);
+}
+
+.column {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 24px;
+}
+
+.earlier {
+  align-self: center;
+}
+
+/* 一段回复 + 正下方的复制钮（隔 4，左边和正文齐）：那一行一直占着，平时透明，悬停或键盘进到这段时淡出来 */
+.reply {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.replyTools {
+  display: flex;
+  opacity: 0;
+  transition: opacity var(--p-fast) var(--p-ease);
+}
+
+.reply:hover .replyTools,
+.reply:focus-within .replyTools {
+  opacity: 1;
+}
+
+.welcome {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  margin-top: 18vh;
+}
+
+.welcome h1 {
+  margin: 0;
+  font-family: var(--p-display);
+  font-size: 34px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+}
+
+.round {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/*
+ * 没连上 Agent（AgentGate）：消息流正中一块，只靠底色（不描边、不发光）；对话还空着时放到和欢迎语差不多的高度。
+ * 两条轴：图标、标题走中线；表单的名字、控件和按钮共用内容框的左右两条边（四周 24）。
+ * 间距按刻度：图标 → 标题 16，标题 → 表单 24，行间 8，表单 → 按钮 24；行高取整，下面的元素不落在半像素上
+ */
+.gate {
+  display: flex;
+  flex-direction: column;
+  align-self: center;
+  align-items: center;
+  width: min(100%, 420px);
+  padding: 24px;
+  border-radius: var(--p-r-panel);
+  corner-shape: squircle;
+  background: var(--p-card);
+  text-align: center;
+}
+
+/* 取整：14vh 常落在半像素上，整张卡（连同里面的字和控件）跟着糊 */
+/* 等老板回的事接着上一段话往下写，不像新开一轮那样空一大段（上一段回复底下还有一行悬停才出的复制）：两段字之间都是 32 */
+.column > .asks {
+  margin-top: -32px;
+}
+
+/* 答过的问题留在问它的那一轮里，同样贴着上一段回复 */
+.round > .agent + article {
+  margin-top: -12px;
+}
+
+.column > .gate:first-child {
+  margin-top: round(14vh, 1px);
+}
+
+.gate h2 {
+  margin: 16px 0 0;
+  font-size: var(--p-t-h2);
+  font-weight: 600;
+  line-height: 24px;
+  letter-spacing: -0.01em;
+}
+
+.gate p {
+  margin: 8px 0 0;
+  color: var(--p-ink-2);
+  font-size: var(--p-t-body);
+  line-height: 22px;
+}
+
+/* Agent 的图标褪成灰的，右下角一个灰点：没连上 */
+.gateMark {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  border-radius: var(--p-r-card);
+  corner-shape: squircle;
+  background: var(--p-raised);
+  color: var(--p-ink-2);
+}
+
+.gateMark img {
+  filter: grayscale(1);
+  opacity: 0.6;
+}
+
+.gateMark i {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 14px;
+  height: 14px;
+  border: 3px solid var(--p-card);
+  border-radius: 50%;
+  background: var(--p-mute);
+}
+
+/* 就地连接：名字一列（按最长的名字定宽）、控件一列；三行都是 32 高，Agent、模型的字靠右、箭头和思考强度的槽右边齐，槽铺满整列 */
+.gateForm {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 8px 16px;
+  align-items: center;
+  align-self: stretch;
+  margin-top: 24px;
+  text-align: left;
+}
+
+.gateForm > span {
+  color: var(--p-ink-2);
+  font-size: var(--p-t-ui);
+  line-height: 20px;
+}
+
+/* 模型的详细信息（ModelDetail，模型菜单里悬停一项时浮出来）：全名、上下文、思考强度三行，名目灰、内容白两列 */
+.modelDetail {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 12px;
+  margin: 0;
+}
+
+.modelDetail dt {
+  color: var(--p-ink-3);
+}
+
+.modelDetail dd {
+  margin: 0;
+  white-space: nowrap;
+}
+
+/* 权限模式的说明：一两句话，折行 */
+.modeDetail {
+  max-width: 240px;
+  margin: 0;
+}
+
+/* 思考强度和上面的 Agent、模型隔一道细线（老板 2026-12-08：“思考强度和上面画个小线隔开”）：横跨名字和控件两列，上下各离 12 */
+.gateForm > .gateRule {
+  grid-column: 1 / -1;
+  height: 1px;
+  margin: 4px 0;
+  background: var(--p-line);
+}
+
+/* 思考强度那一行：滑钮上面多一行档名，名字对着槽的中线（贴底、行高同槽 32），不对着整块的中间 */
+.gateForm > .gateSliderName {
+  align-self: end;
+  line-height: var(--p-ctl-l);
+}
+
+/* 账号“未登录”：一行状态，靠右（和 Agent 下拉同一边），行高 32 */
+.gateForm > .gateState {
+  justify-self: end;
+  color: var(--p-ink-3);
+  line-height: var(--p-ctl-l);
+}
+
+/* 手填模型名的框（问不到模型表的那家）：和滑钮的槽同一底色（分段的底槽），不描边 */
+.gateForm > .gatePick {
+  width: 100%;
+  min-width: 0;
+  height: var(--p-ctl-l);
+  background: var(--p-seg-track);
+}
+
+/*
+ * Agent、模型的下拉只是字 + 箭头，不垫块（老板 2026-12-08：“选 agent 和模型没必要是个块吧，直接是字就行吧”）：
+ * 宽度跟字走、靠右（老板 2026-12-08：“肯定是放右边啊”），行高还是 32；箭头的右边和下面滑钮槽的右边齐——按钮往右探 10，悬停、打开时垫的那块浅底到箭头后 10 止。
+ */
+.gateForm > button.gatePick {
+  justify-self: end;
+  width: auto;
+  max-width: calc(100% + 10px);
+  margin-right: -10px;
+  padding: 0 30px 0 10px;
+  background: none;
+}
+
+/* 还没选模型：按钮写“选择模型”，灰字（隐藏的原生下拉是 required，空着就是 :invalid） */
+.gateForm > button.gatePick:has(+ select:invalid) {
+  color: var(--p-ink-3);
+}
+
+.gateForm > button.gatePick[aria-expanded='true'] {
+  background: var(--p-sel);
+}
+
+.gateForm > button.gatePick > svg {
+  right: 10px;
+}
+
+/* 键盘聚焦（下拉）、正在输入（手填框）时的圈留着；鼠标点完焦点落回按钮不算 */
+.gateForm > .gatePick:not(:focus-visible, label:focus-within) {
+  box-shadow: none;
+}
+
+/* 按钮和表单同宽、同高（32）、同一圆角（全圆角，和上面三行一样） */
+.gateActions {
+  display: flex;
+  align-self: stretch;
+  margin-top: 24px;
+}
+
+/* 真半圆：按钮默认的超椭圆角（squircle）在 32 高上显方，和上面三行的胶囊对不上 */
+.gateActions > button {
+  flex: 1;
+  justify-content: center;
+  border-radius: var(--p-r-pill);
+  corner-shape: round;
+}
+
+/* 老板的话 */
+.asked {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+/* 别的岗位传来的话：靠左（Agent 那一侧），白底细边，尖角在左下；老板的话才是右边的灰气泡（老板 2026-12-06） */
+.asked[data-side='agent'] {
+  align-items: flex-start;
+}
+
+.asked[data-side='agent'] .bubble {
+  border-radius: 27.9px 27.9px 27.9px 9.3px;
+  background: var(--p-card);
+  box-shadow: var(--p-hair);
+}
+
+/* 行高取整（11.5 × 1.5 = 17.25，每多一行下面的东西就错 1/4 像素） */
+.from,
+.delivery {
+  color: var(--p-ink-3);
+  font-size: var(--p-t-caption);
+  line-height: 16px;
+}
+
+/* 没发出去：红字“未发送”，右边一个“重试” */
+.delivery[data-failed] {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--p-err);
+}
+
+.bubble {
+  max-width: 78%;
+  padding: 12px 16px;
+  border-radius: 27.9px 27.9px 9.3px;
+  corner-shape: squircle;
+  background: var(--p-bubble);
+  font-size: var(--p-t-read);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 话里带的图和文件：在气泡上面，跟气泡同一侧对齐。图按原比例缩小，文件是名字加大小的小卡 */
+.filesIn {
+  display: contents;
+}
+
+.files {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: 6px;
+  max-width: 78%;
+}
+
+.asked[data-side='agent'] .files {
+  justify-content: flex-start;
+}
+
+.picture {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 18.6px;
+  corner-shape: squircle;
+  overflow: hidden;
+  background: var(--p-bubble);
+  cursor: pointer;
+}
+
+.picture:disabled,
+.fileCard:disabled {
+  cursor: default;
+}
+
+.picture img {
+  display: block;
+  /* 不用百分比：按内容定宽时百分比不算数，外框会按图片原宽撑开、图右边露出一块底色；窄的时候由外框的 100% 收住 */
+  max-width: 320px;
+  max-height: 240px;
+  object-fit: contain;
+}
+
+.fileCard {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 260px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 14px;
+  corner-shape: squircle;
+  background: var(--p-bubble);
+  color: var(--p-ink-2);
+  text-align: start;
+  cursor: pointer;
+}
+
+.fileText {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.fileName {
+  overflow: hidden;
+  color: var(--p-ink);
+  font-size: var(--p-t-caption);
+  line-height: 16px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.fileSize {
+  color: var(--p-ink-3);
+  font-size: var(--p-t-caption);
+  line-height: 16px;
+}
+
+/* Agent：正文没有框也没有底，也不放头像（和 CSS 版同一条左边线） */
+.agent {
+  display: flex;
+  flex-direction: column;
+}
+
+.avatar {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  margin-top: 2px;
+  border-radius: var(--p-r-well);
+  corner-shape: squircle;
+  background: var(--p-raised);
+  box-shadow: var(--p-hair);
+}
+
+.avatar::after {
+  position: absolute;
+  inset: 9px;
+  border-radius: 4.65px;
+  corner-shape: squircle;
+  background: linear-gradient(135deg, var(--p-ink-2), var(--p-mute));
+  content: '';
+}
+
+.avatar[data-big] {
+  width: 48px;
+  height: 48px;
+  border-radius: var(--p-r-card);
+}
+
+.avatar[data-big]::after {
+  inset: 15px;
+  border-radius: 7.75px;
+}
+
+.agentBody {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+/* “在想…”、正在做：一道慢慢扫过的微光（文字本身是灰，光是亮一点的灰，不是彩色） */
+.shimmer {
+  display: inline-block;
+  width: fit-content;
+  background: linear-gradient(90deg, var(--p-ink-3) 0%, var(--p-ink-3) 42%, var(--p-ink) 50%, var(--p-ink-3) 58%, var(--p-ink-3) 100%);
+  background-size: 250% 100%;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer 2.8s linear infinite;
+}
+
+@keyframes shimmer {
+  from {
+    background-position: 100% 0;
+  }
+
+  to {
+    background-position: -150% 0;
+  }
+}
+
+/* 模型在干什么：状态字（ui 字号、三级字色）+ 三个 5px 的点依次起伏（老板 2026-12-10）；字和点隔 8，点间 4；少动效时点不动 */
+.thinking {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  width: fit-content;
+}
+
+.thinkingText {
+  font-size: var(--p-t-ui);
+  color: var(--p-ink-3);
+  white-space: nowrap;
+}
+
+.dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.thinking i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--p-ink-3);
+  animation: thinking 1.2s var(--p-ease) infinite;
+}
+
+.thinking i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.thinking i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+@keyframes thinking {
+  0%,
+  60%,
+  100% {
+    opacity: 0.35;
+    transform: translateY(0);
+  }
+
+  30% {
+    opacity: 1;
+    transform: translateY(-3px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .thinking i {
+    animation: none;
+    opacity: 0.6;
+  }
+}
+
+/* 一轮做的事：可收起的过程记录 */
+.work {
+  font-size: var(--p-t-ui);
+}
+
+.workHead {
+  display: inline-flex;
+  font-variant-numeric: tabular-nums;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  margin-left: -6px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--p-r-ctl);
+  corner-shape: squircle;
+  background: none;
+  color: var(--p-ink-2);
+}
+
+.workHead:hover {
+  background: var(--p-hover);
+  color: var(--p-ink);
+}
+
+.workIcon {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  color: var(--p-ink-3);
+}
+
+.chev {
+  transition: transform 0.2s var(--p-ease);
+}
+
+.work[data-open] .chev {
+  transform: rotate(90deg);
+}
+
+.workFailed {
+  color: var(--p-err);
+  font-size: var(--p-t-small);
+}
+
+/* 这一轮改过的文件：细边框的一块，轮结束后接在最后一段话下面；一个文件一行，和过程记录的行一样高 */
+.changes {
+  display: flex;
+  flex-direction: column;
+  padding: 6px 14px 8px;
+  border-radius: var(--p-r-card);
+  corner-shape: squircle;
+  box-shadow: inset 0 0 0 1px var(--p-line);
+  font-size: var(--p-t-ui);
+  animation: work-in 0.24s var(--p-ease) both;
+}
+
+.changesHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  color: var(--p-ink-2);
+}
+
+.changesHead > svg {
+  color: var(--p-ink-3);
+}
+
+.changesList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.change {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.changeName {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  color: var(--p-ink);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.changeFolder {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--p-ink-3);
+  font-size: var(--p-t-caption);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.changeNew {
+  flex: none;
+  color: var(--p-ink-3);
+  font-size: var(--p-t-caption);
+}
+
+.added,
+.removed {
+  flex: none;
+  font-size: var(--p-t-caption);
+}
+
+.added {
+  color: var(--p-ok);
+}
+
+.removed {
+  color: var(--p-err);
+}
+
+/* 列表外面一层裁切：高由 WorkNote 用弹簧推（收起是 0）；里面一层按内容自然排，量的是它（和标题隔 4） */
+.workClip {
+  overflow: hidden;
+}
+
+.workInner {
+  padding-top: 4px;
+}
+
+.workList {
+  margin: 0 0 0 7px;
+  padding: 0 0 0 15px;
+  list-style: none;
+  box-shadow: inset 1px 0 0 var(--p-line);
+}
+
+.workItem {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 28px;
+  color: var(--p-ink-3);
+  font-size: 12.5px;
+  animation: work-in 0.24s var(--p-ease) both;
+}
+
+/* 新的一件淡进来（高由外面那层的弹簧长出来）；少动效时直接出现 */
+@keyframes work-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workItem {
+    animation: none;
+  }
+}
+
+.workItem[data-failed] {
+  color: var(--p-err);
+}
+
+.workText {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--p-ink-2);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.workProgress {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 40%;
+  overflow: hidden;
+  color: var(--p-ink-3);
+  font-size: var(--p-t-caption);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 派单那一件：这单现在的样子，贴右边 */
+.workStatus {
+  flex: none;
+  color: var(--p-ink-3);
+  font-size: var(--p-t-caption);
+  white-space: nowrap;
+}
+
+.workStatus[data-state='waiting'] {
+  color: var(--p-attn);
+}
+
+.workStatus[data-state='delivered'] {
+  color: var(--p-ok);
+}
+
+/* 能点的那件（派单打开接单岗位的对话、子代理展开记录）：整行是按钮，悬停有底，字和图标跟别的行对齐 */
+.workLink {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  height: 28px;
+  margin: 0 -6px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--p-r-ctl);
+  corner-shape: squircle;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s var(--p-ease);
+}
+
+.workLink:hover {
+  background: var(--p-hover);
+}
+
+.workGo {
+  flex: none;
+  color: var(--p-ink-3);
+  transition: transform 0.2s var(--p-ease);
+}
+
+.workLink[aria-expanded='true'] .workGo {
+  transform: rotate(90deg);
+}
+
+/* 子代理的只读记录：在这件下面再挂一道线，任务说明在最上面，说的话照回复排、字小一号 */
+.workRecord {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 2px 0 8px 6px;
+  padding-left: 15px;
+  box-shadow: inset 1px 0 0 var(--p-line);
+  animation: work-in 0.24s var(--p-ease) both;
+}
+
+.workPrompt {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 0 6px;
+  color: var(--p-ink-2);
+  font-size: 12.5px;
+  white-space: pre-wrap;
+}
+
+/* 任务说明先只露四行 */
+.workClamp {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+.workMore {
+  align-self: flex-start;
+  margin: 0 -4px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--p-r-ctl);
+  background: none;
+  color: var(--p-ink-3);
+  font: inherit;
+  font-size: var(--p-t-caption);
+  cursor: pointer;
+}
+
+.workMore:hover {
+  background: var(--p-hover);
+  color: var(--p-ink);
+}
+
+.workLabel {
+  color: var(--p-ink-3);
+  font-size: var(--p-t-caption);
+}
+
+/* 子代理说的话：照回复排版，整体缩小一号（标题、代码块一起缩），和岗位说给老板的话分得开 */
+.workSaid {
+  padding: 4px 0;
+  color: var(--p-ink-2);
+  zoom: 0.86;
+}
+
+.spin {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.end {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--p-ink-3);
+  font-size: var(--p-t-small);
+}
+
+.jump {
+  position: absolute;
+  bottom: 136px;
+  left: 50%;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--p-r-pill);
+  background: var(--p-tip);
+  color: var(--p-tip-ink);
+  font-size: var(--p-t-small);
+  box-shadow: var(--p-pop);
+}
+
+/* 输入框：和对话列同宽（最宽 760、左右 24），离底 24 */
+.dockline {
+  position: relative;
+  z-index: 2;
+  flex-shrink: 0;
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 0 24px 24px;
+}
+
+.composer {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  /* 按钮贴边（老板 2026-12-08：留的空太大、整个框占地太大；参考图发送键离边约 6）：6 + 那道 1px 边；单行时 7 + 34 + 2 + 32 + 7 = 82 高 */
+  padding: 7px;
+  border-radius: var(--p-r-composer);
+  /* 普通圆角（老板 2026-12-08 给的参考图是普通圆角）；玻璃按这里的 corner-shape 取同一条曲线 */
+  corner-shape: round;
+  background: var(--p-composer);
+  box-shadow: inset 0 0 0 1px var(--p-composer-rim);
+  cursor: text;
+  transition: box-shadow 0.25s var(--p-ease);
+}
+
+.composer:focus-within {
+  box-shadow:
+    inset 0 0 0 1px var(--p-composer-rim),
+    0 18px 44px -16px rgb(0 0 0 / 0.5);
+}
+
+.composer[data-material='webgl'],
+.composer[data-material='webgl']:focus-within {
+  background: none;
+  box-shadow: none;
+}
+
+.area {
+  display: block;
+  width: 100%;
+  min-height: 30px;
+  max-height: 220px;
+  padding: 4px 6px;
+  border: 0;
+  outline: 0;
+  resize: none;
+  background: none;
+  color: var(--p-ink);
+}
+
+/* 字号和行高要压过主题里 [data-pro] textarea 的 font: inherit；和 CSS 版输入框一样 15 / 1.75，一行高 34 */
+.composer .area {
+  font-size: 15px;
+  line-height: 1.75;
+}
+
+.area::placeholder {
+  color: var(--p-ink-3);
+}
+
+.area:focus-visible {
+  outline: 0;
+}
+
+/* 字上面等着发的文件：图是方形小缩略图，别的是带名字的小条；右上角一颗小 × 拿掉（指上去才出） */
+.tray {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 2px 4px;
+  cursor: default;
+}
+
+.trayItem {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 54px;
+  min-width: 54px;
+  max-width: 200px;
+  border-radius: 12px;
+  corner-shape: squircle;
+  overflow: hidden;
+  background: var(--p-field);
+}
+
+.trayItem img {
+  width: 54px;
+  height: 54px;
+  object-fit: cover;
+}
+
+.trayFile {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 26px 0 10px;
+  color: var(--p-ink-2);
+}
+
+.trayName {
+  overflow: hidden;
+  color: var(--p-ink);
+  font-size: var(--p-t-caption);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.trayRemove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--p-scrim);
+  color: var(--p-on-accent);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 0.12s var(--p-ease);
+}
+
+.trayItem:hover .trayRemove,
+.trayRemove:focus-visible {
+  opacity: 1;
+}
+
+/* 附件：一颗圆钮（照 Siri 输入条左边的“+”） */
+.attach {
+  background: var(--p-field);
+  color: var(--p-ink-2);
+}
+
+.attach:hover {
+  background: var(--p-press);
+  color: var(--p-ink);
+}
+
+.tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: default;
+}
+
+.grow {
+  flex: 1;
+}
+
+.notice {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+}
+
+.target {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.model {
+  color: var(--p-ink-3);
+  font-size: var(--p-t-small);
+  font-weight: 400;
+}
+
+.send {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--p-ink);
+  color: var(--p-canvas);
+  transition: opacity var(--p-fast) var(--p-ease);
+}
+
+.send:disabled {
+  opacity: 0.25;
+  cursor: default;
+}
+
+.send:not(:disabled):hover {
+  opacity: 0.88;
+}
+
+.send[data-stop] {
+  background: var(--p-raised);
+  color: var(--p-ink);
+  box-shadow: inset 0 0 0 1px var(--p-line-2);
+}
+
+/*
+ * 停靠栏面板（和 CSS 版同一个结构和位置）：
+ * 概况没有标题行，四周 12，小节之间 25（CSS 版是 12 + 一道 1px 横线 + 12，Pro 不画线，留同样的距离）；
+ * 派单与交货四周 16、段间 12，标题行 28 高。CSS 版停靠栏左边有 1px 边线，所以左边多留 1px，字落在同一列。
+ */
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 25px;
+  min-width: var(--p-dock);
+  height: 100%;
+  padding: 12px 12px 12px 13px;
+  overflow-y: auto;
+  color: var(--p-ink-2);
+  font-size: var(--p-t-ui);
+}
+
+.detail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: var(--p-dock);
+  height: 100%;
+  padding: 16px 16px 16px 17px;
+  overflow-y: auto;
+  color: var(--p-ink-2);
+  font-size: var(--p-t-ui);
+}
+
+.detailHead {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+}
+
+.caption {
+  color: var(--p-ink-3);
+  font-size: var(--p-t-caption);
+}
+
+/* 子 Agent 一行：图标、名字、编号小字、停下 */
+.subagent {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--p-ctl-m);
+  padding: 0 8px;
+  color: var(--p-ink);
+}
+
+.subagent > svg {
+  flex-shrink: 0;
+  color: var(--p-ink-2);
+}
+
+.subName {
+  flex-shrink: 0;
+}
+
+.subLabel {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--p-ink-3);
+  font-size: var(--p-t-caption);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.panelTitle {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--p-ink);
+  font-size: var(--p-t-title);
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+}
+
+.static:disabled {
+  color: var(--p-ink);
+  cursor: default;
+}
+
+.static:disabled:hover {
+  background: none;
+}
+
+.quiet,
+.quiet:disabled {
+  color: var(--p-ink-3);
+}
+
+.quiet:disabled:hover {
+  background: none;
+}
+
+.brief {
+  margin: 0;
+  color: var(--p-ink-2);
+  font-size: var(--p-t-body);
+  line-height: 21px;
+}

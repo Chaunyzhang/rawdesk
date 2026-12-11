@@ -1,0 +1,86 @@
+/*
+ * 系统提醒（UI workflow LAY-4）：
+ * 岗位的提醒是对话页顶上的一条横幅，和消息列同宽、贴着页头下面，不随消息滚走；
+ * 全局的提醒是窗口右下角的一叠卡，宽和停靠栏一样；对话页上抬到输入框上面，不压发送键。
+ * 一条：图标、标题（状态）、后果（灰一档）、按钮（有能做的一步才有）、关上。
+ */
+
+.banner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 8px 24px 0;
+}
+
+.banner:empty {
+  display: none;
+}
+
+.corner {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 60;
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 8px;
+  width: var(--p-dock);
+  pointer-events: none;
+}
+
+.corner[data-chat] {
+  bottom: 168px;
+}
+
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 6px 6px 6px 14px;
+  border-radius: var(--p-r-ctl);
+  corner-shape: squircle;
+  background: var(--p-raised);
+  box-shadow: var(--p-hair);
+  pointer-events: auto;
+}
+
+.corner .notice {
+  box-shadow: var(--p-pop);
+}
+
+.icon {
+  flex-shrink: 0;
+  color: var(--p-attn);
+}
+
+.text {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.corner .text {
+  flex-direction: column;
+  gap: 0;
+}
+
+.title {
+  color: var(--p-ink);
+  font-size: var(--p-t-ui);
+  font-weight: 600;
+}
+
+.detail {
+  overflow: hidden;
+  color: var(--p-ink-2);
+  font-size: var(--p-t-ui);
+  text-overflow: ellipsis;
+}

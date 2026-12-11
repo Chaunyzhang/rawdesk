@@ -1,0 +1,19 @@
+.templateList {
+  display: flex;
+  flex-direction: column;
+  max-height: var(--layout-jump-max);
+  overflow-y: auto;
+}
+
+.tplDetail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-top: var(--space-1);
+}
+
+.emptyActions {
+  display: flex;
+  justify-content: flex-start;
+  padding-top: var(--space-1);
+}

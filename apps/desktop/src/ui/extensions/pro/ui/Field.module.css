@@ -1,0 +1,84 @@
+/*
+ * 表单一行，照 Agent 产品的设置行（老板 2026-12-06：控件要靠最右，不能贴着名字走）：
+ * 名字在左、名字下面一行小字提示；控件列 360 宽靠最右（窄的地方跟着缩），下拉在列里贴右边。
+ */
+.field {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+/* 名字列最窄 104、其余都给它；控件列最宽 360，窄的时候先缩控件列（和基础版 FormRow 同一套数） */
+.text {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 104px;
+}
+
+/* 名字和控件同一条中线（控件 30 高） */
+.label {
+  display: flex;
+  align-items: center;
+  min-height: var(--p-ctl-m);
+  color: var(--p-ink);
+  font-size: var(--p-t-form);
+  line-height: 21px;
+}
+
+/* 控件是思考强度滑钮（ui/Slider）：槽上面多一行档名（20 高 + 隔 4），名字往下挪 24、对着槽（32 高）的中线 */
+.field:has([role='slider']) .label {
+  min-height: var(--p-ctl-l);
+  margin-top: 24px;
+}
+
+.control {
+  display: flex;
+  flex: 0 1 360px;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* 名字在上：一列，名字和控件之间隔 4，控件占满整宽（多行文本框自动这样排） */
+.field[data-stacked],
+.field:has(textarea) {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.field[data-stacked] .control,
+.field:has(textarea) .control {
+  flex: none;
+}
+
+.field[data-stacked] .text,
+.field:has(textarea) .text {
+  flex: none;
+  min-width: 0;
+}
+
+.field[data-stacked] .label,
+.field:has(textarea) .label {
+  min-height: 0;
+}
+
+.hint,
+.error {
+  font-size: var(--p-t-small);
+}
+
+.hint {
+  color: var(--p-ink-3);
+}
+
+.error {
+  align-self: flex-end;
+  color: var(--p-err);
+}
+
+.field[data-stacked] .error,
+.field:has(textarea) .error {
+  align-self: flex-start;
+}

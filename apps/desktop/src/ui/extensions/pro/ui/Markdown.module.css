@@ -1,0 +1,175 @@
+/* Agent 写的正文：直接落在底布上，读起来像正文而不是一堆卡片（照 UI 实验的 .md） */
+.md {
+  color: var(--p-ink);
+  font-size: var(--p-t-read);
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+
+.md > :first-child {
+  margin-top: 0;
+}
+
+.md > :last-child {
+  margin-bottom: 0;
+}
+
+.md h1,
+.md h2,
+.md h3,
+.md h4,
+.md h5,
+.md h6 {
+  margin: 22px 0 8px;
+  color: var(--p-ink);
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.005em;
+}
+
+/* 标题照 Siri 回答顶上的样子：一级是衬线大字（像杂志的题目），二级粗大的无衬线，三级正文略大 */
+.md h1 {
+  margin: 8px 0 14px;
+  font-family: var(--p-serif);
+  font-size: 30px;
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: -0.015em;
+}
+
+.md h2 {
+  margin-top: 26px;
+  font-family: var(--p-display);
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+}
+
+.md h3 {
+  font-size: 17px;
+  font-weight: 650;
+}
+
+.md h4,
+.md h5,
+.md h6 {
+  color: var(--p-ink-2);
+  font-size: var(--p-t-body);
+}
+
+.md p,
+.md ul,
+.md ol,
+.md blockquote,
+.md pre,
+.md .table {
+  margin: 0 0 12px;
+}
+
+.md ul,
+.md ol {
+  padding-left: 22px;
+}
+
+.md li + li {
+  margin-top: 3px;
+}
+
+.md li::marker {
+  color: var(--p-ink-3);
+}
+
+.md li > input[type='checkbox'] {
+  margin: 0 8px 0 -20px;
+  accent-color: var(--p-v2);
+}
+
+.md strong {
+  font-weight: 600;
+}
+
+.md del {
+  color: var(--p-ink-3);
+}
+
+.md a {
+  color: var(--p-v2);
+  text-decoration: none;
+}
+
+.md a:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.md code {
+  padding: 1px 5px;
+  border-radius: var(--p-r-xs);
+  corner-shape: squircle;
+  background: var(--p-field);
+  font: 0.86em var(--p-mono);
+}
+
+.md pre {
+  padding: 12px 14px;
+  overflow-x: auto;
+  border-radius: var(--p-r-well);
+  corner-shape: squircle;
+  background: var(--p-well);
+  box-shadow: var(--p-hair);
+  scrollbar-width: thin;
+}
+
+.md pre code {
+  padding: 0;
+  background: none;
+  color: var(--p-ink-2);
+  font: 12.5px/1.65 var(--p-mono);
+  white-space: pre;
+}
+
+.md blockquote {
+  padding-left: 12px;
+  box-shadow: inset 2px 0 0 var(--p-line-2);
+  color: var(--p-ink-2);
+}
+
+.md hr {
+  height: 1px;
+  margin: 18px 0;
+  border: 0;
+  background: var(--p-line);
+}
+
+.table {
+  overflow-x: auto;
+}
+
+.md table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--p-t-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+.md th {
+  color: var(--p-ink-2);
+  font-weight: 500;
+  text-align: left;
+}
+
+.md th,
+.md td {
+  padding: 6px 10px;
+  box-shadow: inset 0 -1px 0 var(--p-line);
+}
+
+.md th:first-child,
+.md td:first-child {
+  padding-left: 0;
+}
+
+.img {
+  color: var(--p-ink-3);
+}

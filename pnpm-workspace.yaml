@@ -3,6 +3,8 @@ packages:
   - packages/*
   - packages/domains/*
   - plugins/*
+  # 桌面端 Pro：独立的包，自己的依赖不写进基础版的 package.json
+  - apps/desktop/src/ui/extensions/*
 
 engineStrict: true
 allowBuilds:

@@ -1,0 +1,53 @@
+/* 名字列最窄 104、其余都给它；控件列最宽 360、贴最右，窄的时候先缩控件列 */
+.row {
+  display: grid;
+  grid-template-columns: minmax(var(--layout-label), 1fr) minmax(0, var(--layout-field));
+  gap: var(--space-3);
+  align-items: start;
+}
+
+.label {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* 名字和控件同一条中线（控件 30 高） */
+.name {
+  display: flex;
+  align-items: center;
+  min-height: var(--control-md);
+}
+
+/* 按自身宽度的控件（弹出按钮、分段）贴右；输入框、多行框本来就占满 */
+.control {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+/* 缺项那行小字从左写起 */
+.note {
+  align-self: stretch;
+}
+
+/* 名字在上：一列，名字（和提示）在上、控件占满整宽，中间隔 4 */
+.stacked {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1);
+}
+
+.stacked .name {
+  min-height: 0;
+}
+
+.stacked .control {
+  align-items: stretch;
+}
+
+/* 缺项：控件的框换成警示色（不加第二层框，LAY-2） */
+.row[data-invalid] :is(input, textarea, [data-popup]) {
+  border-color: var(--color-status-danger);
+}

@@ -1,0 +1,62 @@
+.setup {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 32px;
+  text-align: center;
+}
+
+.setup p {
+  max-width: 420px;
+  margin: 0;
+  color: var(--p-ink-2);
+  font-size: var(--p-t-read);
+  line-height: 1.6;
+}
+
+.setupIcon {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  border-radius: var(--p-r-card);
+  corner-shape: squircle;
+  background: var(--p-card);
+  color: var(--p-ink-2);
+  box-shadow: var(--p-hair);
+}
+
+.setupIcon[data-spin] svg {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* 整页：启动动画开幕前藏着（微微放大、透明），开幕时落回来；放完以后不留 transform（免得 fixed 的东西以它为准） */
+.stage {
+  position: absolute;
+  inset: 0;
+}
+
+/* 一页：铺满舞台，换页时新旧两页叠在一起交叉淡入淡出；退场的那页不接指针 */
+.page {
+  position: absolute;
+  inset: 0;
+}
+
+/* 启动动画散开时界面淡进来；不缩放：星球页的星球自己从开场那一点冲过来落座，整页一缩放位置就对不上 */
+.stage[data-curtain='hold'] {
+  opacity: 0;
+}
+
+.stage[data-curtain='open'] {
+  transition: opacity 0.8s ease;
+}

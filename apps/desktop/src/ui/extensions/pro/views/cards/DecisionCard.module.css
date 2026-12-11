@@ -1,0 +1,169 @@
+/*
+ * 要老板出面的事（老板 2026-12-08：“卡片集成在这个瀑布流里面”“这也太大了”）：不是一块浮起来的白卡，直接落在消息流里。
+ * 正文和回复一样（同一个 Markdown、同字号同颜色）；下面一列回答，一项一行、等宽同高，编号占左边一列，字从同一条线起。
+ */
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+/* 批准类正文上面那一行：要批准的对象 · 还剩多久，右边“不可逆” */
+.target {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--p-ink-2);
+  font-size: var(--p-t-small);
+}
+
+.targetText {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--p-mono);
+  font-size: 11.5px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.left {
+  flex-shrink: 0;
+  color: var(--p-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.grow {
+  flex: 1;
+}
+
+.report {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.report > div {
+  align-self: stretch;
+}
+
+.clamp {
+  max-height: 168px;
+  overflow: hidden;
+}
+
+.clamp[data-over] {
+  mask-image: linear-gradient(to bottom, #000 60%, transparent);
+}
+
+.unfold {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  margin-top: 4px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--p-r-ctl);
+  corner-shape: squircle;
+  background: none;
+  color: var(--p-ink-3);
+  font-size: var(--p-t-small);
+}
+
+.unfold:hover {
+  background: var(--p-hover);
+  color: var(--p-ink);
+}
+
+.chev {
+  transition: transform 0.2s var(--p-ease);
+}
+
+.unfold[aria-expanded='true'] .chev {
+  transform: rotate(180deg);
+}
+
+/* 回答一列：一项一行，行与行隔 6 */
+.answers {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* 一行一个回答：整行可点，浅底、悬停深一档；编号一列固定宽，字从同一条线起，长的在这一行里折行 */
+.answer {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: 8px;
+  width: 100%;
+  min-height: 40px;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: var(--p-r-ctl);
+  corner-shape: squircle;
+  background: var(--p-field);
+  color: var(--p-ink);
+  font-size: var(--p-t-ui);
+  line-height: 20px;
+  text-align: left;
+  transition:
+    background var(--p-fast) var(--p-ease),
+    transform var(--p-fast) var(--p-ease);
+}
+
+.answer:hover {
+  background: var(--p-press);
+}
+
+.answer:active {
+  transform: scale(0.99);
+}
+
+/* “回复…”“其余 N 项”：不垫底，灰一档，悬停才垫 */
+.answer[data-quiet] {
+  background: none;
+  color: var(--p-ink-3);
+}
+
+.answer[data-quiet]:hover {
+  background: var(--p-hover);
+  color: var(--p-ink);
+}
+
+.mark {
+  color: var(--p-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.words {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.outcome {
+  display: flex;
+  gap: 6px;
+  color: var(--p-ink-2);
+  font-size: var(--p-t-ui);
+}
+
+.outcome span {
+  color: var(--p-ink-3);
+}
+
+.write {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px 0 4px;
+  overflow: hidden;
+}
+
+.send {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}

@@ -1,0 +1,80 @@
+import { useSyncExternalStore } from 'react';
+import type { Actions } from './actions.js';
+import type { World } from './fixtures.js';
+import { entering } from './levels.js';
+import { LiveDesk, type Route } from './live.js';
+import { RealDesk, type Phase } from './real.js';
+
+/** 浏览器预览没有 Electron 的 preload，装的是假的（shared/api/preview），这时接模拟引擎；Electron 里接真引擎 */
+const preview = () => (window as unknown as { rawdeskPreview?: boolean }).rawdeskPreview === true;
+
+export type Desk = LiveDesk | RealDesk;
+
+/**
+ * 整个窗口只有一个引擎（StrictMode 下组件会挂两次，不能每次新建）。
+ * 所有界面共用它：设置里换界面时停在同一页、同一个岗位，不刷新窗口。
+ */
+let desk: Desk | undefined;
+export const theDesk = (): Desk => (desk ??= preview() ? new LiveDesk() : new RealDesk());
+
+/** 每个动作对应一个接口操作；和引擎一样全窗口一份 */
+let actions: Actions | undefined;
+export function deskActions(): Actions {
+  if (actions) return actions;
+  const d = theDesk();
+  // 设置同一时间只开一层（老板 2026-12-06）：开一个就把另外几个关上；关的时候只关自己
+  const closed = { settings: undefined, company: undefined, business: undefined, roleSettings: undefined };
+  const only = <T extends object>(open: T, on: boolean) => (on ? { ...closed, ...open } : open);
+  actions = {
+    open: (roleId) => d.go({ page: 'chat', roleId, ...closed, item: undefined }),
+    openItem: (item) => d.go({ page: 'inbox', inboxTab: 'pending', item, focus: d.route.focus + 1, ...closed }),
+    go: (page) => d.go({ page, ...closed, item: undefined }),
+    inboxTab: (inboxTab) => d.go({ inboxTab }),
+    settings: (settings) => d.go(only({ settings }, !!settings)),
+    company: (company) => d.go(only({ company }, !!company)),
+    statsRange: (statsRange) => d.go({ statsRange }),
+    jump: (open) => d.go({ jump: open || undefined }),
+    dock: (dock) => d.go({ dock }),
+    roleSettings: (roleSettings, roleId) =>
+      d.go(roleId !== undefined && roleId !== d.route.roleId ? { ...closed, page: 'chat', roleId, roleSettings, item: undefined } : only({ roleSettings }, !!roleSettings)),
+    business: (business) => d.go(only({ business }, !!business)),
+    sidebar: (sidebar) => d.go({ sidebar }),
+    // 进业务开业务页（关掉开着的设置）；返回首页时主区跟着换成这个业务的业务页（见 levels.ts 的 entering）
+    enter: (level) => d.go({ ...entering(d.route, level), ...(level !== undefined ? closed : {}) }),
+    send: (text, files) => void (d instanceof RealDesk ? d.send(d.route.roleId, text, undefined, files) : d.send(d.route.roleId, text, files)),
+    // 模拟引擎发话是同步的、不会失败，只有真引擎有要重发的
+    resend: (messageId) => {
+      if (d instanceof RealDesk) void d.resend(d.route.roleId, messageId);
+    },
+    interrupt: () => void d.interrupt(d.route.roleId),
+    approve: (itemId) => d.approve(itemId),
+    reject: (itemId, reason) => d.reject(itemId, reason),
+    option: (itemId, text) => d.option(itemId, text),
+    reply: (roleId) => d.reply(roleId),
+    pickFolder: () => d.pickFolder(),
+    pickPath: () => d.pickPath(),
+    refreshTemplates: () => void d.refreshTemplates(),
+    engine: (op) => void d.engine(op),
+  };
+  return actions;
+}
+
+export interface DeskState {
+  desk: Desk;
+  route: Route;
+  /** 当前岗位眼里的公司 */
+  world: World;
+  /** 真引擎还没进公司时是 loading / setup / error（要先选工作区）；模拟引擎一直是 ready */
+  phase: Phase['kind'];
+}
+
+/** 订阅引擎，引擎一变就重画；返回引擎、路由和当前岗位眼里的公司 */
+export function useDesk(): DeskState {
+  const d = theDesk();
+  useSyncExternalStore(d.subscribe, d.snapshot);
+  const route = d.route;
+  return { desk: d, route, world: d.worldFor(route.roleId), phase: d instanceof RealDesk ? d.phase.kind : 'ready' };
+}
+
+/** 选工作区（真引擎还没进公司时的那一步）；模拟引擎没有这一步 */
+export const chooseWorkspace = (d: Desk) => (d instanceof RealDesk ? d.chooseWorkspace() : Promise.resolve());

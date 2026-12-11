@@ -1,0 +1,23 @@
+{
+  "$comment": "新界面检查套件的类型检查（npm run ui:typecheck）。src/ui 本身还在 tsconfig.json 里随整仓 tsc -b 构建；这里额外覆盖 Playwright 测试和配置文件，它们按打包器规则解析、不产出文件。",
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": false,
+    "declaration": false,
+    "noEmit": true,
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "types": ["node"]
+  },
+  "include": [
+    "src/ui/**/*.ts",
+    "src/ui/**/*.tsx",
+    "src/preload.ts",
+    "src/preload/*.ts",
+    "ui-tests/**/*.ts",
+    "playwright.config.ts",
+    "vite.ui.config.ts"
+  ]
+}
