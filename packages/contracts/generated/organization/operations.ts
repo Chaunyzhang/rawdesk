@@ -293,7 +293,7 @@ export const operations = {
     "mcp": "mcp_list"
   },
   "mcp.setServer": {
-    "description": "Register an MCP server in this world, or change one. expectedVersion is the server's current version, 0 for a new name. Secrets go in by credential name only, never in the URL; the owner grants the credential. A local command, or a server that names a credential, reaches a role only while it stands as the owner last saved it: the owner's save approves it, and a role's save of such a server waits for the owner to save it again (awaitingOwner). No setting may hold ${.",
+    "description": "Register an MCP server in this world, or change one. expectedVersion is the server's current version, 0 for a new name. Secrets go in by credential name only, never in the URL; the owner grants the credential. A server that names a credential reaches a role only while it stands as the owner last saved it: the owner's save approves it, and a role's save of such a server waits for the owner to save it again (awaitingOwner). A local command starts with only HOME, LOGNAME, PATH, SHELL, TERM, USER and its own env. No setting may hold ${.",
     "kind": "command",
     "owner": "extensions",
     "callers": [

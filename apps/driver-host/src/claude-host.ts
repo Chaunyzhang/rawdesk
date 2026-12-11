@@ -58,6 +58,14 @@ export function claudeLaunchConfig<Config extends ClaudeBootstrap['config']>(con
 }
 
 // The launch evidence tells an official-default launch (no model) from any named model.
+// The CLI's environment: the tree's PATH, the managed rawdesk CLI and the injected credentials. CLAUDE_CODE_MCP_ALLOWLIST_ENV
+// makes the CLI start each local MCP server with only HOME, LOGNAME, PATH, SHELL, TERM and USER of it instead of all of
+// it; the launcher every local server starts through (mcp-launcher.ts) keeps the rest out as well.
+export function claudeEnvironment(path: string | undefined, managedCli: string | undefined, credentials: Readonly<Record<string, string>>) {
+  return { ...(path && { PATH: path }), ...(managedCli && { RAWDESK_CLI: managedCli }), ...credentials,
+    CLAUDE_CODE_MCP_ALLOWLIST_ENV: '1' };
+}
+
 export function claudeConfigurationDigest(config: ClaudeBootstrap['config'], permitModel: string, args: readonly string[]) {
   const launched = claudeLaunchConfig(config, permitModel);
   return createHash('sha256').update(canonicalJson([config.executable, config.configDir, 'model' in launched ? launched.model : null,
@@ -253,21 +261,16 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     async resolve() {
       const { environment, systemPrompt, missing } = await readCredentials(boot.open, !!pipe || !!boot.recovery, boot.config.systemPrompt);
       const managedCli = managedCliPathFromSearchPath(boot.wrapperPath);
-      // Settled once for this CLI: a later open of the same tree has the same servers and credentials. An engine from
-      // before MCP selection sends neither field and would refuse a report that names servers.
-      if (boot.config.mcpServers || boot.config.mcpWithheld) roleMcp ??= roleMcpPlan(boot.config,
-        { environment, names: boot.credentialNames ?? {}, missing }, { path: boot.wrapperPath ?? process.env.PATH, cwd: boot.cwd });
+      // Settled once for this CLI: a later open of the same tree has the same servers and credentials.
+      roleMcp ??= roleMcpPlan(boot.config, { environment, names: boot.credentialNames ?? {}, missing },
+        { path: boot.wrapperPath ?? process.env.PATH, cwd: boot.cwd });
       const staged = stageTreeSkills({ treeDir: dirname(boot.checkpoint), skills: boot.config.skills, forClaude: true });
       return {
         ...claudeLaunchConfig(boot.config, boot.open.permit.binding.model), systemPrompt, ...((initial.resume || initial.recovery?.config?.resumeSession) && { resumeSession: true }),
         cwd: boot.cwd,
-        environment: {
-          ...(boot.wrapperPath ? { PATH: boot.wrapperPath } : process.env.PATH ? { PATH: process.env.PATH } : {}),
-          ...(managedCli && { RAWDESK_CLI: managedCli }),
-          ...environment,
-        },
+        environment: claudeEnvironment(boot.wrapperPath || process.env.PATH, managedCli, environment),
         ...(staged.claudePluginDir && { plugins: [{ type: 'local' as const, path: staged.claudePluginDir }] }),
-        workspaceIdentity: boot.workspaceIdentity, ...(roleMcp && { roleMcp }),
+        workspaceIdentity: boot.workspaceIdentity, roleMcp,
         tree: open.tree, driverVersion: claudeDriverVersion, grantVersion: boot.open.permit.binding.grantVersion
       };
     },

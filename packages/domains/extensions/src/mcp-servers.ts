@@ -70,17 +70,15 @@ export function setServerRows(tx: Reader, server: ToolServer) {
 
 export const registry = (tx: Reader, names: readonly string[]) => ({ servers: names.flatMap(name => mcpServer(tx, name) ?? []) });
 
-// The owner's save approves the server as it stands. A local command needs it, credential or not: Claude Code hands its
-// whole environment, the role's credential values and RawDesk's session token included, to every local server it starts.
-// A server that names a credential needs it too. Either reaches a round only while its command, arguments, URL and
-// settings are those the owner last saved. A role may change the list (principle 7); its change waits for the owner, so
-// another scope's values never follow a new command or address. A URL server without credentials gets no environment.
+// The owner's save approves a server that names a credential as it stands: a credential's value reaches it only while its
+// command, arguments, URL and settings are those the owner last saved. A role may change the list (principle 7); its
+// change to such a server waits for the owner, so a granted value never follows a new command or address. A server
+// without credentials needs no approval: the driver host starts a local one with only the basic login variables.
 export const mcpApprovalRef = (name: string) => ({ domain: 'extensions.mcpServerApproval', id: name });
 export const serverDigest = (server: ToolServer) => createHash('sha256').update(canonicalJson(server)).digest('hex');
 
-export function needsOwnerApproval(server: ToolServer) {
-  return server.transport === 'stdio' ||
-    (server.headers ?? []).some(item => item.credentialRef !== undefined);
+function needsOwnerApproval(server: ToolServer) {
+  return [...server.env ?? [], ...server.headers ?? []].some(item => item.credentialRef !== undefined);
 }
 
 export function ownerApproved(tx: Reader, server: ToolServer) {

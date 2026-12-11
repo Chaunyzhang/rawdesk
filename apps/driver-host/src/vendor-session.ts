@@ -168,9 +168,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     const env = await officialEnvironment(driver, config.configDir, instanceRoot);
     const staged = stageInstanceSkills({ rootDir: instanceSkillsRoot(initial.checkpoint), skills: config.skills });
     const searchPath = boot.wrapperPath ?? env.PATH ?? process.env.PATH;
-    // An engine from before MCP selection sends neither field and would refuse a report that names servers.
-    roleMcp = config.mcpServers || config.mcpWithheld
-      ? roleMcpPlan(config, { environment: credentials, names: boot.credentialNames ?? {}, missing }, { path: searchPath, cwd: boot.cwd }) : undefined;
+    roleMcp = roleMcpPlan(config, { environment: credentials, names: boot.credentialNames ?? {}, missing }, { path: searchPath, cwd: boot.cwd });
     const managedCli = managedCliPathFromSearchPath(boot.wrapperPath);
     const codexShellEnv = driver === 'codex' ? {
       ...Object.fromEntries(Object.entries(credentials).filter(([key, value]) => key.startsWith('RAWDESK_') && typeof value === 'string')),
@@ -196,7 +194,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     };
     adapter = vendorAdapter(driver as 'codex' | 'agy', {
       generation: store.snapshot().vendorConnectionGeneration, meterCheckpoint: store.snapshot().codexMeter, ...(initial.resume && { resume: initial.resume }), session: address, cwd: boot.cwd, accountRef: binding.accountRef, url, systemPrompt,
-      skillPaths: staged.skillPaths, skillRoots: [staged.skillsRoot], mcpServers: roleMcp?.servers ?? [],
+      skillPaths: staged.skillPaths, skillRoots: [staged.skillsRoot], mcpServers: roleMcp.servers,
       ...(codexShellEnv && { shellEnv: codexShellEnv }),
       ...(!config.officialDefaultModel && { model: config.model }), ...(config.reasoningEffort && { reasoningEffort: config.reasoningEffort }),
       ...(config.permissionMode && { permissionMode: config.permissionMode }),

@@ -7,6 +7,7 @@ import { openRoundDigest, type RoleMcpServer } from '@rawdesk/contracts/harness'
 import type { TreeOutput } from '@rawdesk/contracts/tree';
 import * as sdk from '@rawdesk/driver-claude/sdk';
 import { CheckpointFile } from '../../src/checkpoint.js';
+import { claudeEnvironment } from '../../src/claude-host.js';
 import type { EngineConnection } from '../../src/engine-link.js';
 import { HostedSession, type HolderConfig } from '../../src/session.js';
 import { claudeProtocol, HostedSessions } from '../../src/sessions.js';
@@ -76,4 +77,9 @@ it('a Claude round hands the planned servers to setMcpServers and reports what i
   const opened = h.reports.find(report => report.kind === 'driver.roundOpenedV2');
   expect(opened).toMatchObject({ settings: { mcpServers: [withheld[0], { name: 'notes', source: 'role', state: 'connected' }] } });
   expect(JSON.stringify(opened)).not.toContain('test-value');
+});
+
+it('starts the Claude CLI so that it gives a local MCP server only the basic login variables of its environment', () => {
+  expect(claudeEnvironment('/tree/bin', '/tree/bin/rawdesk', { RAWDESK_SESSION_TOKEN: 'test-token', CLAUDE_CODE_MCP_ALLOWLIST_ENV: '0' }))
+    .toEqual({ PATH: '/tree/bin', RAWDESK_CLI: '/tree/bin/rawdesk', RAWDESK_SESSION_TOKEN: 'test-token', CLAUDE_CODE_MCP_ALLOWLIST_ENV: '1' });
 });

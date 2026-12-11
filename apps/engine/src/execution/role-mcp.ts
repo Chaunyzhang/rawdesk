@@ -19,9 +19,9 @@ const credentialRefs = (server: ToolServer) =>
 export type RoleMcp = { servers: ToolServer[]; withheld: MCPConnection[] };
 
 // Which chosen servers go to the driver host for a round of this scope on this computer (principle 3: only granted
-// credentials reach a process). A server stays out, with the reason, when it names a credential and the scope carries
-// none, when it is a local command or names a credential and the owner has not saved it as it now stands, or when a
-// credential it names has no grant there. A URL server without credentials needs nothing.
+// credentials reach a process). A server that names a credential stays out, with the reason, when the scope carries
+// none, when the owner has not saved the server as it now stands, or when a credential it names has no grant there. A
+// server without credentials needs nothing.
 export function roleMcp(tx: Pick<TransactionReader, 'world' | 'readRow'>, chosen: readonly ToolServer[] = [],
   scope: ExecutionScope, execution: InstanceAddress): RoleMcp {
   const carries = chosen.length > 0 && scopeCarriesCredentials(tx as TransactionReader, scope);

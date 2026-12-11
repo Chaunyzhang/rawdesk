@@ -4,7 +4,7 @@ import { join, relative } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import type { RoleMcpServer } from '@rawdesk/contracts/harness';
 import type { ToolServer } from '@rawdesk/contracts/organization';
-import { findCommand, mcpReport, roleMcpPlan } from '../../src/role-mcp.js';
+import { findCommand, mcpLauncher, mcpReport, roleMcpPlan } from '../../src/role-mcp.js';
 import { vendorAdapter } from '../../src/vendor-adapter.js';
 import { header, setup } from './fixtures.js';
 
@@ -141,7 +141,7 @@ function binDir() {
   return dir;
 }
 
-it('puts each injected value in its server and keeps the engine-withheld servers with their reason', () => {
+it('puts each injected value in its server, starts a local one through the launcher, and keeps the engine-withheld servers', () => {
   const dir = binDir();
   const withheld = [{ name: 'billing', source: 'role' as const, state: 'notConnected' as const, reason: 'notGranted' as const, detail: 'cred-billing' }];
   const plan = roleMcpPlan({ mcpServers: configured, mcpWithheld: withheld }, {
@@ -149,7 +149,8 @@ it('puts each injected value in its server and keeps the engine-withheld servers
     names: { 'cred-notes': 'MCP_SECRET_A', 'cred-tracker': 'TRACKER_KEY' },
   }, { path: join(dir, 'bin'), cwd: dir });
   expect(plan).toEqual({ withheld, servers: [
-    { name: 'notes', transport: 'stdio', command: 'notes-mcp', args: ['--serve'], env: { NOTES_TOKEN: 'test-notes', MODE: 'plain' } },
+    { name: 'notes', transport: 'stdio', command: process.execPath, args: [mcpLauncher, 'NOTES_TOKEN,MODE', 'notes-mcp', '--serve'],
+      env: { NOTES_TOKEN: 'test-notes', MODE: 'plain' } },
     { name: 'tracker', transport: 'http', url: 'https://tracker.invalid/mcp', headers: { Authorization: 'test-tracker' } },
   ] });
   expect(mcpReport(plan, [{ name: 'tracker', source: 'role', state: 'connected' }]).map(item => item.name)).toEqual(['billing', 'tracker']);

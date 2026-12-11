@@ -436,10 +436,9 @@ pub struct ObjectSettings {
     /// Names from the world's MCP list (mcp.list) selected for this role. Takes effect from the
     /// role's next round: the driver hands each one to the Agent next to RawDesk's own rawdesk,
     /// with the values of credentials granted to the role's execution scope on the computer that
-    /// runs it. A local command or a server with a credential that the owner has not saved as it
-    /// stands, a credential not granted or not readable, or a command not found on that
-    /// computer, is left out. occupancy.status shows what the session actually has. Left out or
-    /// empty selects none.
+    /// runs it. A server with a credential that the owner has not saved as it stands, a
+    /// credential not granted or not readable, or a command not found on that computer, is left
+    /// out. occupancy.status shows what the session actually has. Left out or empty selects none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mcp_servers: Option<Vec<String>>,
 

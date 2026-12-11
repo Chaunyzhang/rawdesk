@@ -1,5 +1,6 @@
 import { accessSync, constants, statSync } from 'node:fs';
 import { posix, win32 } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { MCPConnection, RoleMcpServer } from '@rawdesk/contracts/harness';
 import type { ToolServer } from '@rawdesk/contracts/organization';
 
@@ -8,6 +9,9 @@ export type RoleMcpConfig = { mcpServers?: readonly ToolServer[]; mcpWithheld?: 
 export type RoleMcpPlan = { servers: RoleMcpServer[]; withheld: MCPConnection[] };
 type Credentials = { environment: Readonly<Record<string, string>>; names: Readonly<Record<string, string>>;
   missing?: readonly { credentialRef: string; reason: string }[] };
+// Every local server starts through this launcher with only the basic login variables and its own (mcp-launcher.ts).
+export const mcpLauncher = fileURLToPath(new URL('./mcp-launcher.js', import.meta.url));
+
 type Search = { path?: string | undefined; cwd: string; platform?: NodeJS.Platform; pathExt?: string };
 
 function usable(file: string, windows: boolean) {
@@ -40,7 +44,8 @@ function unsafeField(server: ToolServer, values: Readonly<Record<string, string>
 }
 
 // What the driver hands to the vendor next to rawdesk: each server with its credentials replaced by the values the engine
-// injected. A server whose credential has no value, or whose command is not on this computer, stays out with the reason.
+// injected, a local one wrapped in the launcher. A server whose credential has no value, or whose command is not on this
+// computer, stays out with the reason.
 export function roleMcpPlan(config: RoleMcpConfig, credentials: Credentials, search: Search): RoleMcpPlan {
   const servers: RoleMcpServer[] = [];
   const withheld: MCPConnection[] = [...config.mcpWithheld ?? []];
@@ -67,7 +72,8 @@ export function roleMcpPlan(config: RoleMcpConfig, credentials: Credentials, sea
       left = { name: server.name, source: 'role', state: 'notConnected', reason: 'commandNotFound', detail: server.command! };
     if (left) withheld.push(left);
     else servers.push(server.transport === 'stdio'
-      ? { name: server.name, transport: 'stdio', command: server.command!, args: [...server.args ?? []], env: values }
+      ? { name: server.name, transport: 'stdio', command: process.execPath,
+        args: [mcpLauncher, Object.keys(values).join(','), server.command!, ...server.args ?? []], env: values }
       : { name: server.name, transport: 'http', url: server.url!, headers: values });
   }
   return { servers, withheld };
