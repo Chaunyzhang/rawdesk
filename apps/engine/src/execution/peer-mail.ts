@@ -387,9 +387,9 @@ export function peerMailWriter({ db, world, sourceGeneration, mailbox, commit, t
     trust<T>(run: (value: T) => Promise<unknown>) {
       return async (value: T) => {
         const result = await run(value);
-        const change = value as { action?: string; observation?: DeviceObservation };
+        const change = value as { action?: string; observation?: DeviceObservation; displayOnly?: boolean };
         const observation = change.observation;
-        if (active() && change.action === 'changed' && observation?.peer.mode === 'world' && observation.peer.worldId) {
+        if (active() && change.action === 'changed' && !change.displayOnly && observation?.peer.mode === 'world' && observation.peer.worldId) {
           const paired = readWorldTrust(reader, observation.peer.address);
           if (!paired?.paired || paired.connectionGeneration !== observation.connectionGeneration || paired.version !== observation.trustVersion)
             return result;

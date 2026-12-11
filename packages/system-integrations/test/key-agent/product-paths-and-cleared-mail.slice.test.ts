@@ -187,7 +187,7 @@ it.runIf(process.platform === 'darwin')('runs real CLI confirmation saves, deskt
         params: { limit: { scope: nodeScope, limit: 1_500_000 } } },
       { method: 'privacy.setGrant', expectedVersion: 0, before: { grant: { ...grantMac, granted: false } }, params: { grant: grantMac } },
       { method: 'approvals.setRules', expectedVersion: 0, before: { rules: [] }, params: { rules: [rule] } },
-      { method: 'notifications.configure', expectedVersion: 0, before: { enabled: false, sound: false },
+      { method: 'notifications.configure', expectedVersion: 0, before: { enabled: true, sound: false },
         params: { enabled: true, sound: true } },
     ];
 
@@ -338,8 +338,8 @@ it.runIf(process.platform === 'darwin')('runs real CLI confirmation saves, deskt
         changes: [
           { method: 'budget.setLimit', expectedVersion: 0, before: { limit: { scope: nodeScope, limit: null } },
             params: { limit: { scope: nodeScope, limit: 2_000_000 } } },
-          { method: 'notifications.configure', expectedVersion: 0, before: { enabled: false, sound: false },
-            params: { enabled: true, sound: false } },
+          { method: 'notifications.configure', expectedVersion: 0, before: { enabled: true, sound: false },
+            params: { enabled: true, sound: true } },
         ],
         desktop: desktopAuth,
       },

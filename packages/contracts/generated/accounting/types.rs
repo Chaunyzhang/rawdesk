@@ -1,6 +1,7 @@
 /// Generated from packages/contracts/schema/accounting.json by scripts/gen-contracts.mjs. Do not edit.
 
 use serde::{Serialize, Deserialize};
+use std::collections::HashMap;
 
 /// A version identifies one table in the vendor and currency. sourceRef names the source
 /// whose grant is checked at publication.
@@ -203,6 +204,11 @@ pub struct OwnerChallenge {
     pub kind: Option<ChallengeKind>,
 
     pub request: ChallengeRequest,
+
+    /// Display names for role IDs referenced in a settings challenge, supplied by the issuing
+    /// world.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role_names: Option<HashMap<String, String>>,
 
     pub world: WorldAddress,
 }

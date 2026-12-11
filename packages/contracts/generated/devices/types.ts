@@ -2,6 +2,11 @@
 
 type ID = string;
 
+/**
+ * Shown to people only. It never identifies the device.
+ */
+type DeviceName = string;
+
 type Digest = string;
 
 type Sequence = number;
@@ -9,6 +14,32 @@ type Sequence = number;
 type PositiveSequence = number;
 
 type LocalProofBinding = unknown;
+
+export type DeviceNameParams = {
+}
+
+export type RenameDeviceParams = {
+    name: string;
+}
+
+/**
+ * source is system until the owner renames the instance: the name then comes from the
+ * computer name. revisions lists each rename, oldest first.
+ */
+export type DeviceNameStatus = {
+    name:      string;
+    revisions: Revision[];
+    source:    Source;
+    version:   number;
+}
+
+export type Revision = {
+    name:        string;
+    renamedAtMs: number;
+    version:     number;
+}
+
+export type Source = "system" | "owner";
 
 /**
  * Local direct mail. The engine selects a dialogue from the participating roles.
@@ -163,7 +194,12 @@ export type OwnerChallenge = {
     expiresAtMs: number;
     kind?:       PurpleKind;
     request:     ChallengeRequest;
-    world:       WorldAddress;
+    /**
+     * Display names for role IDs referenced in a settings challenge, supplied by the issuing
+     * world.
+     */
+    roleNames?: { [key: string]: string };
+    world:      WorldAddress;
 }
 
 export type PurpleKind = "settings";
@@ -298,13 +334,15 @@ export type DeviceSnapshot = {
 
 /**
  * Omitted capacity and login observations are unavailable. An unknown connectivity
- * observation includes its reason.
+ * observation includes its reason. name is the name the peer last reported for itself;
+ * peers that do not report one have none.
  */
 export type DeviceObservation = {
     activeSessions?:       number;
     availableMemoryBytes?: number;
     connectionGeneration?: number;
     logins?:               LoginObservation[];
+    name?:                 string;
     observedAtMs?:         number;
     peer:                  PeerIdentity;
     queuedLaunchIds?:      string[];
@@ -767,13 +805,15 @@ export type DeviceChanged = {
 
 /**
  * Omitted capacity and login observations are unavailable. An unknown connectivity
- * observation includes its reason.
+ * observation includes its reason. name is the name the peer last reported for itself;
+ * peers that do not report one have none.
  */
 export type DataClass = {
     activeSessions?:       number;
     availableMemoryBytes?: number;
     connectionGeneration?: number;
     logins?:               LoginObservation[];
+    name?:                 string;
     observedAtMs?:         number;
     peer:                  PeerIdentity;
     queuedLaunchIds?:      string[];
@@ -955,7 +995,7 @@ export type CommandError = {
  * Error codes returned in FailedReceipt. 【待产品定】CONSTRAINT_REJECTED：所属组织的约束插件拒绝了当前操作，携带插件 ID
  * 与原因；CONSTRAINT_UNAVAILABLE：所属组织的约束插件不可用或检查出错，操作未执行。
  */
-export type ErrorCode = "HOST_OFFLINE" | "ACCOUNT_LOGIN_REQUIRED" | "PROTOCOL_UNSUPPORTED" | "WRITE_CONFLICT" | "EFFECT_UNKNOWN" | "INSTANCE_MISMATCH" | "INVALID_ARGUMENT" | "ACCESS_DENIED" | "EXTERNAL_UNAVAILABLE" | "NOT_FOUND" | "PEER_IDENTITY_MISMATCH" | "CONSTRAINT_REJECTED" | "CONSTRAINT_UNAVAILABLE";
+export type ErrorCode = "HOST_OFFLINE" | "ACCOUNT_LOGIN_REQUIRED" | "PROTOCOL_UNSUPPORTED" | "WRITE_CONFLICT" | "EFFECT_UNKNOWN" | "INSTANCE_MISMATCH" | "INVALID_ARGUMENT" | "ACCESS_DENIED" | "EXTERNAL_UNAVAILABLE" | "NOT_FOUND" | "PEER_IDENTITY_MISMATCH" | "CONSTRAINT_REJECTED" | "CONSTRAINT_UNAVAILABLE" | "CONFIG_CORRUPT";
 
 export type Retry = "sameCommand" | "reconcileFirst" | "loginAgain" | "correctInput" | "none";
 

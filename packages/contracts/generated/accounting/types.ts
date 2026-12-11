@@ -122,7 +122,12 @@ export type OwnerChallenge = {
     expiresAtMs: number;
     kind?:       ChallengeKind;
     request:     ChallengeRequest;
-    world:       WorldAddress;
+    /**
+     * Display names for role IDs referenced in a settings challenge, supplied by the issuing
+     * world.
+     */
+    roleNames?: { [key: string]: string };
+    world:      WorldAddress;
 }
 
 export type ChallengeKind = "settings";

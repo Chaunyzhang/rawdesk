@@ -12,7 +12,9 @@ export function ownerChallengeBytes(challenge: OwnerChallenge | DeviceOwnerChall
 export function ownerChallengeFields(challenge: OwnerChallenge | DeviceOwnerChallenge) {
   if (!challenge || typeof challenge !== 'object' || !('world' in challenge) || 'device' in challenge) return challenge;
   const { challengeId, controlId, world, request, expiresAtMs } = challenge;
-  return { challengeId, controlId, world, request, expiresAtMs, ...('kind' in challenge && { kind: challenge.kind }) };
+  return { challengeId, controlId, world, request, expiresAtMs,
+    ...('kind' in challenge && { kind: challenge.kind }),
+    ...('roleNames' in challenge && { roleNames: challenge.roleNames }) };
 }
 
 // Supplied by the authenticated local connection after looking up its registered
