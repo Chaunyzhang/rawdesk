@@ -78,7 +78,9 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
   const { address, mode } = config;
   const device = mode === 'executor' ? openDeviceTrust(endpoint) : undefined;
   const settings = options.settings ?? configFile<PairSettings>(endpoint.instanceRoot, 'pairing.json');
-  const routes = deviceRoutes(), codes = pairingCodes(), names = options.names ?? deviceNames(endpoint.instanceRoot);
+  const namesStartup = new AbortController();
+  const routes = deviceRoutes(), codes = pairingCodes(),
+    names = options.names ?? deviceNames(endpoint.instanceRoot, { signal: namesStartup.signal });
   const pending = new Map<string, Exchange>();
   let node: ReturnType<typeof createLanNode> | undefined, self: PeerIdentity | undefined, port: number | undefined;
   let discovery: Awaited<ReturnType<typeof announcePairing>> | undefined;
@@ -89,23 +91,25 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
     return writerCall(id, value);
   }
   let observationsCommitted = Promise.resolve();
-  function publish(item: DeviceObservation) {
+  function publish(item: DeviceObservation, displayOnly = false) {
     if (device) return Promise.resolve();
-    const update = observationsCommitted.then(() => worldCall({ action: 'changed', observation: item }));
+    const update = observationsCommitted.then(() => worldCall({ action: 'changed', observation: item, ...(displayOnly && { displayOnly: true }) }));
     observationsCommitted = update.catch(() => { });
     return update;
   }
   // A peer that answers devices.name reports its name once the link is up. Older peers do not, and keep none.
+  // Name updates are display-only and must not trigger artifact/mail link resets.
   async function learnName(peer: PeerIdentity, binding: { connectionGeneration: number; trustVersion: number }) {
     const link = node?.control(peer);
-    if (!node || link?.commandVersions['devices.name'] !== 1) return;
+    if (!node || !link || link.connectionGeneration !== binding.connectionGeneration ||
+        link.trustVersion !== binding.trustVersion || link.commandVersions['devices.name'] !== 1) return;
     const reply = await node.request(peer, 'query', { protocolMajor: 1, commandId: randomUUID(), method: 'devices.name',
       target: peer.address, params: {} }, undefined, undefined, binding.connectionGeneration) as { name?: unknown } | undefined;
     const name = cleanDeviceName(reply?.name);
     const item = name && routes.named(peer, binding.connectionGeneration, binding.trustVersion, name);
     if (!item) return;
     notify();
-    await publish(item);
+    await publish(item, true);
   }
   async function snapshot(id?: string): Promise<Snapshot> {
     if (device) return device.snapshot();
@@ -213,7 +217,7 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
         yield { availableMemoryBytes: freemem(), ...(inventory.length === 0 && { activeSessions: 0 }) };
       } else if (wire.method === 'devices.name') {
         if (Object.keys(wire.params).length) throw localFailure('INVALID_ARGUMENT');
-        yield { ...names.read(), revisions: [] };
+        yield { ...names.read(wire.commandId), revisions: [] };
       } else if (wire.method === 'pairing.watchStatus') {
         let wake = Promise.withResolvers<void>();
         const changed = () => wake.resolve();
@@ -246,7 +250,8 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
       port = await (options.bindListener ? options.bindListener(node, settings.host, settings.port) : node.listen(settings.host, settings.port));
       if (settings.announce && config.kind === 'production' && !loopback) discovery = await announcePairing(settings.host, port);
     }
-  } catch (e) { await node?.close(); device?.close(); throw e; }
+  } catch (e) { namesStartup.abort(); await node?.close(); device?.close(); await names.ready; throw e; }
+  await names.ready;
   function candidateUrl(input: unknown) {
     const url = pairAddress(input);
     if (config.kind === 'test' && (!settings?.loopback || !['127.0.0.1', '[::1]'].includes(url.hostname)))
@@ -311,7 +316,7 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
     if (wire.method === 'devices.name' || wire.method === 'devices.rename') {
       if (kind !== (wire.method === 'devices.name' ? 'query' : 'command') || !valid(wire) || !sameInstance(wire.target, address))
         throw localFailure('INVALID_ARGUMENT', wire.commandId);
-      yield wire.method === 'devices.name' ? names.read() : await names.rename((wire.params as { name: string }).name);
+      yield wire.method === 'devices.name' ? names.read(wire.commandId) : await names.rename((wire.params as { name: string }).name, wire.commandId);
       return;
     }
     const p = wire.params as any;

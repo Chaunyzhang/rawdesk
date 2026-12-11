@@ -1545,6 +1545,9 @@ pub enum ErrorCode {
     #[serde(rename = "ACCOUNT_LOGIN_REQUIRED")]
     AccountLoginRequired,
 
+    #[serde(rename = "CONFIG_CORRUPT")]
+    ConfigCorrupt,
+
     #[serde(rename = "CONSTRAINT_REJECTED")]
     ConstraintRejected,
 
