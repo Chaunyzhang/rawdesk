@@ -18,6 +18,7 @@ import { interventionMailHandler } from './intervene.js';
 import { reconcileReservation } from '@rawdesk/budget/settle';
 import { reconcileAction } from './provider-requests.js';
 import { triggerHandlers } from './triggers.js';
+import { mcpHandlers } from './mcp-servers.js';
 
 export function waitServices(db: DatabaseSync, now = Date.now): WaitServices {
   return {
@@ -39,7 +40,7 @@ export function worldMutations(db: DatabaseSync, mail: ReturnType<typeof mailHan
   const post = interventionMailHandler(groups['conversation.send']);
   return {
     ...groups, ...inboxHandlers({ trustedOwner, canReadSource: (_tx, ...args) => canReadEvidence(db, ...args) }),
-    ...triggerHandlers(Date.now), ...waitHandlers(waitServices(db)), 'actions.reconcile': reconcileAction(db, reconcileReservation),
+    ...triggerHandlers(Date.now), ...mcpHandlers(db), ...waitHandlers(waitServices(db)), 'actions.reconcile': reconcileAction(db, reconcileReservation),
     'organization.create': mail('organization.create'), 'organization.apply': mail('organization.apply'),
     'organization.archive': mail('organization.archive'),
     'organization.update': mail('organization.update'), 'organization.reviseSettings': mail('organization.reviseSettings'),

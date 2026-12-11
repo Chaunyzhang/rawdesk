@@ -13,6 +13,7 @@ import type { Assignment } from '@rawdesk/contracts/work';
 import { peerDeliveryStatus } from '../execution/peer-mail-read.js';
 import { checkRoleReadiness, toReadinessIssue, type RoleReadinessIssue } from '../execution/role-readiness.js';
 import { mailScope } from '../execution/wake.js';
+import { mcpRegistry } from '../execution/mcp-servers.js';
 import type {
   CommandEnvelope, ExclusivePosition, Message, RecordSourceRef, SubscribeConversationParams, WorldAddress, WireCommandEnvelope,
 } from '@rawdesk/contracts/base';
@@ -133,6 +134,7 @@ export function readWorldView(db: DatabaseSync, tx: Pick<TransactionReader, 'wor
     (id === undefined ? '' : 'AND id=? ') + 'ORDER BY commit_sequence,id'
   ).all(since, ...(id === undefined ? [] : [id])).map(row => JSON.parse(String(row.value_json)) as InboxItem);
   if (method === 'notifications.status') return inboxViews(tx, [], viewer, canRead).notificationStatus();
+  if (method === 'mcp.list') return mcpRegistry(db, tx);
   if (method === 'conversation.read') {
     const { target } = request as CommandEnvelope<'conversation.read'>;
     const conversationId = params.conversationId as string | undefined;

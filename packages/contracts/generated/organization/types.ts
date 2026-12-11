@@ -1,5 +1,97 @@
 // Generated from packages/contracts/schema/organization.json by scripts/gen-contracts.mjs. Do not edit.
 
+/**
+ * Letters, digits, - and _, starting with a letter or digit. rawdesk is RawDesk's own
+ * server and cannot be registered.
+ */
+type ToolServerName = string;
+
+/**
+ * servers sorted by name; roles lists the live roles that chose at least once, sorted by
+ * roleId.
+ */
+export type ToolServerRegistry = {
+    roles:   RoleToolServers[];
+    servers: ToolServerEntry[];
+}
+
+/**
+ * servers are names in the registry, sorted. version 0 means the role never chose and uses
+ * none.
+ */
+export type RoleToolServers = {
+    roleId:  string;
+    servers: string[];
+    version: number;
+}
+
+export type ToolServerEntry = {
+    server:  ToolServer;
+    version: number;
+}
+
+/**
+ * stdio starts command with args on the computer that runs the role; http connects to url.
+ * Each env or header name appears once.
+ */
+export type ToolServer = {
+    args?:     string[];
+    command?:  string;
+    env?:      ToolServerEnv[];
+    name:      string;
+    transport: Transport;
+    headers?:  ToolServerHeader[];
+    url?:      string;
+}
+
+/**
+ * An environment variable of a local server: plain text for settings that are not secret,
+ * or a credential by name.
+ */
+export type ToolServerEnv = {
+    credentialRef?: string;
+    name:           string;
+    text?:          string;
+}
+
+/**
+ * An HTTP header of a remote server: plain text for values that are not secret, or a
+ * credential by name.
+ */
+export type ToolServerHeader = {
+    credentialRef?: string;
+    name:           string;
+    text?:          string;
+}
+
+export type Transport = "stdio" | "http";
+
+export type ListToolServersParams = {
+}
+
+export type SetToolServerParams = {
+    expectedVersion: number;
+    server:          ToolServer;
+}
+
+export type RemoveToolServerParams = {
+    expectedVersion: number;
+    name:            string;
+}
+
+/**
+ * roles are the roles that stopped using the server, sorted.
+ */
+export type RemovedToolServer = {
+    name:  string;
+    roles: string[];
+}
+
+export type SelectToolServersParams = {
+    expectedVersion: number;
+    servers:         string[];
+}
+
 export type ApplyOrgStep = {
     displayName: string;
     key:         string;

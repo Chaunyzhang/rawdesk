@@ -177,6 +177,7 @@ macOS 桌面主进程展示操作、目标和影响，把同一操作摘要和�
 | H-45 | 从可见消息分叉对话，可附独立工作副本 | 对话、工作区 | `conversation.fork` | 可 | 可 | 可 |
 | H-46 | 按需查找、查看和调用已安装插件的工具 | 扩展 | `tools.search`、`tools.describe`、`tools.call` | 可 | 可 | 可 |
 | H-47 | 查询、读取、导出插件业务对象 | 扩展 | `resources.query`、`resources.read`、`resources.export` | 可 | 可 | 可 |
+| H-48 | 世界的 MCP 清单：登记老板或 Agent 要用的 MCP（本机命令或 URL，密钥只写凭据名），逐个岗位勾选，从下一轮起生效 | 扩展 | `mcp.list`、`mcp.setServer`、`mcp.removeServer`、`mcp.select` | 可 | 可 | 可；凭据授权仍走 B-2 |
 | A-1 | 三家原生驱动 | 在岗运行 | `occupancy.capabilities` | 可查 | 可查 | 可查 |
 | A-2 | 留存最终原文、查看、追加纠正与销毁 | 记忆、对话 | `memory.keywordSearch`、`memory.semanticSearch`、`memory.graph`、`memory.record`、`memory.destroy` | 可查、补正。禁止销毁 | 可查、补正。禁止销毁 | 可查、补正及销毁 |
 | A-3 | 运行架构图与实时活动 | 组织、在岗运行 | `activity.subscribe` | 可订阅 | 可订阅 | 可订阅 |
