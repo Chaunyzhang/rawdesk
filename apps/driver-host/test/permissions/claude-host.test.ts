@@ -63,13 +63,12 @@ async function hosted(options: { permissionMode?: string; permitPermissionMode?:
     grantVersion: 1, driverVersion: sdk.claudeDriverVersion, settingsVersion: 'config', accountConfigVersion: '1',
     accountRef: permit.binding.accountRef, workspaceIdentity: { workspace, volumeId: 'v', fileId: 'f' },
     ...(options.permissionMode !== undefined && { permissionMode: options.permissionMode }) };
-  const decide = vi.fn(async () => ({ behavior: 'allow' as const }));
   const admit = vi.fn(options.admit ?? (async () => ({ kind: 'unlisted' as const })));
   const session = new HostedSession(store, {
     proxy: { tree, header, launch, write: vi.fn(), acknowledge: vi.fn() },
     pipe: { hasUnreadOutput: () => false, detach: vi.fn(async () => {}) },
     registration: async () => ({ ...device, engineLaunchId: 'engine' }),
-    resolve: async () => config, consumePermit: async () => 'consumed' as const, decide, admit,
+    resolve: async () => config, consumePermit: async () => 'consumed' as const, admit,
     bindWrapperDispatch: options.bindWrapperDispatch,
     rawdeskMcpUrl: async () => 'http://localhost/test', modelUsageDifferences: vi.fn(), adoptsVendorTurns: () => true,
     opening: launched => ({ session: { tree, driverLaunchId: 'host', vendorInstanceId: seat.vendorInstanceId }, launch: launched,
@@ -99,7 +98,7 @@ async function hosted(options: { permissionMode?: string; permitPermissionMode?:
   const hostSession: HostSession = { tree, driverLaunchId: 'host', vendorInstanceId: seat.vendorInstanceId };
   return {
     dir, checkpointPath, store, session, endpoint, connection, handshake, seat, tree, workspace, config, evidence,
-    decide, admit, delivered, reports, extra, all, permitFor, hostSession, executions,
+    admit, delivered, reports, extra, all, permitFor, hostSession, executions,
     callbacks: () => startHandlers.get(dir)!,
     hooks: () => startHandlers.get(dir)!.hooks!.PreToolUse![0]!.hooks[0]!,
     begin(n: number) {
@@ -156,7 +155,6 @@ it('round-trips can_use_tool through ownerAnswer allow and deny on an asking Cla
   const pendingAllow = h.callbacks().permission({ requestId: 'ask-allow', toolUseId: 'tool-1', tool: 'Write',
     input: writeInput, signal: new AbortController().signal });
   expect(await settledNow(pendingAllow)).toBe(false);
-  expect(h.decide).not.toHaveBeenCalled();
 
   expect(await h.executePermission(askAllow, { kind: 'permissionReply', actionId: 'act-1', toolCallId: 'tool-1',
     decision: 'allow', basis: 'ownerAnswer' })).toMatchObject({ state: 'possiblySent' });
@@ -231,7 +229,6 @@ it('routes background subagent can_use_tool to ownerAnswer after the parent roun
   const waiting = h.callbacks().permission({ requestId: 'can-c', toolUseId: 'child-tool', tool: 'Write',
     input: writeInput, signal: new AbortController().signal });
   expect(await settledNow(waiting)).toBe(false);
-  expect(h.decide).not.toHaveBeenCalled();
 
   expect(await h.executePermission(childPending, { kind: 'permissionReply', actionId: 'act-c', toolCallId: 'child-tool',
     decision: 'allow', basis: 'ownerAnswer', child: { taskId: 'task-1', taskGeneration: 1 } }, h.permitFor(1)))
@@ -274,7 +271,6 @@ it('routes adopted vendorTurn can_use_tool to ownerAnswer and denies declined ve
   // Adopt into round 2 -> held can_use_tool replays onto round 2 and waits on ownerAnswer, never decide().
   expect(await h.adopt(2, held.vendorTurnId)).toMatchObject({ state: 'possiblySent' });
   expect(await settledNow(waiting)).toBe(false);
-  expect(h.decide).not.toHaveBeenCalled();
   const vtPending = h.all().find(r => r.kind === 'driver.approvalPending' && r.vendorRequestId === 'vt-can') as ApprovalPending;
   expect(vtPending).toMatchObject({ ownerAsk: true, brakeChecked: true, target: { round: { attemptId: 'attempt-2' } } });
 
@@ -282,7 +278,7 @@ it('routes adopted vendorTurn can_use_tool to ownerAnswer and denies declined ve
     decision: 'deny', basis: 'ownerAnswer' }, h.permitFor(2))).toMatchObject({ state: 'possiblySent' });
   expect(await waiting).toEqual({ behavior: 'deny', message: '老板没有同意这一步，未执行。' });
 
-  // Declined vendorTurn denies can_use_tool with vendorTurnNotAdopted.
+  // openFailed declined vendorTurn still relays tool calls to owner instead of refusing them as vendorTurnNotAdopted.
   const h2 = await hosted({ permissionMode: 'default' });
   await openRound1(h2);
   await h2.output({ type: 'assistant', parent_tool_use_id: null, user_message_uuid: h2.store.snapshot().active!.promptId,
@@ -300,8 +296,32 @@ it('routes adopted vendorTurn can_use_tool to ownerAnswer and denies declined ve
     input: writeInput, signal: new AbortController().signal });
   await h2.session.declineVendorTurn(h2.connection, { kind: 'driver.declineVendorTurn', header: header('dec', 1),
     target: held2.parent.target, tree: h2.tree, vendorTurnId: held2.vendorTurnId, reason: 'openFailed' });
-  expect(await waiting2).toEqual({ behavior: 'deny', message: '这次是你自己醒来的回合，没有接成新的一轮，工具调用未执行。' });
-  expect(h2.decide).not.toHaveBeenCalled();
+  expect(await settledNow(waiting2)).toBe(false);
+  const vtPending2 = h2.all().find(r => r.kind === 'driver.approvalPending' && r.vendorRequestId === 'vt-can-2') as ApprovalPending;
+  expect(vtPending2).toMatchObject({ ownerAsk: true, toolCallId: 'vt-tool-2' });
+  expect(await h2.executePermission(vtPending2, { kind: 'permissionReply', actionId: 'act-vt-2', toolCallId: 'vt-tool-2',
+    decision: 'allow', basis: 'ownerAnswer' }, h2.permitFor(1))).toMatchObject({ state: 'possiblySent' });
+  expect(await waiting2).toEqual({ behavior: 'allow' });
+
+  // handoff declined vendorTurn still denies can_use_tool with vendorTurnNotAdopted.
+  const h3 = await hosted({ permissionMode: 'default' });
+  await openRound1(h3);
+  await h3.output({ type: 'assistant', parent_tool_use_id: null, user_message_uuid: h3.store.snapshot().active!.promptId,
+    message: { id: 'm-1', model: 'model', role: 'assistant',
+      content: [{ type: 'tool_use', id: 'agent-call', name: 'Agent', input: { prompt: 'p', run_in_background: true } }] } });
+  await h3.output({ type: 'system', subtype: 'task_started', task_id: 'task-1', tool_use_id: 'agent-call', description: 'p' });
+  await h3.output({ type: 'result', subtype: 'success', result: 'done', user_message_uuid: h3.store.snapshot().active!.promptId });
+  await h3.output({ type: 'system', subtype: 'task_notification', task_id: 'task-1', status: 'completed', summary: 'done' });
+  await h3.output({ type: 'assistant', parent_tool_use_id: null, message: { id: 'm-2', model: 'model', role: 'assistant',
+    content: [{ type: 'tool_use', id: 'vt-tool-3', name: 'Write', input: writeInput }] } });
+  await h3.output({ type: 'control_request', request_id: 'vt-can-3', request: {
+    subtype: 'can_use_tool', tool_name: 'Write', tool_use_id: 'vt-tool-3', input: writeInput } });
+  const held3 = h3.store.snapshot().vendorTurn!;
+  const waiting3 = h3.callbacks().permission({ requestId: 'vt-can-3', toolUseId: 'vt-tool-3', tool: 'Write',
+    input: writeInput, signal: new AbortController().signal });
+  await h3.session.declineVendorTurn(h3.connection, { kind: 'driver.declineVendorTurn', header: header('dec-h', 1),
+    target: held3.parent.target, tree: h3.tree, vendorTurnId: held3.vendorTurnId, reason: 'handoff' });
+  expect(await waiting3).toEqual({ behavior: 'deny', message: '这次是你自己醒来的回合，没有接成新的一轮，工具调用未执行。' });
 });
 
 it('persists ownerAnswer in checkpoint across host restart and delivers both pre- and post-reattach answers', async () => {
@@ -328,11 +348,10 @@ it('persists ownerAnswer in checkpoint across host restart and delivers both pre
     reattachCallbacks = cb;
     return { initialized: Promise.resolve(), finished: new Promise(() => {}), send: vi.fn(), detach: vi.fn(async () => {}) } as never;
   });
-  const decide2 = vi.fn(async () => ({ behavior: 'deny' as const, message: 'must not call decide' }));
   const session2 = new HostedSession(store2, {
     proxy: { tree: h.tree, header, launch: vi.fn() as never, write: vi.fn(), acknowledge: vi.fn() },
     registration: async () => ({ ...device, engineLaunchId: 'engine' }),
-    resolve: async () => h.config, consumePermit: async () => 'consumed' as const, decide: decide2,
+    resolve: async () => h.config, consumePermit: async () => 'consumed' as const,
     admit: vi.fn(async () => ({ kind: 'unlisted' as const })), bindWrapperDispatch: undefined, modelUsageDifferences: vi.fn(),
   }, 'host-2');
   const proc = { pid: 10, parentPid: 1, processGroupId: 10, startedAtUnixMicros: 1 };
@@ -355,7 +374,6 @@ it('persists ownerAnswer in checkpoint across host restart and delivers both pre
   expect(await reattachCallbacks.permission({ requestId: 'ask-pre', toolUseId: 'tool-pre', tool: 'Write',
     input: writeInput, signal: new AbortController().signal })).toEqual({ behavior: 'allow' });
   await reattachCallbacks.answered('ask-pre', true);
-  expect(decide2).not.toHaveBeenCalled();
 
   // Case B: replayed can_use_tool for ask-post waits until the new host receives answerOwner.
   const waitingPost = reattachCallbacks.permission({ requestId: 'ask-post', toolUseId: 'tool-post', tool: 'Write',
@@ -366,13 +384,12 @@ it('persists ownerAnswer in checkpoint across host restart and delivers both pre
     intent: { kind: 'permissionReply', actionId: 'act-post', toolCallId: 'tool-post', decision: 'deny', basis: 'ownerAnswer' } };
   expect(await session2.answerOwner(postFrame)).toMatchObject({ state: 'possiblySent' });
   expect(await waitingPost).toEqual({ behavior: 'deny', message: '老板没有同意这一步，未执行。' });
-  expect(decide2).not.toHaveBeenCalled();
 });
 
-it('rejects ownerAnswer for non-ownerAsk requests, verifies permit permissionMode match, and omits ownerAskReply when not asking', async () => {
-  // Sessions without permissionMode (or bypassPermissions) must not declare ownerAskReply.
+it('rejects ownerAnswer for non-ownerAsk requests, verifies permit permissionMode match, and omits ownerAskReply under bypassPermissions', async () => {
+  // Omitted permissionMode asks owner rather than suppressing; only bypassPermissions omits ownerAskReply.
   const noMode = await hosted({});
-  expect(noMode.handshake.capabilities.ownerAskReply).toBeUndefined();
+  expect(noMode.handshake.capabilities.ownerAskReply).toBe(true);
 
   const bypass = await hosted({ permissionMode: 'bypassPermissions' });
   expect(bypass.handshake.capabilities.ownerAskReply).toBeUndefined();
@@ -380,15 +397,15 @@ it('rejects ownerAnswer for non-ownerAsk requests, verifies permit permissionMod
   const ask = await hosted({ permissionMode: 'default' });
   expect(ask.handshake.capabilities.ownerAskReply).toBe(true);
 
-  // answerOwner rejects non-ownerAsk request on a no-mode session with ACCESS_DENIED.
-  await openRound1(noMode);
-  await noMode.output({ type: 'control_request', request_id: 'ask-plain', request: {
+  // answerOwner rejects non-ownerAsk request on bypassPermissions session with ACCESS_DENIED.
+  await openRound1(bypass);
+  await bypass.output({ type: 'control_request', request_id: 'ask-plain', request: {
     subtype: 'can_use_tool', tool_name: 'Write', tool_use_id: 'tool-l', input: writeInput } });
-  const plainReq = noMode.all().find(r => r.kind === 'driver.approvalPending' && r.vendorRequestId === 'ask-plain') as ApprovalPending;
-  const forgedFrame: ExecutionFrame = { kind: 'harness.execute', header: header('forged', 1), session: noMode.hostSession,
-    target: plainReq.target, permit: noMode.permitFor(1), originalRequestId: 'ask-plain', parameterDigest: plainReq.parameterDigest,
+  const plainReq = bypass.all().find(r => r.kind === 'driver.approvalPending' && r.vendorRequestId === 'ask-plain') as ApprovalPending;
+  const forgedFrame: ExecutionFrame = { kind: 'harness.execute', header: header('forged', 1), session: bypass.hostSession,
+    target: plainReq.target, permit: bypass.permitFor(1), originalRequestId: 'ask-plain', parameterDigest: plainReq.parameterDigest,
     intent: { kind: 'permissionReply', actionId: 'act-l', toolCallId: 'tool-l', decision: 'allow', basis: 'ownerAnswer' } };
-  await expect(noMode.session.answerOwner(forgedFrame)).rejects.toThrow('ACCESS_DENIED');
+  await expect(bypass.session.answerOwner(forgedFrame)).rejects.toThrow('ACCESS_DENIED');
 
   // prepareOpen rejects when config.permissionMode !== permit.binding.permissionMode.
   const mismatched = await hosted({ permissionMode: 'default', permitPermissionMode: 'plan' });
@@ -402,7 +419,7 @@ it('rejects ownerAnswer for non-ownerAsk requests, verifies permit permissionMod
   const sessionRe = new HostedSession(storeRe, {
     proxy: { tree: ask.tree, header, launch: vi.fn() as never, write: vi.fn(), acknowledge: vi.fn() },
     registration: async () => ({ ...device, engineLaunchId: 'engine' }),
-    resolve: async () => ask.config, consumePermit: async () => 'consumed' as const, decide: vi.fn(), admit: vi.fn(),
+    resolve: async () => ask.config, consumePermit: async () => 'consumed' as const, admit: vi.fn(),
     bindWrapperDispatch: undefined, modelUsageDifferences: vi.fn(),
   }, 'host-re');
   const proc = { pid: 10, parentPid: 1, processGroupId: 10, startedAtUnixMicros: 1 };
@@ -460,7 +477,6 @@ it('skips the second ownerAsk card when PreToolUse was already released by signe
   expect(canReport).not.toHaveProperty('ownerAsk');
   expect(await h.callbacks().permission({ requestId: 'can-push', toolUseId: 'push-1', tool: 'Bash',
     input: wrappedInput, signal: new AbortController().signal })).toEqual({ behavior: 'allow' });
-  expect(h.decide).toHaveBeenCalledTimes(1);
 
   // Background subagent: PreToolUse approved by signed owner decision -> can_use_tool also skips second card.
   await h.output({ type: 'assistant', parent_tool_use_id: null, user_message_uuid: h.store.snapshot().active!.promptId,
@@ -483,7 +499,160 @@ it('skips the second ownerAsk card when PreToolUse was already released by signe
   expect(h.all().find(r => r.kind === 'driver.approvalPending' && r.vendorRequestId === 'can-bg')).toBeUndefined();
   expect(await h.callbacks().permission({ requestId: 'can-bg', toolUseId: 'push-bg', tool: 'Bash',
     input: wrappedInput, signal: new AbortController().signal })).toEqual({ behavior: 'allow' });
-  expect(h.decide).toHaveBeenCalledTimes(2);
+});
+
+it('relays Claude ExitPlanMode / permission_suggestions and denial messages verbatim via answerOwner', async () => {
+  const h = await hosted({ permissionMode: 'default' });
+  await openRound1(h);
+  const suggestions = [
+    { type: 'setMode' as const, mode: 'acceptEdits' as const, destination: 'session' as const },
+    { type: 'addRules' as const, behavior: 'allow' as const, rules: [{ toolName: 'Write' }], destination: 'session' as const },
+  ];
+  await h.output({ type: 'control_request', request_id: 'plan-1', request: {
+    subtype: 'can_use_tool', tool_name: 'ExitPlanMode', tool_use_id: 'plan-tool', input: { plan: 'Step 1' },
+    title: 'Exit plan', description: 'Apply edits', permission_suggestions: suggestions } });
+  const planPending = h.all().find(r => r.kind === 'driver.approvalPending' && r.vendorRequestId === 'plan-1') as ApprovalPending;
+  expect(planPending.options?.map(o => o.optionId)).toEqual(['allow', 'setMode:acceptEdits', 'allow_suggestion:1', 'deny']);
+
+  const waitPlan = h.callbacks().permission({ requestId: 'plan-1', toolUseId: 'plan-tool', tool: 'ExitPlanMode',
+    input: { plan: 'Step 1' }, suggestions, title: 'Exit plan', description: 'Apply edits', signal: new AbortController().signal });
+  await expect(h.executePermission(planPending, { kind: 'permissionReply', actionId: 'act-bad', toolCallId: 'plan-tool',
+    decision: 'allow', basis: 'ownerAnswer', optionId: 'nonexistent' })).rejects.toThrow('ACCESS_DENIED');
+  expect(await h.executePermission(planPending, { kind: 'permissionReply', actionId: 'act-mode', toolCallId: 'plan-tool',
+    decision: 'allow', basis: 'ownerAnswer', optionId: 'setMode:acceptEdits' })).toMatchObject({ state: 'possiblySent' });
+  expect(await waitPlan).toEqual({ behavior: 'allow', updatedPermissions: [suggestions[0]] });
+
+  // Custom denial message is passed verbatim to Claude CLI.
+  await h.output({ type: 'control_request', request_id: 'deny-msg', request: {
+    subtype: 'can_use_tool', tool_name: 'Write', tool_use_id: 'tool-msg', input: writeInput } });
+  const denyPending = h.all().find(r => r.kind === 'driver.approvalPending' && r.vendorRequestId === 'deny-msg') as ApprovalPending;
+  const waitDeny = h.callbacks().permission({ requestId: 'deny-msg', toolUseId: 'tool-msg', tool: 'Write',
+    input: writeInput, signal: new AbortController().signal });
+  expect(await h.executePermission(denyPending, { kind: 'permissionReply', actionId: 'act-msg', toolCallId: 'tool-msg',
+    decision: 'deny', basis: 'ownerAnswer', optionId: 'deny', message: '请先跑完单测再写文件' })).toMatchObject({ state: 'possiblySent' });
+  expect(await waitDeny).toEqual({ behavior: 'deny', message: '请先跑完单测再写文件' });
+});
+
+it('omitted permissionMode never falls back to allow and runs PreToolUse + can_use_tool relay without silence', async () => {
+  const h = await hosted({});
+  await openRound1(h);
+  // PreToolUse irreversible check still runs first when permissionMode is omitted.
+  const hookInput = { hook_event_name: 'PreToolUse' as const, session_id: 'vendor-A', cwd: h.dir, transcript_path: '',
+    tool_name: 'Bash', tool_use_id: 'no-mode-hook', tool_input: { command: 'rm -rf tmp' } };
+  await h.output({ type: 'control_request', request_id: 'hook-no-mode', request: {
+    subtype: 'hook_callback', callback_id: 'hook', tool_use_id: 'no-mode-hook', input: hookInput } });
+  expect(await h.hooks()(hookInput, 'no-mode-hook', { signal: new AbortController().signal })).toEqual({});
+  expect(h.admit).toHaveBeenCalledTimes(1);
+
+  // If can_use_tool is invoked on an omitted-mode session, it relays to owner (never silently allows).
+  await h.output({ type: 'control_request', request_id: 'can-no-mode', request: {
+    subtype: 'can_use_tool', tool_name: 'Write', tool_use_id: 'tool-nm', input: writeInput } });
+  const req = h.all().find(r => r.kind === 'driver.approvalPending' && r.vendorRequestId === 'can-no-mode') as ApprovalPending;
+  expect(req).toMatchObject({ ownerAsk: true, brakeChecked: true });
+  const wait = h.callbacks().permission({ requestId: 'can-no-mode', toolUseId: 'tool-nm', tool: 'Write',
+    input: writeInput, signal: new AbortController().signal });
+  expect(await settledNow(wait)).toBe(false);
+  expect(await h.executePermission(req, { kind: 'permissionReply', actionId: 'act-nm', toolCallId: 'tool-nm',
+    decision: 'allow', basis: 'ownerAnswer' })).toMatchObject({ state: 'possiblySent' });
+  expect(await wait).toEqual({ behavior: 'allow' });
+});
+
+it('keeps PreToolUse waiting past 3h and past 24.8 days without timer overflow when deadlineMs is huge', async () => {
+  let mode: 'card' | 'dispatch' | 'unlisted' = 'card';
+  let admitCount = 0;
+  let cardShown = Promise.withResolvers<void>();
+  const h = await hosted({
+    permissionMode: 'default',
+    admit: async action => {
+      admitCount++;
+      expect(action.deadlineMs).toBeGreaterThan(Date.now() + 2_000_000_000);
+      if (mode === 'unlisted') return { kind: 'unlisted' as const };
+      const worldId = action.request.target.round.role.worldId;
+      const binding = {
+        scope: 'world' as const, worldId, actionId: action.actionId, operation: action.tool,
+        target: { kind: 'object' as const, objectId: h.dir + '/file', version: '1' },
+        originalAction: { scope: 'world' as const, worldId, sourceId: 'src-1', commandId: 'cmd-1',
+          round: action.request.target.round, holder: device, causeId: 'cause-1', settingsVersion: 'config', originalRef: 'raw/1' },
+        mailbox: { role: action.request.target.round.role, conversationId: 'owner/editor', messageId: 'm-1' },
+        execution: device, request: action.request, parameterDigest: action.parameterDigest,
+        grantVersion: 1, ruleVersion: 1, expiresAtMs: action.deadlineMs,
+      };
+      if (mode === 'dispatch') {
+        return {
+          kind: 'dispatch' as const,
+          dispatch: { binding, consumption: { consumptionId: 'cons-' + action.actionId, approvalId: 'approval/' + action.actionId,
+            actionId: action.actionId, decisionId: 'dec-1', commandId: 'cmd-1', consumedAtMs: Date.now() - 1, dispatchState: 'releasedUnconfirmed' } },
+        };
+      }
+      cardShown.resolve();
+      return {
+        kind: 'card' as const,
+        card: { version: 1, action: { binding, coverage: action.coverage,
+          bindingDigest: createHash('sha256').update(canonicalJson(binding)).digest('hex') },
+          approval: { approvalId: 'approval/' + action.actionId, actionId: action.actionId, itemId: 'card', state: 'pending' } },
+      };
+    },
+  });
+  await openRound1(h);
+
+  // 1. Real Node timers: a huge deadline > 24.8 days (2_147_483_647 ms) must not emit TimeoutOverflowWarning or fire at 1ms.
+  const warnings: Error[] = [];
+  const onWarning = (warning: Error) => warnings.push(warning);
+  process.on('warning', onWarning);
+  try {
+    await h.output({ type: 'control_request', request_id: 'hook-real-huge', request: {
+      subtype: 'hook_callback', callback_id: 'hook', tool_use_id: 'tool-real-huge',
+      input: { hook_event_name: 'PreToolUse', session_id: 'vendor-A', cwd: h.dir, transcript_path: '',
+        tool_name: 'Write', tool_use_id: 'tool-real-huge', tool_input: writeInput } } });
+    await h.store.update(state => {
+      const hook = (state.active as { preToolUse?: { vendorRequestId: string; deadlineMs: number }[] })
+        ?.preToolUse?.find(item => item.vendorRequestId === 'hook-real-huge');
+      if (hook) hook.deadlineMs = Date.now() + 60 * 86_400_000;
+    });
+    const waitReal = h.hooks()({ hook_event_name: 'PreToolUse', session_id: 'vendor-A', cwd: h.dir, transcript_path: '',
+      tool_name: 'Write', tool_use_id: 'tool-real-huge', tool_input: writeInput }, 'tool-real-huge', { signal: new AbortController().signal });
+    await cardShown.promise;
+    expect(await settledNow(waitReal)).toBe(false);
+    expect(warnings.filter(w => w.name === 'TimeoutOverflowWarning')).toEqual([]);
+    mode = 'dispatch';
+    h.session.permissions.changed({ kind: 'vendor', target: h.store.snapshot().active!.live.target, vendorRequestId: 'hook-real-huge', toolCallId: 'tool-real-huge' });
+    expect(await waitReal).toMatchObject({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } });
+    expect(warnings.filter(w => w.name === 'TimeoutOverflowWarning')).toEqual([]);
+  } finally {
+    process.off('warning', onWarning);
+  }
+
+  // 2. Fake timers while PreToolUse is actively parked on a pending card: advance >3h and >24.85 days without expiring or spurious admit.
+  vi.useFakeTimers();
+  try {
+    mode = 'card';
+    cardShown = Promise.withResolvers<void>();
+    await h.output({ type: 'control_request', request_id: 'hook-long', request: {
+      subtype: 'hook_callback', callback_id: 'hook', tool_use_id: 'tool-long',
+      input: { hook_event_name: 'PreToolUse', session_id: 'vendor-A', cwd: h.dir, transcript_path: '',
+        tool_name: 'Write', tool_use_id: 'tool-long', tool_input: writeInput } } });
+    await h.store.update(state => {
+      const hook = (state.active as { preToolUse?: { vendorRequestId: string; deadlineMs: number }[] })
+        ?.preToolUse?.find(item => item.vendorRequestId === 'hook-long');
+      if (hook) hook.deadlineMs = Date.now() + 60 * 86_400_000;
+    });
+    const admitsBeforeWait = admitCount;
+    const waitLong = h.hooks()({ hook_event_name: 'PreToolUse', session_id: 'vendor-A', cwd: h.dir, transcript_path: '',
+      tool_name: 'Write', tool_use_id: 'tool-long', tool_input: writeInput }, 'tool-long', { signal: new AbortController().signal });
+    await cardShown.promise;
+    let settled = false;
+    void waitLong.then(() => { settled = true; }, () => { settled = true; });
+    await vi.advanceTimersByTimeAsync(4 * 3600 * 1000);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(25 * 86_400_000);
+    expect(settled).toBe(false);
+    expect(admitCount).toBe(admitsBeforeWait + 1);
+    mode = 'dispatch';
+    h.session.permissions.changed({ kind: 'vendor', target: h.store.snapshot().active!.live.target, vendorRequestId: 'hook-long', toolCallId: 'tool-long' });
+    expect(await waitLong).toMatchObject({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' } });
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('keeps PreToolUse irreversible interception active under bypassPermissions while emitting no ownerAsk card for normal tools', async () => {
@@ -496,6 +665,7 @@ it('keeps PreToolUse irreversible interception active under bypassPermissions wh
     permissionMode: 'bypassPermissions',
     bindWrapperDispatch: () => token,
     admit: async action => {
+      if (action.tool === 'Read') return { kind: 'unlisted' as const };
       const worldId = action.request.target.round.role.worldId;
       const binding = {
         scope: 'world' as const, worldId,
@@ -538,14 +708,16 @@ it('keeps PreToolUse irreversible interception active under bypassPermissions wh
   expect(h.handshake.capabilities.ownerAskReply).toBeUndefined();
   await openRound1(h);
 
-  // Unlisted normal tool triggers no ownerAsk card.
-  await h.output({ type: 'control_request', request_id: 'normal-write', request: {
-    subtype: 'can_use_tool', tool_name: 'Write', tool_use_id: 'normal-tool', input: writeInput } });
-  const normalReport = h.all().find(r => r.kind === 'driver.approvalPending' && r.vendorRequestId === 'normal-write') as ApprovalPending;
+  // Unlisted normal tool passes PreToolUse silently without triggering an ownerAsk card.
+  const readInput = { file_path: h.dir + '/notes.txt' };
+  const readHook = { hook_event_name: 'PreToolUse' as const, session_id: 'vendor-A', cwd: h.dir, transcript_path: '',
+    tool_name: 'Read', tool_use_id: 'normal-tool', tool_input: readInput };
+  await h.output({ type: 'control_request', request_id: 'normal-read', request: {
+    subtype: 'hook_callback', callback_id: 'hook', tool_use_id: 'normal-tool', input: readHook } });
+  const normalReport = h.all().find(r => r.kind === 'driver.approvalPending' && r.vendorRequestId === 'normal-read') as ApprovalPending;
   expect(normalReport).toBeDefined();
   expect(normalReport).not.toHaveProperty('ownerAsk');
-  expect(await h.callbacks().permission({ requestId: 'normal-write', toolUseId: 'normal-tool', tool: 'Write',
-    input: writeInput, signal: new AbortController().signal })).toEqual({ behavior: 'allow' });
+  expect(await h.hooks()(readHook, 'normal-tool', { signal: new AbortController().signal })).toEqual({});
 
   // Irreversible Bash still goes through PreToolUse: denied when rejected, wrapped when approved.
   const hookReject = { hook_event_name: 'PreToolUse' as const, session_id: 'vendor-A', cwd: h.dir, transcript_path: '',

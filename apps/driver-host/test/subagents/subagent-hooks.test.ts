@@ -23,14 +23,14 @@ type AdmissionOption = ClaudeAdmission | ((action: ClaudeToolAction, signal: Abo
 
 // Round A launches a background subagent and ends; the subagent then asks for a git push.
 async function withHost(admission: AdmissionOption, work: (h: Awaited<ReturnType<typeof fixture>>) => Promise<void>,
-  bindWrapperDispatch?: () => string) {
+  bindWrapperDispatch?: () => string, permissionMode?: string) {
   const dir = await mkdtemp(join(tmpdir(), 'i27-claude-'));
   const spy = vi.spyOn(claudeReattach, 'attachClaude').mockImplementation((...args) => { attachSpy(...args); return {} as never; });
-  try { await work(await fixture(dir, admission, bindWrapperDispatch)); }
+  try { await work(await fixture(dir, admission, bindWrapperDispatch, permissionMode)); }
   finally { spy.mockRestore(); attachSpy.mockClear(); await rm(dir, { recursive: true, force: true }); }
 }
 
-async function fixture(dir: string, admission: AdmissionOption, bindWrapperDispatch?: () => string) {
+async function fixture(dir: string, admission: AdmissionOption, bindWrapperDispatch?: () => string, permissionMode?: string) {
   const tree = { launchId: 'launch', treeId: 'tree', treeGeneration: 1 };
   const store = await CheckpointFile.load(join(dir, 'checkpoint'), tree, 1, undefined, { testSkipSync: true });
   const vendorSessionId = store.snapshot().vendorSessionId;
@@ -54,6 +54,7 @@ async function fixture(dir: string, admission: AdmissionOption, bindWrapperDispa
       cwd: dir, tree, workspaceIdentity: { workspace: { ownerDeviceId: 'desk', rootId: 'work', relativePath: '.' }, fileId: '1', volumeId: '2' },
       accountRef: 'account', accountConfigVersion: '1', settingsVersion: '1', driverVersion: '0.3.316',
       executable: '/fixture/claude', model: 'model', systemPrompt: '',
+      ...(permissionMode !== undefined && { permissionMode }),
     }, { tree, header, output: (async function* () {})(), write: async () => {}, acknowledge: async () => {},
       hasUnreadOutput: () => false, detach: async () => {},
     }, { hooks: permissions.hooks, decide, modelUsageDifferences, flush });
@@ -116,14 +117,20 @@ it('records a background subagent hook after its round ended, pairs it with the 
   expect(await call(h, 'can-1', 'child-tool')).toEqual({ behavior: 'allow' });
   expect(h.decide).toHaveBeenCalledWith(h.target, expect.objectContaining({ requestId: 'can-1' }));
   await h.callbacks.answered('can-1', true);
-  // After both callbacks close, a subsequent unapproved can_use_tool is denied, while probeTool still sees the live call.
+  // Subsequent call from a still-live subagent relays instead of failing with parentEnded; only once the subagent ends is a call refused.
   await canUseTool(h, 'can-after', 'child-tool');
-  expect(await call(h, 'can-after', 'child-tool')).toEqual({ behavior: 'deny', message: '这一轮已经结束，后台子代理不能再调工具。' });
+  expect(h.reports()).toContainEqual(expect.objectContaining({ kind: 'driver.approvalPending', vendorRequestId: 'can-after', ownerAsk: true }));
+  expect(await call(h, 'can-after', 'child-tool')).toEqual({ behavior: 'allow' });
+  await h.callbacks.answered('can-after', true);
   expect(childToolLive(h.store.snapshot(), h.request, false)).toBe(true);
   expect(childToolLive(h.store.snapshot(), h.request, true)).toBe(false);
-  // The subagent ends: its call is no longer live.
+  // The subagent ends: its call is no longer live and late calls are refused.
+  await h.record({ type: 'assistant', uuid: 'c-ended', parent_tool_use_id: 'agent-call', message: { id: 'm-ended', model: 'model', role: 'assistant',
+    content: [{ type: 'tool_use', id: 'child-tool-ended', name: 'Bash', input: h.input }] } });
   await h.record({ type: 'system', subtype: 'task_notification', uuid: 'n-1', task_id: 'task-1', tool_use_id: 'agent-call', status: 'completed', summary: 'done', output_file: '' });
   expect(childToolLive(h.store.snapshot(), h.request, false)).toBe(false);
+  await canUseTool(h, 'can-ended', 'child-tool-ended');
+  expect(await call(h, 'can-ended', 'child-tool-ended')).toEqual({ behavior: 'deny', message: '这一轮已经结束，后台子代理不能再调工具。' });
 }));
 
 it('withdraws a cancelled hook and refuses a call the engine denied with the coded sentence', () => withHost({ kind: 'denied', reason: 'childStopped' }, async h => {
@@ -139,27 +146,29 @@ it('withdraws a cancelled hook and refuses a call the engine denied with the cod
   await h.record({ type: 'control_request', request_id: 'hook-2', request: { subtype: 'hook_callback', callback_id: 'hook', tool_use_id: 'child-tool', input: h.hook } });
   await h.record({ type: 'control_cancel_request', request_id: 'hook-2' });
   expect(replies(h, 'hook-2')).toEqual(['cancelled']);
+  // While the child still lives, can_use_tool relays to owner; once stopped/completed, it is denied.
   await canUseTool(h, 'can-after-cancel', 'child-tool');
-  expect(await call(h, 'can-after-cancel', 'child-tool')).toEqual({ behavior: 'deny', message: '这一轮已经结束，后台子代理不能再调工具。' });
+  expect(await call(h, 'can-after-cancel', 'child-tool')).toEqual({ behavior: 'allow' });
+  await h.record({ type: 'system', subtype: 'task_notification', uuid: 'n-stop', task_id: 'task-1', tool_use_id: 'agent-call', status: 'completed', summary: 'stopped', output_file: '' });
+  await canUseTool(h, 'can-after-stop', 'child-tool');
+  expect(await call(h, 'can-after-stop', 'child-tool')).toEqual({ behavior: 'deny', message: '这一轮已经结束，后台子代理不能再调工具。' });
 }));
 
-it('records the CLI\'s own turn on the ended round, refuses its tool call, and meters it on that round', () => withHost({ kind: 'unlisted' }, async h => {
+it('records the CLI\'s own turn on the ended round, relays its PreToolUse through admit, and meters it on that round', () => withHost({ kind: 'unlisted' }, async h => {
   await h.record({ type: 'system', subtype: 'task_notification', uuid: 'n-1', task_id: 'task-1', tool_use_id: 'agent-call', status: 'completed', summary: 'done', output_file: '' });
   await h.record({ type: 'assistant', uuid: 'w-1', parent_tool_use_id: null, message: { id: 'm-3', model: 'model', role: 'assistant',
     content: [{ type: 'text', text: 'The push finished.' }, { type: 'tool_use', id: 'self-tool', name: 'Bash', input: h.input }] } });
   expect(h.reports()).toContainEqual(expect.objectContaining({ kind: 'driver.activity', target: h.target,
     body: '岗位在这一轮结束后自己醒来说了话，这次没有接成新的一轮，说的话记在这一轮里。' }));
   expect(h.reports()).toContainEqual(expect.objectContaining({ kind: 'driver.activity', target: h.target, body: 'The push finished.' }));
-  // A tool call in that turn: no round adopted it.
+  // A tool call in an non-blocked self-wake turn relays through PreToolUse/admit instead of being refused as vendorTurnNotAdopted.
   await h.record({ type: 'control_request', request_id: 'self-hook', request: { subtype: 'hook_callback', callback_id: 'hook', tool_use_id: 'self-tool',
     input: { ...h.hook, tool_use_id: 'self-tool', agent_id: undefined } } });
-  expect(h.reports()).toContainEqual(expect.objectContaining({ kind: 'driver.activity', target: h.target,
-    body: JSON.stringify({ vendorRequestId: 'self-hook', reason: '这次是你自己醒来的回合，没有接成新的一轮，工具调用未执行。' }) }));
-  const pre = await h.callbacks.hooks.PreToolUse[0].hooks[0]!({ ...h.hook, tool_use_id: 'self-tool' }, 'self-tool', { signal: new AbortController().signal });
-  expect(pre).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny',
-    permissionDecisionReason: '这次是你自己醒来的回合，没有接成新的一轮，工具调用未执行。' } });
-  expect(h.admit).not.toHaveBeenCalled();
-  await h.callbacks.answered('self-hook', true);
+  expect(h.reports()).toContainEqual(expect.objectContaining({ kind: 'driver.approvalPending', vendorRequestId: 'self-hook', toolCallId: 'self-tool' }));
+  const pre = await h.callbacks.hooks.PreToolUse[0].hooks[0]!({ ...h.hook, tool_use_id: 'self-tool', agent_id: undefined }, 'self-tool', { signal: new AbortController().signal });
+  expect(pre).toEqual({});
+  expect(h.admit).toHaveBeenCalledWith(expect.objectContaining({ request: expect.objectContaining({ vendorRequestId: 'self-hook' }) }), expect.anything());
+  expect(replies(h, 'self-hook')).toEqual(['acknowledged']);
 
   await h.record({ type: 'result', subtype: 'success', uuid: 'r-self', result: 'The push finished.', modelUsage: usage(15, 8), usage: {},
     duration_ms: 1, duration_api_ms: 1, is_error: false, num_turns: 1, total_cost_usd: 0, permission_denials: [] });
@@ -184,7 +193,7 @@ it('records the CLI\'s own turn on the ended round, refuses its tool call, and m
 
 it('answers a can_use_tool the old host refused, after a takeover, so it is cleared', () => withHost({ kind: 'unlisted' }, async h => {
   await childAsks(h);
-  // No answered PreToolUse precedes it: the host refuses it at record time.
+  // No answered PreToolUse precedes it under bypassPermissions: the host refuses it at record time.
   await canUseTool(h, 'can-x', 'child-tool');
   h.takeover();
   expect(await call(h, 'can-x', 'child-tool')).toEqual({ behavior: 'deny', message: '这一轮已经结束，后台子代理不能再调工具。' });
@@ -194,7 +203,7 @@ it('answers a can_use_tool the old host refused, after a takeover, so it is clea
   expect(await call(h, 'can-x', 'child-tool')).toBeNull();
   await h.record({ type: 'control_response', response: { subtype: 'success', request_id: 'init-1', pending_permission_requests: [] } }, 'init-1');
   expect(replies(h, 'hook-1')).toEqual(['disconnected']);
-}));
+}, undefined, 'bypassPermissions'));
 
 it('reconciles only the old host\'s callbacks on initialize, and keeps an answered PreToolUse for its can_use_tool', () => withHost({ kind: 'unlisted' }, async h => {
   const signal = new AbortController().signal;
@@ -207,7 +216,7 @@ it('reconciles only the old host\'s callbacks on initialize, and keeps an answer
   await h.record({ type: 'control_response', response: { subtype: 'success', request_id: 'init-1', pending_permission_requests: [] } }, 'init-1');
   expect(replies(h, 'hook-waiting')).toEqual(['disconnected']);
   expect(replies(h, 'hook-new')).toEqual([]);
-  // Disconnected hook-waiting can no longer be approved through can_use_tool.
+  // Disconnected hook-waiting can no longer be approved through can_use_tool under bypassPermissions.
   await canUseTool(h, 'can-waiting', 'tool-waiting');
   expect(await call(h, 'can-waiting', 'tool-waiting')).toEqual({ behavior: 'deny', message: '这一轮已经结束，后台子代理不能再调工具。' });
   // The answered call's can_use_tool arrives after the reply and still goes to the owner's decision.
@@ -218,7 +227,7 @@ it('reconciles only the old host\'s callbacks on initialize, and keeps an answer
   // hook-new survived takeover and still reaches admit when invoked.
   expect(await h.callbacks.hooks.PreToolUse[0].hooks[0]!({ ...h.hook, tool_use_id: 'tool-new' }, 'tool-new', { signal })).toEqual({});
   expect(h.admit).toHaveBeenLastCalledWith(expect.objectContaining({ request: expect.objectContaining({ vendorRequestId: 'hook-new' }) }), expect.anything());
-}));
+}, undefined, 'bypassPermissions'));
 
 it('refuses a late call of the ended round while the next round runs', () => withHost({ kind: 'unlisted' }, async h => {
   // The subagent's call is recorded on A; then the subagent finishes, so the call's callback arrives late.
@@ -272,3 +281,44 @@ it('accepts the can_use_tool of an allowed direct git call that carries the wrap
     expect(h.decide).toHaveBeenCalledTimes(1);
   }, () => token);
 });
+
+it('treats non-blocked self-wake PreToolUse and admitted wrapper probes as live in childToolLive, and rejects blocked or superseded turns', () => withHost({ kind: 'unlisted' }, async h => {
+  await h.record({ type: 'system', subtype: 'task_notification', uuid: 'n-sw', task_id: 'task-1', tool_use_id: 'agent-call', status: 'completed', summary: 'done', output_file: '' });
+  await h.record({ type: 'assistant', uuid: 'w-sw', parent_tool_use_id: null, message: { id: 'm-sw', model: 'model', role: 'assistant',
+    content: [{ type: 'tool_use', id: 'sw-tool', name: 'Bash', input: h.input }] } });
+  await h.record({ type: 'control_request', request_id: 'sw-hook', request: { subtype: 'hook_callback', callback_id: 'hook', tool_use_id: 'sw-tool',
+    input: { ...h.hook, tool_use_id: 'sw-tool', agent_id: undefined } } });
+  const swRequest = { kind: 'vendor', target: h.target, vendorRequestId: 'sw-hook', toolCallId: 'sw-tool' };
+
+  // Pending self-wake hook is live (both before decline and under declined: 'openFailed').
+  expect(childToolLive(h.store.snapshot(), swRequest, true)).toBe(true);
+  await h.store.update(state => {
+    state.selfWake = { ...state.selfWake, turn: { id: 'sw-turn', keys: [], declined: 'openFailed' } };
+  });
+  expect(childToolLive(h.store.snapshot(), swRequest, true)).toBe(true);
+
+  // Blocked decline reasons refuse pending self-wake probe.
+  for (const blocked of ['treeChanged', 'roleChanged', 'handoff'] as const) {
+    await h.store.update(state => { state.selfWake!.turn!.declined = blocked; });
+    expect(childToolLive(h.store.snapshot(), swRequest, true)).toBe(false);
+  }
+  await h.store.update(state => { state.selfWake!.turn!.declined = 'openFailed'; });
+
+  // Once admitted (or even after can_use_tool cleans up the hook entry), pending=false wrapper check stays live.
+  expect(await h.callbacks.hooks.PreToolUse[0].hooks[0]!({ ...h.hook, tool_use_id: 'sw-tool', agent_id: undefined }, 'sw-tool', { signal: new AbortController().signal })).toEqual({});
+  expect(childToolLive(h.store.snapshot(), swRequest, true)).toBe(false);
+  expect(childToolLive(h.store.snapshot(), swRequest, false)).toBe(true);
+
+  await h.store.update(state => {
+    for (const k of Object.keys(state.childPermissions ?? {})) delete state.childPermissions![k];
+    if (state.childPermissions && !Object.keys(state.childPermissions).length) delete state.childPermissions;
+  });
+  expect(childToolLive(h.store.snapshot(), swRequest, false)).toBe(true);
+
+  // If the seat changed/superseded onto a new active round, self-wake wrapper probe returns false.
+  await h.store.update(state => {
+    state.active = { live: { target: { ...h.target, round: { ...h.target.round, attemptId: 'B', roundId: 'round-B' } }, consumptionId: 'c-B', pendingRequests: [] },
+      openRequestId: 'open-B', promptId: '00000000-0000-4000-8000-00000000000b', messageIds: ['m-B'], accepted: true, consumed: true, model: 'model', accountRef: 'account', usage: {} };
+  });
+  expect(childToolLive(h.store.snapshot(), swRequest, false)).toBe(false);
+}));

@@ -465,6 +465,8 @@
         "basis": {"description": "ownerAnswer: the owner answered a question the Agent asked under its own permission mode.", "type": "string", "enum": ["ownerDecision", "notListed", "ownerAnswer", "expired", "cancelled", "invalid"]},
         "decisionId": {"type": "string", "minLength": 1},
         "decision": {"type": "string", "enum": ["allow", "deny"]},
+        "optionId": {"type": "string", "minLength": 1},
+        "message": {"type": "string"},
         "child": {"$ref": "driver.json#/definitions/SubagentRef"}
       },
       "required": ["kind", "toolCallId", "actionId", "basis", "decision"],

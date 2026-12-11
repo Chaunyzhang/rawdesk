@@ -59,6 +59,7 @@ it.each([
     expect(launch.mock.calls[0]![0].args).not.toContain('--safe-mode');
     expect(launchArgs).toEqual([
       ...(apiBudget ? ['--max-budget-usd=' + apiBudget.remainingUsd] : []), '--disallowedTools=AskUserQuestion', '--setting-sources=', '--strict-mcp-config',
+      '--permission-mode=bypassPermissions', '--allow-dangerously-skip-permissions',
       '--system-prompt-snapshot', 'off', '--replay-user-messages', '--settings', '{"autoMemoryEnabled":false}',
     ]);
     expect(JSON.stringify(launchArgs)).not.toContain(prompt);

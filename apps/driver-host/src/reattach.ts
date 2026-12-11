@@ -13,7 +13,8 @@ import * as claudeReattach from '@rawdesk/driver-claude/reattach';
 import type { AttachedPipe } from '@rawdesk/driver-claude/reattach';
 import { claudeDriverVersion, type PermissionCall, type PermissionDecision, type SessionConfig } from '@rawdesk/driver-claude/sdk';
 import { CheckpointFile, childRequestKey, claudeRequests, dropApprovedPreToolUse, dropOwnerAnswer, enqueueHarnessReport, enqueue,
-  hasApprovedPreToolUse, reconcileResultUsage, waitingClaudeHook, type ModelUsageDifferences, type SessionCheckpoint } from './checkpoint.js';
+  hasApprovedPreToolUse, reconcileResultUsage, saveApprovalOptions, waitingClaudeHook, type ModelUsageDifferences,
+  type SessionCheckpoint } from './checkpoint.js';
 import { denialText } from './subagent-text.js';
 import { answeredClaudeRequest, claudeControlRequest, claudeSelfWake, moveBackgroundRequests, recordClaudeReports, reportSession,
   withdrawClaudeRequests } from './child-observations.js';
@@ -33,6 +34,11 @@ export class SessionHandoff {
   private readonly ended = Promise.withResolvers<void>();
 
   constructor(private store: CheckpointFile, private pipe: Pick<AttachedPipe, 'hasUnreadOutput' | 'detach'>) {}
+
+  wake() {
+    this.changed.resolve();
+    this.changed = Promise.withResolvers<void>();
+  }
 
   disconnect(reason: unknown) {
     if (this.signal.aborted) return;
@@ -242,6 +248,11 @@ export function reattachSession(store: CheckpointFile, verified: TreeIdentityRep
             hasApprovedPreToolUse(state, round.live.target.round.attemptId, toolCallId, digest) } : baseConfig;
           const reports = translateClaudeControlLine(round, applied, line, frame.sequence, observedAtMs,
             round ? reading => reconcileResultUsage(state, round.live.consumptionId, reading, ports.modelUsageDifferences) : undefined, state);
+          for (const report of reports) {
+            if (report.kind === 'driver.approvalPending' && report.options?.length) {
+              saveApprovalOptions(state, childRequestKey(report.target, report.vendorRequestId), report.options);
+            }
+          }
           if (reports.some(report => report.kind === 'driver.terminal')) moveBackgroundRequests(state, opening?.session, asks);
           recordClaudeReports(state, reports, line, frame.sequence, opening?.session);
           if (reports.some(report => report.kind === 'driver.terminal')) delete state.active;

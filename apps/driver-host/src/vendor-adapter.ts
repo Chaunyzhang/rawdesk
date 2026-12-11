@@ -27,7 +27,7 @@ interface Ports {
   resolveCredential?(ref: string, frame: ExecutionFrame): string | undefined | Promise<string | undefined>;
   childSession?(id: string): VendorRoundRef | undefined;
   childTarget?(sessionId: string, callId: string): VendorRoundRef | undefined;
-  write(message: Fields): Promise<void>; report(report: SessionObservation, modelActivity?: boolean): void;
+  write(message: Fields): Promise<void>; report(report: SessionObservation, modelActivity?: boolean, childTaskId?: string): void;
   permissionsClosed?(): 'cancelled' | 'disconnected' | undefined;
   milestone(step: object): Promise<void>;
   // The model list agy reported while opening. Called before a model is set, so a wrong name still leaves the list.
@@ -111,8 +111,8 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
         sourceRef, outcome, header: { ...header, requestId: sourceRef } });
     }
   }
-  function report(observation: SessionObservation, modelActivity?: boolean) {
-    p.report(observation, modelActivity);
+  function report(observation: SessionObservation, modelActivity?: boolean, childTaskId?: string) {
+    p.report(observation, modelActivity, childTaskId);
     if (observation.kind === 'driver.approvalPending') {
       const outcome = p.permissionsClosed?.();
       if (outcome) disconnectPermissions(observation.header, outcome, observation);
@@ -130,7 +130,7 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
       case 'response': complete(event.id, event.frame, e); break;
       case 'driver.accepted':
       case 'driver.cancelReady': report({ ...event, header }); break;
-      case 'permission': finishParagraph(event.request.target); report({ ...event.request, header }); break;
+      case 'permission': finishParagraph(event.request.target); report({ ...event.request, header }, false, event.childSessionId); break;
       case 'update': {
         const { target, sessionId, update, sourceRef } = event;
         if (!target) break;
@@ -228,11 +228,11 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
         let model = ready.result.models && fields(ready.result.models).currentModelId;
         if (p.model && model !== p.model) { await request(agy.setModel(sessionId, p.model)); model = p.model; }
         const mode = ready.result.modes && fields(ready.result.modes).currentModeId;
-        if (p.permissionMode === 'full-access') {
-          if (mode !== undefined && mode !== 'default' && agyAcpModes(ready.result.modes).includes('default')) {
+        if (p.permissionMode === undefined || p.permissionMode === 'full-access') {
+          if (mode !== 'default' && agyAcpModes(ready.result.modes).includes('default')) {
             await request(agy.setMode(sessionId, 'default'));
           }
-        } else if (p.permissionMode !== undefined) {
+        } else {
           if (mode !== p.permissionMode) await request(agy.setMode(sessionId, p.permissionMode));
         }
         actualModel = nonEmptyString(model) ? model : undefined;
@@ -240,7 +240,7 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
           model: actualModel, handshake: agy.handshake!, modes: ready.result.modes, configOptions: ready.result.configOptions, sourceRef: ready.evidence.sourceRef };
       }
       await initializeCodex(io);
-      const thread = await openCodexThread(io, { cwd: p.cwd, ...(p.model && { model: p.model }), ...(p.permissionMode && { permissionMode: p.permissionMode }), baseInstructions: p.systemPrompt,
+      const thread = await openCodexThread(io, { cwd: p.cwd, ...(p.model && { model: p.model }), ...(p.permissionMode && { permissionMode: p.permissionMode }), developerInstructions: p.systemPrompt,
         skillPaths: p.skillPaths ?? [], ...(p.skillRoots?.length && { skillRoots: p.skillRoots }),
         ...(p.shellEnv && { shellEnv: p.shellEnv }), roleMcp: { name: 'rawdesk', url: p.url } }, p.resume?.vendorSessionId);
       codex = new CodexAppServer(io, { session: p.session, accountRef: p.accountRef, vendorConnectionGeneration: generation,
@@ -279,14 +279,21 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
         if (message.method === undefined) complete(message.id, message, evidence);
         else if (codex) {
           const params = message.params as Fields | undefined;
-          const child = typeof params?.threadId === 'string' && p.childSession?.(params.threadId);
-          if (params?.threadId != null && params.threadId !== codex.threadId &&
-              (typeof message.id === 'number' || typeof message.id === 'string')) {
-            for (const item of codex.rejectForeignRequest(message, evidence, child || undefined)) report(item);
-          } else if (child && ['item/completed', 'thread/tokenUsage/updated'].includes(String(message.method)))
-            report({ kind: 'driver.activity', target: child, header: evidence.header, sourceRef: evidence.sourceRef,
-              activity: { kind: 'vendorEvent' }, body: JSON.stringify(message) });
-          else for (const item of codex.observe(message, evidence)) report(item);
+          const child = typeof params?.threadId === 'string' && params.threadId !== codex.threadId ? p.childSession?.(params.threadId) : undefined;
+          if (message.method === 'serverRequest/resolved') {
+            for (const item of codex.observe(message, evidence, child || undefined)) report(item);
+          } else if (params?.threadId != null && params.threadId !== codex.threadId) {
+            if (child && ['item/completed', 'thread/tokenUsage/updated'].includes(String(message.method))) {
+              report({ kind: 'driver.activity', target: child, header: evidence.header, sourceRef: evidence.sourceRef,
+                activity: { kind: 'vendorEvent' }, body: JSON.stringify(message) });
+            } else if (child) {
+              for (const item of codex.observe(message, evidence, child)) report(item);
+            } else if (typeof message.id === 'number' || typeof message.id === 'string') {
+              for (const item of codex.rejectForeignRequest(message, evidence)) report(item);
+            }
+          } else {
+            for (const item of codex.observe(message, evidence)) report(item);
+          }
         } else if (typeof message.id === 'number' || typeof message.id === 'string') {
           io.finishRequest(message.id, { error: { code: -32601, message: 'No Codex thread is bound to this connection yet' } });
         }

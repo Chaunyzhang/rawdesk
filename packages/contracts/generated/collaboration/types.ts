@@ -816,16 +816,21 @@ export type InboxItem = {
  * Original tool call reference and full input for an execution.permissionPending card, so
  * the owner can inspect the complete request and jump straight to the round and tool call.
  *
- * Original tool call identity and full input attached to an execution.permissionPending
- * card.
+ * Original tool call identity, full input, and vendor-offered approval options attached to
+ * an execution.permissionPending card.
  */
 export type PermissionRequestRef = {
-    child?:          SubagentRef;
-    input:           { [key: string]: unknown };
-    round:           RoundRef;
-    toolCallId:      string;
-    toolName:        string;
-    vendorRequestId: string;
+    blockedPath?:     string;
+    child?:           SubagentRef;
+    description?:     string;
+    input:            { [key: string]: unknown };
+    options?:         [ApprovalOption, ...ApprovalOption[]];
+    round:            RoundRef;
+    supportsMessage?: boolean;
+    title?:           string;
+    toolCallId:       string;
+    toolName:         string;
+    vendorRequestId:  string;
 }
 
 /**
@@ -839,6 +844,19 @@ export type SubagentRef = {
     taskGeneration:        number;
     taskId:                string;
 }
+
+/**
+ * Verbatim approval choice offered by a vendor for an approval request.
+ */
+export type ApprovalOption = {
+    description?: string;
+    kind:         OptionKind;
+    label:        string;
+    optionId:     string;
+    payload?:     { [key: string]: unknown };
+}
+
+export type OptionKind = "allow_once" | "allow_always" | "reject_once" | "reject_always" | "cancel";
 
 export type Resolution = "answered" | "withdrawn";
 

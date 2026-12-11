@@ -58,8 +58,8 @@ it('puts every permission request from Codex asking modes to the owner without g
   expect(codexAsksOwner('read-only')).toBe(true);
 });
 
-it('passes native sandbox and approvalPolicy without approvalsReviewer to openCodexThread', async () => {
-  const settings = { cwd: '/work', model: 'gpt-5', baseInstructions: 'work', skillPaths: [],
+it('passes native sandbox, approvalPolicy, and developerInstructions without approvalsReviewer to openCodexThread', async () => {
+  const settings = { cwd: '/work', model: 'gpt-5', developerInstructions: 'work', skillPaths: [],
     roleMcp: { name: 'role', url: 'http://127.0.0.1:1234/mcp' } };
   for (const [permissionMode, sandbox, approvalPolicy] of [
     [undefined, 'danger-full-access', 'never'],
@@ -69,8 +69,11 @@ it('passes native sandbox and approvalPolicy without approvalsReviewer to openCo
   ] as const) {
     const { io } = codexRig(permissionMode);
     await openCodexThread(io, { ...settings, ...(permissionMode && { permissionMode }) });
-    expect(io.request).toHaveBeenCalledWith('thread/start', expect.objectContaining({ approvalPolicy, sandbox }));
+    expect(io.request).toHaveBeenCalledWith('thread/start', expect.objectContaining({
+      approvalPolicy, sandbox, developerInstructions: 'work',
+    }));
     const params = vi.mocked(io.request).mock.calls.at(-1)![1] as Record<string, unknown>;
+    expect(params).not.toHaveProperty('baseInstructions');
     expect(params).not.toHaveProperty('approvalsReviewer');
   }
 });
@@ -108,4 +111,83 @@ it('stamps ownerAsk on every approval request in asking modes and rejects forged
     intent: { kind: 'permissionReply', actionId: 'act-2', toolCallId: noMode.toolCallId, decision: 'allow', basis: 'ownerAnswer' } };
   defaultRig.grant(forged, { permission: { basis: 'ownerAnswer', request: { ...noMode, ownerAsk: true } } });
   await expect(defaultRig.driver.execute(forged)).rejects.toThrow('ACCESS_DENIED');
+});
+
+it('relays verbatim Codex multi-option choices across commandExecution, fileChange, and permissions requests and never sends baseInstructions', async () => {
+  const { io } = codexRig('auto');
+  await openCodexThread(io, { cwd: '/work', model: 'gpt-5', developerInstructions: 'keep built-in instructions',
+    skillPaths: [], roleMcp: { name: 'role', url: 'http://127.0.0.1:1/mcp' } });
+  const startCall = vi.mocked(io.request).mock.calls[0]!;
+  expect(startCall[1]).toHaveProperty('developerInstructions', 'keep built-in instructions');
+  expect(startCall[1]).not.toHaveProperty('baseInstructions');
+
+  const execAmend = { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['git', 'status'] } };
+  const netAmend = { applyNetworkPolicyAmendment: { network_policy_amendment: { action: 'allow', host: 'api.github.com' } } };
+  const rig = codexRig('auto');
+  const cmdFrame = {
+    id: 'cmd-multi', method: 'item/commandExecution/requestApproval',
+    params: {
+      threadId: 'thread-1', turnId: 'turn-1', itemId: 'call-multi',
+      command: 'curl https://api.github.com', reason: 'needs network',
+      availableDecisions: ['accept', 'acceptForSession', execAmend, netAmend, 'decline', 'cancel'],
+    },
+  };
+  const [cmdReport] = rig.driver.observe(cmdFrame, evidence) as [ApprovalPending];
+  expect(cmdReport).toMatchObject({
+    kind: 'driver.approvalPending', ownerAsk: true, supportsMessage: false,
+    title: 'curl https://api.github.com', description: 'needs network',
+    options: [
+      { optionId: 'accept', kind: 'allow_once' },
+      { optionId: 'acceptForSession', kind: 'allow_always' },
+      { optionId: 'acceptWithExecpolicyAmendment', kind: 'allow_always', payload: { decision: execAmend } },
+      { optionId: 'applyNetworkPolicyAmendment:3', kind: 'allow_always', payload: { decision: netAmend } },
+      { optionId: 'decline', kind: 'reject_once' },
+      { optionId: 'cancel', kind: 'cancel' },
+    ],
+  });
+  const replyFrame: ExecutionFrame = {
+    kind: 'harness.execute', header, session, target, permit,
+    originalRequestId: cmdReport.vendorRequestId, parameterDigest: cmdReport.parameterDigest,
+    intent: { kind: 'permissionReply', actionId: 'act-net', toolCallId: cmdReport.toolCallId,
+      decision: 'allow', basis: 'ownerAnswer', optionId: 'applyNetworkPolicyAmendment:3' },
+  };
+  rig.grant(replyFrame, { permission: { basis: 'ownerAnswer', request: cmdReport } });
+  await rig.driver.execute(replyFrame);
+  expect(rig.io.respond).toHaveBeenLastCalledWith('cmd-multi', { decision: netAmend });
+
+  // fileChange with grantRoot + cancel option
+  const fcRig = codexRig('auto');
+  const [fcReport] = fcRig.driver.observe({
+    id: 'fc-1', method: 'item/fileChange/requestApproval',
+    params: { threadId: 'thread-1', turnId: 'turn-1', itemId: 'fc-call', reason: 'write outside workspace', grantRoot: '/tmp/out' },
+  }, evidence) as [ApprovalPending];
+  expect(fcReport).toMatchObject({ blockedPath: '/tmp/out', supportsMessage: false });
+  expect(fcReport.options?.map(o => o.optionId)).toEqual(['accept', 'acceptForSession', 'decline', 'cancel']);
+  const fcCancel: ExecutionFrame = {
+    kind: 'harness.execute', header, session, target, permit,
+    originalRequestId: fcReport.vendorRequestId, parameterDigest: fcReport.parameterDigest,
+    intent: { kind: 'permissionReply', actionId: 'act-fc', toolCallId: fcReport.toolCallId,
+      decision: 'deny', basis: 'ownerAnswer', optionId: 'cancel' },
+  };
+  fcRig.grant(fcCancel, { permission: { basis: 'ownerAnswer', request: fcReport } });
+  await fcRig.driver.execute(fcCancel);
+  expect(fcRig.io.respond).toHaveBeenLastCalledWith('fc-1', { decision: 'cancel' });
+
+  // item/permissions/requestApproval: turn vs session scope vs decline
+  const permRig = codexRig('read-only');
+  const requestedPerms = { network: { allowedHosts: ['api.github.com'] } };
+  const [permReport] = permRig.driver.observe({
+    id: 'perm-1', method: 'item/permissions/requestApproval',
+    params: { threadId: 'thread-1', turnId: 'turn-1', itemId: 'perm-call', reason: 'network access', permissions: requestedPerms },
+  }, evidence) as [ApprovalPending];
+  expect(permReport.options?.map(o => o.optionId)).toEqual(['grantTurn', 'grantSession', 'decline']);
+  const permSession: ExecutionFrame = {
+    kind: 'harness.execute', header, session, target, permit,
+    originalRequestId: permReport.vendorRequestId, parameterDigest: permReport.parameterDigest,
+    intent: { kind: 'permissionReply', actionId: 'act-perm', toolCallId: permReport.toolCallId,
+      decision: 'allow', basis: 'ownerAnswer', optionId: 'grantSession' },
+  };
+  permRig.grant(permSession, { permission: { basis: 'ownerAnswer', request: permReport } });
+  await permRig.driver.execute(permSession);
+  expect(permRig.io.respond).toHaveBeenLastCalledWith('perm-1', { permissions: requestedPerms, scope: 'session' });
 });

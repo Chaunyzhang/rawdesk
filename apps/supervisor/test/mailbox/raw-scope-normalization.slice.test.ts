@@ -84,7 +84,7 @@ macTest('normalizes raw agent selection from a node scope onto world scope, emit
       occupancyGeneration: 0,
     }, 0)).rejects.toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
 
-    // Reminder clears and queued node mail runs in a real child process, replies cleanly, bills the node, and omits node rules.
+    // Reminder clears and queued node mail runs in a real child process, replies cleanly, bills the world, and omits node rules.
     const round1 = await f.waitUntil('RAW round 1 completed and reminder cleared', async () => {
       const [sys, rounds, chat] = await Promise.all([
         f.query('system.messages', f.world, {}) as Promise<{ messages: Array<Record<string, any>> }>,
@@ -106,8 +106,10 @@ macTest('normalizes raw agent selection from a node scope onto world scope, emit
       includeAccountLimits: true,
       consumptionId: 'round/' + round1.r1.round.attemptId,
     }) as { node?: { used: number }; world: { used: number }; consumption?: { postings: Array<{ scope: { kind: string; scopeId: string } }> } };
-    expect(budgetAfterRound1.node?.used).toBeGreaterThan(0);
-    expect(budgetAfterRound1.consumption?.postings.some(p => p.scope.kind === 'node' && p.scope.scopeId === ids.nodeId)).toBe(true);
+    expect(budgetAfterRound1.world.used).toBeGreaterThan(0);
+    expect(budgetAfterRound1.node?.used ?? 0).toBe(0);
+    expect(budgetAfterRound1.consumption?.postings.some(p => p.scope.kind === 'world' && p.scope.scopeId === f.world.worldId)).toBe(true);
+    expect(budgetAfterRound1.consumption?.postings.some(p => p.scope.kind === 'node')).toBe(false);
 
     const initFrame = f.frames('claude').find(frame => frame.kind === 'initialize');
     expect(String(initFrame?.appendSystemPrompt ?? '')).not.toContain(NODE_PRIVATE_RULE);

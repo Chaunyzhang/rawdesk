@@ -202,8 +202,9 @@ export class ClaudePermissions {
     const armTimer = (deadlineMs: number) => {
       clearTimeout(timer);
       expiresAtMs = deadlineMs;
+      if (deadlineMs >= Number.MAX_SAFE_INTEGER) return;
       const remaining = deadlineMs - Date.now();
-      if (remaining > 0) timer = setTimeout(() => armTimer(deadlineMs), remaining);
+      if (remaining > 0) timer = setTimeout(() => armTimer(deadlineMs), Math.min(2_147_483_647, remaining));
       else expiry.abort();
     };
     armTimer(expiresAtMs);

@@ -120,7 +120,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     const original = JSON.parse(readFileSync(join(process.cwd(), 'old-effect'), 'utf8'));
     let oldAlive = true;
     try { process.kill(original.pid, 0); } catch (error) { if (error.code === 'ESRCH') oldAlive = false; else throw error; }
-    log('resume-ownership', { oldAlive, old: original.pid, current: process.pid, thread, grants: grants(), prompt: params.baseInstructions });
+    log('resume-ownership', { oldAlive, old: original.pid, current: process.pid, thread, grants: grants(), prompt: params.developerInstructions });
   }
   if (method === 'thread/start' || method === 'thread/resume') return response({ thread: { id: thread, path: join(process.cwd(), thread), cliVersion: 'fake-codex' }, model: params.model, cwd: params.cwd });
   if (method === 'session/resume' || method === 'session/load') {

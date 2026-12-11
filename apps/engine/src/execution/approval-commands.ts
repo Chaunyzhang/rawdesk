@@ -8,8 +8,8 @@ import { isDeepStrictEqual } from 'node:util';
 import type { BroadcastChannel } from 'node:worker_threads';
 import { approvalIdFor, approvalRef, matchesRule, rules } from '@rawdesk/approvals/decision';
 import {
-  childRequestLiveness, executeApprovalOwnerChange, readApprovalCard, recheckManagedApproval, refreshManagedApproval,
-  requestApprovalHandler, type ChildDenial, type LookupManagedAction,
+  executeApprovalOwnerChange, readApprovalCard, recheckManagedApproval, refreshManagedApproval,
+  requestApprovalHandler, retainedRequestLiveness, type ChildDenial, type LookupManagedAction,
 } from '@rawdesk/command-runtime/managed-action';
 import type { AuthenticatedCaller, TransactionPort } from '@rawdesk/command-runtime/ports';
 import type { AccountReport } from '@rawdesk/contracts/driver';
@@ -64,27 +64,28 @@ function originalTool(tx: ApprovalReader, source: ManagedToolSource, id: string)
   const frozen = source.credentialRef && intent.credentials.find(([ref]) => ref === source.credentialRef);
   if (source.credentialRef && !frozen) return;
   const owner = readExecutionScope(tx.world.worldId, attempt.binding);
-  // A background subagent's call keeps its ended round while the subagent and the seat stay live.
-  const child = request.kind === 'vendor' && tx.readRow({ domain: 'execution.providerRequest',
-    id: JSON.stringify([round.attemptId, request.vendorRequestId]) })?.value.child ? request : undefined;
+  // A background subagent's or live self-wake turn's call keeps its ended round while the seat and tree stay live.
+  const reqRow = request.kind === 'vendor' ? tx.readRow({ domain: 'execution.providerRequest',
+    id: JSON.stringify([round.attemptId, request.vendorRequestId]) })?.value : undefined;
+  const retained = request.kind === 'vendor' && (reqRow?.child || reqRow?.selfWake) ? request : undefined;
   return { binding: { ...binding, ...owner, originalAction: { ...owner, sourceId: id, originalRef, round, holder: intent.execution,
     commandId: intent.commandId, causeId: intent.causeId, settingsVersion: attempt.binding.settingsVersion },
     execution: intent.execution,
     mailbox: { role: round.role, conversationId: intent.conversationId, messageId: 'approval.mail/' + id } },
     ...(frozen && { credential: { credentialRef: frozen[0], version: frozen[1] } }), coverage: source.coverage,
-    ...(child && { childAttempt(reader: ApprovalReader) {
-      const live = childRequestLiveness(reader, child.target, child.vendorRequestId, id);
+    ...(retained && { childAttempt(reader: ApprovalReader) {
+      const live = retainedRequestLiveness(reader, retained.target, retained.vendorRequestId, id);
       return live && 'attempt' in live ? live.attempt : undefined;
     } }) };
 }
 
-// The original round's own call may run only while that round is open; a background
-// subagent's call only while the subagent and its seat are live.
+// The original round's own pre-terminal call may run only while that round is open;
+// a background subagent's or post-terminal self-wake call stays live while the child and/or seat stay live.
 export function originalDenial(tx: ApprovalReader, source: ManagedToolSource): ChildDenial | undefined {
   const { request, actionId } = source.binding;
   if (request.kind !== 'vendor') return;
-  const child = childRequestLiveness(tx, request.target, request.vendorRequestId, actionId);
-  if (child) return 'denied' in child ? child.denied : undefined;
+  const retained = retainedRequestLiveness(tx, request.target, request.vendorRequestId, actionId);
+  if (retained) return 'denied' in retained ? retained.denied : undefined;
   const attempt = tx.readRow(attemptRef(source.round.attemptId))?.value as RoundAttempt | undefined;
   if (!attempt || attempt.terminalSourceId !== undefined || !['starting', 'inRound', 'waitingOwner'].includes(attempt.state)) return 'parentEnded';
 }

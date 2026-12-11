@@ -6,7 +6,7 @@ import { argValue, isAlive, withRealStack } from '../support/settings-resume-har
 
 const macTest = it.runIf(process.platform === 'darwin');
 
-macTest('keeps RAW session on world with unchanged prompt and bills initiating node on node mail, then opens new session on account handoff', async () => {
+macTest('keeps RAW session on world with unchanged prompt and bills world on node mail, then opens new session on account handoff', async () => {
   await withRealStack(['claude', 'claude-alt'], async f => {
     expect(await f.cmd('organization.apply', f.world, {
       requestId: 'raw-lock-org',
@@ -48,7 +48,7 @@ macTest('keeps RAW session on world with unchanged prompt and bills initiating n
     const vr1 = JSON.parse(String((f.db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.vendorRound' AND id=?").get(r1.round.attemptId) as { value_json: string }).value_json));
     const digest1 = submitted(r1.round.attemptId).promptDigest;
 
-    // Round 2: node-scoped mail to RAW keeps occupancy.current on world and promptDigest free of node rules, while billing initiating node.
+    // Round 2: node-scoped mail to RAW keeps occupancy.current, attempt binding, and budget strictly on world, and promptDigest free of node rules.
     await sendRaw(nodeScope, 'raw-n2');
     const r2 = await f.waitUntil('RAW node round 2', async () => {
       const r = await roundsOf(); expect(r).toHaveLength(2);
@@ -64,9 +64,11 @@ macTest('keeps RAW session on world with unchanged prompt and bills initiating n
       expect(l2.cwd).toBe(f.officeDir);
     }
     const att2 = JSON.parse(String((f.db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.attempt' AND id=?").get(r2.round.attemptId) as { value_json: string }).value_json));
-    expect(att2.binding).toMatchObject({ scope: 'node', scopeId: ids.nodeId });
+    expect(att2.binding).toMatchObject({ scope: 'world', worldId: f.world.worldId });
+    expect(att2.binding).not.toHaveProperty('scopeId');
     const res2 = JSON.parse(String((f.db.prepare("SELECT value_json FROM current_rows WHERE domain='budget.reservation'").all().find((row: any) => JSON.parse(String(row.value_json)).permit?.binding?.round?.attemptId === r2.round.attemptId) as { value_json: string }).value_json));
-    expect(res2.permit.binding).toMatchObject({ scope: 'node', scopeId: ids.nodeId });
+    expect(res2.permit.binding).toMatchObject({ scope: 'world', worldId: f.world.worldId });
+    expect(res2.permit.binding).not.toHaveProperty('scopeId');
 
     // Restart engine while idle process may or may not still be live -> Round 3 resumes same session.
     await f.restartEngine();
@@ -189,7 +191,8 @@ macTest('preserves session and resumes across engine restart, scope change, and 
       settings: { prompt: 'RestartedAgyPrompt' },
     }, roleVer(worker.roleId))).toMatchObject({ status: 'applied' });
 
-    // 3. Codex receives BizB (new scope + new repo workspace) after restart -> keeps sessionId and resumes thread with new cwd & UnitBRule
+    // 3. Codex receives BizB mail + workspace switch after restart: seat stays on scopeA (UnitARule) with new cwd,
+    // then migrating the seat's executionScope via organization.update preserves sessionId and resumes with UnitBRule.
     await send(pm, scopeB, f.repo, 'codex-2');
     const c2 = await f.waitUntil('codex r2', async () => {
       const r = await roundsOf(pm); expect(r).toHaveLength(2);
@@ -199,8 +202,25 @@ macTest('preserves session and resumes across engine restart, scope change, and 
     const codexResume = f.frames('codex').filter(m => m.kind === 'thread/resume').at(-1)!;
     expect(isAlive(f.frames('codex').find(m => m.kind === 'thread/start')!.pid)).toBe(false);
     expect((codexResume.params as any)).toMatchObject({ threadId: vrC1.vendorSessionId, cwd: f.repoDir });
-    expect(String((codexResume.params as any).baseInstructions)).toContain('RestartedCodexPrompt');
-    expect(String((codexResume.params as any).baseInstructions)).toContain('UnitBRule');
+    expect(String((codexResume.params as any).developerInstructions)).toContain('RestartedCodexPrompt');
+    expect(String((codexResume.params as any).developerInstructions)).toContain('UnitARule');
+    expect(String((codexResume.params as any).developerInstructions)).not.toContain('UnitBRule');
+
+    expect(await f.cmd('organization.update', f.world, {
+      subject: { kind: 'role', id: pm.roleId },
+      changes: { executionScope: scopeB },
+    }, roleVer(pm.roleId))).toMatchObject({ status: 'applied' });
+    await send(pm, scopeB, f.repo, 'codex-3');
+    const c3 = await f.waitUntil('codex r3', async () => {
+      const r = await roundsOf(pm); expect(r).toHaveLength(3);
+      const x = r.find(k => k.round.attemptId !== c1.round.attemptId && k.round.attemptId !== c2.round.attemptId);
+      expect(x?.terminalSourceId).toBeTruthy(); return x!;
+    });
+    expect(c3.round.sessionId).toBe(c1.round.sessionId);
+    const codexResumeAfterScopeChange = f.frames('codex').filter(m => m.kind === 'thread/resume').at(-1)!;
+    expect((codexResumeAfterScopeChange.params as any)).toMatchObject({ threadId: vrC1.vendorSessionId, cwd: f.repoDir });
+    expect(String((codexResumeAfterScopeChange.params as any).developerInstructions)).toContain('RestartedCodexPrompt');
+    expect(String((codexResumeAfterScopeChange.params as any).developerInstructions)).toContain('UnitBRule');
 
     // 4. agy receives workspace repo change in scopeA after restart -> keeps sessionId and calls session/resume with new cwd & updated system prompt
     await send(worker, scopeA, f.repo, 'agy-2');

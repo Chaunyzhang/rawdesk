@@ -44,7 +44,7 @@ async function hosted(resolved: Partial<HolderConfig>) {
     workspaceIdentity: { workspace, volumeId: 'v', fileId: 'f' }, ...resolved };
   const session = new HostedSession(store, { proxy: { tree, header, launch, write: vi.fn(), acknowledge: vi.fn() },
     pipe: { hasUnreadOutput: () => false, detach: async () => {} }, registration: async () => ({ ...device, engineLaunchId: 'engine' }),
-    resolve: async () => config, consumePermit: async () => 'consumed' as const, decide: vi.fn(), admit: vi.fn(), bindWrapperDispatch: undefined,
+    resolve: async () => config, consumePermit: async () => 'consumed' as const, admit: vi.fn(), bindWrapperDispatch: undefined,
     rawdeskMcpUrl: async () => 'http://localhost/test', modelUsageDifferences: vi.fn(),
     opening: launched => ({ session: { tree, driverLaunchId: 'host', vendorInstanceId: seat.vendorInstanceId }, launch: launched,
       runtime: { execution: device, driverId: 'claude', platform: 'test', authMode: 'subscription', configurationDigest: 'b'.repeat(64) } }) }, 'host');

@@ -179,3 +179,71 @@ it('keeps a call its round registered as its own once the host moves it to a bac
   g.report('driver.terminal');
   expect(await g.tracked('asked')).toBe(true);
 });
+
+it('waits in serveTool without timer overflow or status polling when expiresAtMs is unlimited, then wakes on approvalChange', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'i27-wait-unbounded-'));
+  const cwd = await realpath(dir);
+  let statusCalls = 0;
+  let pendingOutcome: 'pending' | 'rejected' = 'pending';
+  let pendingActionId = '';
+  const pendingShown = Promise.withResolvers<string>();
+  const f = setup(method => {
+    if (method === 'status') {
+      statusCalls++;
+      return { approval: { state: pendingOutcome === 'pending' ? 'pending' : 'rejected' },
+        ...(pendingOutcome === 'rejected' && { decision: { outcome: 'rejected', reason: '老板拒绝无期限调用' } }) };
+    }
+    return {};
+  }, roundB);
+  const warnings: Error[] = [];
+  const onWarning = (warning: Error) => warnings.push(warning);
+  process.on('warning', onWarning);
+  const server = createServer(socket => { void f.tools.serveTool(socket, f.host as never).catch(() => socket.destroy()); });
+  let wrapper: Socket | undefined;
+  try {
+    f.ledger.mockImplementation(async (_host: unknown, method: string, source: any) => {
+      if (method === 'prior') {
+        if (pendingOutcome === 'rejected') {
+          return { card: { version: 1, action: { binding: source.binding, coverage: [], bindingDigest: 'd' },
+            approval: { approvalId: 'approval/' + source.binding.actionId, actionId: source.binding.actionId, itemId: 'c1', state: 'rejected' },
+            decision: { decisionId: 'dec-1', approvalId: 'approval/' + source.binding.actionId, actionId: source.binding.actionId,
+              outcome: 'rejected', reason: '老板拒绝无期限调用' } } };
+        }
+        return {};
+      }
+      if (method === 'admit') {
+        expect(source.binding.expiresAtMs).toBe(Number.MAX_SAFE_INTEGER);
+        pendingActionId = source.binding.actionId;
+        pendingShown.resolve(pendingActionId);
+        return { kind: 'card', card: { version: 1, action: { binding: source.binding, coverage: [], bindingDigest: 'd' },
+          approval: { approvalId: 'approval/' + pendingActionId, actionId: pendingActionId, itemId: 'c1', state: 'pending' } } };
+      }
+      if (method === 'status') {
+        statusCalls++;
+        return { approval: { state: pendingOutcome === 'pending' ? 'pending' : 'rejected' } };
+      }
+      return {};
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    wrapper = createConnection((server.address() as AddressInfo).port, '127.0.0.1');
+    const chunks: Buffer[] = [];
+    wrapper.on('data', chunk => chunks.push(chunk));
+    wrapper.write(JSON.stringify({ token: 'session-token', tool: 'git', args: ['push', 'origin', 'main'], cwd, environment: {} }) + '\n');
+    const actionId = await pendingShown.promise;
+    for (let i = 0; i < 8; i++) await new Promise(resolve => setImmediate(resolve));
+    expect(warnings.filter(w => w.name === 'TimeoutOverflowWarning')).toEqual([]);
+    expect(statusCalls).toBe(0);
+
+    pendingOutcome = 'rejected';
+    await f.tools.observe(world, { changed: true, actionId });
+    await once(wrapper, 'close');
+    expect(JSON.parse(Buffer.concat(chunks).toString())).toMatchObject({ exitCode: 1, reason: '老板拒绝无期限调用' });
+    expect(warnings.filter(w => w.name === 'TimeoutOverflowWarning')).toEqual([]);
+  } finally {
+    process.off('warning', onWarning);
+    wrapper?.destroy();
+    server.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

@@ -5,7 +5,8 @@ import { isAbsolute, join, relative } from 'node:path';
 import { homedir, userInfo } from 'node:os';
 import { PassThrough, Readable, Writable } from 'node:stream';
 import type { EventEmitter } from 'node:events';
-import { query, type EffortLevel, type PermissionMode, type SdkPluginConfig, type SDKUserMessage, type SpawnedProcess, type SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
+import { query, type EffortLevel, type PermissionMode, type PermissionUpdate, type SdkPluginConfig, type SDKUserMessage, type SpawnedProcess, type SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
+export type { PermissionUpdate };
 import type * as Tree from '@rawdesk/contracts/tree';
 import type { PreparedImage, ResolvedWorkspace } from '@rawdesk/contracts/driver';
 import { claudeMaxBudgetUsd, claudePromptDigest, type ClaudeApiBudget, type ClaudeLaunchEvidence } from './capabilities.js';
@@ -70,9 +71,19 @@ export interface PermissionCall {
   toolUseId: string;
   tool: string;
   input: Record<string, unknown>;
+  suggestions?: PermissionUpdate[];
+  blockedPath?: string;
+  decisionReason?: string;
+  title?: string;
+  displayName?: string;
+  description?: string;
+  suppressAlwaysAllowRule?: boolean;
+  agentId?: string;
   signal: AbortSignal;
 }
-export type PermissionDecision = { behavior: 'allow' } | { behavior: 'deny'; message: string };
+export type PermissionDecision =
+  | { behavior: 'allow'; updatedInput?: Record<string, unknown>; updatedPermissions?: PermissionUpdate[] }
+  | { behavior: 'deny'; message: string; interrupt?: boolean };
 
 interface SessionCallbacks {
   hooks?: PreToolUseHooks;
@@ -166,6 +177,7 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
   let launch: ClaudeLaunchEvidence | undefined;
   let nativeSessionId: string | undefined;
   const maxBudgetUsd = claudeMaxBudgetUsd(config.apiBudget);
+  const permissionMode = (config.permissionMode ?? 'bypassPermissions') as PermissionMode;
   const sdk = (config.testQuery ?? query)({ prompt: input, options: {
     ...(config.resumeSession ? { resume: sessionId } : { sessionId }), cwd: config.cwd, pathToClaudeCodeExecutable: config.executable,
     ...(callbacks.hooks && { hooks: callbacks.hooks }),
@@ -173,9 +185,9 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
     // The append belongs to this query. To change it, reopen at a round
     // boundary with the new settings and resume the original session.
     ...(config.model && { model: config.model }), ...(config.reasoningEffort && { effort: config.reasoningEffort as EffortLevel }),
-    // The SDK passes it as --permission-mode; bypassPermissions also needs the explicit opt-in.
-    ...(config.permissionMode && { permissionMode: config.permissionMode as PermissionMode }),
-    ...(config.permissionMode === 'bypassPermissions' && { allowDangerouslySkipPermissions: true }),
+    // Omitted permissionMode defaults to bypassPermissions (Full Access); PreToolUse still checks the owner's irreversible list first.
+    permissionMode,
+    ...(permissionMode === 'bypassPermissions' && { allowDangerouslySkipPermissions: true }),
     systemPrompt: { type: 'preset', preset: 'claude_code', append: config.systemPrompt },
     tools: { type: 'preset', preset: 'claude_code' }, disallowedTools: ['AskUserQuestion'], mcpServers: {}, strictMcpConfig: true, settingSources: [],
     ...(config.plugins?.length && { plugins: [...config.plugins] }),
@@ -183,7 +195,16 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
     ...(maxBudgetUsd !== undefined && { maxBudgetUsd }),
     extraArgs: { 'system-prompt-snapshot': 'off', 'replay-user-messages': null },
     canUseTool: (tool, args, ctx) => callbacks.permission({
-      tool, input: args, requestId: ctx.requestId, toolUseId: ctx.toolUseID, signal: ctx.signal,
+      tool, input: args, requestId: ctx.requestId, toolUseId: ctx.toolUseID,
+      ...(ctx.suggestions !== undefined && { suggestions: ctx.suggestions }),
+      ...(ctx.blockedPath !== undefined && { blockedPath: ctx.blockedPath }),
+      ...(ctx.decisionReason !== undefined && { decisionReason: ctx.decisionReason }),
+      ...(ctx.title !== undefined && { title: ctx.title }),
+      ...(ctx.displayName !== undefined && { displayName: ctx.displayName }),
+      ...(ctx.description !== undefined && { description: ctx.description }),
+      ...(ctx.suppressAlwaysAllowRule !== undefined && { suppressAlwaysAllowRule: ctx.suppressAlwaysAllowRule }),
+      ...(ctx.agentID !== undefined && { agentId: ctx.agentID }),
+      signal: ctx.signal,
     }),
     spawnClaudeCodeProcess: options => {
       const cwd = options.cwd;

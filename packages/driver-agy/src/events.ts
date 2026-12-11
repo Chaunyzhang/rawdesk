@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { canonicalJson } from '@rawdesk/contracts/base';
-import type { ApprovalPending, TokenUsage, VendorRoundRef, WindowReading } from '@rawdesk/contracts/driver';
+import type { ApprovalOption, ApprovalPending, TokenUsage, VendorRoundRef, WindowReading } from '@rawdesk/contracts/driver';
 
 export type Fields = Record<string, unknown>;
 export function object(value: unknown): Fields | undefined {
@@ -22,26 +22,51 @@ export interface Prompt {
   seenUpdate: boolean;
   cancelled: boolean;
 }
+const validOptionKinds = new Set<ApprovalOption['kind']>(['allow_once', 'allow_always', 'reject_once', 'reject_always', 'cancel']);
 export type PendingApproval = Omit<ApprovalPending, 'header'>;
-export function permissionRequest(id: RpcId, params: Fields, target: VendorRoundRef, sourceRef: string, ownerAsk?: boolean) {
+export function permissionRequest(id: RpcId, params: Fields, target: VendorRoundRef, sourceRef: string, ownerAsk?: boolean, child?: true) {
   const tool = object(params.toolCall);
   if (id === '' || !nonEmptyString(tool?.toolCallId) || !nonEmptyString(tool.name) || !Array.isArray(params.options)) {
     throw new Error('Invalid session/request_permission toolCall or options');
   }
   const input = object(tool.rawInput ?? tool.args);
   if (!input) throw new Error('Missing session/request_permission toolCall.rawInput');
+  const options: ApprovalOption[] = [];
+  for (const entry of params.options) {
+    const raw = object(entry);
+    if (!raw || !nonEmptyString(raw.optionId) || !validOptionKinds.has(raw.kind as ApprovalOption['kind'])) {
+      throw new Error('Invalid session/request_permission option');
+    }
+    const label = nonEmptyString(raw.name) ? raw.name : raw.optionId;
+    options.push({
+      optionId: raw.optionId,
+      label,
+      kind: raw.kind as ApprovalOption['kind'],
+      ...(typeof raw.description === 'string' && { description: raw.description }),
+    });
+  }
+  const [firstOption, ...restOptions] = options;
+  const title = nonEmptyString(tool.title) ? tool.title : undefined;
   // Preserve the JSON-RPC ID type. A server request and a client prompt may have the same ID.
   const report: PendingApproval = { kind: 'driver.approvalPending', vendorRequestId: String(id),
     toolCallId: tool.toolCallId, toolName: tool.name, input, sourceRef, target,
     parameterDigest: createHash('sha256').update(canonicalJson({ tool: tool.name, input })).digest('hex'),
+    ...(title !== undefined && { title }),
+    supportsMessage: false,
+    ...(firstOption && { options: [firstOption, ...restOptions] }),
     ...(ownerAsk && { ownerAsk: true as const }) };
-  return { report, id, options: params.options.map(object) };
+  return { report, id, options: params.options.map(object), ...(child && { child }) };
 }
 
 export type AgyPermission = ReturnType<typeof permissionRequest>;
 
-export function permissionResult(request: AgyPermission, decision: 'allow' | 'deny', cancelled: boolean) {
+export function permissionResult(request: AgyPermission, decision: 'allow' | 'deny', cancelled: boolean, optionId?: string) {
   if (cancelled) return { outcome: { outcome: 'cancelled' } };
+  if (nonEmptyString(optionId)) {
+    const exact = request.options.find(item => item?.optionId === optionId);
+    if (!exact) throw new Error('Missing ACP permission option ' + optionId);
+    return { outcome: { outcome: 'selected', optionId } };
+  }
   const kind = decision === 'allow' ? 'allow_once' : 'reject_once';
   const option = request.options.find(item => item?.kind === kind);
   if (!nonEmptyString(option?.optionId)) throw new Error('Missing ACP permission option ' + kind);
@@ -143,7 +168,7 @@ export type Observation =
   | Omit<import('@rawdesk/contracts/driver').VendorAccepted, 'header'>
   | { kind: 'missingTerminal'; target: VendorRoundRef; requestId: RpcId; reason: string }
   | { kind: 'driver.cancelReady'; target: VendorRoundRef; evidenceRef: string }
-  | { kind: 'permission'; request: PendingApproval }
+  | { kind: 'permission'; request: PendingApproval; childSessionId?: string }
   | { kind: 'update'; sessionId: string; target?: VendorRoundRef; update: Fields; sourceRef: string; subagentTool?: true }
   | { kind: 'contextUsage'; sessionId: string; update: Fields; sourceRef: string }
   | { kind: 'history'; sessionId: string; sourceRef: string }

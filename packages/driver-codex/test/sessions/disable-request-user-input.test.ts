@@ -19,7 +19,7 @@ it('disables default_mode_request_user_input and experimental_request_user_input
   const settings = {
     cwd: '/work',
     model: 'gpt-x',
-    baseInstructions: 'Use inbox_ask.',
+    developerInstructions: 'Use inbox_ask.',
     skillPaths: [],
     roleMcp: { name: 'rawdesk', url: 'http://127.0.0.1:9000/mcp' },
   };

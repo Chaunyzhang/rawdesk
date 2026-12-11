@@ -72,7 +72,8 @@ export interface SelfWake {
   tasks?: Record<string, string>;
   // The CLI's own turn in progress. joined names the attempt it ran on before that attempt's input.
   // adopted names the attempt the engine opened for this turn.
-  turn?: { id: string; keys: string[]; joined?: string; adopted?: string };
+  turn?: { id: string; keys: string[]; joined?: string; adopted?: string;
+    declined?: 'treeChanged' | 'roleChanged' | 'handoff' | 'openFailed' };
 }
 type WakeSession = Pick<D.VendorRoundRef, 'vendorSessionId' | 'vendorConnectionGeneration'> &
   { activityOwners?: ActivityOwners; selfWake?: SelfWake };

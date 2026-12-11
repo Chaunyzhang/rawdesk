@@ -7,7 +7,7 @@ const header = { protocolMajor: 1, connectionGeneration: 1, engineLaunchId: 'eng
 const evidence = { header, sourceRef: 'raw:mismatch', sequence: 1, observedAtMs: 1 };
 const settings = {
   cwd: '/work',
-  baseInstructions: 'instructions',
+  developerInstructions: 'instructions',
   skillPaths: [] as readonly string[],
   roleMcp: { name: 'role', url: 'http://127.0.0.1:12345/role' },
 };

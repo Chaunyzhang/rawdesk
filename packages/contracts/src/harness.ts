@@ -189,6 +189,13 @@ export function checkExecutionFrame(link: AuthenticatedRoundLink, frame: Executi
     if (permission.basis === 'ownerAnswer' && !request.ownerAsk) return 'ACCESS_DENIED';
     if (request.vendorRequestId !== frame.originalRequestId || request.toolCallId !== frame.intent.toolCallId || request.parameterDigest !== frame.parameterDigest ||
         !equal(request.target, frame.target)) return 'ACCESS_DENIED';
+    if (frame.intent.optionId !== undefined) {
+      const { optionId, decision } = frame.intent;
+      const option = request.options?.find(item => item.optionId === optionId);
+      const allows = option?.kind === 'allow_once' || option?.kind === 'allow_always';
+      if (!option || allows !== (decision === 'allow')) return 'ACCESS_DENIED';
+    }
+    if (frame.intent.message !== undefined && frame.intent.basis === 'ownerAnswer' && request.supportsMessage === false) return 'ACCESS_DENIED';
     return;
   }
   const { binding, decision, consumption } = permission;

@@ -524,7 +524,7 @@ macTest('drives native permission modes, agy full-access vs asking switch, Claud
   };
   const openInboxItems = async () => ((await query('inbox.list', world, {})).items as InboxItem[]).filter(i => i.status === 'open');
 
-  // --- CASE 1: agy omitted default -> omitted resume stays plan -> full-access (--dangerously-skip-permissions, 0 cards) -> switch accept-edits (asks, inbox.reply) ---
+  // --- CASE 1: agy omitted runs Full Access (--dangerously-skip-permissions, restores ACP default from plan) -> full-access -> switch accept-edits (asks, inbox.reply) ---
   await selectMode(executor, 'agy');
   await sendAndWaitRound(executor, 'discover-agy', 0);
 
@@ -543,10 +543,10 @@ macTest('drives native permission modes, agy full-access vs asking switch, Claud
     { mode: 'full-access', displayName: 'Full Access', description: '这一档下 Antigravity 自己执行的命令不经审批', asks: false },
   ]);
   const initialAgyPrompt = readTrace().find((e: any) => e.driver === 'agy' && e.event === 'session/prompt' && e.promptText === 'discover-agy');
-  expect(initialAgyPrompt.argv).not.toContain('--dangerously-skip-permissions');
+  expect(initialAgyPrompt.argv).toContain('--dangerously-skip-permissions');
   expect(readTrace().filter((e: any) => e.driver === 'agy' && e.event === 'session/set_mode')).toEqual([]);
 
-  // Restart engine with agy reporting currentModeId='plan' on session/resume while permissionMode is omitted: must NOT call session/set_mode back to default.
+  // Restart engine with agy reporting currentModeId='plan' on session/resume while permissionMode is omitted: resets ACP mode back to 'default' (real Full Access).
   writeFileSync(join(officeDir, 'agy-resume-plan'), '');
   const previousWriter = { world, writerEpoch: 1, build: { buildId, artifactDigest: '1'.repeat(64) }, engineLaunchId: currentLaunch };
   await stopEngine();
@@ -555,16 +555,19 @@ macTest('drives native permission modes, agy full-access vs asking switch, Claud
   await sendAndWaitRound(executor, 'agy-omitted-resume', 1);
   const agyAfterOmittedResume = readTrace().filter((e: any) => e.driver === 'agy');
   expect(agyAfterOmittedResume.some((e: any) => e.event === 'session/resume' && e.currentModeId === 'plan')).toBe(true);
-  expect(agyAfterOmittedResume.filter((e: any) => e.event === 'session/set_mode')).toEqual([]);
+  expect(agyAfterOmittedResume.filter((e: any) => e.event === 'session/set_mode')).toEqual([
+    { driver: 'agy', pid: expect.any(Number), event: 'session/set_mode', params: { sessionId: expect.any(String), modeId: 'default' } },
+  ]);
 
-  // Switch agy from plan to full-access -> agents.bindings updates, launches --dangerously-skip-permissions, restores ACP default cleanly, and completes command with 0 inbox cards.
+  // Switch agy from omitted to full-access -> agents.bindings updates, launches --dangerously-skip-permissions, restores ACP default cleanly, and completes command with 0 inbox cards.
   await selectMode(executor, 'agy', 'full-access');
   const agyFullBinding = (await query('agents.bindings', world, { scope, view: 'agents' })).roles.find((r: any) => r.role.roleId === executor.roleId);
   expect(agyFullBinding.permissionMode).toBe('full-access');
   await sendAndWaitRound(executor, 'agy-full-run', 2);
   unlinkSync(join(officeDir, 'agy-resume-plan'));
   const fullAgySetModes = readTrace().filter((e: any) => e.driver === 'agy' && e.event === 'session/set_mode');
-  expect(fullAgySetModes).toEqual([{ driver: 'agy', pid: expect.any(Number), event: 'session/set_mode', params: { sessionId: expect.any(String), modeId: 'default' } }]);
+  expect(fullAgySetModes).toHaveLength(2);
+  expect(fullAgySetModes.at(-1)).toEqual({ driver: 'agy', pid: expect.any(Number), event: 'session/set_mode', params: { sessionId: expect.any(String), modeId: 'default' } });
   const fullAgyPrompt = readTrace().findLast((e: any) => e.driver === 'agy' && e.event === 'session/prompt' && e.promptText === 'agy-full-run');
   expect(fullAgyPrompt.argv).toContain('--dangerously-skip-permissions');
   expect(fullAgyPrompt.currentModeId).toBe('default');
@@ -584,7 +587,7 @@ macTest('drives native permission modes, agy full-access vs asking switch, Claud
   });
   if (!agyAskCard) throw Error('agy accept-edits completed without asking owner');
   expect((await cmd('inbox.reply', world, {
-    kind: 'answer', itemId: agyAskCard.itemId, messageId: randomUUID(), causeKind: 'action', causeId: agyAskCard.sourceId, option: 'allow',
+    kind: 'answer', itemId: agyAskCard.itemId, messageId: randomUUID(), causeKind: 'action', causeId: agyAskCard.sourceId, option: 'yes',
   }, (agyAskCard as any).version ?? 1)).status).toBe('applied');
   await waitUntil('agy accept-edits round completes', async () => {
     const { rounds } = await query('conversation.readRounds', executor, {});
@@ -602,9 +605,9 @@ macTest('drives native permission modes, agy full-access vs asking switch, Claud
 
   await selectMode(leader, 'claude');
   await sendAndWaitRound(leader, 'claude-default-check', 0);
-  const claudeDefaultLaunch = readTrace().findLast((e: any) => e.driver === 'claude' && e.event === 'launch');
-  expect(claudeDefaultLaunch.argv).not.toContain('--allow-dangerously-skip-permissions');
-  expect(claudeDefaultLaunch.argv).not.toContain('--permission-mode');
+  const claudeDefaultLaunch = readTrace().findLast((e: any) => e.driver === 'claude' && e.event === 'prompt' && e.promptText === 'claude-default-check');
+  expect(claudeDefaultLaunch.argv).toContain('--allow-dangerously-skip-permissions');
+  expect(claudeDefaultLaunch.argv.join(' ')).toMatch(/--permission-mode[= ]bypassPermissions/);
 
   await selectMode(leader, 'claude', 'bypassPermissions');
   expect((await query('agents.bindings', world, { scope, view: 'agents' })).roles.find((r: any) => r.role.roleId === leader.roleId).permissionMode).toBe('bypassPermissions');
@@ -685,7 +688,7 @@ macTest('drives native permission modes, agy full-access vs asking switch, Claud
   });
   if (!codexAskCard) throw Error('Codex auto completed plain requestApproval without forwarding to owner');
   expect((await cmd('inbox.reply', world, {
-    kind: 'answer', itemId: codexAskCard.itemId, messageId: randomUUID(), causeKind: 'action', causeId: codexAskCard.sourceId, option: 'allow',
+    kind: 'answer', itemId: codexAskCard.itemId, messageId: randomUUID(), causeKind: 'action', causeId: codexAskCard.sourceId, option: 'accept',
   }, (codexAskCard as any).version ?? 1)).status).toBe('applied');
   await waitUntil('codex auto round completes', async () => {
     const { rounds } = await query('conversation.readRounds', pm, {});

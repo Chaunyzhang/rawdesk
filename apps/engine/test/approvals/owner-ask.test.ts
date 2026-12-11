@@ -96,19 +96,24 @@ it('keeps the irreversible list first, unless the same call already went through
   expect(checked.row('owner-inbox.item', checked.itemId)).toMatchObject({ status: 'open' });
 });
 
-it('refuses an unanswered question when it expires, closes the card in the same tx, and answers a no-mode question as before (M3)', () => {
+it('keeps an unanswered ownerAsk question open past 3 hours without expiring, and answers unlisted non-ownerAsk questions', () => {
   const f = asking();
   f.take('waiting');
   expect(f.row('owner-inbox.item', f.itemId)?.status).toBe('open');
-  expect(f.take('late', f.action.binding.expiresAtMs)!.frame.intent).toMatchObject({ basis: 'expired', decision: 'deny' });
-  // M3: closing the card happens in the same transaction that issues the expired deny.
+  // Even far past 3 hours (10_800_000 ms), no artificial expiry denial is issued.
+  expect(f.take('late', Date.now() + 10_800_000 * 10)).toBeUndefined();
+  expect(f.row('owner-inbox.item', f.itemId)?.status).toBe('open');
+  expect(f.answer('allow')).toMatchObject({ role: f.round.role });
+  expect(f.take('late-answer', Date.now() + 10_800_000 * 10)!.frame.intent)
+    .toMatchObject({ basis: 'ownerAnswer', decision: 'allow' });
   expect(f.row('owner-inbox.item', f.itemId)?.status).toBe('resolved');
+
   const legacy = asking({});
   expect(legacy.take('reply')!.frame.intent).toMatchObject({ basis: 'notListed', decision: 'allow' });
   expect(legacy.row('owner-inbox.item', legacy.itemId)).toBeUndefined();
 });
 
-it('runs Claude host -> engine expiry -> Claude receives deny -> card closes end-to-end (M3)', async () => {
+it('runs Claude host -> engine past 3h -> late owner deny -> Claude receives deny -> card closes end-to-end', async () => {
   const hostModule = (name: string) => import(new URL('../../../driver-host/src/' + name + '.ts', import.meta.url).href);
   const hostRequire = createRequire(new URL('../../../driver-host/package.json', import.meta.url));
   const claudeSdk = await import(hostRequire.resolve('@rawdesk/driver-claude/sdk'));
@@ -146,7 +151,7 @@ it('runs Claude host -> engine expiry -> Claude receives deny -> card closes end
       killed: false, exitCode: null, kill: () => false, endInput: async () => {} })), write: vi.fn(), acknowledge: vi.fn() },
     registration: async () => ({ ...host, engineLaunchId: link.engineLaunchId }),
     resolve: async () => config, consumePermit: async () => 'consumed' as const,
-    decide: vi.fn(async () => ({ behavior: 'allow' as const })), admit: vi.fn(async () => ({ kind: 'unlisted' as const })),
+    admit: vi.fn(async () => ({ kind: 'unlisted' as const })),
     rawdeskMcpUrl: async () => 'http://localhost/test', modelUsageDifferences: vi.fn(),
     opening: (launched: unknown) => ({ session: f.session, launch: launched,
       runtime: { execution: host, driverId: 'claude', platform: 'test', authMode: 'subscription', configurationDigest: 'b'.repeat(64) } }),
@@ -191,25 +196,31 @@ it('runs Claude host -> engine expiry -> Claude receives deny -> card closes end
   const claudeWaiting = callbacks.permission({ requestId: 'ask-exp', toolUseId: 'tool-exp', tool: 'Write',
     input, signal: new AbortController().signal });
 
-  // Engine receives the host's report and opens the owner inbox card.
+  // Engine receives the host's report and opens the owner inbox card without artificial 3h expiry.
   f.report(pending);
   const actionId = JSON.stringify([f.round.attemptId, 'action', pending.sourceRef, pending.toolCallId]);
   const expAction = f.write(tx => nativePermission(tx, actionId)!.action);
   const itemId = JSON.stringify(['execution.permissionPending', JSON.stringify([f.round.attemptId, pending.vendorRequestId])]);
-  expect(f.write(tx => takePermissionReply(tx, link, f.session, pending, expAction, undefined, 'wait-exp', 1000))).toBeUndefined();
+  expect(expAction.binding.expiresAtMs).toBe(Number.MAX_SAFE_INTEGER);
+  expect(f.write(tx => takePermissionReply(tx, link, f.session, pending, expAction, undefined, 'wait-exp', Date.now() + 20_000_000))).toBeUndefined();
   expect(f.row('owner-inbox.item', itemId)?.status).toBe('open');
 
-  // Deadline expires: engine closes the card in the same tx and emits expired deny frame.
-  const issuedDeny = f.write(tx => takePermissionReply(tx, link, f.session, pending, expAction, undefined, 'deny-exp', expAction.binding.expiresAtMs))!;
-  expect(issuedDeny.frame.intent).toMatchObject({ kind: 'permissionReply', basis: 'expired', decision: 'deny' });
+  // Even past 10 hours, owner answer succeeds, closes the card, and emits ownerAnswer deny frame.
+  f.write(tx => {
+    const item = tx.readRow({ domain: 'owner-inbox.item', id: itemId })!.value;
+    return answerInboxPermission(tx, { protocolMajor: 1, target: world, commandId: 'late-deny', method: 'inbox.reply',
+      params: { kind: 'answer', itemId, messageId: 'late-deny-msg', causeKind: 'action', causeId: expAction.binding.actionId, option: 'deny' } }, item);
+  });
+  const issuedDeny = f.write(tx => takePermissionReply(tx, link, f.session, pending, expAction, undefined, 'deny-late', Date.now() + 40_000_000))!;
+  expect(issuedDeny.frame.intent).toMatchObject({ kind: 'permissionReply', basis: 'ownerAnswer', decision: 'deny' });
   expect(f.row('owner-inbox.item', itemId)?.status).toBe('resolved');
 
-  // Claude host executes the engine's expired deny frame -> Claude receives the denial.
+  // Claude host executes the engine's ownerAnswer deny frame -> Claude receives the denial.
   const hostFrame = { ...issuedDeny.frame, permit };
   const hostLive: LiveExecution = { ...issuedDeny.live, permit };
   executions.set(hostFrame.header.requestId, hostLive);
   expect(await endpoint.execute(conn, hostFrame)).toMatchObject({ state: 'possiblySent' });
-  expect(await claudeWaiting).toEqual({ behavior: 'deny', message: '等待老板答复已过期，未执行。' });
+  expect(await claudeWaiting).toEqual({ behavior: 'deny', message: '老板没有同意这一步，未执行。' });
 });
 
 it('enforces owner-only answering via permission-answer.ts, rejects role and INSTANCE_MISMATCH, and wakes live or scheduled background subagents (M4)', () => {
@@ -348,8 +359,107 @@ it('skips duplicate irreversible rule checks on remote checkIssuedPermission onl
   let conflictErr: unknown;
   try { f.write(tx => checkIssuedPermission(tx, launch, peer, issued.live)); } catch (e) { conflictErr = e; }
   expect(conflictErr).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
+});
+
+it('propagates multi-option choices, metadata, and message flag from driver.approvalPending -> InboxItem -> inbox.reply -> PermissionReplyIntent', () => {
+  const f = running();
+  const capabilitiesMulti: D.DriverCapabilities = { permissionReply: true, ownerAskReply: true, formReply: false, interrupt: true,
+    intervene: false, stopSubagent: false, accountProbe: false, accountIdentityAnchor: false };
+  f.write(tx => put(tx, { domain: 'execution.hostCommands', id: f.frame.tree.launchId }, { capabilities: capabilitiesMulti, link, tree: f.frame.tree }));
+  const options: [D.ApprovalOption, ...D.ApprovalOption[]] = [
+    { optionId: 'accept', label: 'Accept once', kind: 'allow_once' },
+    { optionId: 'acceptForSession', label: 'Accept for session', kind: 'allow_always' },
+    { optionId: 'decline', label: 'Decline', kind: 'reject_once' },
+  ];
+  const pending: D.ApprovalPending = {
+    ...f.permission, ownerAsk: true, toolName: 'Bash', input: { command: 'curl https://example.com' },
+    title: 'Allow network command', description: 'Accesses example.com', blockedPath: '/work',
+    options, supportsMessage: true,
+  };
+  f.report(pending);
+  const key = JSON.stringify([f.round.attemptId, pending.vendorRequestId]);
+  const itemId = JSON.stringify(['execution.permissionPending', key]);
+  expect(f.write(tx => takePermissionReply(tx, link, f.session, pending, f.action, undefined, 'wait-multi', 1000))).toBeUndefined();
+  const item = f.row('owner-inbox.item', itemId)!;
+  expect(validInboxItem({ ...item, createdAtMs: 1000 }), JSON.stringify(validInboxItem.errors)).toBe(true);
+  expect(item).toMatchObject({
+    options: ['accept', 'acceptForSession', 'decline'],
+    permissionRequest: {
+      options: [
+        { optionId: 'accept', label: 'Accept once', kind: 'allow_once' },
+        { optionId: 'acceptForSession', label: 'Accept for session', kind: 'allow_always' },
+        { optionId: 'decline', label: 'Decline', kind: 'reject_once' },
+      ],
+      title: 'Allow network command', description: 'Accesses example.com', blockedPath: '/work', supportsMessage: true,
+    },
+  });
+
+  // Invalid optionId rejected
+  expect(f.write(tx => answerInboxPermission(tx, {
+    protocolMajor: 1, target: world, commandId: 'bad-opt', method: 'inbox.reply',
+    params: { kind: 'answer', itemId, messageId: 'm1', causeKind: 'action', causeId: f.action.binding.actionId, option: 'bogus' },
+  }, item))).toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
+
+  // Selecting specific allow_always option + message propagates verbatim
+  expect(f.write(tx => answerInboxPermission(tx, {
+    protocolMajor: 1, target: world, commandId: 'good-opt', method: 'inbox.reply',
+    params: { kind: 'answer', itemId, messageId: 'm2', causeKind: 'action', causeId: f.action.binding.actionId,
+      option: 'acceptForSession', body: 'ok for this session' },
+  }, item))).toMatchObject({ role: f.round.role });
+
+  const reply = f.write(tx => takePermissionReply(tx, link, f.session, pending, f.action, undefined, 'reply-multi', 2000))!;
+  expect(reply.frame.intent).toMatchObject({
+    kind: 'permissionReply', basis: 'ownerAnswer', decision: 'allow',
+    optionId: 'acceptForSession', message: 'ok for this session',
+  });
+  expect(checkExecutionFrame({ ...link, local: link.peer, peer: link.local }, reply.frame, reply.live)).toBeUndefined();
+
+  // supportsMessage: false rejects non-empty body, while empty string "" is accepted as no message
+  const g = running();
+  g.write(tx => put(tx, { domain: 'execution.hostCommands', id: g.frame.tree.launchId }, { capabilities: capabilitiesMulti, link, tree: g.frame.tree }));
+  const gPending: D.ApprovalPending = { ...g.permission, ownerAsk: true, toolName: 'Bash', options, supportsMessage: false };
+  g.report(gPending);
+  const gItemId = JSON.stringify(['execution.permissionPending', JSON.stringify([g.round.attemptId, gPending.vendorRequestId])]);
+  g.write(tx => takePermissionReply(tx, link, g.session, gPending, g.action, undefined, 'g-wait', 1000));
+  const gItem = g.row('owner-inbox.item', gItemId)!;
+  expect(g.write(tx => answerInboxPermission(tx, {
+    protocolMajor: 1, target: world, commandId: 'no-msg', method: 'inbox.reply',
+    params: { kind: 'answer', itemId: gItemId, messageId: 'm3', causeKind: 'action', causeId: g.action.binding.actionId,
+      option: 'decline', body: 'unsupported text' },
+  }, gItem))).toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
+  expect(g.write(tx => answerInboxPermission(tx, {
+    protocolMajor: 1, target: world, commandId: 'empty-msg', method: 'inbox.reply',
+    params: { kind: 'answer', itemId: gItemId, messageId: 'm4', causeKind: 'action', causeId: g.action.binding.actionId,
+      option: 'decline', body: '' },
+  }, gItem))).toMatchObject({ role: g.round.role });
+  const emptyMsgReply = g.write(tx => takePermissionReply(tx, link, g.session, gPending, g.action, undefined, 'reply-empty-msg', 2000))!;
+  expect(emptyMsgReply.frame.intent).toMatchObject({ kind: 'permissionReply', basis: 'ownerAnswer', decision: 'deny', optionId: 'decline' });
+  expect(emptyMsgReply.frame.intent).not.toHaveProperty('message');
+});
+
+it('keeps peer ownerAnswer valid even past old 3h expiry windows', () => {
+  const f = asking({ ownerAsk: true, brakeChecked: true });
+  f.take('waiting');
+  f.answer('allow');
+  const issued = f.take('answer')!;
+  const launch = { kind: 'driver.openRoundV2', header: f.frame.header, tree: f.frame.tree, workspace: f.frame.workspace,
+    inputs: f.frame.inputs, permit: f.frame.permit, parameterDigest: f.frame.parameterDigest } as unknown as Launch;
+  const trustSubject = { peer: { mode: 'executor' as const, address: host, fingerprint: 'a'.repeat(64), allowedWorlds: [world] },
+    connectionGeneration: link.connectionGeneration };
+  const peer: PeerRoute = {
+    world, execution: host, engineLaunchId: link.engineLaunchId, connectionGeneration: link.connectionGeneration,
+    trustVersion: 1, subject: trustSubject as never,
+  } as unknown as PeerRoute;
+  f.write(tx => {
+    put(tx, launchRef(f.round.attemptId), launch);
+    put(tx, { domain: 'devices.trust', id: JSON.stringify([host.deviceId, host.instanceId]) }, {
+      ...trustSubject, paired: true, decisionId: 'dec-trust' });
+  });
+  expect(issued.live.permission).toMatchObject({ basis: 'ownerAnswer' });
+  expect(() => f.write(tx => checkIssuedPermission(tx, launch, peer, issued.live))).not.toThrow();
 
   // S4: ownerAnswer without ownerAsk on original request throws ACCESS_DENIED.
+  const evidenceRef = { domain: 'execution.finalEvidence', id: f.action.binding.actionId };
   f.write(tx => {
     const ev = tx.readRow(evidenceRef)!.value;
     const body = JSON.parse(String(ev.body));

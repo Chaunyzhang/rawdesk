@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
@@ -10,6 +10,7 @@ import type { HarnessSelection } from '@rawdesk/contracts/harness';
 import type { Worker } from '@rawdesk/contracts/work';
 import { readAccountBinding, readAgentBinding, registerAccount } from '@rawdesk/occupancy/accounts';
 import { refreshExecutionConfig } from '../../src/execution/account-config.js';
+import { agentReaders } from '../../src/execution/agent-commands.js';
 import { accountProfileSnapshotRef } from '../../src/execution/account-recovery.js';
 import { worldPlacement } from '../../src/execution/placement.js';
 import { prepareRound } from '../../src/execution/prepare-round.js';
@@ -295,6 +296,58 @@ it('preserves seat permissionMode in prepareAdoption config for adopted vendorTu
   if (typeof plan !== 'object') throw Error('Expected adoption plan');
   // Config uses the seat's permissionMode ('default'), not the profile's ('bypassPermissions').
   expect(plan.config).toMatchObject({ permissionMode: 'default' });
+});
+
+it('displays real Full Access in agents.bindings (view: agents) when permissionMode is omitted without changing saved default', async () => {
+  const f = setup(true);
+  const codexReg = { execution: host, driverId: 'codex', authMode: 'subscription' as const, configRef: 'codex' };
+  const codexPaths = { executable: join(f.root, 'codex'), configDir: join(f.root, '.codex') };
+  const curExec = JSON.parse(readFileSync(join(f.root, 'execution.json'), 'utf8'));
+  writeFileSync(join(f.root, 'execution.json'), JSON.stringify({
+    accounts: {
+      ...curExec.accounts,
+      codex: { driverId: 'codex', ...codexPaths, model: 'gpt-5', driverVersion: '0.171.0', currency: 'USD', estimatedMicros: 0,
+        estimateSource: 'fixture', windows: [], contextCapacity: { model: 'gpt-5', contextTokens: 16000, outputReserveTokens: 256, estimateMarginTokens: 256 } },
+    },
+    localAgents: [...curExec.localAgents, { name: 'Codex', state: 'available', version: '0.171.0', ...codexPaths, registration: codexReg }],
+  }));
+  refreshExecutionConfig(f.root);
+  const codexRef = f.write(tx => { const r = registerAccount(tx, codexReg); tx.apply(r.changes); return r.result.accountRef; });
+  const select = (commandId: string, params: Record<string, unknown>, target = ceo, expectedVersion = 0) =>
+    f.placement.get('occupancy.selectAgent')!({ protocolMajor: 1, commandId, method: 'occupancy.selectAgent', target, expectedVersion, params }, owner);
+
+  expect(await select('sel-claude-omit', { agent: { driverId: 'claude', execution: host }, loginRef: f.claudeRef,
+    scope: global, occupancyGeneration: 0 }, ceo, 0)).toMatchObject({ status: 'applied' });
+  expect(await select('sel-codex-omit', { agent: { driverId: 'codex', execution: host }, loginRef: codexRef,
+    scope: business('a'), occupancyGeneration: 0 }, editor, 0)).toMatchObject({ status: 'applied' });
+
+  const create = mailHandlers(world, f.root, creatorAgent(f.root))('organization.create');
+  expect(execute(f.writer, { protocolMajor: 1, commandId: 'create-def', expectedVersion: 0, target: world, method: 'organization.create',
+    params: { kind: 'role', id: 'def-role', displayName: 'DefRole', executionScope: business('b'),
+      selection: { accountRef: f.agyRef, permissionMode: 'default' } } }, owner, create)).toMatchObject({ status: 'applied' });
+
+  const signal = new AbortController().signal;
+  const rows = () => f.db.prepare('SELECT domain, id, commit_sequence, version, value_json FROM current_rows').all()
+    .map((r: any) => ({ commitSequence: r.commit_sequence, ref: { domain: r.domain, id: r.id }, row: { version: r.version, value: JSON.parse(r.value_json) } }));
+  const reader = (q: any = {}) => ({ watermark: 1, rows: rows().filter((r: any) => !q.domains || q.domains.includes(r.ref.domain)) });
+  const ctx = { signal, caller: owner, world: () => ({ changed: signal, read: async (q = {}) => reader(q) }) };
+
+  const viewAgents = async (view?: 'agents') => {
+    const req = { protocolMajor: 1, commandId: 'read-' + (view ?? 'raw'), method: 'agents.bindings', target: world, params: view ? { view } : {} };
+    for await (const page of agentReaders(f.options)['agents.bindings']!(req as any, ctx as any)) return page;
+  };
+
+  const rawView = await viewAgents(undefined) as any;
+  const uiView = await viewAgents('agents') as any;
+
+  expect(uiView.roles.find((r: any) => r.role.roleId === ceo.roleId)).toMatchObject({ permissionMode: 'bypassPermissions' });
+  expect(rawView.roles.find((r: any) => r.role.roleId === ceo.roleId)?.selection).not.toHaveProperty('permissionMode');
+
+  expect(uiView.roles.find((r: any) => r.role.roleId === editor.roleId)).toMatchObject({ permissionMode: 'full-access' });
+  expect(rawView.roles.find((r: any) => r.role.roleId === editor.roleId)?.selection).not.toHaveProperty('permissionMode');
+
+  expect(uiView.roles.find((r: any) => r.role.roleId === 'def-role')).toMatchObject({ permissionMode: 'default' });
+  expect(rawView.roles.find((r: any) => r.role.roleId === 'def-role')?.selection).toMatchObject({ permissionMode: 'default' });
 });
 
 it('accepts all native Claude (auto, dontAsk, bypassPermissions) and Codex (read-only, auto, full-access) modes and leaves omitted roles unset', async () => {

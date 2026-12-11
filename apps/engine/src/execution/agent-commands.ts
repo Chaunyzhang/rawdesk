@@ -107,6 +107,12 @@ function snapshotTx(world: WorldAddress, page: WorldSnapshot): TransactionReader
     readRow: ref => byKey.get(JSON.stringify([ref.domain, ref.id])) };
 }
 
+function defaultFullAccessMode(driverId: string): string | undefined {
+  if (driverId === 'claude') return 'bypassPermissions';
+  if (driverId === 'codex' || driverId === 'agy') return 'full-access';
+  return undefined;
+}
+
 export function roleAgentBindings(_root: string, world: WorldAddress, page: WorldSnapshot,
   requestedScope?: HarnessRequest<'agents.bindings'>['params']['scope'], agentView = false): AgentBindings {
   const tx = snapshotTx(world, page);
@@ -120,8 +126,10 @@ export function roleAgentBindings(_root: string, world: WorldAddress, page: Worl
     const scope = requestedScope && readExecutionScope(world.worldId, requestedScope);
     const effective = roleAgent(tx, role, scope);
     const { agent, model, reasoningEffort, permissionMode, selection } = effective;
+    const displayedPermissionMode = permissionMode ?? (agent && defaultFullAccessMode(agent.driverId));
     roles.push({ ...(agentView && agent && { agent, ...(model !== undefined && { model }),
-      ...(reasoningEffort !== undefined && { reasoningEffort }), ...(permissionMode !== undefined && { permissionMode }) }), role, scope: effective.selectionScope,
+      ...(reasoningEffort !== undefined && { reasoningEffort }),
+      ...(displayedPermissionMode !== undefined && { permissionMode: displayedPermissionMode }) }), role, scope: effective.selectionScope,
       displayName: info.values.displayName ?? '未命名岗位', source: effective.source,
       ...(!agentView && selection && { selection }), bindingVersion: effective.version,
       occupancyGeneration: current?.sessionId ? Number(current.occupancyGeneration) : 0 });

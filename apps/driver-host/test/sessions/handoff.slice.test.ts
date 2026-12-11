@@ -327,14 +327,15 @@ macTest('preserves a pending canUseTool across a planned handoff and withdraws a
     await old.call('C', 'handshake');
     await old.call('C', 'open');
     const status = () => next.call<Status>('C', 'status');
-    await old.waitLog('C', s => s === 'deciding handoff-C');
+    await old.waitReceipt('C', ({ fact }) => fact.kind === 'driver.approvalPending' && fact.vendorRequestId === 'handoff-C' && fact.ownerAsk === true);
     const released = await old.call<SessionCheckpoint>('C', 'release');
     expect(released.active?.live.pendingRequests).toMatchObject([{ vendorRequestId: 'handoff-C' }]);
     expect(released.reports.some(({ report }) => report.kind === 'driver.vendorReply' && report.outcome === 'disconnected')).toBe(false);
     await old.exit();
     await next.call('C', 'bind', 2);
     await next.call('C', 'handshake', 2);
-    await next.waitLog('C', s => s === 'deciding eof-C');
+    await next.call('C', 'answerOwner', 2);
+    await next.waitReceipt('C', ({ fact }) => fact.kind === 'driver.approvalPending' && fact.vendorRequestId === 'eof-C');
     expect((await tree.records()).filter(r => r.answered)).toMatchObject([{ answered: 'handoff-C', reply: { behavior: 'deny' } }]);
     const busy = next.call('C', 'hold');
     await next.waitLog('C', s => s === 'holding IO');

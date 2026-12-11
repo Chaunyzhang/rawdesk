@@ -284,10 +284,6 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     },
     bindWrapperDispatch: (action, dispatch) => call<void | string>('bindDispatch', {
       actionId: action.actionId, consumptionId: dispatch.consumption.consumptionId }),
-    // PreToolUse has already checked the owner's rules. This is Claude's later canUseTool question.
-    async decide() {
-      return { behavior: 'allow' };
-    },
     // Only the world's own instance can open a round for this CLI's own turn; a remote execution records it on the ended round.
     adoptsVendorTurns: () => sameInstance(boot.open.header.sender, boot.open.permit.binding.execution),
   }, driverLaunchId);

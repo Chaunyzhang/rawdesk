@@ -6,8 +6,9 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { canonicalJson } from '@rawdesk/contracts/base';
 import type { ActionBinding, VendorInvocation } from '@rawdesk/contracts/approval';
-import type { TreeIdentityReport } from '@rawdesk/contracts/tree';
+import type { ApprovalPending } from '@rawdesk/contracts/driver';
 import type { ExecutionFrame, LiveExecution } from '@rawdesk/contracts/harness';
+import type { TreeIdentityReport } from '@rawdesk/contracts/tree';
 import { modelUsageDifferences } from '@rawdesk/contracts/round';
 import { claudeDriverVersion } from '@rawdesk/driver-claude/sdk';
 import { readProcessSnapshot } from '@rawdesk/process-platform/darwin/process-identity';
@@ -18,7 +19,7 @@ import { HostedSession } from '../../src/session.js';
 import { HostedSessions, claudeProtocol, type SessionEndpoint } from '../../src/sessions.js';
 import { device, header, setup } from './fixtures.js';
 
-export interface Request { id: string; method: string; name: string; generation: number; command?: ExecutionFrame }
+export interface Request { id: string; method: string; name: string; generation: number; command?: ExecutionFrame; requestId?: string; decision?: 'allow' | 'deny' }
 export interface Reply { id: string; result?: unknown; error?: string }
 export type PeerEvent =
   | { event: 'log'; name: string; entry: string }
@@ -45,9 +46,10 @@ if (import.meta.main) {
   };
 
   const contexts = new Map<string, { endpoint: SessionEndpoint; store: CheckpointFile; link?: EngineConnection;
-    hold: () => Promise<void>; resume: () => void; logs: string[]; decision: { rejected: boolean; request: PromiseWithResolvers<VendorInvocation> }; allowed: Map<string, LiveExecution> }>();
+    hold: () => Promise<void>; resume: () => void; logs: string[]; decision: { rejected: boolean; request: PromiseWithResolvers<VendorInvocation> };
+    allowed: Map<string, LiveExecution>; pendingApprovals: Map<string, ApprovalPending> }>();
 
-  async function run({ method, name, generation, command }: Request) {
+  async function run({ method, name, generation, command, requestId, decision: replyDecision }: Request) {
     const dir = join(root, name);
     const { seat, tree, permit, open, workspace } = setup(name, claudeDriverVersion);
     if (method === 'bind') {
@@ -56,6 +58,7 @@ if (import.meta.main) {
       const logs: string[] = [];
       const decision = { rejected: false, request: Promise.withResolvers<VendorInvocation>() };
       const allowed = new Map<string, LiveExecution>();
+      const pendingApprovals = new Map<string, ApprovalPending>();
       const cwd = await stat(dir, { bigint: true });
       const config = { executable: process.execPath, cwd: dir, configDir: dir,
         environment: {}, model: 'model', systemPrompt: 'Fixture', tree, grantVersion: 1,
@@ -76,16 +79,6 @@ if (import.meta.main) {
           runtime: { execution: device, driverId: 'claude', platform: process.platform + '-' + process.arch, authMode: 'subscription', configurationDigest: 'cfg' } }),
         rawdeskMcpUrl: async () => 'http://127.0.0.1/' + (await readFile(join(dir, 'token'), 'utf8')),
         consumePermit: consume, modelUsageDifferences, bindWrapperDispatch: undefined,
-        async decide(_target, call) {
-          emitLog(name, logs, 'deciding ' + call.requestId);
-          if (name === 'C' && (launch === 'old' || call.requestId === 'eof-C')) {
-            await new Promise<never>((_, reject) => {
-              call.signal.throwIfAborted();
-              call.signal.addEventListener('abort', () => reject(call.signal.reason), { once: true });
-            });
-          }
-          return name === 'C' ? { behavior: 'deny', message: 'Successor decision' } : { behavior: 'allow' };
-        },
         async admit(action) {
           emitLog(name, logs, 'admitting ' + action.request.vendorRequestId);
           decision.request.resolve(action.request);
@@ -120,7 +113,7 @@ if (import.meta.main) {
         attach: verified => hosted.reattach(verified, config, pipe),
       }).catch(async error => { await pipe.detach(); throw error; });
       const resume = Promise.withResolvers<void>();
-      contexts.set(name, { endpoint, store, logs, decision, allowed, resume: resume.resolve,
+      contexts.set(name, { endpoint, store, logs, decision, allowed, pendingApprovals, resume: resume.resolve,
         hold: () => hosted.io(() => { emitLog(name, logs, 'holding IO'); return resume.promise; }) });
       return;
     }
@@ -129,6 +122,7 @@ if (import.meta.main) {
       if (c.link) c.endpoint.disconnect(c.link);
       c.link = { peer: device, local: device, engineLaunchId: 'engine', generation,
         async deliver({ header, ...fact }) {
+          if (fact.kind === 'driver.approvalPending') c.pendingApprovals.set(fact.vendorRequestId, { header, ...fact });
           if (fact.kind !== 'driver.checkpoint') {
             const db = new DatabaseSync(join(dir, 'engine.sqlite'));
             try {
@@ -160,6 +154,35 @@ if (import.meta.main) {
       c.decision.rejected = true;
       c.endpoint.approvalChanged(c.link!, header(randomUUID(), c.link!.generation), await c.decision.request.promise);
       return;
+    }
+    if (method === 'answerOwner') {
+      const id = command ? command.originalRequestId : (requestId ?? 'handoff-C');
+      const live = c.store.snapshot().active?.live;
+      const fromLive = live?.pendingRequests.find(item => item.vendorRequestId === id);
+      const pending: ApprovalPending = c.pendingApprovals.get(id) ?? {
+        kind: 'driver.approvalPending',
+        header: header('replayed-' + id, generation),
+        sourceRef: 'checkpoint',
+        target: live!.target,
+        vendorRequestId: fromLive!.vendorRequestId,
+        toolCallId: fromLive!.toolCallId!,
+        parameterDigest: fromLive!.parameterDigest!,
+        ownerAsk: true,
+      };
+      const answerId = command ? command.header.requestId : 'answer-' + pending.vendorRequestId;
+      const decision = replyDecision ?? 'deny';
+      const frame: ExecutionFrame = command ?? {
+        kind: 'harness.execute',
+        header: header(answerId, generation),
+        originalRequestId: pending.vendorRequestId,
+        parameterDigest: pending.parameterDigest,
+        permit: c.store.snapshot().admission!.permit,
+        session: { tree, driverLaunchId: launch, vendorInstanceId: seat.vendorInstanceId },
+        target: pending.target,
+        intent: { kind: 'permissionReply', actionId: 'act-' + pending.vendorRequestId, toolCallId: pending.toolCallId, decision, basis: 'ownerAnswer' },
+      };
+      c.allowed.set(frame.header.requestId, { ...frame, permission: { basis: 'ownerAnswer', request: pending } });
+      return c.endpoint.execute(c.link!, frame);
     }
     if (method === 'send' && command) {
       c.allowed.set(command.header.requestId, command);

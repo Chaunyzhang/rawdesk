@@ -221,7 +221,7 @@ createInterface({ input: process.stdin }).on('line', line => {
       }
       session = method === 'thread/resume' && mode() === 'mismatch' ? randomUUID() : requested;
       hold(session, method === 'thread/start' ? 'started' : session === requested ? 'resumed' : 'mismatched');
-      log({ event: 'instructions', thread: session, text: params.baseInstructions });
+      log({ event: 'instructions', thread: session, text: params.developerInstructions });
       return reply({ thread: { id: session, path: join(home, session), cliVersion: 'memory-fixture' }, model: params.model, cwd: params.cwd });
     }
     if (method === 'turn/interrupt') { reply({}); interrupt?.(); return; }

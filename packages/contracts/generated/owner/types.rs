@@ -751,8 +751,8 @@ pub struct RoleAddress {
     pub world_id: String,
 }
 
-/// Original tool call identity and full input attached to an execution.permissionPending
-/// card.
+/// Original tool call identity, full input, and vendor-offered approval options attached to
+/// an execution.permissionPending card.
 ///
 /// Original tool call reference and full input for an execution.permissionPending card, so
 /// the owner can inspect the complete request and jump straight to the round and tool call.
@@ -760,11 +760,26 @@ pub struct RoleAddress {
 #[serde(rename_all = "camelCase")]
 pub struct PermissionRequestRef {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked_path: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub child: Option<SubagentRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 
     pub input: HashMap<String, Option<serde_json::Value>>,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<ApprovalOption>>,
+
     pub round: RoundRef,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supports_message: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 
     pub tool_call_id: String,
 
@@ -788,6 +803,41 @@ pub struct SubagentRef {
     pub task_generation: i64,
 
     pub task_id: String,
+}
+
+/// Verbatim approval choice offered by a vendor for an approval request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalOption {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+
+    pub kind: OptionKind,
+
+    pub label: String,
+
+    pub option_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub payload: Option<HashMap<String, Option<serde_json::Value>>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OptionKind {
+    #[serde(rename = "allow_always")]
+    AllowAlways,
+
+    #[serde(rename = "allow_once")]
+    AllowOnce,
+
+    Cancel,
+
+    #[serde(rename = "reject_always")]
+    RejectAlways,
+
+    #[serde(rename = "reject_once")]
+    RejectOnce,
 }
 
 /// Original RawDesk round attempt. The role address names the holding world. The execution

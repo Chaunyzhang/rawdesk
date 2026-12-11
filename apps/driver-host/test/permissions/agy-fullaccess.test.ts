@@ -133,7 +133,7 @@ async function openAdapter(options: { permissionMode?: string; resume?: string; 
     },
   });
   const current = options.currentModeId ?? 'default';
-  const needsSetMode = (options.permissionMode === 'full-access' && current !== 'default')
+  const needsSetMode = ((options.permissionMode === undefined || options.permissionMode === 'full-access') && current !== 'default')
     || (options.permissionMode !== undefined && options.permissionMode !== 'full-access' && current !== options.permissionMode);
   if (needsSetMode) {
     const modeFrame = await next.promise;
@@ -144,14 +144,15 @@ async function openAdapter(options: { permissionMode?: string; resume?: string; 
   return { outgoing, receive, reports };
 }
 
-it('launches agy vendorSession with --dangerously-skip-permissions only in full-access, omitting it otherwise', async () => {
+it('launches agy vendorSession with --dangerously-skip-permissions in omitted and full-access, omitting it for asking modes', async () => {
+  expect(await captureAgyLaunch(undefined)).toContain('--dangerously-skip-permissions');
   expect(await captureAgyLaunch('full-access')).toContain('--dangerously-skip-permissions');
-  for (const mode of [undefined, 'default', 'accept-edits', 'auto', 'plan'] as const) {
+  for (const mode of ['default', 'accept-edits', 'auto', 'plan'] as const) {
     expect(await captureAgyLaunch(mode)).not.toContain('--dangerously-skip-permissions');
   }
 });
 
-it('leaves resumed/new ACP mode untouched when omitted, handles full-access safely, and switches any explicit ACP mode with ownerAsk', async () => {
+it('treats omitted and full-access uniformly as Full Access, and switches any explicit ACP mode with ownerAsk', async () => {
   const newDefault = await openAdapter({});
   expect(newDefault.outgoing.map(f => f.method)).toEqual(['initialize', 'session/new', 'session/prompt']);
   newDefault.receive(roundFixture.permission);
@@ -159,9 +160,10 @@ it('leaves resumed/new ACP mode untouched when omitted, handles full-access safe
   expect(noModePending).toBeDefined();
   expect(noModePending).not.toHaveProperty('ownerAsk');
 
-  // Resuming a session with no permissionMode selected keeps agy's resumed mode without forcing set_mode back to default.
+  // Resuming a session with no permissionMode selected resets ACP mode from plan back to default (same as full-access).
   const resumedNoMode = await openAdapter({ resume: 'session-A', currentModeId: 'plan' });
-  expect(resumedNoMode.outgoing.map(f => f.method)).toEqual(['initialize', 'session/resume', 'session/prompt']);
+  expect(resumedNoMode.outgoing.map(f => f.method)).toEqual(['initialize', 'session/resume', 'session/set_mode', 'session/prompt']);
+  expect(resumedNoMode.outgoing[2]).toMatchObject({ method: 'session/set_mode', params: { sessionId: 'session-A', modeId: 'default' } });
 
   const newFull = await openAdapter({ permissionMode: 'full-access' });
   expect(newFull.outgoing.map(f => f.method)).toEqual(['initialize', 'session/new', 'session/prompt']);

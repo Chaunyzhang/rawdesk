@@ -458,7 +458,7 @@
       }
     },
     "PermissionRequestRef": {
-      "description": "Original tool call identity and full input attached to an execution.permissionPending card.",
+      "description": "Original tool call identity, full input, and vendor-offered approval options attached to an execution.permissionPending card.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -467,6 +467,11 @@
         "vendorRequestId": {"type": "string", "minLength": 1},
         "toolName": {"type": "string", "minLength": 1},
         "input": {"type": "object", "additionalProperties": true},
+        "title": {"type": "string"},
+        "description": {"type": "string"},
+        "blockedPath": {"type": "string"},
+        "supportsMessage": {"type": "boolean"},
+        "options": {"type": "array", "items": {"$ref": "driver.json#/definitions/ApprovalOption"}, "minItems": 1},
         "child": {"$ref": "driver.json#/definitions/SubagentRef"}
       },
       "required": ["round", "toolCallId", "vendorRequestId", "toolName", "input"]

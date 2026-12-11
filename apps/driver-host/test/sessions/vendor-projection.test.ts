@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { getValidator } from '@rawdesk/contracts/driver/validate';
 import { executionDigest, type ExecutionFrame, type ExecutionIntent, type LiveExecution, type SessionObservation } from '@rawdesk/contracts/harness';
-import type { FormPending, VendorRoundRef } from '@rawdesk/contracts/driver';
+import type { ApprovalPending, FormPending, VendorRoundRef } from '@rawdesk/contracts/driver';
 import { vendorAdapter } from '../../src/vendor-adapter.js';
 import { device, header, setup } from './fixtures.js';
 
@@ -10,6 +10,8 @@ type Message = Record<string, unknown>;
 
 function replay(driver: 'codex' | 'agy', child?: string, hostPorts: {
   resolveCredential?: (ref: string, frame: ExecutionFrame) => string | undefined | Promise<string | undefined>;
+  permissionMode?: string;
+  childActive?: () => boolean;
 } = {}) {
   const { tree, round, permit, open } = setup('editor', 'fixture');
   const session = { tree, vendorInstanceId: 'instance', driverLaunchId: 'host' };
@@ -25,7 +27,7 @@ function replay(driver: 'codex' | 'agy', child?: string, hostPorts: {
       if (authority?.header.requestId !== frame.header.requestId) throw Error('No issued execution');
       return { execution: authority, link: { ...frame.header, local: device, peer: device } };
     },
-    childSession: id => id === child ? { ...target, vendorRoundId: 'parent-turn' } : undefined,
+    childSession: id => id === child && (hostPorts.childActive?.() ?? true) ? { ...target, vendorRoundId: 'parent-turn' } : undefined,
     report: report => reports.push(report),
     async write(frame) {
       outgoing.push(frame);
@@ -39,13 +41,19 @@ function replay(driver: 'codex' | 'agy', child?: string, hostPorts: {
     adapter.observe({ kind: 'tree.output', tree, header: evidence.header, sequence, stream: 'stdout', continued: false,
       bytesBase64: Buffer.from(JSON.stringify(frame) + '\n').toString('base64') }, evidence);
   }
-  function execute(intent: ExecutionIntent, form?: FormPending) {
+  function execute(intent: ExecutionIntent, pending?: FormPending | ApprovalPending) {
     const command = { kind: 'harness.execute' as const, header: header(intent.kind), session, permit,
-      target: form?.target ?? target, originalRequestId: form?.vendorRequestId ?? 'open', intent };
+      target: pending?.target ?? target, originalRequestId: pending?.vendorRequestId ?? 'open', intent };
     const parameterDigest = intent.kind === 'permissionReply' || intent.kind === 'formReply'
-      ? form!.parameterDigest : executionDigest({ ...command, intent });
+      ? pending!.parameterDigest : executionDigest({ ...command, intent });
     const frame = { ...command, parameterDigest };
-    authority = { ...frame, ...(form && { form }) };
+    authority = {
+      ...frame,
+      ...(pending?.kind === 'driver.formPending' && { form: pending }),
+      ...(pending?.kind === 'driver.approvalPending' && {
+        permission: { basis: intent.kind === 'permissionReply' && intent.basis !== 'ownerDecision' ? intent.basis : 'notListed', request: pending },
+      }),
+    };
     return adapter.execute(frame);
   }
   async function ready(model?: string) {
@@ -64,7 +72,9 @@ function replay(driver: 'codex' | 'agy', child?: string, hostPorts: {
       const promptSession = await opening;
       expect(promptSession).toMatchObject({ method: 'session/new' });
       receive({ jsonrpc: '2.0', id: promptSession.id, result: { sessionId: target.vendorSessionId,
-        ...(model !== undefined && { models: { currentModelId: model, availableModels: [] } }) } });
+        ...(model !== undefined && { models: { currentModelId: model, availableModels: [] } }),
+        ...(hostPorts.permissionMode && { modes: { currentModeId: hostPorts.permissionMode,
+          availableModes: [{ id: hostPorts.permissionMode, name: hostPorts.permissionMode }] } }) } });
     }
     return boot;
   }
@@ -152,19 +162,43 @@ it('keeps the observed model on an ordinary Codex turn', async () => {
     usage: expect.objectContaining({ reading: expect.objectContaining({ model: 'gpt-5.6-luna', tokens: { input: 9, cacheRead: 3, output: 5 } }) }) }));
 });
 
-it('answers a child-thread request and records it against the known original parent', async () => {
+it('relays a known child-thread request against its original parent while rejecting unknown threads with -32601', async () => {
   const host = replay('codex', 'child');
   await host.ready();
   await host.submit();
+  const outgoingBefore = host.outgoing.length;
   const request = { id: 0, method: 'item/commandExecution/requestApproval',
     params: { threadId: 'child', turnId: 'child-turn', itemId: 'command-1', command: 'pwd' } };
   host.receive(request);
-  expect(host.outgoing.at(-1)).toMatchObject({ id: 0, error: { code: -32601 } });
-  expect(host.reports).toContainEqual(expect.objectContaining({ kind: 'driver.activity',
-    target: { ...host.target, vendorRoundId: 'parent-turn' }, activity: { kind: 'vendorEvent' }, body: JSON.stringify(request) }));
+  expect(host.outgoing).toHaveLength(outgoingBefore);
+  expect(host.reports).toContainEqual(expect.objectContaining({ kind: 'driver.approvalPending',
+    target: { ...host.target, vendorRoundId: 'parent-turn' }, vendorRequestId: '0', toolCallId: 'command-1' }));
   host.receive({ ...request, id: 'foreign', params: { ...request.params, threadId: 'unbound' } });
   expect(host.outgoing.at(-1)).toMatchObject({ id: 'foreign', error: { code: -32601 } });
-  expect(host.reports.filter(report => report.kind === 'driver.activity')).toHaveLength(1);
+
+  // Under asking mode, Codex child-thread approval carries ownerAsk: true + verbatim options and never returns -32601.
+  const askingHost = replay('codex', 'child', { permissionMode: 'auto' });
+  await askingHost.ready();
+  await askingHost.submit();
+  const askingOutBefore = askingHost.outgoing.length;
+  askingHost.receive({ id: 1, method: 'item/commandExecution/requestApproval',
+    params: { threadId: 'child', turnId: 'child-turn', itemId: 'command-ask', command: 'git status',
+      availableDecisions: ['accept', 'acceptForSession', 'decline', 'cancel'] } });
+  expect(askingHost.outgoing).toHaveLength(askingOutBefore);
+  expect(askingHost.reports).toContainEqual(expect.objectContaining({
+    kind: 'driver.approvalPending',
+    target: { ...askingHost.target, vendorRoundId: 'parent-turn' },
+    vendorRequestId: '1',
+    toolCallId: 'command-ask',
+    ownerAsk: true,
+    supportsMessage: false,
+    options: [
+      { optionId: 'accept', label: 'Accept once', kind: 'allow_once' },
+      { optionId: 'acceptForSession', label: 'Accept for session', kind: 'allow_always' },
+      { optionId: 'decline', label: 'Decline', kind: 'reject_once' },
+      { optionId: 'cancel', label: 'Cancel', kind: 'cancel' },
+    ],
+  }));
 });
 
 it.each([undefined, ''])('keeps title-only agy tools and token readings with model %j', async model => {
@@ -227,4 +261,78 @@ it.each(['end_turn', 'cancelled', 'error'])('records every spoken ACP paragraph 
     expect(terminal).toMatchObject({ kind: 'driver.terminal', state: reason === 'error' ? 'failed' : 'interrupted' });
     expect(terminal).not.toHaveProperty('finalText');
   }
+});
+
+it('relays multi-option replies for both Codex child thread and agy childSession requests and closes on serverRequest/resolved', async () => {
+  // Codex child thread full roundtrip under asking mode (ownerAsk + verbatim options + ownerAnswer + late serverRequest/resolved).
+  let childOpen = true;
+  const codexHost = replay('codex', 'child', { permissionMode: 'auto', childActive: () => childOpen });
+  await codexHost.ready();
+  await codexHost.submit();
+  codexHost.receive({
+    id: 42,
+    method: 'item/commandExecution/requestApproval',
+    params: { threadId: 'child', turnId: 'child-turn', itemId: 'child-cmd', command: 'ls',
+      availableDecisions: ['accept', 'acceptForSession', 'decline'] },
+  });
+  const pendingCodex = codexHost.reports.find(r => r.kind === 'driver.approvalPending' && r.vendorRequestId === '42') as ApprovalPending;
+  expect(pendingCodex).toMatchObject({
+    kind: 'driver.approvalPending',
+    target: { ...codexHost.target, vendorRoundId: 'parent-turn' },
+    ownerAsk: true,
+    supportsMessage: false,
+    options: [
+      { optionId: 'accept', label: 'Accept once', kind: 'allow_once' },
+      { optionId: 'acceptForSession', label: 'Accept for session', kind: 'allow_always' },
+      { optionId: 'decline', label: 'Decline', kind: 'reject_once' },
+    ],
+  });
+  await expect(codexHost.execute({
+    kind: 'permissionReply', actionId: 'act-c42', toolCallId: pendingCodex.toolCallId,
+    decision: 'allow', basis: 'ownerAnswer', optionId: 'acceptForSession',
+  }, pendingCodex)).resolves.toMatchObject({ state: 'possiblySent' });
+  expect(codexHost.outgoing.at(-1)).toEqual({ id: 42, result: { decision: 'acceptForSession' } });
+
+  // Late serverRequest/resolved still reaches codex.observe even after the child thread ended (childSession returns undefined).
+  codexHost.receive({
+    id: 43,
+    method: 'item/commandExecution/requestApproval',
+    params: { threadId: 'child', turnId: 'child-turn', itemId: 'child-cmd-late', command: 'pwd',
+      availableDecisions: ['accept', 'decline'] },
+  });
+  const countBeforeResolve = codexHost.reports.length;
+  childOpen = false;
+  codexHost.receive({ method: 'serverRequest/resolved', params: { threadId: 'child', requestId: 43 } });
+  expect(codexHost.reports.slice(countBeforeResolve)).toEqual([
+    expect.objectContaining({ kind: 'driver.activity', activity: { kind: 'vendorEvent' },
+      target: { ...codexHost.target, vendorRoundId: 'parent-turn' } }),
+  ]);
+
+  // agy childSession full roundtrip across parent prompt end.
+  const agyHost = replay('agy', 'agy-child', { permissionMode: 'default' });
+  await agyHost.ready();
+  const promptReq = await agyHost.submit();
+  agyHost.receive({
+    jsonrpc: '2.0', id: 'acp-child-1', method: 'session/request_permission',
+    params: {
+      sessionId: 'agy-child',
+      toolCall: { toolCallId: 'child-write', name: 'write_to_file', title: 'Write file', rawInput: { path: '/tmp/x' } },
+      options: [
+        { optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+        { optionId: 'reject_always', name: 'Reject always', kind: 'reject_always' },
+      ],
+    },
+  });
+  // Parent completes before child permission is answered.
+  agyHost.receive({ jsonrpc: '2.0', id: promptReq, result: { stopReason: 'end_turn' } });
+  const pendingAgy = agyHost.reports.find(r => r.kind === 'driver.approvalPending' && r.vendorRequestId === 'acp-child-1') as ApprovalPending;
+  expect(pendingAgy.ownerAsk).toBe(true);
+  expect(pendingAgy.options?.map(o => o.optionId)).toEqual(['allow_once', 'reject_always']);
+  await expect(agyHost.execute({
+    kind: 'permissionReply', actionId: 'act-acp', toolCallId: pendingAgy.toolCallId,
+    decision: 'deny', basis: 'ownerAnswer', optionId: 'reject_always',
+  }, pendingAgy)).resolves.toMatchObject({ state: 'possiblySent' });
+  expect(agyHost.outgoing.at(-1)).toEqual({
+    jsonrpc: '2.0', id: 'acp-child-1', result: { outcome: { outcome: 'selected', optionId: 'reject_always' } },
+  });
 });

@@ -110,7 +110,7 @@ it('replaces account windows from the bound connection and preserves the explici
 
 it('uses the same thread for settings and resume, returning the history only to the caller', async () => {
   const { io, driver, reports } = rig('t');
-  const settings = { cwd: '/work', model: 'new', baseInstructions: 'new instructions', skillPaths: ['/work/SKILL.md'],
+  const settings = { cwd: '/work', model: 'new', developerInstructions: 'new instructions', skillPaths: ['/work/SKILL.md'],
     roleMcp: { name: 'role', url: 'http://127.0.0.1:12345/role' } };
   await initializeCodex(io);
   expect(io.initialized).toHaveBeenCalledOnce();
@@ -119,7 +119,7 @@ it('uses the same thread for settings and resume, returning the history only to 
   const result = await openCodexThread(io, settings, 't');
   expect(result.history).toEqual(history);
   expect(io.request).toHaveBeenCalledWith('thread/resume', expect.objectContaining({ threadId: 't',
-    approvalPolicy: 'never', sandbox: 'danger-full-access', baseInstructions: 'new instructions\n/work/SKILL.md' }));
+    approvalPolicy: 'never', sandbox: 'danger-full-access', developerInstructions: 'new instructions\n/work/SKILL.md' }));
   await driver.setModel('new');
   await driver.reloadMcp();
   expect(io.request).toHaveBeenCalledWith('thread/settings/update', { threadId: 't', model: 'new' });
@@ -247,7 +247,7 @@ it('binds the original submitted batch and enables interrupt only after receivin
   await driver.execute(submit);
   expect(host.claim).toHaveBeenCalledWith(submit);
   expect(io.request).toHaveBeenCalledWith('turn/start', { threadId: 't',
-    input: [{ type: 'text', text: JSON.stringify({ self: role, inputs: [{ ...mail, priority: '老板，优先' }, occurrence, colleague] }),
+    input: [{ type: 'text', text: JSON.stringify({ self: role, inputs: [mail, occurrence, colleague] }),
       text_elements: [] }] }, header.requestId);
   expect(host.bindTurn).toHaveBeenCalledWith({ consumptionId: 'usage', target: { ...t, vendorRoundId: 'actual' } });
   expect(reports).toMatchObject([{ kind: 'driver.accepted', target: { ...t, vendorRoundId: 'actual' },
@@ -266,7 +266,7 @@ it('appends owner images after the round text on turn start and on steer', async
   vi.mocked(io.request).mockResolvedValue({ result: { turn: { id: 'actual' } }, evidence });
   await driver.execute(submit, media);
   expect(io.request).toHaveBeenLastCalledWith('turn/start', { threadId: 't', input: [{ type: 'text',
-    text: JSON.stringify({ self: role, inputs: [{ ...shown, priority: '老板，优先' }] }), text_elements: [] }, image] }, header.requestId);
+    text: JSON.stringify({ self: role, inputs: [shown] }), text_elements: [] }, image] }, header.requestId);
   const steer = frame(target('t', 'actual'), { kind: 'intervene', inputs: [mail] });
   grant(steer);
   await driver.execute(steer, media);

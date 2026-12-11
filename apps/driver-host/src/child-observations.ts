@@ -1,17 +1,18 @@
 import { isDeepStrictEqual } from 'node:util';
 import { advanceResultBaseline, childRequestKey, claudeRequests, dropApprovedPreToolUse, dropAttemptOwnerAnswers,
-  dropChildRequest, dropOwnerAnswer, enqueue, hasApprovedPreToolUse, type ClaudeChildRequest, type HeldVendorTurn,
+  dropChildRequest, dropOwnerAnswer, enqueue, hasApprovedPreToolUse, saveApprovalOptions, type ClaudeChildRequest, type HeldVendorTurn,
   type ModelUsageDifferences } from './checkpoint.js';
-import type { HostSession, SubagentRef, SubagentReport, VendorRoundRef } from '@rawdesk/contracts/driver';
+import type { ApprovalOption, HostSession, SubagentRef, SubagentReport, VendorRoundRef } from '@rawdesk/contracts/driver';
 import { CodexMeter, type Evidence, type MeterCheckpoint } from '@rawdesk/driver-codex/events';
-import { parameterDigest, resultUsageSnapshot, tokens } from '@rawdesk/driver-claude/events';
+import { claudeApprovalPresentation, parameterDigest, resultUsageSnapshot, tokens } from '@rawdesk/driver-claude/events';
+import { claudePreToolTimeoutMs, type PreToolRound } from '@rawdesk/driver-claude/pre-tool';
 import type { SessionCheckpoint } from './checkpoint.js';
-import type { PreToolRound } from '@rawdesk/driver-claude/pre-tool';
 import { enqueueHarnessReport } from './checkpoint.js';
 import { childDenialActivity, denialText, selfTurnRecorded, type DenyCode } from './subagent-text.js';
 
 type ChildFact = Omit<SubagentReport, 'header' | 'kind' | 'session' | 'target' | 'child'>;
-type NativeChild = { target: VendorRoundRef; child: SubagentRef; start: string; permit?: NonNullable<SessionCheckpoint['admission']>['permit']; ended?: boolean; callId?: string; meter?: MeterCheckpoint };
+type NativeChild = { target: VendorRoundRef; child: SubagentRef; start: string; permit?: NonNullable<SessionCheckpoint['admission']>['permit'];
+  ended?: boolean; terminal?: 'completed' | 'failed' | 'stopped'; callId?: string; meter?: MeterCheckpoint };
 
 // Generation and original parent survive replay together with the raw-output cursor.
 export type ChildIndex = Record<string, NativeChild>;
@@ -38,7 +39,10 @@ export function observeChild(state: SessionCheckpoint, session: HostSession, car
   }
   if (!entry || entry.target.vendorSessionId !== carrier.vendorSessionId) return;
   enqueueHarnessReport(state, { kind: 'driver.subagent', session, target: entry.target, child: entry.child, ...fact });
-  if (fact.event === 'terminal') entry.ended = true;
+  if (fact.event === 'terminal') {
+    entry.ended = true;
+    if (fact.terminal === 'completed' || fact.terminal === 'failed' || fact.terminal === 'stopped') entry.terminal = fact.terminal;
+  }
 }
 
 export function claudeChildUsage(state: SessionCheckpoint, session: HostSession, line: string, sequence: number, observedAtMs: number) {
@@ -190,9 +194,37 @@ function liveChild(state: SessionCheckpoint, taskId: string | undefined) {
   return entry && !entry.ended && entry.target.vendorSessionId === state.vendorSessionId ? entry : undefined;
 }
 
-// Find the background subagent that made this call: by the Agent call that spawned it,
+function findChild(state: SessionCheckpoint, toolCallId: string, agentId?: string) {
+  const owners = state.activityOwners;
+  const spawn = owners?.calls['/' + toolCallId]?.parent;
+  let child: Native | undefined;
+  if (spawn) {
+    const matches = Object.values(state.children ?? {}).filter(entry => entry.callId === spawn &&
+      entry.target.vendorSessionId === state.vendorSessionId && entry.target.vendorConnectionGeneration === state.vendorConnectionGeneration);
+    child = matches.length === 1 ? matches[0] : (owners?.calls['/' + spawn]?.task ? state.children?.[childKey(state, owners.calls['/' + spawn]!.task!)] : undefined);
+  }
+  if (!child && agentId) {
+    const byId = state.children?.[childKey(state, agentId)];
+    if (byId && byId.target.vendorSessionId === state.vendorSessionId) child = byId;
+  }
+  return child;
+}
+
+function endedChild(state: SessionCheckpoint, toolCallId: string, agentId?: string): DenyCode | undefined {
+  let cursor = findChild(state, toolCallId, agentId);
+  if (!cursor) return;
+  for (let depth = 0; cursor && depth <= 32; depth++) {
+    if (cursor.ended) return cursor.terminal === 'stopped' ? 'childStopped' : 'parentEnded';
+    if (cursor.child.parentTaskId === undefined) return;
+    cursor = state.children?.[childKey(state, cursor.child.parentTaskId)];
+  }
+  return 'parentEnded';
+}
+
+// Find the live subagent that made this call: by the Agent call that spawned it,
 // by the task its async launch returned, or by the hook's agent_id. Nested children
-// resolve to the outermost one, which must itself still run in the background.
+// resolve to the outermost one, which must itself still run. Once the parent round ended,
+// any still-running subagent in state.children is relayed without requiring owners.background.
 export function backgroundChild(state: SessionCheckpoint, toolCallId: string, agentId?: string): { child: Native; top: Native } | undefined {
   const owners = state.activityOwners;
   const spawn = owners?.calls['/' + toolCallId]?.parent;
@@ -210,7 +242,7 @@ export function backgroundChild(state: SessionCheckpoint, toolCallId: string, ag
     if (!up || depth > 32) return;
     top = up;
   }
-  return owners?.background?.['/' + top.child.taskId] ? { child, top } : undefined;
+  return !state.active || owners?.background?.['/' + top.child.taskId] ? { child, top } : undefined;
 }
 
 function claudeVendorReply(state: SessionCheckpoint, entry: ClaudeChildRequest, outcome: 'acknowledged' | 'rejected' | 'cancelled' | 'timedOut' | 'disconnected') {
@@ -253,11 +285,12 @@ export function claudeControlRequest(state: SessionCheckpoint, msg: ControlFrame
   if (typeof toolCallId !== 'string' || !toolCallId || typeof tool !== 'string' || !tool || !input || typeof input !== 'object' ||
       Array.isArray(input) || (pre && (source.session_id !== state.vendorSessionId || typeof source.cwd !== 'string'))) return false;
   const found = backgroundChild(state, toolCallId, typeof source.agent_id === 'string' ? source.agent_id : undefined);
+  const deadChildReason = !found ? endedChild(state, toolCallId, typeof source.agent_id === 'string' ? source.agent_id : undefined) : undefined;
   const owners = state.activityOwners;
   const owner = owners?.calls['/' + toolCallId]?.target;
-  // While another round is open, only a call recorded on an earlier round is refused here (T1);
-  // the open round's own calls stay with it.
-  if (!found && state.active && (!owner || isDeepStrictEqual(owner, state.active.live.target))) return false;
+  // While another round is open, only a call recorded on an earlier round or an ended child is refused here;
+  // the open round's own calls stay with it (unless it's a backgrounded subagent).
+  if (!found && !deadChildReason && state.active && (!owner || isDeepStrictEqual(owner, state.active.live.target))) return false;
   const target = found?.child.target ?? owner ?? state.selfWake?.parent?.target;
   if (!target) return false;
   const key = childRequestKey(target, id);
@@ -273,42 +306,54 @@ export function claudeControlRequest(state: SessionCheckpoint, msg: ControlFrame
     denialActivity(state, entry, code);
     return true;
   };
-  const selfTurn = !found && !!state.selfWake?.turn && !state.selfWake.turn.joined;
+  if (deadChildReason) return deny(deadChildReason);
+  const declined = state.selfWake?.turn?.declined;
+  const blockedDecline = declined === 'treeChanged' || declined === 'roleChanged' || declined === 'handoff';
+  if (!found && blockedDecline) return deny(declined === 'handoff' ? 'vendorTurnNotAdopted' : 'roleChanged');
+  if (!found && state.active) return deny('parentEnded');
+  const reportFrom = reportSession(state, session);
+  const pairChild = (options?: ApprovalOption[], extra?: { ownerAsk?: true; brakeChecked?: true }) => {
+    if (found && reportFrom) enqueueHarnessReport(state, { kind: 'driver.subagent', session: reportFrom, target: found.child.target,
+      child: found.child.child, event: 'approvalPending', requestId: id, sourceRef: target.vendorSessionId + '/' + id + '/child' });
+    enqueue(state, [{ kind: 'driver.approvalPending', target, vendorRequestId: id, toolCallId, parameterDigest: digest,
+      toolName: tool, input, sourceRef: target.vendorSessionId + '/' + id,
+      ...(extra?.ownerAsk && { ownerAsk: true }), ...(extra?.brakeChecked && { brakeChecked: true }),
+      ...(!pre && claudeApprovalPresentation(req as Parameters<typeof claudeApprovalPresentation>[0])) }]);
+    if (!pre && options?.length) saveApprovalOptions(state, key, options);
+  };
   if (!pre) {
     // An allowed direct git/gh call asks again with the wrapper's rewritten input.
     const prior = claudeRequests(state).find(([, p]) => p.kind === 'claudePreToolUse' && p.state === 'admitted' &&
       p.toolCallId === toolCallId && (p.parameterDigest === digest || p.updatedDigest === digest) &&
       isDeepStrictEqual(p.target, target))?.[1];
-    if (!prior) return deny(selfTurn ? 'vendorTurnNotAdopted' : 'parentEnded');
-    if (asksOwner && !prior.ownerApproved) {
-      const child = found?.child.child ?? prior.child;
-      const permit = found?.child.permit ?? prior.permit;
-      if (!found || !child) return deny(selfTurn ? 'vendorTurnNotAdopted' : 'parentEnded');
+    const alreadyOwnerApproved = !!prior?.ownerApproved || hasApprovedPreToolUse(state, target.round.attemptId, toolCallId, digest);
+    if (alreadyOwnerApproved) {
+      (state.childPermissions ??= {})[key] = entry;
+      return true;
+    }
+    if (found && prior) {
+      const child = prior.child ?? found.child.child;
+      const permit = found.child.permit ?? prior.permit;
       entry.child = child;
       entry.topChild = found.top.child.taskId;
       if (permit) entry.permit = permit;
+    }
+    if (asksOwner) {
       entry.ownerAsk = true;
       (state.childPermissions ??= {})[key] = entry;
-      const reportFrom = reportSession(state, session);
-      // The engine pairs the child with the request before the card can open.
-      if (reportFrom) enqueueHarnessReport(state, { kind: 'driver.subagent', session: reportFrom, target: found.child.target,
-        child, event: 'approvalPending', requestId: id, sourceRef: target.vendorSessionId + '/' + id + '/child' });
-      enqueue(state, [{ kind: 'driver.approvalPending', target, vendorRequestId: id, toolCallId, parameterDigest: digest,
-        toolName: tool, input, sourceRef: target.vendorSessionId + '/' + id, ownerAsk: true, brakeChecked: true }]);
+      const presentation = claudeApprovalPresentation(req as Parameters<typeof claudeApprovalPresentation>[0]);
+      pairChild(presentation.options, { ownerAsk: true, ...(prior && { brakeChecked: true }) });
       return true;
     }
-    (state.childPermissions ??= {})[key] = entry;
-    return true;
+    if (prior) {
+      (state.childPermissions ??= {})[key] = entry;
+      return true;
+    }
+    return deny('parentEnded');
   }
-  if (!found) return deny(selfTurn ? 'vendorTurnNotAdopted' : 'parentEnded');
-  Object.assign(entry, { cwd: source.cwd, deadlineMs: observedAtMs + 10_800_000 });
+  Object.assign(entry, { cwd: source.cwd, deadlineMs: observedAtMs + claudePreToolTimeoutMs });
   (state.childPermissions ??= {})[key] = entry;
-  const reportFrom = reportSession(state, session);
-  // The engine pairs the child with the request before the card can open.
-  if (reportFrom) enqueueHarnessReport(state, { kind: 'driver.subagent', session: reportFrom, target: found.child.target,
-    child: found.child.child, event: 'approvalPending', requestId: id, sourceRef: target.vendorSessionId + '/' + id + '/child' });
-  enqueue(state, [{ kind: 'driver.approvalPending', target, vendorRequestId: id, toolCallId, parameterDigest: digest,
-    toolName: tool, input, sourceRef: target.vendorSessionId + '/' + id }]);
+  pairChild();
   return true;
 }
 
@@ -481,15 +526,24 @@ export function holdVendorLine(held: HeldVendorTurn, line: string, sequence: num
   if (typeof call === 'string' && call && !held.calls.includes(call)) held.calls.push(call);
 }
 
-// The supervisor's check before a background subagent's approved tool runs. While the
-// hook is open the waiting entry must exist; once answered, the subagent's call must still be live.
+// The supervisor's check before a background subagent's or self-wake turn's approved tool runs.
+// While the hook is open the waiting entry must exist; once answered, the subagent's or non-blocked self-wake call must still be live.
 export function childToolLive(state: SessionCheckpoint, request: { kind: string; target?: VendorRoundRef; vendorRequestId?: string; toolCallId?: string },
   pending: boolean) {
   if (request.kind !== 'vendor' || !request.target || !request.toolCallId) return false;
-  const entries = claudeRequests(state).filter(([, entry]) => entry.kind === 'claudePreToolUse' && entry.child &&
+  const declined = state.selfWake?.turn?.declined;
+  const blockedSelfWake = declined === 'treeChanged' || declined === 'roleChanged' || declined === 'handoff';
+  const selfWakeLive = !state.active && !blockedSelfWake && !endedChild(state, request.toolCallId);
+  const entries = claudeRequests(state).filter(([, entry]) => entry.kind === 'claudePreToolUse' &&
     entry.vendorRequestId === request.vendorRequestId && entry.toolCallId === request.toolCallId && isDeepStrictEqual(entry.target, request.target));
-  if (pending) return entries.length === 1 && entries[0]![1].state === 'waiting';
+  if (pending) {
+    if (entries.length !== 1 || entries[0]![1].state !== 'waiting') return false;
+    return entries[0]![1].child ? true : selfWakeLive;
+  }
   const call = state.activityOwners?.calls['/' + request.toolCallId];
   const found = call && isDeepStrictEqual(call.target, request.target) ? backgroundChild(state, request.toolCallId) : undefined;
-  return !!found && isDeepStrictEqual(found.child.target, request.target);
+  if (found) return isDeepStrictEqual(found.child.target, request.target);
+  if (entries.length === 1 && !entries[0]![1].child && entries[0]![1].state === 'admitted') return selfWakeLive;
+  return !!call && isDeepStrictEqual(call.target, request.target) && !call.parent &&
+    isDeepStrictEqual(state.selfWake?.parent?.target, request.target) && selfWakeLive;
 }

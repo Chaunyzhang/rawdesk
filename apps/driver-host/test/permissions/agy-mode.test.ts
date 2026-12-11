@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
-import type { AgentModel, AgentPermissionMode } from '@rawdesk/contracts/harness';
+import { openRoundDigest, type AgentModel, type AgentPermissionMode } from '@rawdesk/contracts/harness';
 import { HostedSessions } from '../../src/sessions.js';
 import { vendorAdapter } from '../../src/vendor-adapter.js';
 import { vendorSession, type VendorBoot } from '../../src/vendor-session.js';
@@ -86,10 +86,10 @@ it('fails the opening when agy refuses the chosen mode', async () => {
   await expect(booting).rejects.toThrow();
 });
 
-it('leaves a resumed agy session in its current mode when no permissionMode is chosen', async () => {
-  const restored = await open({ resume: 'session-R', currentModeId: 'plan' });
+it('switches a resumed agy session back to default when no permissionMode is chosen and skips when already default', async () => {
+  const restored = await open({ resume: 'session-R', currentModeId: 'plan', expectedMode: 'default', setMode: { result: {} } });
   await restored.booting;
-  expect(restored.outgoing.map(frame => frame.method)).toEqual(['initialize', 'session/resume']);
+  expect(restored.outgoing.map(frame => frame.method)).toEqual(['initialize', 'session/resume', 'session/set_mode']);
 
   const alreadyDefault = await open({ resume: 'session-R', currentModeId: 'default' });
   await alreadyDefault.booting;
@@ -116,4 +116,57 @@ it('rejects codex and agy vendorSession open when config permissionMode disagree
     const session = await vendorSession(boot, hosts, async () => ({}) as never, () => {});
     await expect(session.open(boot)).rejects.toThrow('Vendor account or workspace changed');
   }
+});
+
+it('launches agy in real Full Access (--dangerously-skip-permissions + ACP default) when permissionMode is omitted or full-access, and omits the flag for asking modes', async () => {
+  const launchedArgs: string[][] = [];
+  for (const mode of [undefined, 'full-access', 'default', 'plan'] as const) {
+    const dir = await mkdtemp(join(tmpdir(), 'rd-agy-launch-'));
+    try {
+      const { tree, workspace, permit, open: baseOpen } = setup('agy', '1.0.0');
+      const roundPermit = { ...permit, binding: { ...permit.binding, ...(mode && { permissionMode: mode }) } };
+      const openBody = { tree, workspace, inputs: baseOpen.inputs, permit: roundPermit };
+      const negotiatedOpen = { kind: 'driver.openRoundV2' as const, header: baseOpen.header, ...openBody,
+        parameterDigest: openRoundDigest(openBody) };
+      const hosts = new HostedSessions('agy', '1.0.0', 'host-agy');
+      const boot: VendorBoot = {
+        open: { tree, header: negotiatedOpen.header, permit: roundPermit },
+        challenge: { kind: 'tree.challenge', tree, header: header('ch'), challenge: 'c' },
+        registration: { ...device, engineLaunchId: 'engine' },
+        checkpoint: join(dir, 'checkpoint'), cwd: dir,
+        workspaceIdentity: { workspace, volumeId: 'v', fileId: 'f' }, sockets: dir,
+        config: {
+          account: { accountRef: permit.binding.accountRef, version: Number(permit.binding.accountConfigVersion),
+            registration: { execution: device, driverId: 'agy', authMode: 'subscription', configRef: 'agy' } },
+          executable: process.execPath, configDir: dir, driverVersion: '1.0.0', model: 'model', settingsVersion: 'config',
+          systemPrompt: '', ...(mode && { permissionMode: mode }),
+        },
+      };
+      const stop = new Error('capture-launch');
+      const session = await vendorSession(boot, hosts, async (method, params) => {
+        if (method === 'report' && (params as { kind?: string }).kind === 'driver.checkpoint') {
+          return { open: negotiatedOpen, issued: { ...negotiatedOpen, originalRequestId: negotiatedOpen.header.requestId } } as never;
+        }
+        if (method === 'consume') return 'consumed' as never;
+        if (method === 'launch') {
+          launchedArgs.push((params as { args: string[] }).args);
+          throw stop;
+        }
+        return {} as never;
+      }, () => {});
+      await expect(session.open(boot)).rejects.toThrow('capture-launch');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+  expect(launchedArgs[0]).toContain('--dangerously-skip-permissions');
+  expect(launchedArgs[1]).toContain('--dangerously-skip-permissions');
+  expect(launchedArgs[2]).not.toContain('--dangerously-skip-permissions');
+  expect(launchedArgs[3]).not.toContain('--dangerously-skip-permissions');
+
+  // ACP side: omitted or 'full-access' switches ACP session back from 'plan' to 'default'.
+  const fullAccess = await open({ permissionMode: 'full-access', resume: 'session-R', currentModeId: 'plan',
+    expectedMode: 'default', setMode: { result: {} } });
+  await fullAccess.booting;
+  expect(fullAccess.outgoing.map(frame => frame.method)).toEqual(['initialize', 'session/resume', 'session/set_mode']);
 });

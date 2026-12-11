@@ -457,3 +457,96 @@ it('replaces only full $HOME path segments with ~ in vendor refusals', () => {
   const expectedTail = join('~', '.gemini', 'antigravity');
   expect(refused.closed).toEqual([`ACP session/new failed: bad dir ${expectedTail} but keep ${sibling}`]);
 });
+
+it('relays verbatim ACP multi-options and honors exact optionId; retains childSession permissions across parent prompt end', async () => {
+  let childTarget: VendorRoundRef | undefined;
+  let sequence = 0;
+  let live!: LiveExecution;
+  const written: Fields[] = [];
+  const acp = new AgyConnection({
+    session: hostSession, vendorConnectionGeneration: 3, ownerAsk: true,
+    childSession: id => (id === 'child-conv' ? childTarget : undefined),
+    authorize: () => ({ link, live }), write: frame => written.push(frame), disconnect: () => {},
+  });
+  const send = (frame: unknown) => acp.observe({ kind: 'tree.output', tree: hostSession.tree, header, sequence: ++sequence,
+    stream: 'stdout', continued: false, bytesBase64: Buffer.from(JSON.stringify(frame) + '\n').toString('base64') });
+  expect(acp.initialize()).toBe(1);
+  send({ ...setup.initialize, id: 1 });
+  const openId = acp.open(config);
+  send({ ...setup.opened, id: openId });
+  const startFrame = submit();
+  live = startFrame;
+  await acp.execute(startFrame);
+  const promptReqId = written.at(-1)!.id;
+  childTarget = target;
+
+  // Parent multi-option permission request
+  const perm = send({
+    jsonrpc: '2.0', id: 'p-multi', method: 'session/request_permission',
+    params: {
+      sessionId: 'session-A',
+      toolCall: { toolCallId: 'tc-multi', name: 'run_command', title: 'Run tests', rawInput: { command: 'pnpm test' } },
+      options: [
+        { optionId: 'once', name: 'Allow once', kind: 'allow_once' },
+        { optionId: 'always', name: 'Allow always', kind: 'allow_always' },
+        { optionId: 'reject_once', name: 'Reject once', kind: 'reject_once' },
+        { optionId: 'reject_forever', name: 'Never allow', kind: 'reject_always' },
+      ],
+    },
+  }).find((e): e is Extract<typeof e, { kind: 'permission' }> => e.kind === 'permission');
+  if (!perm) throw new Error('Expected permission');
+  expect(perm.request).toMatchObject({
+    title: 'Run tests',
+    supportsMessage: false,
+    ownerAsk: true,
+    options: [
+      { optionId: 'once', label: 'Allow once', kind: 'allow_once' },
+      { optionId: 'always', label: 'Allow always', kind: 'allow_always' },
+      { optionId: 'reject_once', label: 'Reject once', kind: 'reject_once' },
+      { optionId: 'reject_forever', label: 'Never allow', kind: 'reject_always' },
+    ],
+  });
+
+  // Parent request answered with allow_always ('always') before parent prompt ends.
+  const parentReplyFrame: ExecutionFrame = {
+    ...interrupt(),
+    originalRequestId: perm.request.vendorRequestId,
+    parameterDigest: perm.request.parameterDigest,
+    intent: { kind: 'permissionReply', toolCallId: perm.request.toolCallId, actionId: 'act-parent',
+      basis: 'ownerAnswer', decision: 'allow', optionId: 'always' },
+  };
+  live = { ...parentReplyFrame, permission: { basis: 'ownerAnswer', request: { ...perm.request, header } } };
+  expect(await acp.execute(parentReplyFrame)).toMatchObject({ state: 'possiblySent' });
+  expect(written.at(-1)).toEqual({ jsonrpc: '2.0', id: 'p-multi', result: { outcome: { outcome: 'selected', optionId: 'always' } } });
+
+  // Child session permission request arrives before parent finishes, then parent ends.
+  const [childPerm] = send({
+    jsonrpc: '2.0', id: 'p-child', method: 'session/request_permission',
+    params: {
+      sessionId: 'child-conv',
+      toolCall: { toolCallId: 'child-tc-1', name: 'write_to_file', title: 'Write output', rawInput: { path: '/tmp/out' } },
+      options: [
+        { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+        { optionId: 'deny_all', name: 'Reject always', kind: 'reject_always' },
+      ],
+    },
+  });
+  if (childPerm?.kind !== 'permission') throw new Error('Expected child permission');
+  expect(childPerm.childSessionId).toBe('child-conv');
+  expect(childPerm.request.target).toEqual(target);
+
+  // Parent finishes: child permission is retained (not deleted), parent permission deleted.
+  send({ ...samples.usage, id: promptReqId });
+
+  const baseReply = interrupt();
+  const validReplyFrame: ExecutionFrame = {
+    ...baseReply,
+    originalRequestId: childPerm.request.vendorRequestId,
+    parameterDigest: childPerm.request.parameterDigest,
+    intent: { kind: 'permissionReply', toolCallId: childPerm.request.toolCallId, actionId: 'act-child',
+      basis: 'ownerAnswer', decision: 'deny', optionId: 'deny_all' },
+  };
+  live = { ...validReplyFrame, permission: { basis: 'ownerAnswer', request: { ...childPerm.request, header } } };
+  expect(await acp.execute(validReplyFrame)).toMatchObject({ state: 'possiblySent' });
+  expect(written.at(-1)).toEqual({ jsonrpc: '2.0', id: 'p-child', result: { outcome: { outcome: 'selected', optionId: 'deny_all' } } });
+});

@@ -968,6 +968,12 @@ pub struct PermissionReplyIntent {
 
     pub kind: PermissionReplyIntentKind,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub option_id: Option<String>,
+
     pub tool_call_id: String,
 }
 
@@ -1071,6 +1077,12 @@ pub struct ExecutionIntent {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decision_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub option_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
