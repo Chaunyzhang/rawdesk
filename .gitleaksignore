@@ -1,0 +1,5 @@
+# gitleaks 误报，逐条按指纹放行（测试数据里的摘要、Swift 变量名），不放宽规则
+7441147306ba3d20a5087b59927d901ba9d52202:packages/contracts/test/stage-3/task-1b/wire.json:generic-api-key:247
+98a5046f52589c5ffc894746f767cc836c06622f:packages/system-integrations/native/macos/key-agent/Sources/RawDeskKeyAgent/Shared/DeviceTLS.swift:generic-api-key:19
+packages/contracts/test/execution/remote-wire.json:generic-api-key:450
+packages/system-integrations/native/macos/key-agent/Sources/RawDeskKeyAgent/Shared/DeviceTLS.swift:generic-api-key:19
