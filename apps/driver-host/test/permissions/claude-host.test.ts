@@ -1,8 +1,10 @@
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { canonicalJson } from '@rawdesk/contracts/base';
 import type { ApprovalPending, HostSession, VendorRoundRef } from '@rawdesk/contracts/driver';
 import { adoptDigest, openRoundDigest, type AdoptVendorTurn, type ExecutionFrame, type LiveExecution } from '@rawdesk/contracts/harness';
 import type { TreeIdentityReport, TreeOutput } from '@rawdesk/contracts/tree';
@@ -482,4 +484,82 @@ it('skips the second ownerAsk card when PreToolUse was already released by signe
   expect(await h.callbacks().permission({ requestId: 'can-bg', toolUseId: 'push-bg', tool: 'Bash',
     input: wrappedInput, signal: new AbortController().signal })).toEqual({ behavior: 'allow' });
   expect(h.decide).toHaveBeenCalledTimes(2);
+});
+
+it('keeps PreToolUse irreversible interception active under bypassPermissions while emitting no ownerAsk card for normal tools', async () => {
+  const pushInput = { command: 'git push origin main' };
+  const token = 'b'.repeat(32);
+  const wrappedInput = { command: 'RAWDESK_TOOL_CALL=' + token + ' ' + pushInput.command };
+
+  let verdict: 'deny' | 'allow' = 'deny';
+  const h = await hosted({
+    permissionMode: 'bypassPermissions',
+    bindWrapperDispatch: () => token,
+    admit: async action => {
+      const worldId = action.request.target.round.role.worldId;
+      const binding = {
+        scope: 'world' as const, worldId,
+        actionId: action.actionId, operation: action.tool,
+        target: { kind: 'object' as const, objectId: 'origin/main', version: '1' },
+        originalAction: { scope: 'world' as const, worldId,
+          sourceId: 'src-1', commandId: 'cmd-1', round: action.request.target.round, holder: device,
+          causeId: 'cause-1', settingsVersion: 'config', originalRef: 'raw/1' },
+        mailbox: { role: action.request.target.round.role, conversationId: 'owner/editor', messageId: 'm-1' },
+        execution: device, request: action.request, parameterDigest: action.parameterDigest,
+        grantVersion: 1, ruleVersion: 1, expiresAtMs: action.deadlineMs,
+      };
+      if (verdict === 'deny') {
+        const approvalId = 'approval/' + action.actionId;
+        const bindingDigest = createHash('sha256').update(canonicalJson(binding)).digest('hex');
+        return {
+          kind: 'card',
+          card: {
+            version: 1,
+            action: { binding, coverage: action.coverage, bindingDigest },
+            approval: { approvalId, actionId: action.actionId, itemId: 'card', state: 'rejected' },
+            decision: { decisionId: 'dec-deny', approvalId, actionId: action.actionId,
+              outcome: 'rejected', reason: '老板驳回不可逆推送' },
+          },
+        };
+      }
+      return {
+        kind: 'dispatch',
+        dispatch: {
+          binding,
+          consumption: {
+            consumptionId: 'cons-' + action.actionId, approvalId: 'approval/' + action.actionId,
+            actionId: action.actionId, decisionId: 'dec-1', commandId: 'cmd-1',
+            consumedAtMs: Date.now() - 1, dispatchState: 'releasedUnconfirmed',
+          },
+        },
+      };
+    },
+  });
+  expect(h.handshake.capabilities.ownerAskReply).toBeUndefined();
+  await openRound1(h);
+
+  // Unlisted normal tool triggers no ownerAsk card.
+  await h.output({ type: 'control_request', request_id: 'normal-write', request: {
+    subtype: 'can_use_tool', tool_name: 'Write', tool_use_id: 'normal-tool', input: writeInput } });
+  const normalReport = h.all().find(r => r.kind === 'driver.approvalPending' && r.vendorRequestId === 'normal-write') as ApprovalPending;
+  expect(normalReport).toBeDefined();
+  expect(normalReport).not.toHaveProperty('ownerAsk');
+  expect(await h.callbacks().permission({ requestId: 'normal-write', toolUseId: 'normal-tool', tool: 'Write',
+    input: writeInput, signal: new AbortController().signal })).toEqual({ behavior: 'allow' });
+
+  // Irreversible Bash still goes through PreToolUse: denied when rejected, wrapped when approved.
+  const hookReject = { hook_event_name: 'PreToolUse' as const, session_id: 'vendor-A', cwd: h.dir, transcript_path: '',
+    tool_name: 'Bash', tool_use_id: 'push-deny', tool_input: pushInput };
+  await h.output({ type: 'control_request', request_id: 'hook-deny', request: {
+    subtype: 'hook_callback', callback_id: 'hook', tool_use_id: 'push-deny', input: hookReject } });
+  expect(await h.hooks()(hookReject, 'push-deny', { signal: new AbortController().signal }))
+    .toMatchObject({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny',
+      permissionDecisionReason: '老板驳回不可逆推送' } });
+
+  verdict = 'allow';
+  const hookApprove = { ...hookReject, tool_use_id: 'push-allow' };
+  await h.output({ type: 'control_request', request_id: 'hook-allow', request: {
+    subtype: 'hook_callback', callback_id: 'hook', tool_use_id: 'push-allow', input: hookApprove } });
+  expect(await h.hooks()(hookApprove, 'push-allow', { signal: new AbortController().signal }))
+    .toMatchObject({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: wrappedInput } });
 });

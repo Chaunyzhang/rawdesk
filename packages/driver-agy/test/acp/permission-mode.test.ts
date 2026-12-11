@@ -2,8 +2,10 @@ import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import type { ApprovalPending } from '@rawdesk/contracts/driver';
 import { executionDigest, type ExecutionFrame, type LiveExecution } from '@rawdesk/contracts/harness';
+import { agyLaunchArguments } from '../../src/capabilities.js';
 import { AgyConnection } from '../../src/acp.js';
 import { type Fields } from '../../src/events.js';
+import { agyAcpModes, agyAsksOwner, agyFullAccessMode, agyModeTable } from '../../src/models.js';
 
 function fixture<T>(name: string): T {
   return JSON.parse(readFileSync(new URL('../../../../fixtures/provider-streams/agy/' + name + '.json', import.meta.url), 'utf8'));
@@ -71,4 +73,46 @@ it('stamps ownerAsk on permission requests only when ownerAsk is enabled and rej
     intent: { kind: 'permissionReply', actionId: 'act-2', toolCallId: legacyReq.toolCallId, decision: 'allow', basis: 'ownerAnswer' } };
   await expect(legacyRun.execute(forged, { ...forged, permission: { basis: 'ownerAnswer', request: { ...legacyReq, ownerAsk: true } } }))
     .rejects.toThrow('ACCESS_DENIED');
+});
+
+it('exposes all reported ACP modes verbatim with default on currentModeId and adds full-access (--dangerously-skip-permissions) without changing default', () => {
+  const rawModes = {
+    currentModeId: 'default',
+    availableModes: [
+      { id: 'default', name: 'Default', description: 'Ask before edits and commands.' },
+      { id: 'accept-edits', name: 'Accept edits' },
+      { id: 'auto', name: 'Auto', description: 'Approve edits and safe commands; ask before irreversible actions.' },
+      { id: 'plan', name: 'Plan' },
+    ],
+  };
+  expect(agyModeTable(rawModes, true)).toEqual([
+    { mode: 'default', displayName: 'Default', description: 'Ask before edits and commands.', asks: true, isDefault: true },
+    { mode: 'accept-edits', displayName: 'Accept edits', asks: true },
+    { mode: 'auto', displayName: 'Auto', description: 'Approve edits and safe commands; ask before irreversible actions.', asks: true },
+    { mode: 'plan', displayName: 'Plan', asks: true },
+    { mode: 'full-access', displayName: 'Full Access', description: '这一档下 Antigravity 自己执行的命令不经审批', asks: false },
+  ]);
+  // Resumed session (newSession = false) must not stamp isDefault on any mode.
+  expect(agyModeTable(rawModes, false)!.some(row => row.isDefault)).toBe(false);
+  expect(agyFullAccessMode).not.toHaveProperty('isDefault');
+
+  expect(agyAsksOwner(undefined)).toBe(false);
+  expect(agyAsksOwner('full-access')).toBe(false);
+  expect(agyAsksOwner('default')).toBe(true);
+  expect(agyAsksOwner('accept-edits')).toBe(true);
+  expect(agyAsksOwner('auto')).toBe(true);
+  expect(agyAsksOwner('plan')).toBe(true);
+
+  expect(agyLaunchArguments(undefined)).not.toContain('--dangerously-skip-permissions');
+  expect(agyLaunchArguments('full-access')).toContain('--dangerously-skip-permissions');
+  for (const mode of ['default', 'accept-edits', 'auto', 'plan']) {
+    expect(agyLaunchArguments(mode)).not.toContain('--dangerously-skip-permissions');
+  }
+
+  expect(agyAcpModes(rawModes)).toEqual(['default', 'accept-edits', 'auto', 'plan']);
+
+  // AgyConnection allows every reported ACP mode (accept-edits / auto / plan / default) while rejecting full-access/unknown wire IDs.
+  const run = openAgy(true);
+  expect(() => run.acp.setMode(target.vendorSessionId, 'accept-edits')).not.toThrow();
+  expect(() => run.acp.setMode(target.vendorSessionId, 'full-access')).toThrow('ACP mode not available at this boundary');
 });

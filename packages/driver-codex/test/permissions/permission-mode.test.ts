@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import type { ApprovalPending, VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { ExecutionFrame, LiveExecution, SessionObservation } from '@rawdesk/contracts/harness';
 import { CodexAppServer, openCodexThread, type CodexHost, type CodexStdio } from '../../src/app-server.js';
-import { codexAsksOwner, codexPermissionModes, codexSandbox, codexThreadPolicy } from '../../src/capabilities.js';
+import { codexAsksOwner, codexPermissionModes, codexSandbox, codexThreadSettings } from '../../src/capabilities.js';
 import type { Fields } from '../../src/events.js';
 
 const device = { deviceId: 'mac', instanceId: 'instance' };
@@ -19,7 +19,7 @@ const permit = { permitId: 'p', consumptionId: 'usage', intentId: 'i', reservati
 function codexRig(permissionMode?: string) {
   const reports: SessionObservation[] = [];
   const io: CodexStdio = {
-    request: vi.fn(async () => ({ result: { thread: { id: 'thread-1' }, approvalPolicy: 'untrusted' } as Fields, evidence })),
+    request: vi.fn(async () => ({ result: { thread: { id: 'thread-1' }, approvalPolicy: 'never' } as Fields, evidence })),
     finishRequest: vi.fn(),
     respond: vi.fn(async () => ({ state: 'possiblySent', sourceRef: 'reply' } as const)),
     initialized: vi.fn(async () => {}),
@@ -36,39 +36,46 @@ function codexRig(permissionMode?: string) {
   return { driver, io, host, grant, reports };
 }
 
-it('maps each Codex preset to its sandbox and keeps the approval policy for the irreversible list', () => {
-  expect(codexPermissionModes.map(row => [row.mode, row.sandbox, row.asks])).toEqual([
-    ['read-only', 'read-only', true], ['auto', 'workspace-write', true], ['full-access', 'danger-full-access', false]]);
-  expect(codexSandbox('read-only')).toBe('read-only');
-  expect(codexSandbox('auto')).toBe('workspace-write');
+it('pairs each Codex preset with its native sandbox and approvalPolicy combination', () => {
+  expect(codexPermissionModes.map(row => [row.mode, row.sandbox, row.approvalPolicy, row.asks])).toEqual([
+    ['read-only', 'read-only', 'on-request', true],
+    ['auto', 'workspace-write', 'on-request', true],
+    ['full-access', 'danger-full-access', 'never', false],
+  ]);
+  expect(codexPermissionModes.filter(row => 'isDefault' in row && row.isDefault).map(row => row.mode)).toEqual(['full-access']);
+  expect(codexThreadSettings('read-only')).toEqual({ sandbox: 'read-only', approvalPolicy: 'on-request' });
+  expect(codexThreadSettings('auto')).toEqual({ sandbox: 'workspace-write', approvalPolicy: 'on-request' });
+  expect(codexThreadSettings('full-access')).toEqual({ sandbox: 'danger-full-access', approvalPolicy: 'never' });
+  expect(codexThreadSettings(undefined)).toEqual({ sandbox: 'danger-full-access', approvalPolicy: 'never' });
+  expect(codexThreadSettings('unknown')).toEqual({ sandbox: 'danger-full-access', approvalPolicy: 'never' });
   expect(codexSandbox(undefined)).toBe('danger-full-access');
-  expect(codexSandbox('unknown')).toBe('danger-full-access');
-  expect(codexThreadPolicy.approvalPolicy).toBe('untrusted');
 });
 
-it('puts only the escalations a chosen asking mode raises to the owner', () => {
-  const command = 'item/commandExecution/requestApproval';
-  expect(codexAsksOwner(undefined, command, { reason: 'needs network' })).toBe(false);
-  expect(codexAsksOwner('full-access', command, { reason: 'needs network' })).toBe(false);
-  expect(codexAsksOwner('auto', command, { reason: 'write outside the workspace' })).toBe(true);
-  expect(codexAsksOwner('auto', command, { networkApprovalContext: { host: 'example.com' } })).toBe(true);
-  // An untrusted-policy check of an ordinary command is RawDesk's to answer.
-  expect(codexAsksOwner('auto', command, {})).toBe(false);
-  expect(codexAsksOwner('read-only', 'item/fileChange/requestApproval', {})).toBe(true);
+it('puts every permission request from Codex asking modes to the owner without guessing on reason', () => {
+  expect(codexAsksOwner(undefined)).toBe(false);
+  expect(codexAsksOwner('full-access')).toBe(false);
+  expect(codexAsksOwner('auto')).toBe(true);
+  expect(codexAsksOwner('read-only')).toBe(true);
 });
 
-it('passes each preset sandbox to openCodexThread and stays byte-for-byte unchanged when omitted', async () => {
+it('passes native sandbox and approvalPolicy without approvalsReviewer to openCodexThread', async () => {
   const settings = { cwd: '/work', model: 'gpt-5', baseInstructions: 'work', skillPaths: [],
     roleMcp: { name: 'role', url: 'http://127.0.0.1:1234/mcp' } };
-  for (const [permissionMode, sandbox] of [[undefined, 'danger-full-access'], ['read-only', 'read-only'],
-    ['auto', 'workspace-write'], ['full-access', 'danger-full-access']] as const) {
+  for (const [permissionMode, sandbox, approvalPolicy] of [
+    [undefined, 'danger-full-access', 'never'],
+    ['read-only', 'read-only', 'on-request'],
+    ['auto', 'workspace-write', 'on-request'],
+    ['full-access', 'danger-full-access', 'never'],
+  ] as const) {
     const { io } = codexRig(permissionMode);
     await openCodexThread(io, { ...settings, ...(permissionMode && { permissionMode }) });
-    expect(io.request).toHaveBeenCalledWith('thread/start', expect.objectContaining({ approvalPolicy: 'untrusted', sandbox }));
+    expect(io.request).toHaveBeenCalledWith('thread/start', expect.objectContaining({ approvalPolicy, sandbox }));
+    const params = vi.mocked(io.request).mock.calls.at(-1)![1] as Record<string, unknown>;
+    expect(params).not.toHaveProperty('approvalsReviewer');
   }
 });
 
-it('stamps ownerAsk on escalated approvals in asking modes and rejects forged ownerAnswer replies', async () => {
+it('stamps ownerAsk on every approval request in asking modes and rejects forged ownerAnswer replies', async () => {
   const escalated = { id: 'req-1', method: 'item/commandExecution/requestApproval',
     params: { threadId: 'thread-1', turnId: 'turn-1', itemId: 'call-1', command: 'curl https://example.com', reason: 'needs network' } };
   const ordinary = { id: 'req-2', method: 'item/commandExecution/requestApproval',
@@ -80,21 +87,13 @@ it('stamps ownerAsk on escalated approvals in asking modes and rejects forged ow
   const [askReport] = autoRig.driver.observe(escalated, evidence) as [ApprovalPending];
   expect(askReport).toMatchObject({ kind: 'driver.approvalPending', vendorRequestId: '"req-1"', ownerAsk: true });
   const [ordReport] = autoRig.driver.observe(ordinary, evidence) as [ApprovalPending];
-  expect(ordReport).toMatchObject({ kind: 'driver.approvalPending', vendorRequestId: '"req-2"' });
-  expect(ordReport).not.toHaveProperty('ownerAsk');
+  expect(ordReport).toMatchObject({ kind: 'driver.approvalPending', vendorRequestId: '"req-2"', ownerAsk: true });
 
   const okReply: ExecutionFrame = { kind: 'harness.execute', header, session, target, permit,
-    originalRequestId: '"req-1"', parameterDigest: askReport.parameterDigest,
-    intent: { kind: 'permissionReply', actionId: 'act-1', toolCallId: askReport.toolCallId, decision: 'allow', basis: 'ownerAnswer' } };
-  autoRig.grant(okReply, { permission: { basis: 'ownerAnswer', request: askReport } });
-  await expect(autoRig.driver.execute(okReply)).resolves.toMatchObject({ state: 'possiblySent' });
-
-  // S4: forged ownerAnswer against an ordinary (non-ownerAsk) approval is rejected with ACCESS_DENIED.
-  const forged: ExecutionFrame = { kind: 'harness.execute', header, session, target, permit,
     originalRequestId: '"req-2"', parameterDigest: ordReport.parameterDigest,
-    intent: { kind: 'permissionReply', actionId: 'act-2', toolCallId: ordReport.toolCallId, decision: 'allow', basis: 'ownerAnswer' } };
-  autoRig.grant(forged, { permission: { basis: 'ownerAnswer', request: { ...ordReport, ownerAsk: true } } });
-  await expect(autoRig.driver.execute(forged)).rejects.toThrow('ACCESS_DENIED');
+    intent: { kind: 'permissionReply', actionId: 'act-1', toolCallId: ordReport.toolCallId, decision: 'allow', basis: 'ownerAnswer' } };
+  autoRig.grant(okReply, { permission: { basis: 'ownerAnswer', request: ordReport } });
+  await expect(autoRig.driver.execute(okReply)).resolves.toMatchObject({ state: 'possiblySent' });
 
   const roRig = codexRig('read-only');
   const [roFile] = roRig.driver.observe(fileChange, evidence) as [ApprovalPending];
@@ -103,4 +102,10 @@ it('stamps ownerAsk on escalated approvals in asking modes and rejects forged ow
   const defaultRig = codexRig(undefined);
   const [noMode] = defaultRig.driver.observe(escalated, evidence) as [ApprovalPending];
   expect(noMode).not.toHaveProperty('ownerAsk');
+
+  const forged: ExecutionFrame = { kind: 'harness.execute', header, session, target, permit,
+    originalRequestId: '"req-1"', parameterDigest: noMode.parameterDigest,
+    intent: { kind: 'permissionReply', actionId: 'act-2', toolCallId: noMode.toolCallId, decision: 'allow', basis: 'ownerAnswer' } };
+  defaultRig.grant(forged, { permission: { basis: 'ownerAnswer', request: { ...noMode, ownerAsk: true } } });
+  await expect(defaultRig.driver.execute(forged)).rejects.toThrow('ACCESS_DENIED');
 });

@@ -405,6 +405,8 @@ Claude 宿主只在本进程生命周期内注册 `PreToolUse`。回调最外层
 | 工作区内原生命令改文件 | 轮界扫描补齐绕开文件工具的修改，能捕获所覆盖目录内稳定可读的字节。两次扫描间创建又删除、持续改写、不可读或目录外的内容无法保证捕获 | 检查点返回文件清单、缺口和未能归属的变更；文件差异不能证明外部动作已执行 |
 | 原生工具只有事后通知，或 Agent 自行通过脚本、浏览器、桌面软件操作 | 只记录实际观测。绕过受管通道的动作不在审批或防重复保证内（Atom-107）。恢复若可能触发重复，保留岗位进度，改用可验证的交接方式 | 有外部回执才标确认，其他标观察到或未知，不凭模型回复推定成功 |
 
+**各权限档与完全访问下的不可逆刹车范围。** 三家 Agent 均维持各自原有默认档，并按厂商原样暴露全部原生权限档与「完全访问」档（Claude 默认仍为 `default`，完整开放 6 档含 `bypassPermissions`；Antigravity 原样开放 `availableModes` 全部档位并补充以 `--dangerously-skip-permissions` 启动的 `full-access`，默认沿用 `session/new` 的 `currentModeId`；Codex 原生三档为 `read-only`+`on-request`、`auto`+`on-request` 与默认 `full-access`=`danger-full-access`+`never`，会问档收到的审批请求全量转老板）。完全访问档下，老板不可逆清单仍覆盖 RawDesk 自有工具与 `rawdesk` 命令、PATH 首位受管 `git`/`gh` 包装程序、Claude 的 `PreToolUse`（每档含 `bypassPermissions` 均在执行前核对），以及任何仍回调到 RawDesk 的审批请求；而在 Antigravity `full-access`（`--dangerously-skip-permissions`）和 Codex `full-access`（`approvalPolicy: 'never'`）下，厂商自身不再经审批通道回调的原生命令和文件修改无法在该通道拦截，切换回会问档后恢复对应审批回调（[各厂商实测范围](EXTERNAL_SERVICES.md#三家官方程序) · [引擎原则第 3 条](../product/引擎原则.md#3-只有三个刹车只有老板能改旧宪法复用并补充)）。
+
 ## 数据保存、删除与换机
 
 | 存放位置 | 内容、持久化点与恢复 |

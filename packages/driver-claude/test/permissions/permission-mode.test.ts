@@ -72,17 +72,20 @@ async function launchClaude(permissionMode?: string) {
   }
 }
 
-it('offers the modes that keep the owner in charge, and one that never asks', () => {
+it('offers all six SDK modes with default marked isDefault', () => {
   expect(claudePermissionModes.map(row => [row.mode, row.asks])).toEqual([
-    ['default', true], ['acceptEdits', true], ['plan', true], ['bypassPermissions', false]]);
+    ['default', true], ['acceptEdits', true], ['plan', true], ['auto', true], ['dontAsk', false], ['bypassPermissions', false]]);
   expect(claudePermissionModes.filter(row => row.isDefault).map(row => row.mode)).toEqual(['default']);
 });
 
 it('puts can_use_tool to the owner only under a chosen mode that asks', () => {
   expect(claudeAsksOwner(undefined)).toBe(false);
+  expect(claudeAsksOwner('dontAsk')).toBe(false);
   expect(claudeAsksOwner('bypassPermissions')).toBe(false);
   expect(claudeAsksOwner('default')).toBe(true);
   expect(claudeAsksOwner('acceptEdits')).toBe(true);
+  expect(claudeAsksOwner('plan')).toBe(true);
+  expect(claudeAsksOwner('auto')).toBe(true);
   // A mode a later Claude adds asks until RawDesk knows otherwise.
   expect(claudeAsksOwner('someNewMode')).toBe(true);
 });
@@ -109,10 +112,12 @@ it('passes --permission-mode and opt-in only when chosen, keeps PreToolUse under
   expect(none.evidence.some(arg => arg.startsWith('--permission-mode'))).toBe(false);
   expect(none.evidence).not.toContain('--allow-dangerously-skip-permissions');
 
-  const askMode = await launchClaude('default');
-  expect(askMode.argv.join(' ')).toMatch(/--permission-mode[= ]default/);
-  expect(askMode.argv).not.toContain('--allow-dangerously-skip-permissions');
-  expect(askMode.evidence.join(' ')).toMatch(/--permission-mode[= ]default/);
+  for (const mode of ['default', 'auto', 'dontAsk'] as const) {
+    const chosen = await launchClaude(mode);
+    expect(chosen.argv.join(' ')).toMatch(new RegExp(`--permission-mode[= ]${mode}`));
+    expect(chosen.argv).not.toContain('--allow-dangerously-skip-permissions');
+    expect(chosen.evidence.join(' ')).toMatch(new RegExp(`--permission-mode[= ]${mode}`));
+  }
 
   const bypass = await launchClaude('bypassPermissions');
   expect(bypass.argv.join(' ')).toMatch(/--permission-mode[= ]bypassPermissions/);
