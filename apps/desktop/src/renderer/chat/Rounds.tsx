@@ -25,7 +25,7 @@ const words = {
     error: '出错', files: '改了文件', vendorResult: '厂商结构化结果', lines: (count: number) => `共 ${count} 行，展开全部`,
     correct: '纠正', original: '查看原话', record: '记录号', commit: '提交', raw: '原始内容',
     kinds: {
-      speech: '说的话', toolCall: '工具调用', command: '命令', toolResult: '工具结果', fileChange: '改文件', subagent: '子代理',
+      speech: '说的话', thinking: '思考', toolCall: '工具调用', command: '命令', toolResult: '工具结果', fileChange: '改文件', subagent: '子代理',
       backgroundTask: '后台任务', approval: '审批', intervention: '插话', interrupt: '打断', message: '消息', terminal: '本轮结束',
       vendorEvent: '厂商事件',
     } satisfies Record<ActivityKind, string>,
@@ -40,7 +40,7 @@ const words = {
     error: 'Error', files: 'Changed files', vendorResult: 'Vendor structured result', lines: (count: number) => `${count} lines, show all`,
     correct: 'Correct', original: 'View original', record: 'Record', commit: 'Commit', raw: 'Raw content',
     kinds: {
-      speech: 'Said', toolCall: 'Tool call', command: 'Command', toolResult: 'Tool result', fileChange: 'File change', subagent: 'Subagent',
+      speech: 'Said', thinking: 'Thinking', toolCall: 'Tool call', command: 'Command', toolResult: 'Tool result', fileChange: 'File change', subagent: 'Subagent',
       backgroundTask: 'Background task', approval: 'Approval', intervention: 'Interjection', interrupt: 'Interrupt', message: 'Message',
       terminal: 'Round end', vendorEvent: 'Vendor event',
     } satisfies Record<ActivityKind, string>,

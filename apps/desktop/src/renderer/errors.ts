@@ -27,6 +27,7 @@ const errorText: Record<ErrorCode, Text> = {
   EFFECT_UNKNOWN: { zh: '不确定后台是否已收下', en: 'Unknown whether the service received it.' },
   INSTANCE_MISMATCH: { zh: '连到的不是这个 RawDesk 实例，这次操作没有执行', en: 'Connected to a different RawDesk instance. Nothing was done.' },
   INVALID_ARGUMENT: { zh: '内容不符合要求，请修改', en: 'The input is invalid. Please correct it.' },
+  CONFIG_CORRUPT: { zh: '本机的配置文件坏了，读不出来，这次操作没有执行', en: 'A local configuration file is corrupt. Nothing was done.' },
   ACCESS_DENIED: { zh: '没有这项操作的权限', en: 'This operation is not permitted.' },
   NOT_FOUND: { zh: '找不到这条记录', en: 'The record was not found.' },
   PEER_IDENTITY_MISMATCH: { zh: '对方设备的身份对不上，这次操作没有执行', en: "The peer device's identity does not match. Nothing was done." },
