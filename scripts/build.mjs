@@ -344,7 +344,8 @@ export function buildTestFixtures(only) {
     'packages/process-platform/native/macos/process-identity.c',
     ...globSync(['apps/*/target/src/**/*.js', 'packages/*/target/src/**/*.js', 'packages/domains/*/target/src/**/*.js', 'plugins/*/target/src/**/*.js'], { cwd: root }).sort(),
     ...globSync(['apps/*/package.json', 'packages/*/package.json', 'packages/domains/*/package.json', 'plugins/*/package.json'], { cwd: root }).sort(),
-    ...globSync('packages/system-integrations/native/macos/**/*.*', { cwd: root, exclude: p => p.includes('/.build/') }).sort(),
+    // Sources only: SwiftPM's .build and node-gyp's owner/build (made when packaging the desktop) are outputs.
+    ...globSync('packages/system-integrations/native/macos/**/*.*', { cwd: root, exclude: p => p.includes('/.build/') || p.includes('/owner/build/') || p.endsWith('/owner/build') }).sort(),
     ...globSync('plugins/*/plugin.json', { cwd: root }).sort(),
     ...globSync('skills/**/*.*', { cwd: root }).sort(),
   ].map(rel => join(root, rel));
@@ -370,7 +371,9 @@ export function buildTestFixtures(only) {
     };
     try {
       execFileSync(process.execPath, ['--input-type=module', '-e',
-        "import { packageMac } from './scripts/package-macos.mjs'; await packageMac(...process.argv.slice(1));",
+        // The install tests check the engine-only package (no RawDesk.app) since the desktop joined the checkout.
+        "import { packageMac } from './scripts/package-macos.mjs'; " +
+        "const [id, instanceRoot, output] = process.argv.slice(1); await packageMac(id, instanceRoot, output, undefined, { withDesktop: false });",
         'dev-f09', canonicalInstallRoot, openSourcePkg], { cwd: root, env, stdio: 'inherit' });
     } finally {
       rmSync(pkgTmp, { recursive: true, force: true });
