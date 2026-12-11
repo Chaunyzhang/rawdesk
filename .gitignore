@@ -1,3 +1,5 @@
 .DS_Store
 node_modules/
 target/
+# node-gyp 编 owner-proof.node 的输出（打包桌面端时 scripts/package-macos.mjs 生成）
+packages/system-integrations/native/macos/owner/build/

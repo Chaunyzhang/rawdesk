@@ -154,14 +154,18 @@ export function stageRuntime(target, version = defaultVersion) {
   writeFileSync(join(version, 'runtime/compatibility.json'), JSON.stringify({ engineVersion, defaultRollbackWindow }));
 }
 
+// withDesktop: false stages only the engine programs, even when the checkout has apps/desktop.
+// The real install runs `pnpm build` first, which packages RawDesk.app into the version; the
+// engine-only test package has no app to configure.
 export async function packageMac(instanceId, instanceRoot, output = defaultVersion,
-  swift = (args, capture) => execFileSync('/usr/bin/swift', args, { encoding: 'utf8', stdio: capture ? 'pipe' : 'inherit' })) {
+  swift = (args, capture) => execFileSync('/usr/bin/swift', args, { encoding: 'utf8', stdio: capture ? 'pipe' : 'inherit' }),
+  { withDesktop = true } = {}) {
   if (process.platform !== 'darwin' || process.versions.node.split('.')[0] !== '24' ||
       !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(instanceId ?? '') ||
       !instanceRoot || !isAbsolute(instanceRoot) || realpathSync.native(instanceRoot) !== instanceRoot) {
     throw new Error('Expected macOS Node 24, the instance ID and canonical absolute root');
   }
-  const desktop = macDesktopInputs(root, output);
+  const desktop = withDesktop ? macDesktopInputs(root, output) : undefined;
   stageNativePrograms(instanceId, instanceRoot, output, desktop, swift);
   if (desktop) await configureDesktop(desktop.app);
   stageRuntime(undefined, output);
