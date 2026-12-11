@@ -418,14 +418,14 @@ export async function connectSupervisor(endpoint: LocalEndpoint): Promise<Superv
 
 export const executorSessionMethod = 'executor.sessionRpc';
 
-export async function connectExecutorSession(endpoint: LocalEndpoint) {
+export async function connectExecutorSession(endpoint: LocalEndpoint, commandId?: string) {
   let identity: LocalIdentity;
   try {
     identity = readLocalIdentity(endpoint);
     const config = JSON.parse(readFileSync(join(endpoint.instanceRoot, 'instance-config.json'), 'utf8'));
     if (config?.mode !== 'executor' || config.address?.instanceId !== identity.instance.instanceId ||
-        config.address?.deviceId !== identity.instance.deviceId) throw localFailure('INSTANCE_MISMATCH');
-  } catch (error) { throw failure(error, 'HOST_OFFLINE'); }
+        config.address?.deviceId !== identity.instance.deviceId) throw localFailure('INSTANCE_MISMATCH', commandId);
+  } catch (error) { throw failure(error, 'HOST_OFFLINE', commandId); }
   return { instance: identity.instance, async call(secret: string, command: WireCommandEnvelope) {
     let socket: Socket | undefined;
     let sent = false;

@@ -259,7 +259,6 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
           ...environment,
         },
         ...(staged.claudePluginDir && { plugins: [{ type: 'local' as const, path: staged.claudePluginDir }] }),
-        ...(managedCli && { managedCliPath: managedCli }),
         workspaceIdentity: boot.workspaceIdentity,
         tree: open.tree, driverVersion: claudeDriverVersion, grantVersion: boot.open.permit.binding.grantVersion
       };
@@ -320,7 +319,6 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
       const staged = stageTreeSkills({ treeDir: dirname(boot.checkpoint), skills: boot.config.skills, forClaude: true });
       const config = initial.recovery!.config ?? { ...claudeLaunchConfig(boot.config, boot.open.permit.binding.model), cwd: boot.cwd, tree: open.tree,
         ...(staged.claudePluginDir && { plugins: [{ type: 'local' as const, path: staged.claudePluginDir }] }),
-        ...(managedCli && { managedCliPath: managedCli }),
         ...(initial.resume && { resumeSession: true }), workspaceIdentity: boot.workspaceIdentity, environment: initial.recovery!.environment,
         driverVersion: claudeDriverVersion, grantVersion: boot.open.permit.binding.grantVersion };
       try { await session.reattach(identity, config, pipe, initial.recovery!.launch); }

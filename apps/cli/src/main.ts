@@ -105,14 +105,6 @@ function checkInstance(requestedId: string, commandId?: string) {
 }
 if (wrapper) {
   process.exitCode = await managedTool(process.argv[3]!, process.argv[4]!, process.argv.slice(5));
-} else if (parseRuntimeArgs().positionals[0] === 'skills') {
-  try {
-    const { runSkillsCli } = await import('./skills.js');
-    runSkillsCli(process.argv.slice(2));
-  } catch (reason) {
-    process.stderr.write(JSON.stringify(presentToolError(reason, commandIdArg(process.argv.slice(2)))) + '\n');
-    process.exitCode = 1;
-  }
 } else if (scoped) {
   try {
     const runtimeArgs = parseRuntimeArgs();
@@ -138,13 +130,13 @@ if (wrapper) {
       const effectiveInstance = typeof requestedId === 'string' ? requestedId : envId ?? envInstance;
       if (typeof effectiveInstance === 'string') checkInstance(effectiveInstance, runtimeCommandId);
       const executor = typeof effectiveInstance === 'string' && sessionExecutionMode(scopedEndpoint(effectiveInstance)) === 'executor';
-      const result = await runToolCli(async (instanceId, secret, commandId) => {
+      const result = await runToolCli(async (instanceId, secret) => {
         const endpoint = scopedEndpoint(instanceId);
         if (executor) {
-          const client = await connectExecutorSession(endpoint);
+          const client = await connectExecutorSession(endpoint, runtimeCommandId);
           return { instance: client.instance, call: command => client.call(secret, command) };
         }
-        const client = await openInstance(instanceId, endpoint.instanceRoot, commandId);
+        const client = await openInstance(instanceId, endpoint.instanceRoot, runtimeCommandId);
         return { instance: client.instance, async call(command) {
           const kind = catalog[command.method as keyof typeof catalog]?.kind;
           if (kind !== 'command' && kind !== 'query') throw localFailure('ACCESS_DENIED', command.commandId);

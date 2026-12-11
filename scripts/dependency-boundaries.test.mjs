@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { test } from 'node:test';
 import { cruise } from 'dependency-cruiser';
 import config from '../.dependency-cruiser.mjs';
 
-const { test } = process.env.VITEST ? await import('vitest') : await import('node:test');
-
 test('rejects imports that cross the desktop dependency boundaries', async () => {
   const baseDir = mkdtempSync(join(tmpdir(), 'rawdesk-dependencies-'));
+  const cwd = process.cwd();
   try {
     const files = {
       'apps/desktop/src/ui/view.ts': "export type { Renderer } from '../renderer/view.js';",
@@ -26,8 +26,9 @@ test('rejects imports that cross the desktop dependency boundaries', async () =>
       writeFileSync(path, source);
     }
 
+    process.chdir(realpathSync(baseDir));
     const { output, exitCode } = await cruise(['.'], {
-      ...config.options, baseDir: realpathSync(baseDir), validate: true, ruleSet: config, outputType: 'err',
+      ...config.options, validate: true, ruleSet: config, outputType: 'err',
     });
     assert.equal(exitCode, 5, output);
     for (const rule of [
@@ -40,6 +41,7 @@ test('rejects imports that cross the desktop dependency boundaries', async () =>
       assert.ok(output.includes(rule), output);
     }
   } finally {
+    process.chdir(cwd);
     rmSync(baseDir, { recursive: true, force: true });
   }
 });

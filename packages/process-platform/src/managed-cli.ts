@@ -13,29 +13,23 @@ export function managedCliPathFromSearchPath(searchPath: string | undefined, pla
   return first ? managedCliPath(first, platform) : undefined;
 }
 
-export interface BuiltInSkillEntry {
-  id: string;
-  aliases: readonly string[];
-  relativePath: string;
-}
+const BUILT_IN_SKILLS: Record<string, string> = {
+  'rawdesk-batch': 'rawdesk-batch/SKILL.md',
+};
 
-export const BUILT_IN_SKILLS: readonly BuiltInSkillEntry[] = [
-  { id: 'rawdesk-batch', aliases: ['rawdesk-batch', '批量操作'], relativePath: 'rawdesk-batch/SKILL.md' },
-];
-
-export function resolveBuiltInSkill(nameOrAlias: string, fromUrl = import.meta.url,
-  versionRoot = process.env.RAWDESK_VERSION_ROOT): { entry: BuiltInSkillEntry; filePath: string } | undefined {
-  const entry = BUILT_IN_SKILLS.find(item => item.id === nameOrAlias || item.aliases.includes(nameOrAlias));
-  if (!entry) return undefined;
+export function resolveBuiltInSkill(name: string, fromUrl = import.meta.url,
+  versionRoot = process.env.RAWDESK_VERSION_ROOT): { id: string; filePath: string } | undefined {
+  const relativePath = BUILT_IN_SKILLS[name];
+  if (!relativePath) return undefined;
   const candidates: string[] = [];
-  if (versionRoot) candidates.push(resolve(versionRoot, 'skills', entry.relativePath));
+  if (versionRoot) candidates.push(resolve(versionRoot, 'skills', relativePath));
   let cursor = dirname(fromUrl.startsWith('file://') ? fileURLToPath(fromUrl) : fromUrl);
   for (let depth = 0; depth < 6; depth++) {
-    candidates.push(join(cursor, 'skills', entry.relativePath));
+    candidates.push(join(cursor, 'skills', relativePath));
     const parent = dirname(cursor);
     if (parent === cursor) break;
     cursor = parent;
   }
   const filePath = candidates.find(candidate => existsSync(candidate));
-  return filePath ? { entry, filePath } : undefined;
+  return filePath ? { id: name, filePath } : undefined;
 }

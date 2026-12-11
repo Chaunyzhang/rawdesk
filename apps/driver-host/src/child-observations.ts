@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from 'node:util';
-import { isDirectRawdeskBash } from '@rawdesk/contracts/base';
 import { advanceResultBaseline, childRequestKey, claudeRequests, dropApprovedPreToolUse, dropAttemptOwnerAnswers,
   dropChildRequest, dropOwnerAnswer, enqueue, hasApprovedPreToolUse, type ClaudeChildRequest, type HeldVendorTurn,
   type ModelUsageDifferences } from './checkpoint.js';
@@ -234,7 +233,7 @@ type ControlFrame = { type: string; request_id?: string; request?: Record<string
 // the callback is not the open round's own: a background subagent's call, or a call
 // with no open round. The SDK's later callback then reads this entry.
 export function claudeControlRequest(state: SessionCheckpoint, msg: ControlFrame, observedAtMs: number, session?: HostSession,
-  asksOwner = false, managedCliPath?: string): boolean {
+  asksOwner = false): boolean {
   const id = msg.request_id;
   if (msg.type === 'control_cancel_request') {
     const found = claudeRequests(state).filter(([, entry]) => entry.vendorRequestId === id);
@@ -281,7 +280,7 @@ export function claudeControlRequest(state: SessionCheckpoint, msg: ControlFrame
       p.toolCallId === toolCallId && (p.parameterDigest === digest || p.updatedDigest === digest) &&
       isDeepStrictEqual(p.target, target))?.[1];
     if (!prior) return deny(selfTurn ? 'vendorTurnNotAdopted' : 'parentEnded');
-    if (asksOwner && !prior.ownerApproved && !isDirectRawdeskBash(tool, input, managedCliPath)) {
+    if (asksOwner && !prior.ownerApproved) {
       const child = found?.child.child ?? prior.child;
       const permit = found?.child.permit ?? prior.permit;
       if (!found || !child) return deny(selfTurn ? 'vendorTurnNotAdopted' : 'parentEnded');

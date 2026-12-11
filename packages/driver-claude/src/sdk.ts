@@ -197,8 +197,8 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
       // setting switches from this spawn and refer to the prompt by digest.
       const args = options.args.flatMap((arg, index) => {
         if (['--strict-mcp-config', '--replay-user-messages', '--allow-dangerously-skip-permissions'].includes(arg)) return [arg];
-        if (['--setting-sources=', '--max-budget-usd=', '--effort=', '--permission-mode=', '--disallowedTools=', '--plugin-dir='].some(flag => arg.startsWith(flag))) return [arg];
-        if (['--setting-sources', '--system-prompt-snapshot', '--max-budget-usd', '--settings', '--permission-mode', '--plugin-dir'].includes(arg))
+        if (['--setting-sources=', '--max-budget-usd=', '--effort=', '--permission-mode=', '--disallowedTools='].some(flag => arg.startsWith(flag))) return [arg];
+        if (['--setting-sources', '--system-prompt-snapshot', '--max-budget-usd', '--settings', '--permission-mode'].includes(arg))
           return [arg, options.args[index + 1] ?? ''];
         return [];
       });

@@ -1,7 +1,7 @@
 import { codexAsksOwner, codexSandbox, codexThreadPolicy } from './capabilities.js';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
-import { canonicalJson, isDirectCodexRawdeskApproval } from '@rawdesk/contracts/base';
+import { canonicalJson } from '@rawdesk/contracts/base';
 import type { AccountReport, ApprovalPending, FormPending, HostSession, PreparedInputs, RequestedField, VendorRoundRef } from '@rawdesk/contracts/driver';
 import { checkExecutionFrame, type AuthenticatedRoundLink, type ExecutionFrame, type LiveExecution,
   type SendEvidence, type SessionObservation, type TrustedExecutionPort } from '@rawdesk/contracts/harness';
@@ -72,7 +72,6 @@ export interface CodexHost {
   readonly session: HostSession;
   readonly vendorConnectionGeneration: number;
   readonly accountRef: string;
-  readonly managedCliPath?: string;
   // Re-read the registered connection, request, permit and decision at dispatch.
   live(frame: ExecutionFrame): { link: AuthenticatedRoundLink; execution: LiveExecution };
   // Durable compare-and-claim before I/O. For submit this consumes the permit;
@@ -247,15 +246,6 @@ export class CodexAppServer implements TrustedExecutionPort {
         if (!questions) return this.unsupported(frame, evidence, binding.target);
         report = { kind: 'driver.formPending', ...base, session: this.host.session, fields: questions };
       } else if (permissionMethods.has(method)) {
-        if (method === 'item/commandExecution/requestApproval' && isDirectCodexRawdeskApproval(p, this.host.managedCliPath)) {
-          const prior = this.pending.get(vendorRequestId);
-          if (prior && !prior.closed) {
-            if (prior.report.parameterDigest !== parameterDigest) throw Error('Codex reused a live request id');
-            return [];
-          }
-          this.io.finishRequest(id, { result: { decision: 'accept' } });
-          return [vendorEvent(frame, binding.target, evidence)];
-        }
         report = { kind: 'driver.approvalPending', ...base, toolCallId: string(p.itemId), toolName: method, input: p,
           ...(codexAsksOwner(this.permissionMode, method, p) && { ownerAsk: true as const }) };
       } else return this.unsupported(frame, evidence, binding.target);

@@ -5,7 +5,7 @@ import { join, posix, win32 } from 'node:path';
 import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
 import type { ApprovalCard as WireApprovalCard, VendorInvocation } from '@rawdesk/contracts/approval';
-import { parseDirectLiteralCommand, type WorldAddress, type InstanceAddress } from '@rawdesk/contracts/base';
+import type { WorldAddress, InstanceAddress } from '@rawdesk/contracts/base';
 import { sameWorld } from '@rawdesk/contracts/devices';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
 import { localFailure, localIpcPath } from '@rawdesk/device-transport/local';
@@ -52,10 +52,16 @@ interface ToolCall {
 // commands and scripts are observed at the actual PATH wrapper after the hook.
 function directInvocation(hook: Hook): ToolInvocation | undefined {
   if (hook.tool !== 'Bash' || typeof hook.input.command !== 'string') return;
-  const words = parseDirectLiteralCommand(hook.input.command);
-  if (!words) return;
-  const [tool, ...args] = words;
-  if (tool === 'git' || tool === 'gh') return { tool, args, cwd: hook.cwd };
+  const words: string[] = [];
+  const word = /[ \t]*(?:([a-zA-Z0-9_./:@%+,=^-]+)|'([^']*)'|"([^"\\$\x60!]*)")(?=[ \t]|$)/y;
+  const command = hook.input.command.trim();
+  while (word.lastIndex < command.length) {
+    const match = word.exec(command);
+    if (!match) return;
+    words.push(match[1] ?? match[2] ?? match[3]!);
+  }
+  const tool = words.shift();
+  if (tool === 'git' || tool === 'gh') return { tool, args: words, cwd: hook.cwd };
 }
 
 function wakeTool(call: ToolCall) {

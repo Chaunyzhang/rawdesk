@@ -15,7 +15,7 @@ import { operations as organization } from '@rawdesk/contracts/organization/oper
 import { operations as harness } from '@rawdesk/contracts/harness';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { isWorkspaceTool, localFailure, readLocalIdentity, targetDefaultKind,
+import { isWorkspaceTool, localFailure, readLocalIdentity, sandboxAccessDenied, targetDefaultKind,
   type LocalEndpoint } from '@rawdesk/device-transport/local';
 
 export const catalog = { ...base, ...accounting, ...round, ...owner, ...work, ...intervention, ...original, ...approval,
@@ -50,7 +50,7 @@ export const catalog = { ...base, ...accounting, ...round, ...owner, ...work, ..
     'occupancy.reset': harness['occupancy.reset'],
     'occupancy.recoveryStatus': harness['occupancy.recoveryStatus'], };
 
-export type ConnectSessionCli = (instanceId: string, secret: string, commandId?: string) => Promise<{
+export type ConnectSessionCli = (instanceId: string, secret: string) => Promise<{
   instance: InstanceAddress;
   call(command: WireCommandEnvelope): Promise<unknown>;
 }>;
@@ -138,6 +138,8 @@ export function presentToolError(reason: unknown, commandId?: string): { error: 
     const { error, hint } = reason as { error: CommandError; hint?: unknown };
     return { error, ...(typeof hint === 'string' && { hint }) };
   }
+  const denied = sandboxAccessDenied(reason, commandId);
+  if (denied) return denied;
   const code = (reason as { code?: unknown })?.code;
   const parseError = reason instanceof SyntaxError || (typeof code === 'string' && code.startsWith('ERR_PARSE_ARGS_'));
   return localFailure(parseError ? 'INVALID_ARGUMENT' : 'EFFECT_UNKNOWN', commandId);
@@ -200,7 +202,7 @@ export async function runToolCli(connect: ConnectSessionCli, argv = process.argv
   const localTarget = !executor && !isWorkspaceTool(method);
   if (localTarget && instance !== target.instanceId) throw localFailure('INSTANCE_MISMATCH', id);
   const expected = values['expected-version'];
-  const client = connect.length >= 3 ? await connect(instance, secret, id) : await connect(instance, secret);
+  const client = await connect(instance, secret);
   if (client.instance.instanceId !== instance ||
       (localTarget && target.deviceId !== client.instance.deviceId)) {
     throw localFailure('INSTANCE_MISMATCH', id);

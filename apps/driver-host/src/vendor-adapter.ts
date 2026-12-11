@@ -19,7 +19,6 @@ interface Ports {
   skillPaths?: readonly string[];
   skillRoots?: readonly string[];
   shellEnv?: Record<string, string>;
-  managedCliPath?: string;
   // Codex takes it on each turn. agy carries the effort in its model ID; a selection never sets one for agy.
   reasoningEffort?: string;
   // The Agent's own permission mode the role chose. Absent: the Agent's usual setup, and RawDesk answers its questions.
@@ -93,7 +92,7 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
   };
   const generation = p.generation ?? p.resume?.generation ?? 1;
   let outputSequence = 0;
-  const agy = driver === 'agy' ? new AgyConnection({ session: p.session, vendorConnectionGeneration: generation, ...(agyAsksOwner(p.permissionMode) && { ownerAsk: true }), ...(p.managedCliPath && { managedCliPath: p.managedCliPath }), ...(p.childSession && { childSession: p.childSession }), ...(p.childTarget && { childTarget: p.childTarget }),
+  const agy = driver === 'agy' ? new AgyConnection({ session: p.session, vendorConnectionGeneration: generation, ...(agyAsksOwner(p.permissionMode) && { ownerAsk: true }), ...(p.childSession && { childSession: p.childSession }), ...(p.childTarget && { childTarget: p.childTarget }),
     resumeRefused: refused,
     resumedOther(id, sourceRef) { if (p.resume) pending.get(id)?.reject(new NativeResumeRefused('sessionMismatch', sourceRef)); },
     authorize(frame) { const { link, execution } = p.live(frame); return { link, live: execution }; },
@@ -243,7 +242,6 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
         skillPaths: p.skillPaths ?? [], ...(p.skillRoots?.length && { skillRoots: p.skillRoots }),
         ...(p.shellEnv && { shellEnv: p.shellEnv }), roleMcp: { name: 'rawdesk', url: p.url } }, p.resume?.vendorSessionId);
       codex = new CodexAppServer(io, { session: p.session, accountRef: p.accountRef, vendorConnectionGeneration: generation,
-        ...(p.managedCliPath && { managedCliPath: p.managedCliPath }),
         live: p.live, claim: () => undefined, // SessionEndpoint persisted the claim before dispatch.
         bindTurn(binding) { turn = binding; if (binding.target.vendorRoundId) turns.set(binding.target.vendorRoundId, binding); },
         lookupTurn: (_thread, id) => turns.get(id), activeTurn: () => turn, report,

@@ -171,7 +171,7 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
       ...(permit.binding.permissionMode && { permissionMode: permit.binding.permissionMode }),
       accountRef: account.accountRef, accountConfigVersion: String(account.version), authMode: selected.authMode,
       officialDefaultModel: selected.officialDefaultModel, systemPrompt: context.systemPrompt, settingsVersion: context.settingsVersion,
-      ...(context.skills?.length && { skills: context.skills }), ...(selected.sharedRoot && { sharedRoot: selected.sharedRoot }) };
+      ...(selected.sharedRoot && { sharedRoot: selected.sharedRoot }) };
     const resolved = await resolveWorkspace(root, local, workspace);
     const dir = join(sockets, tree.launchId);
     await mkdir(dir, { mode: 0o700, recursive: true });

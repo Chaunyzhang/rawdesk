@@ -29,7 +29,7 @@ import { companyLikeApplySteps, companyLikeIds } from '@rawdesk/organization/fix
 import { worldAddressFor } from '@rawdesk/organization/world';
 import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
-import { installManagedTools } from '@rawdesk/system-integrations/git/managed-tools';
+import { installManagedTools, managedCliPath } from '@rawdesk/system-integrations/git/managed-tools';
 import { submitApprovalReport } from '../../src/execution/approval-request.js';
 import { put } from '../../src/execution/wake.js';
 import { worldMutations } from '../../src/execution/world-commands.js';
@@ -251,7 +251,7 @@ async function setupLiveEngineEnv() {
     process.platform,
     [process.execPath, cliEntry],
   );
-  const managedCli = join(binDir, 'rawdesk');
+  const managedCli = managedCliPath(binDir, process.platform);
 
   const agentEnv: NodeJS.ProcessEnv = {
     HOME: tempHome,
@@ -276,13 +276,11 @@ describe('Agent rawdesk end-to-end: SKILL batch pipeline, revocation, and irreve
     expect(convRun.code, convRun.stderr).toBe(0);
     expect(JSON.parse(convRun.stdout)).toMatchObject({ entries: [{ value: { body: 'Hello from owner' } }] });
 
-    // Execute the literal assignments.read pipeline from skills/rawdesk-batch/SKILL.md on the 3 real assignments!
+    // Execute the literal assignments.read pipeline from skills/rawdesk-batch/SKILL.md on the 3 real assignments without rewriting the command!
     const skillMd = readFileSync(join(repoRoot, 'skills/rawdesk-batch/SKILL.md'), 'utf8');
     const match = /```sh\n([\s\S]*?)\n```/.exec(skillMd);
     expect(match).not.toBeNull();
-    const pipeline = match![1]!
-      .replace('单号1 单号2 单号3', ctx.assignmentIds.join(' '))
-      .replace('rawdesk assignments read --params', 'rawdesk assignments read --target "$RAWDESK_ROLE" --params');
+    const pipeline = match![1]!.replace('单号1 单号2 单号3', ctx.assignmentIds.join(' '));
     const pipeRun = await runShell(pipeline, ctx.agentEnv);
     expect(pipeRun.code, pipeRun.stderr).toBe(0);
     const printedLines = pipeRun.stdout.trim().split('\n').map(line => line.split(' '));

@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { resolveBuiltInSkill } from '@rawdesk/process-platform/managed-cli';
 
@@ -14,12 +14,17 @@ export interface StagedTreeSkills {
   claudePluginDir?: string;
 }
 
-function safeSkillDirectoryName(name: string, index: number): string {
+function uniqueSkillDirectoryName(name: string, index: number, usedNames: Set<string>): string {
   const sanitized = name.replace(/[^A-Za-z0-9_.-]+/g, '-').replace(/^-+|-+$/g, '');
-  if (!sanitized || sanitized === '.' || sanitized === '..' || sanitized === 'rawdesk-batch') {
-    return `skill-${index + 1}`;
+  const base = !sanitized || sanitized === '.' || sanitized === '..' ? `skill-${index + 1}` : sanitized;
+  let candidate = base;
+  let suffix = 2;
+  while (usedNames.has(candidate)) {
+    candidate = `${base}-${suffix}`;
+    suffix++;
   }
-  return sanitized;
+  usedNames.add(candidate);
+  return candidate;
 }
 
 function copyRoleSkill(installedPath: string, destinationDir: string): string | undefined {
@@ -47,8 +52,10 @@ export function stageTreeSkills(options: {
   forClaude?: boolean | undefined;
 }): StagedTreeSkills {
   const skillsRoot = join(options.treeDir, 'skills');
+  rmSync(skillsRoot, { recursive: true, force: true });
   mkdirSync(skillsRoot, { recursive: true });
   const skillPaths: string[] = [];
+  const usedNames = new Set<string>(['rawdesk-batch']);
 
   const batch = resolveBuiltInSkill('rawdesk-batch');
   if (batch) {
@@ -60,14 +67,15 @@ export function stageTreeSkills(options: {
   }
 
   for (const [index, skill] of (options.skills ?? []).entries()) {
-    const targetDir = join(skillsRoot, safeSkillDirectoryName(skill.name || skill.packageId, index));
+    const targetDir = join(skillsRoot, uniqueSkillDirectoryName(skill.name || skill.packageId, index, usedNames));
     const copied = copyRoleSkill(skill.installedPath, targetDir);
-    skillPaths.push(copied ?? skill.installedPath);
+    if (copied) skillPaths.push(copied);
   }
 
   let claudePluginDir: string | undefined;
   if (options.forClaude) {
     claudePluginDir = join(options.treeDir, 'claude-plugin');
+    rmSync(claudePluginDir, { recursive: true, force: true });
     const manifestDir = join(claudePluginDir, '.claude-plugin');
     mkdirSync(manifestDir, { recursive: true });
     writeFileSync(join(manifestDir, 'plugin.json'), JSON.stringify({

@@ -8,8 +8,7 @@ import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { platformLayout, type InstanceAddress, type WireCommandEnvelope, type WorldAddress } from '@rawdesk/contracts/base';
 import { getValidator as baseValidator } from '@rawdesk/contracts/base/validate';
-import { listenLocal, localFailure, sandboxAccessDenied, socketDirectory, socketPath, type LocalEndpoint } from '@rawdesk/device-transport/local';
-import { catalog } from '../../src/tool.js';
+import { connectExecutorSession, listenLocal, localFailure, sandboxAccessDenied, socketDirectory, socketPath, type LocalEndpoint } from '@rawdesk/device-transport/local';
 
 const execFileAsync = promisify(execFile);
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -62,7 +61,7 @@ async function runCli(args: string[], home: string, extra: NodeJS.ProcessEnv = {
   }
 }
 
-describe('CLI session --instance default, skills get, and sandbox EPERM/EACCES errors', () => {
+describe('CLI session --instance default and sandbox EPERM/EACCES errors', () => {
   it('defaults omitted --instance from RAWDESK_INSTANCE on local and executor hosts and rejects mismatch', async () => {
     const home = makeTmp('rd-cli-def-');
     const instance: InstanceAddress = { deviceId: 'dev-cli-def', instanceId: 'i-def' };
@@ -147,32 +146,7 @@ describe('CLI session --instance default, skills get, and sandbox EPERM/EACCES e
     expect(mismatchErr.error).toMatchObject({ code: 'INSTANCE_MISMATCH', correlationId: 'mis-1' });
   });
 
-  it('serves rawdesk skills get 批量操作 and rawdesk-batch with contract-generated CLI catalog', async () => {
-    const home = makeTmp('rd-cli-skills-');
-    const draftDisk = readFileSync(join(repoRoot, 'skills/rawdesk-batch/SKILL.md'), 'utf8').trimEnd();
-    expect(draftDisk).toContain('console.log(r.assignment?.assignmentId, r.state?.status)');
-    expect(draftDisk).not.toContain('r.result?.assignmentId');
-
-    for (const skillArg of ['批量操作', 'rawdesk-batch']) {
-      const res = await runCli(['skills', 'get', skillArg], home);
-      expect(res.code, res.stderr).toBe(0);
-      expect(res.stdout.startsWith(draftDisk)).toBe(true);
-      expect(res.stdout).toContain('## 当前版本可用命令（从契约生成）');
-      for (const [, op] of Object.entries(catalog)) {
-        if ((op.callers as readonly string[]).includes('role') && op.cli) {
-          expect(res.stdout).toContain(`rawdesk ${op.cli.join(' ')}`);
-        }
-      }
-    }
-
-    const missing = await runCli(['skills', 'get', 'no-such-skill', '--command-id', 'sk-missing'], home);
-    expect(missing.code).toBe(1);
-    const missingErr = JSON.parse(missing.stderr) as { error: Record<string, unknown> };
-    expect(validCommandError(missingErr.error)).toBe(true);
-    expect(missingErr.error).toMatchObject({ code: 'NOT_FOUND', correlationId: 'sk-missing' });
-  });
-
-  it('turns sandbox EPERM/EACCES socket failures into structured ACCESS_DENIED with MCP tools_call guidance', async () => {
+  it('turns sandbox EPERM/EACCES socket and instance-config failures into structured ACCESS_DENIED with MCP tools_call guidance', async () => {
     const codexPerm = sandboxAccessDenied(Object.assign(new Error('connect EPERM'), { code: 'EPERM' }), 'sb-1', { CODEX_SANDBOX: 'workspace-write' });
     expect(codexPerm).toBeDefined();
     expect(validCommandError(codexPerm!.error)).toBe(true);
@@ -221,6 +195,32 @@ describe('CLI session --instance default, skills get, and sandbox EPERM/EACCES e
       expect(parsed.error).toMatchObject({ code: 'ACCESS_DENIED', location: 'sandbox.EACCES', correlationId: 'eacces-1' });
       expect(parsed.hint).toContain('tools_call');
       expect(parsed.hint).toContain('Codex 沙箱');
+
+      // Also cover sandbox blocking instance-config.json before connectLocal starts (presentToolError + connectExecutorSession).
+      const cfgPath = join(root, 'instance-config.json');
+      writeFileSync(cfgPath, JSON.stringify({ mode: 'executor', address: instance, kind: 'test' }));
+      chmodSync(cfgPath, 0o000);
+      cleanups.push(() => { try { chmodSync(cfgPath, 0o600); } catch { /* ignore */ } });
+      await expect(connectExecutorSession(endpoint, 'exec-eacces-1')).rejects.toMatchObject({
+        error: { code: 'ACCESS_DENIED', location: 'sandbox.EACCES', correlationId: 'exec-eacces-1' },
+      });
+      const cfgBlocked = await runCli(
+        ['assignments', 'list', '--command-id', 'cfg-eacces-1'],
+        home,
+        {
+          RAWDESK_INSTANCE_ROOT: root,
+          RAWDESK_SESSION_TOKEN: 'tok-sandbox',
+          RAWDESK_INSTANCE: instance.instanceId,
+          RAWDESK_ROLE: JSON.stringify(role),
+          CODEX_SANDBOX: 'workspace-write',
+        },
+      );
+      expect(cfgBlocked.code).toBe(1);
+      const cfgErr = JSON.parse(cfgBlocked.stderr) as { error: Record<string, unknown>; hint?: string };
+      expect(validCommandError(cfgErr.error)).toBe(true);
+      expect(cfgErr.error).toMatchObject({ code: 'ACCESS_DENIED', location: 'sandbox.EACCES', correlationId: 'cfg-eacces-1' });
+      expect(cfgErr.hint).toContain('tools_call');
+      expect(cfgErr.hint).toContain('Codex 沙箱');
     }
   });
 });

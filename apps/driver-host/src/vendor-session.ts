@@ -160,7 +160,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     const env = await officialEnvironment(driver, config.configDir, instanceRoot);
     const staged = stageTreeSkills({ treeDir: dirname(initial.checkpoint), skills: config.skills, forClaude: false });
     const searchPath = boot.wrapperPath ?? env.PATH ?? process.env.PATH;
-    const managedCli = managedCliPathFromSearchPath(searchPath);
+    const managedCli = managedCliPathFromSearchPath(boot.wrapperPath);
     const codexShellEnv = driver === 'codex' ? {
       ...Object.fromEntries(Object.entries(credentials).filter(([key, value]) => key.startsWith('RAWDESK_') && typeof value === 'string')),
       ...(searchPath && { PATH: searchPath }),
@@ -181,7 +181,6 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
       generation: store.snapshot().vendorConnectionGeneration, meterCheckpoint: store.snapshot().codexMeter, ...(initial.resume && { resume: initial.resume }), session: address, cwd: boot.cwd, accountRef: binding.accountRef, url, systemPrompt,
       skillPaths: staged.skillPaths, skillRoots: [staged.skillsRoot],
       ...(codexShellEnv && { shellEnv: codexShellEnv }),
-      ...(managedCli && { managedCliPath: managedCli }),
       ...(!config.officialDefaultModel && { model: config.model }), ...(config.reasoningEffort && { reasoningEffort: config.reasoningEffort }),
       ...(config.permissionMode && { permissionMode: config.permissionMode }),
       milestone: step => call('resource', { milestone: step }),

@@ -17,7 +17,6 @@ export type PeerLaunch = RemoteOpenRound['launch'];
 export interface PeerOpenContext {
   account: RegisteredAccount; challenge: TreeChallenge; credentialNames: Record<string,string>;
   systemPrompt: string; settingsVersion: string;
-  skills?: readonly { name: string; packageId: string; installedPath: string }[];
   // The world host fixes the vendor session this round continues and the tree that last held it.
   resume?: { vendorSessionId: string; generation: number; sourceTree: PeerLaunch['tree'] };
 }
@@ -66,14 +65,6 @@ function validResume(resume: PeerOpenContext['resume'], tree: PeerLaunch['tree']
   return resume === undefined || !!resume && typeof resume === 'object' && Object.keys(resume).length === 3 &&
     typeof resume.vendorSessionId === 'string' && resume.vendorSessionId.length > 0 && Number.isSafeInteger(resume.generation) &&
     resume.generation > 1 && validTree(resume.sourceTree) && resume.sourceTree.launchId !== tree.launchId;
-}
-
-function validSkills(skills: PeerOpenContext['skills']) {
-  return skills === undefined || (Array.isArray(skills) && skills.every(skill =>
-    !!skill && typeof skill === 'object' && !Array.isArray(skill) &&
-    typeof skill.name === 'string' && skill.name.length > 0 &&
-    typeof skill.packageId === 'string' && skill.packageId.length > 0 &&
-    typeof skill.installedPath === 'string' && skill.installedPath.length > 0));
 }
 
 interface OriginalProcess {
@@ -143,7 +134,7 @@ export function peerExecutor(root: string, local: InstanceAddress, run: PeerRun,
         typeof context.systemPrompt !== 'string' || context.settingsVersion !== permit.binding.settingsVersion ||
         !context.credentialNames || typeof context.credentialNames !== 'object' || Array.isArray(context.credentialNames) ||
         Object.values(context.credentialNames).some(name => typeof name !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) ||
-        !/^[0-9a-f-]{36}$/.test(tree.launchId) || !validResume(context.resume, tree) || !validSkills(context.skills)) throw localFailure('PEER_IDENTITY_MISMATCH');
+        !/^[0-9a-f-]{36}$/.test(tree.launchId) || !validResume(context.resume, tree)) throw localFailure('PEER_IDENTITY_MISMATCH');
     const id = tree.launchId;
     const digest = createHash('sha256').update(canonicalJson(context)).digest('hex');
     connection.throwIfAborted();

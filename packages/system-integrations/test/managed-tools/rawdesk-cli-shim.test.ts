@@ -45,8 +45,8 @@ it('installs executable POSIX rawdesk shim at front of PATH and resolves RAWDESK
   expect(JSON.parse(stdout)).toEqual(['conversation', 'read', '--params', '{}']);
 
   const cliViaEnv = managedCliPathFromSearchPath(searchPath, 'darwin')!;
-  const viaEnv = await execFileAsync(cliViaEnv, ['skills', 'get', '批量操作']);
-  expect(JSON.parse(viaEnv.stdout)).toEqual(['skills', 'get', '批量操作']);
+  const viaEnv = await execFileAsync(cliViaEnv, ['assignments', 'list']);
+  expect(JSON.parse(viaEnv.stdout)).toEqual(['assignments', 'list']);
 });
 
 it('installs Windows .cmd and .cjs rawdesk shims forwarding directly to cli without --managed-tool', async () => {

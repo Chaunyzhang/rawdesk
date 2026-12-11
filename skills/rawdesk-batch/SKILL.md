@@ -14,7 +14,7 @@ description: 批量操作。一次要查或改很多条、要连着做好几步�
 
 ## 怎么调
 - 在终端里打 `rawdesk <领域> <动作> --params '<JSON>'`，结果是一行 JSON。
-- 命令和 RawDesk 工具一一对应：工具 `conversation_read` 就是 `rawdesk conversation read`，参数一样。不清楚参数，先用 tools_describe 查。
+- 命令和 RawDesk 工具一一对应：工具 `conversation_read` 就是 `rawdesk conversation read`，参数一样。不清楚参数，先用 tools_describe 查。需要指定目标对象时（如读单子 `assignments read`、读会话 `conversation read`），加上 `--target "$RAWDESK_ROLE"`。
 - 找不到 `rawdesk` 命令时，用 `"$RAWDESK_CLI"` 代替。
 
 ## 写成脚本
@@ -25,7 +25,7 @@ description: 批量操作。一次要查或改很多条、要连着做好几步�
 
 ```sh
 for id in 单号1 单号2 单号3; do
-  rawdesk assignments read --params "{\"assignmentId\":\"$id\"}"
+  rawdesk assignments read --target "$RAWDESK_ROLE" --params "{\"assignmentId\":\"$id\"}"
 done | node -e '
   require("readline").createInterface({ input: process.stdin }).on("line", line => {
     const r = JSON.parse(line); console.log(r.assignment?.assignmentId, r.state?.status);
