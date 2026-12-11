@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { RoundInput, VendorRoundRef } from '@rawdesk/contracts/driver';
 import { executionDigest, type ExecutionFrame, type LiveExecution, type SessionObservation } from '@rawdesk/contracts/harness';
@@ -14,7 +14,7 @@ import { CodexAppServer, initializeCodex, openCodexThread, type CodexStdio } fro
 import { type Fields as CodexFields } from '@rawdesk/driver-codex/events';
 import { managedCliPathFromSearchPath } from '@rawdesk/process-platform/managed-cli';
 import { claudeConfigurationDigest } from '../../src/claude-host.js';
-import { stageTreeSkills } from '../../src/skills.js';
+import { instanceSkillsRoot, stageInstanceSkills, stageTreeSkills } from '../../src/skills.js';
 import { vendorAdapter } from '../../src/vendor-adapter.js';
 import { setup as agyFixtureSetup, device as hostDevice, header as hostHeader } from './fixtures.js';
 
@@ -401,4 +401,119 @@ it('treats rawdesk commands identically to other commands according to each Agen
     request: { subtype: 'can_use_tool', tool_name: 'Bash', tool_use_id: 'tu-1', input: { command: 'rawdesk assignments list' } },
   } as never, 1, 1);
   expect(claudeObs).toMatchObject([{ kind: 'driver.approvalPending', ownerAsk: true }]);
+});
+
+it('forwards Codex vendorAdapter skillRoots unconditionally to skills/extraRoots/set and keeps developerInstructions equal to systemPrompt', async () => {
+  const root = tempDir('rd-codex-adapter-');
+  tempRoots.push(root);
+  const skillsRoot = join(root, 'staged-skills/digest-1/skills');
+  const skillPaths = [join(skillsRoot, 'rawdesk-batch/SKILL.md')];
+  const shellEnv = {
+    RAWDESK_CLI: join(root, 'bin/rawdesk'),
+    PATH: `${join(root, 'bin')}:/usr/bin:/bin`,
+  };
+  const outgoing: CodexFields[] = [];
+  let seq = 0;
+  let adapter!: ReturnType<typeof vendorAdapter>;
+  const emitReply = (frame: unknown) => adapter.observe({
+    kind: 'tree.output',
+    tree: { launchId: 'launch-codex-1', treeId: 't1', treeGeneration: 1 },
+    header: hostHeader('codex-' + ++seq),
+    sequence: seq,
+    stream: 'stdout',
+    continued: false,
+    bytesBase64: Buffer.from(JSON.stringify(frame) + '\n').toString('base64'),
+  }, { header: hostHeader('codex-' + seq), sequence: seq, sourceRef: 'raw/' + seq, observedAtMs: seq });
+
+  adapter = vendorAdapter('codex', {
+    session: { tree: { launchId: 'launch-codex-1', treeId: 't1', treeGeneration: 1 }, vendorInstanceId: 'vi-codex', driverLaunchId: 'host-codex' },
+    accountRef: 'acct-codex',
+    cwd: root,
+    systemPrompt: 'role prompt',
+    url: 'http://127.0.0.1:9/mcp',
+    skillPaths,
+    skillRoots: [skillsRoot],
+    shellEnv,
+    milestone: async () => {},
+    report: () => {},
+    live() { throw Error('unused'); },
+    async write(msg) {
+      outgoing.push(msg);
+      if (msg.id === undefined) return;
+      const reply = msg.method === 'initialize'
+        ? { userAgent: 'fixture' }
+        : msg.method === 'skills/extraRoots/set'
+          ? {}
+          : msg.method === 'thread/start'
+            ? { thread: { id: 'th-adapter' } }
+            : undefined;
+      if (reply !== undefined) queueMicrotask(() => emitReply({ id: msg.id, result: reply }));
+    },
+  });
+
+  const ready = await adapter.initialize();
+  expect(ready.sessionId).toBe('th-adapter');
+  expect(outgoing.filter(m => m.method === 'skills/extraRoots/set').map(m => m.params)).toEqual([{ extraRoots: [skillsRoot] }]);
+  const startMsg = outgoing.find(m => m.method === 'thread/start')!;
+  expect(startMsg.params).toMatchObject({
+    developerInstructions: 'role prompt',
+    config: {
+      'shell_environment_policy.set.RAWDESK_CLI': shellEnv.RAWDESK_CLI,
+      'shell_environment_policy.set.PATH': shellEnv.PATH,
+    },
+  });
+});
+
+it('shares immutable instanceSkillsRoot snapshots across trees, isolates modified skill digests, preserves executables, and skips directory symlink loops', () => {
+  const root = tempDir('rd-stable-skills-');
+  tempRoots.push(root);
+  expect(instanceSkillsRoot(join(root, 'inst/trees/launch-1/driver.json'))).toBe(resolve(root, 'inst/staged-skills'));
+  expect(instanceSkillsRoot(join(root, 'inst/trees/launch-2/driver.json'))).toBe(resolve(root, 'inst/staged-skills'));
+  expect(instanceSkillsRoot(join(root, 'single-fixture/driver.json'))).toBe(resolve(root, 'single-fixture/staged-skills'));
+
+  const stagingRoot = join(root, 'inst/staged-skills');
+  const dirSkill = join(root, 'role-skills/review-pr');
+  const singleFile = join(root, 'role-skills/quick-note.md');
+  mkdirSync(join(dirSkill, 'references'), { recursive: true });
+  mkdirSync(join(dirSkill, 'scripts'), { recursive: true });
+  writeFileSync(join(dirSkill, 'SKILL.md'), '# Review PR v1\n');
+  writeFileSync(join(dirSkill, 'references/guide.md'), 'Checklist body\n');
+  writeFileSync(join(dirSkill, 'scripts/run.sh'), '#!/bin/sh\necho ok\n');
+  if (process.platform !== 'win32') {
+    chmodSync(join(dirSkill, 'scripts/run.sh'), 0o755);
+    symlinkSync('..', join(dirSkill, 'loop'), 'dir');
+  }
+  writeFileSync(singleFile, '# Quick Note\n');
+
+  const skills = [
+    { name: 'review-pr', packageId: 'pkg-dir', installedPath: dirSkill },
+    { name: 'single-note', packageId: 'pkg-file', installedPath: singleFile },
+  ];
+  const first = stageInstanceSkills({ rootDir: stagingRoot, skills });
+  const second = stageInstanceSkills({ rootDir: stagingRoot, skills });
+  expect(second).toEqual(first);
+  expect(first.skillPaths).toEqual([
+    join(first.skillsRoot, 'rawdesk-batch/SKILL.md'),
+    join(first.skillsRoot, 'review-pr/SKILL.md'),
+    join(first.skillsRoot, 'single-note/SKILL.md'),
+  ]);
+  expect(readFileSync(join(first.skillsRoot, 'review-pr/references/guide.md'), 'utf8')).toBe('Checklist body\n');
+  expect(existsSync(join(first.skillsRoot, 'review-pr/loop'))).toBe(false);
+  if (process.platform !== 'win32') {
+    expect((statSync(join(first.skillsRoot, 'review-pr/scripts/run.sh')).mode & 0o111) !== 0).toBe(true);
+  }
+
+  // Existing .ready snapshot is reused without deleting or overwriting in place.
+  const keepMarker = join(first.skillsRoot, '..', 'reused-sentinel');
+  writeFileSync(keepMarker, 'ok');
+  const third = stageInstanceSkills({ rootDir: stagingRoot, skills });
+  expect(third).toEqual(first);
+  expect(existsSync(keepMarker)).toBe(true);
+
+  // Content change switches digest cleanly while keeping the previous snapshot untouched.
+  writeFileSync(join(dirSkill, 'SKILL.md'), '# Review PR v2\n');
+  const updated = stageInstanceSkills({ rootDir: stagingRoot, skills });
+  expect(updated.skillsRoot).not.toBe(first.skillsRoot);
+  expect(readFileSync(join(first.skillsRoot, 'review-pr/SKILL.md'), 'utf8')).toBe('# Review PR v1\n');
+  expect(readFileSync(join(updated.skillsRoot, 'review-pr/SKILL.md'), 'utf8')).toBe('# Review PR v2\n');
 });

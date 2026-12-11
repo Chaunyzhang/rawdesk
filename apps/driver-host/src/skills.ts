@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, posix } from 'node:path';
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, posix, resolve } from 'node:path';
 import { resolveBuiltInSkill } from '@rawdesk/process-platform/managed-cli';
 
 export interface RoleSkillRef {
@@ -46,7 +46,12 @@ function collectDirectoryFiles(dir: string, relPrefix: string, out: StagedSkillF
     const full = join(dir, entry.name);
     const rel = relPrefix ? posix.join(relPrefix, entry.name) : entry.name;
     let info;
-    try { info = statSync(full); } catch { continue; }
+    try { info = lstatSync(full); } catch { continue; }
+    if (info.isSymbolicLink()) {
+      // Never recurse into symlinked directories (prevents self/ancestor symlink cycles).
+      try { info = statSync(full); } catch { continue; }
+      if (info.isDirectory()) continue;
+    }
     if (info.isDirectory()) collectDirectoryFiles(full, rel, out);
     else if (info.isFile()) out.push({ relPath: rel, content: readFileSync(full), executable: (info.mode & 0o111) !== 0 });
   }
@@ -153,6 +158,13 @@ export function stageTreeSkills(options: {
   }
 
   return { skillsRoot, skillPaths, ...(claudePluginDir && { claudePluginDir }) };
+}
+
+/** Keep non-Claude skill snapshots shared per instance for standard `trees/<launchId>` checkpoints and self-contained for isolated single-dir fixtures. */
+export function instanceSkillsRoot(checkpointPath: string): string {
+  const treeDir = dirname(checkpointPath);
+  const instanceRoot = resolve(treeDir, '..', '..');
+  return basename(dirname(treeDir)) === 'trees' ? join(instanceRoot, 'staged-skills') : join(treeDir, 'staged-skills');
 }
 
 /** Materialize an immutable, content-addressed skill snapshot so identical skills share deterministic paths across trees. */
