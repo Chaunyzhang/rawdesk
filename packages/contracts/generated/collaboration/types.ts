@@ -59,6 +59,10 @@ export type WorldAddress = {
 
 export type SendMessageParams = {
     /**
+     * Ask one local role for a reply.
+     */
+    ask?: boolean;
+    /**
      * Owner uploads from artifacts.upload. Only the owner may attach; sending binds each one to
      * this message's scope.
      */
@@ -363,14 +367,15 @@ export type WithdrawAssignmentParams = {
  * identifies the first claim.
  */
 export type VersionedDeliveryParams = {
-    artifacts:     ArtifactVersionRef[];
-    assignmentId:  string;
-    attachments?:  ScopedArtifactRef[];
-    body:          string;
-    claimVersion?: number;
-    messageId:     string;
-    reported?:     ReportedWork;
-    stateVersion:  number;
+    artifacts:         ArtifactVersionRef[];
+    assignmentId:      string;
+    attachments?:      ScopedArtifactRef[];
+    body:              string;
+    claimVersion?:     number;
+    messageId:         string;
+    replyToMessageId?: string;
+    reported?:         ReportedWork;
+    stateVersion:      number;
 }
 
 /**

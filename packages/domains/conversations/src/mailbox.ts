@@ -20,7 +20,25 @@ type MailContext = {
   peer?: { address: WorldAddress; workspace?: WorkspaceRef; frozenMembership?: boolean };
   // Only mail-routes populates pre-verified, bound owner attachments here; params.attachments is always rejected.
   attachments?: Message['attachments'];
+  reply?: { replyToMessageId: string; threadId: string };
 };
+
+export function replyRoute(reader: {
+  world: WorldAddress;
+  readMessageOrigin?(id: string): Pick<Message, 'sender' | 'causeKind' | 'causeId'> & { recipients: readonly RoleAddress[] } | undefined;
+  readRow(ref: { domain: string; id: string }): { value: Record<string, unknown> } | undefined;
+}, sender: MessageAuthor, replyToMessageId: string, delivery?: { recipient: RoleAddress; assignmentId: string }) {
+  const origin = reader.readMessageOrigin?.(replyToMessageId);
+  if (!origin || sender.kind !== 'role' || origin.sender.kind !== 'role' || !sameWorld(origin.sender, reader.world) ||
+      !origin.recipients.some(role => memberKey(asMember(role)) === memberKey(sender)) ||
+      (delivery && (memberKey(asMember(delivery.recipient)) !== memberKey(origin.sender) ||
+        (origin.causeKind === 'assignment' && origin.causeId !== delivery.assignmentId)))) {
+    throw Object.assign(new Error('Invalid reply target'), { code: 'INVALID_ARGUMENT', location: 'params.replyToMessageId', retry: 'correctInput' });
+  }
+  const link = reader.readRow({ domain: 'conversations.thread', id: replyToMessageId });
+  return { recipient: { ...reader.world, roleId: origin.sender.subjectId },
+    reply: { replyToMessageId, threadId: String(link?.value.threadId ?? replyToMessageId) } };
+}
 
 // A root can itself be a subdirectory of the registered device root.
 export function withinWorkspace(root: WorkspaceRef, selected: WorkspaceRef): boolean {
@@ -38,7 +56,11 @@ export function sendMessage(command: CommandEnvelope<'conversation.send'>, conte
   const invalidArgument = (location: string, message: string) => Object.assign(new Error(message), {
     code: 'INVALID_ARGUMENT', location, retry: 'correctInput', correlationId: command.commandId,
   } satisfies CommandError);
-  const { workspace: _requestedWorkspace, attachments: rawAttachments, ...fields } = params as typeof params & { attachments?: Message['attachments'] };
+  const { workspace: _requestedWorkspace, attachments: rawAttachments, ask, ...fields } = params as typeof params & { attachments?: Message['attachments'] };
+  if (ask && (sender.kind !== 'role' || context.peer || params.recipients.length !== 1 ||
+      params.recipients[0]!.roleId === sender.subjectId || membership?.value.kind)) {
+    throw invalidArgument('params.ask', 'An ask needs one other local role');
+  }
   if (rawAttachments !== undefined) {
     throw invalidArgument('params.attachments', 'Message attachments must be bound by the mail route');
   }
@@ -89,12 +111,18 @@ export function sendMessage(command: CommandEnvelope<'conversation.send'>, conte
     ...fields, ...owner, ...(localWorkspace && { workspace: localWorkspace }),
     ...(context.attachments?.length ? { attachments: context.attachments.map(item => ({ ...item })) } : {}),
     sender, commandId: command.commandId, commitSequence, memberVersion,
+    threadId: params.messageId, ...context.reply, ...(ask && { askStatus: 'pending' as const }),
   } satisfies Message;
   const deliveries: RecipientReceipt[] = localRecipients.map(recipient => ({
     messageId: message.messageId, memberVersion, recipient, commitSequence, status: 'pending',
   }));
   const result: SentMessage = { conversationId: message.conversationId, messageId: message.messageId, deliveries };
   const rows = [
+    ...(context.reply ? [{ ref: { domain: 'conversations.thread', id: message.messageId }, expectedVersion: 0,
+      next: { version: 1, value: context.reply } }] : []),
+    ...(ask ? [{ ref: { domain: 'conversations.pendingAsk', id: message.messageId }, expectedVersion: 0,
+      next: { version: 1, value: { roleId: localRecipients[0]!.roleId,
+        ...(message.causeKind === 'assignment' && { assignmentId: message.causeId }) } } }] : []),
     ...(expanded ? [{
       ref: membershipRef(message.conversationId), expectedVersion: previousVersion,
       next: { version: memberVersion, value: { members: [...members.values()] } },

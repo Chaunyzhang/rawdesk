@@ -94,13 +94,14 @@ export type PeerDeliverParams = {
  * fail with WRITE_CONFLICT at assignment.assignee.
  */
 export type DeliverParams = {
-    artifacts:     ArtifactVersionRef[];
-    assignmentId:  string;
-    attachments?:  ScopedArtifactRef[];
-    body:          string;
-    claimVersion?: number;
-    messageId:     string;
-    reported?:     ReportedWork;
+    artifacts:         ArtifactVersionRef[];
+    assignmentId:      string;
+    attachments?:      ScopedArtifactRef[];
+    body:              string;
+    claimVersion?:     number;
+    messageId:         string;
+    replyToMessageId?: string;
+    reported?:         ReportedWork;
 }
 
 /**
@@ -763,6 +764,7 @@ export type Delivery = {
  * Every scoped record carries an explicit world or node scope in this world.
  */
 export type Message = {
+    askStatus?:     AskStatus;
     attachments?:   MessageAttachment[];
     body:           string;
     causeId?:       string;
@@ -781,14 +783,19 @@ export type Message = {
     /**
      * This letter’s original record once collected.
      */
-    recordId?:   string;
-    relationId?: string;
-    scope:       ScopeKind;
-    scopeId?:    string;
-    sender:      MessageAuthor;
-    workspace?:  WorkspaceRef;
-    worldId:     string;
+    recordId?:         string;
+    relationId?:       string;
+    replyToMessageId?: string;
+    round?:            RoundRef;
+    scope:             ScopeKind;
+    scopeId?:          string;
+    sender:            MessageAuthor;
+    threadId?:         string;
+    workspace?:        WorkspaceRef;
+    worldId:           string;
 }
+
+export type AskStatus = "pending" | "answered" | "closed";
 
 /**
  * A file the owner attached to a message. Read it with artifacts.read under the message's

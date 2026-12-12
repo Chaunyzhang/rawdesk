@@ -563,6 +563,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "replyToMessageId": {"$ref": "work.json#/definitions/DeliverParams/properties/replyToMessageId"},
         "assignmentId": {"$ref": "work.json#/definitions/DeliverParams/properties/assignmentId"},
         "claimVersion": {"$ref": "work.json#/definitions/DeliverParams/properties/claimVersion"},
         "messageId": {"$ref": "work.json#/definitions/DeliverParams/properties/messageId"},

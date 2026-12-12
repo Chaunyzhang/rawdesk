@@ -15,13 +15,13 @@ import type {
   CommandEnvelope, CommandError, ConversationUpdate, ExclusivePosition, FailedReceipt, WireCommandEnvelope, WorldAddress,
 } from '@rawdesk/contracts/base';
 import type { DirectMessageParams } from '@rawdesk/contracts/devices';
-import { membershipRef, sendMessage, type ConversationMembership } from '@rawdesk/conversations/mailbox';
+import { membershipRef, replyRoute, sendMessage, type ConversationMembership } from '@rawdesk/conversations/mailbox';
 import { directConversation, rejectRoleOwnerReply, sameWorld } from '@rawdesk/conversations/members';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { controlClockMs } from '@rawdesk/diagnostics/control-timing';
 import { deliveryTiming } from '@rawdesk/diagnostics/delivery-timing';
 import { organizationObject } from '@rawdesk/organization/relations';
-import { hasRole, isClosedWorker } from '@rawdesk/organization/workers';
+import { canAppointRole, hasRole, isClosedWorker } from '@rawdesk/organization/workers';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
 import { validateChatExclusivePosition } from '@rawdesk/sqlite-store/group-read';
 import { failure } from '../execution/broker.js';
@@ -39,6 +39,12 @@ export function mailHandlers(world: WorldAddress, worldDirectory?: string,
   );
   type OriginalSend = CommandEnvelope<'conversation.send'>;
   type LocalSend = Omit<OriginalSend, 'params'> & { params: OriginalSend['params'] | (DirectMessageParams & { conversationId?: never }) };
+  function routed(wire: WireCommandEnvelope, caller: AuthenticatedCaller, tx: Parameters<CommandHandler['decide']>[0]) {
+    const { replyToMessageId, messageId, body } = wire.params;
+    if (typeof replyToMessageId !== 'string') return { request: wire as LocalSend };
+    const { recipient, reply } = replyRoute(tx, { ...tx.world, kind: caller.principal, subjectId: caller.subjectId }, replyToMessageId);
+    return { reply, request: { ...wire, params: { messageId, body, recipients: [recipient], causeKind: 'message', causeId: replyToMessageId } } as LocalSend };
+  }
   function mailConversation(wire: WireCommandEnvelope, caller: AuthenticatedCaller, tx: Parameters<CommandHandler['decide']>[0], systemNotice: boolean) {
     if (wire.params.kind !== undefined || systemNotice) return String(wire.params.conversationId);
     const { recipients, conversationId } = (wire as LocalSend).params;
@@ -56,11 +62,11 @@ export function mailHandlers(world: WorldAddress, worldDirectory?: string,
   }
   const send = (systemNotice: boolean): CommandHandler => ({
     versionedRow(request, caller, tx) {
-      try { return membershipRef(mailConversation(request, caller, tx, systemNotice)); }
+      try { return membershipRef(mailConversation(routed(request, caller, tx).request, caller, tx, systemNotice)); }
       catch (reason) { return invalidArgument(reason, request.commandId); }
     },
     decide(tx, wire, caller) {
-      const request = wire as LocalSend;
+      const { request, reply } = routed(wire, caller, tx);
       const conversationId = mailConversation(request, caller, tx, systemNotice);
       const senderRole = caller.principal === 'role' ? { ...tx.world, roleId: caller.subjectId } : undefined;
       const raw = request.params as Record<string, unknown>;
@@ -88,8 +94,13 @@ export function mailHandlers(world: WorldAddress, worldDirectory?: string,
       const attached = bindAttachments(tx, caller, owner, request.params.messageId,
         requestedAttachments as Parameters<typeof bindAttachments>[4]);
       const plain = { ...plainParams, ...owner, conversationId };
+      if (plain.ask && (plain.recipients.some(role => !canAppointRole(tx, role)) ||
+          (plain.causeKind === 'assignment' && tx.readRow({ domain: 'assignments.state', id: plain.causeId! })?.value.status === 'withdrawn'))) {
+        throw Object.assign(new Error('Invalid ask'), { code: 'INVALID_ARGUMENT', location: 'params.ask' });
+      }
       const decision = sendMessage({ ...request, params: plain }, {
         ...directory,
+        ...(reply && { reply }),
         sender: { ...tx.world, kind: systemNotice ? 'system' : caller.principal, subjectId: caller.subjectId },
         hasRole: role => hasRole(tx, role),
         closed: role => isClosedWorker(tx, role),

@@ -638,6 +638,10 @@ pub struct WorldAddress {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SendMessageParams {
+    /// Ask one local role for a reply.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ask: Option<bool>,
+
     /// Owner uploads from artifacts.upload. Only the owner may attach; sending binds each one to
     /// this message's scope.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -767,9 +771,51 @@ pub struct RecipientReceipt {
 
     pub message_id: String,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_mode: Option<ReadMode>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_round: Option<RoundRef>,
+
     pub recipient: RoleAddress,
 
     pub status: RecipientReceiptStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadMode {
+    Insert,
+
+    Start,
+}
+
+/// Original RawDesk round attempt. The role address names the holding world. The execution
+/// endpoint is bound independently.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoundRef {
+    pub attempt_id: String,
+
+    pub occupancy_generation: i64,
+
+    pub role: RoleClass,
+
+    pub round_id: String,
+
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleClass {
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    pub role_id: String,
+
+    pub world_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -902,6 +948,9 @@ pub enum ConversationMailState {
 #[serde(rename_all = "camelCase")]
 pub struct Message {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub ask_status: Option<AskStatus>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<MessageAttachment>>,
 
     pub body: String,
@@ -938,6 +987,12 @@ pub struct Message {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relation_id: Option<String>,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to_message_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round: Option<RoundRef>,
+
     pub scope: ScopeKind,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -946,9 +1001,22 @@ pub struct Message {
     pub sender: MessageAuthor,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceRef>,
 
     pub world_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AskStatus {
+    Answered,
+
+    Closed,
+
+    Pending,
 }
 
 /// The owner, role or system that sent the message. For a role, subjectId is its stable
@@ -1022,34 +1090,6 @@ pub struct RoundReply {
     pub round: RoundRef,
 
     pub source_id: String,
-}
-
-/// Original RawDesk round attempt. The role address names the holding world. The execution
-/// endpoint is bound independently.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RoundRef {
-    pub attempt_id: String,
-
-    pub occupancy_generation: i64,
-
-    pub role: RoleClass,
-
-    pub round_id: String,
-
-    pub session_id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RoleClass {
-    pub device_id: String,
-
-    pub instance_id: String,
-
-    pub role_id: String,
-
-    pub world_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1405,6 +1445,9 @@ pub enum ConversationEntryKind {
 #[serde(rename_all = "camelCase")]
 pub struct ValueClass {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub ask_status: Option<AskStatus>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<MessageAttachment>>,
 
     pub body: String,
@@ -1447,6 +1490,12 @@ pub struct ValueClass {
     pub relation_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to_message_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round: Option<RoundRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<ScopeKind>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1456,13 +1505,13 @@ pub struct ValueClass {
     pub sender: Option<MessageAuthor>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceRef>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub world_id: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub round: Option<RoundRef>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_id: Option<String>,

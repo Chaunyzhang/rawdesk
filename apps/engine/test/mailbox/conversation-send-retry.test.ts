@@ -155,6 +155,43 @@ function setupMcpWorld(instance = { deviceId: 'host', instanceId: 'engine' }, pe
   return { db, owner, workspace, world, raw, pm, scope, writer, commands, peerMailbox, grantSession, callMcp, seedNodeAndRoles };
 }
 
+it('routes replies by authenticated recipient and preserves the first message through multiple replies', async () => {
+  const desk = setupMcpWorld();
+  try {
+    const { rawSecret, pmSecret } = await desk.seedNodeAndRoles();
+    await desk.callMcp(rawSecret, 'conversation_send', { params: { recipients: [desk.pm], ask: true, messageId: 'first', body: '进度？' } });
+    const reply = { messageId: 'second', body: '已完成', replyToMessageId: 'first' };
+    expect(await desk.callMcp(rawSecret, 'conversation_send', { params: reply }, true)).toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
+    await desk.callMcp(pmSecret, 'conversation_send', { params: { ...reply, sender: asMember(desk.raw), recipients: [desk.pm],
+      threadId: 'fake', causeKind: 'assignment', causeId: 'fake', conversationId: 'fake' } });
+    await desk.callMcp(rawSecret, 'conversation_send', { params: { messageId: 'third', body: '好', replyToMessageId: 'second' } });
+    const page = await desk.callMcp(rawSecret, 'conversation_read', { target: desk.raw, params: {} });
+    expect(page.entries).toMatchObject([
+      { value: { messageId: 'first', threadId: 'first', askStatus: 'answered' } },
+      { value: { ...reply, threadId: 'first', sender: asMember(desk.pm), recipients: [desk.raw], causeKind: 'message', causeId: 'first' } },
+      { value: { messageId: 'third', threadId: 'first', causeId: 'second' } },
+    ]);
+    expect(page.entries[1].value).not.toHaveProperty('askStatus');
+  } finally { desk.db.close(); }
+});
+
+it('closes an outstanding assignment question on delivery without treating an unrelated delivery as its answer', async () => {
+  const desk = setupMcpWorld();
+  try {
+    const { rawSecret, pmSecret } = await desk.seedNodeAndRoles();
+    const dispatch = await desk.callMcp(rawSecret, 'assignments_dispatch', {
+      params: { offeredTo: desk.pm, messageId: 'order', body: '核对', workspace: desk.workspace },
+    });
+    const assignmentId = dispatch.result.assignment.assignmentId;
+    await desk.callMcp(pmSecret, 'assignments_claim', { expectedVersion: 1, params: { assignmentId } });
+    await desk.callMcp(rawSecret, 'conversation_send', { params: { messageId: 'question', body: '进度？', recipients: [desk.pm],
+      ask: true, causeKind: 'assignment', causeId: assignmentId } });
+    await desk.callMcp(pmSecret, 'assignments_deliver', { params: { assignmentId, messageId: 'done', body: '完成', artifacts: [] } });
+    const page = await desk.callMcp(rawSecret, 'conversation_read', { target: desk.raw, params: {} });
+    expect(page.entries[1].value).toMatchObject({ messageId: 'question', askStatus: 'closed' });
+  } finally { desk.db.close(); }
+});
+
 it('returns WRITE_CONFLICT CommandError via MCP when conversation_send reuses messageId across different commandIds while same commandId stays idempotent', async () => {
   const f = setupMcpWorld();
   try {

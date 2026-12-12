@@ -376,9 +376,23 @@ pub struct RecipientReceipt {
 
     pub message_id: String,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_mode: Option<ReadMode>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_round: Option<RoundRef>,
+
     pub recipient: RoleAddress,
 
     pub status: Status,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadMode {
+    Insert,
+
+    Start,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

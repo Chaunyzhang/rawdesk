@@ -84,6 +84,10 @@ pub struct WorldAddress {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SendMessageParams {
+    /// Ask one local role for a reply.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ask: Option<bool>,
+
     /// Owner uploads from artifacts.upload. Only the owner may attach; sending binds each one to
     /// this message's scope.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -558,6 +562,9 @@ pub struct VersionedDeliveryParams {
     pub claim_version: Option<i64>,
 
     pub message_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to_message_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reported: Option<ReportedWork>,

@@ -1,5 +1,6 @@
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
+import { settleAsks } from './ask-settlement.js';
 import { workerData, type Worker } from 'node:worker_threads';
 import type {
   ActivityEvent, BlindReplyView, ExecutionScope, Message, MessageAuthor, MessageCauseKind,
@@ -763,6 +764,7 @@ export function createTransactionEngine(
     const result = run(tx);
     if (!changed) return { result, changed: false };
 
+    settleAsks(db, tx, stagedRows.values());
     const nowMs = (options.now ?? Date.now)();
     publishStagedMemory({
       db,

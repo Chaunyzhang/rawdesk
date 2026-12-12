@@ -230,9 +230,13 @@ export type RecipientReceipt = {
     commitSequence: number;
     memberVersion:  number;
     messageId:      string;
+    readMode?:      ReadMode;
+    readRound?:     RoundRef;
     recipient:      RoleAddress;
     status:         Status;
 }
+
+export type ReadMode = "start" | "insert";
 
 export type Status = "pending" | "received" | "consumed";
 

@@ -131,7 +131,9 @@ function recordInput(tx: WriteTransaction, intent: MailIntent, attempt: RoundAtt
       if (!delivery) {
         if (frozenState !== 'consumed') throw new InvalidDriverReport('Missing delivery receipt for input confirmation');
       } else if (delivery.status !== 'consumed' && (consumed || delivery.status === 'pending')) {
-        put(tx, ref, { ...delivery, status: consumed ? 'consumed' : 'received', commitSequence: tx.commitSequence });
+        const reading = { readRound: intent.round, readMode: batch ? 'insert' : 'start', commitSequence: tx.commitSequence };
+        if (consumed) put(tx, { domain: 'conversations.readInput', id: ref.id }, reading);
+        put(tx, ref, { ...delivery, status: consumed ? 'consumed' : 'received', ...(consumed && reading), commitSequence: tx.commitSequence });
       }
     }
     if (frozenState !== 'consumed') {

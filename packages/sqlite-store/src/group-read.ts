@@ -574,8 +574,12 @@ function createEntryProjector(
         const origRaw = msgOrigMap.get(messageId);
         if (!origRaw) return undefined;
         const orig = JSON.parse(origRaw) as OriginalRecord;
-
+        const thread = access.row<Pick<Message, 'threadId' | 'replyToMessageId'>>('conversations.thread', messageId)?.value;
+        const answer = access.row<Pick<Message, 'askStatus'>>('conversations.askResult', messageId)?.value;
         const value: Message = {
+          threadId: messageId, ...thread,
+          ...(answer ?? (access.row('conversations.pendingAsk', messageId) && { askStatus: 'pending' as const })),
+          ...(orig.round && { round: orig.round }),
           messageId: String(mapped.message_id),
           conversationId: String(mapped.conversation_id),
           body: orig.body,
