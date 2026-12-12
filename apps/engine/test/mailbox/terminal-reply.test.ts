@@ -257,6 +257,16 @@ it('orders inserted mail by actual consumption even if another segment finishes 
   ]);
 });
 
+it('rejects unknown and cross-role timeline cursors at params.cursor', () => {
+  const engine = fixture();
+  const round = engine.startPm();
+  const invalid = expect.objectContaining({
+    error: { code: 'INVALID_ARGUMENT', location: 'params.cursor', retry: 'correctInput', correlationId: 'timeline' },
+  });
+  expect(() => engine.timeline(pm, true, 'unknown')).toThrow(invalid);
+  expect(() => engine.timeline(worker, true, round.attemptId)).toThrow(invalid);
+});
+
 it('pages the role timeline without repeating letters or losing vendor-only replies', () => {
   const engine = fixture();
   for (let index = 0; index < 21; index++) {

@@ -26,7 +26,11 @@ export function readTimeline(db: DatabaseSync, tx: Pick<TransactionReader, 'worl
     source => access.canRead({ ...source, recordId: originalId(source) }));
   const started = db.prepare(`SELECT commit_sequence FROM current_rows WHERE domain IN ('execution.mailIntent','occupancy.attempt')
     AND id=? ORDER BY domain LIMIT 1`);
-  const start = (attemptId: string) => Number(started.get(attemptId)!.commit_sequence);
+  function start(attemptId: string) {
+    const row = started.get(attemptId);
+    if (!row) throw localFailure('NOT_FOUND', commandId, 'occupancy.attempt');
+    return Number(row.commit_sequence);
+  }
   const from = position.nextCursor ? start(position.nextCursor) : 0;
   const before = params.cursor ? start(params.cursor) : undefined;
   const mail = readTimelineMailbox(db, viewer, target, from, before);
