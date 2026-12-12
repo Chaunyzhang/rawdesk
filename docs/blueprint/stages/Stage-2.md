@@ -98,7 +98,7 @@
 
 **入口与路径**　已绑定的三个岗位从所选工作目录领信，可信端消费许可，官方程序调用本岗 MCP，读含标记的文件并答复。老板从聊天补一句要求，再对另一个明确的尝试发打断。
 
-**能力测试与通过条件**　逐组合记录主机、宿主构建、SDK/驱动和可执行文件实版、认证模式、目录身份、会话、尝试、厂商轮号或缺报。让三个真实厂商分别从提示里的版本化路径读取 Skill，以文件内独有标记和实际读取回报验证所选版本及首次生效轮。修改人设及业务规则，用同业务两个岗位、另一业务对照、撤回的旧指令和首次有效轮核实实际加载。只有提交或无法判断覆盖顺序时显示「已提交，生效待证」。用已运行的 MCP 进程树和工具回值核实岗位端点，记录 Codex 按名关闭多余服务的实测参数、agy 屏蔽结果或带全局服务的实占。复用 Stage-1 首轮、插话、取消证据，补缺的轮中确认及取消后厂商队列。区分 Codex 原轮接受与消费，agy 的来信在轮界才送，Claude 回显和实际消费分别取证。打断有原轮终态，迟到工具仍归原轮。按正式运行配置逐组合验证普通文件操作能在系统用户可写的第二个根完成，清单外回调即时放行，命中清单才等本人的批准或驳回。记录沙箱、厂商审批参数、可信项目规则和原生回调缺口。三家会话都能从同一聊天查回原请求。
+**能力测试与通过条件**　逐组合记录主机、宿主构建、SDK/驱动和可执行文件实版、认证模式、目录身份、会话、尝试、厂商轮号或缺报。让三个真实厂商分别从提示里的版本化路径读取 Skill，以文件内独有标记和实际读取回报验证所选版本及首次生效轮。修改人设及业务规则，用同业务两个岗位、另一业务对照、撤回的旧指令和首次有效轮核实实际加载。只有提交或无法判断覆盖顺序时显示「已提交，生效待证」。用已运行的 MCP 进程树和工具回值核实岗位端点，核对三家个人 MCP 与会话服务叠加后的整树实占。复用 Stage-1 首轮、插话、取消证据，补缺的轮中确认及取消后厂商队列。区分 Codex 原轮接受与消费，agy 的来信在轮界才送，Claude 回显和实际消费分别取证。打断有原轮终态，迟到工具仍归原轮。按正式运行配置逐组合验证普通文件操作能在系统用户可写的第二个根完成，清单外回调即时放行，命中清单才等本人的批准或驳回。记录沙箱、厂商审批参数、可信项目规则和原生回调缺口。三家会话都能从同一聊天查回原请求。
 
 ### Slice-3 — 跨级群能分发消息、认领工作并向原岗交还
 
@@ -317,7 +317,7 @@ Slice-2 · Requirement-1、8，Decision-1、3、4 · **Reasoning: Medium (8)** �
 Slice-2 · Requirement-1、5、8，Decision-3 · **Reasoning: Medium (8)**
 
 - **目标与写面**　扩 `packages/driver-claude/src/{sdk,events,control}.ts`，新增 `packages/driver-claude/src/capabilities.ts` 及 `fixtures/provider-streams/claude/` 脱敏样本。复用正式 `pre-tool.ts`、`reattach.ts`、现有 SDK 和 contracts/round 的 `modelUsageDifferences`、`modelSourceId`。与 7 通过宿主端口对接。 **新增依据**　已接入的 Claude SDK 还需交付实版、设定首次生效轮和公共控制端可复用的证据。
-- **动作**　保留真实 HOME、USER、LOGNAME，使用默认 ~/.claude 时省略 CLAUDE_CONFIG_DIR，其他官方登录目录显式传入。沿用受测参数 `--strict-mcp-config --setting-sources=`。代理就绪后首条输入前经同一 SDK 会话 setMcpServers 发布原端点。参考组合是 macOS 26.5.1 arm64、SDK 0.3.316 和 CLI 2.1.316。用 `--system-prompt-snapshot off` 关闭提示快照，不能关闭时在轮界用新设定开新会话、接回原岗信箱。初始化分别记 `claude_code_version`、SDK actualDriverVersion、启动参数及设定来源。首次启动时按持有机的卷号和文件号核对 cwd。保留热会话中 Agent 执行 cd 后的实际 init.cwd 与原目录身份。将 4 的 Skill 路径放进岗位提示，保留读该文件的工具回值。用一次性配置和模拟私人记忆标记核 Claude 自动记忆会否进入实际工作提示，需要时采用本组合验过的会话配置排除该来源。
+- **动作**　保留真实 HOME、USER、LOGNAME，使用默认 ~/.claude 时省略 CLAUDE_CONFIG_DIR，其他官方登录目录显式传入。正式会话使用 `--setting-sources=user,project,local`。代理就绪后首条输入前经同一 SDK 会话 setMcpServers 发布原端点。参考组合是 macOS 26.5.1 arm64、SDK 0.3.316 和 CLI 2.1.316。用 `--system-prompt-snapshot off` 关闭提示快照，不能关闭时在轮界用新设定开新会话、接回原岗信箱。初始化分别记 `claude_code_version`、SDK actualDriverVersion、启动参数及设定来源。首次启动时按持有机的卷号和文件号核对 cwd。保留热会话中 Agent 执行 cd 后的实际 init.cwd 与原目录身份。将 4 的 Skill 路径放进岗位提示，保留读该文件的工具回值。用临时配置和模拟记忆标记核对 Claude 是否按用户设置加载自动记忆。
 - **动作**　复用 `translateClaudeControlLine` 和同一检查点的 `sendClaudeMail`，多个输入结果归原尝试，已登记批次收束后只发一次终态。replay 回显记接受，实际原轮回报才能推进消费。核取消后队列并保存未证项。终态按模型取 `result.modelUsage` 相邻累计差，保留输入、输出、缓存及原请求。向预算交原始累计值、相邻差和稳定来源号。预算的持久去重与入账在 32。缺总量用在途证据。用同账号同窗口可区分比例的结构化 /usage 对照 unifiedWindows 的 utilization、resetsAt，核实前按带依据的估值，不把代码中的 ×10000 当实测。API 模式按实测 maxBudgetUsd 的币种、恢复及累计范围设定上限。会话累计时用已核基线加本轮剩余额度，不能重设则另开可设限会话或显示仅限平台派送。
 - **本地证明与完成标志**　回放接受未消费、打断后迟到、多模型与缺报，核原轮、唯一终态、Skill 文件标记及首次生效轮。复用 Stage-1 Task-34 的 PreToolUse matcher、到期拒绝与 Task-25 的接回用例。直连和代理、计划移交和强杀按实测组合分别登记。按接口协调 73，普通终端强杀后接回时，核原请求为 `unconfirmed`、旧卡不能续答、工具标记为零。Agent 重调取得新卡。其他组合中因缺少 callback_id 可能放行的判断仍标「源码推断」。
 
@@ -326,7 +326,7 @@ Slice-2 · Requirement-1、5、8，Decision-3 · **Reasoning: Medium (8)**
 Slice-2 · Requirement-1、5、8，Decision-3 · **Reasoning: Medium (8)**
 
 - **目标与写面**　新增 `packages/driver-codex/src/{app-server,events,capabilities}.ts` 及 `fixtures/provider-streams/codex/`。复用 `packages/contracts/schema/{driver,round}.json` 的受管帧与 UsageReading、`apps/tree-proxy/src/mcp.rs` 的岗位端点，按 6 的会话与可信 stdio 端口接入。参考的已测组合是 macOS arm64、CLI 0.171.0、ChatGPT 登录。 **新增依据**　现有包没有消费 Codex app-server 的 thread、turn、item 帧。
-- **动作**　正式会话使用系统用户可访问的文件权限（受测版本候选为 `danger-full-access`），选能向可信端回调的审批模式，实机记录实际生效参数。收到权限请求由可信端对原工具/参数查老板清单，清单外立即按原请求准许，命中才等本人决定。走官方 app-server 初始化、thread/start 或 resume、turn/start。恢复快照里的历史轮只作历史。steer 带 expectedTurnId，匹配应答只记厂商已接受。取消在原 turnId 可用时只发一次 turn/interrupt。迟到 item/completed 按原 turnId、itemId。按类型处理权限、普通提问、秘密字段和已解决请求。权限答复经可信端，到期对原请求 decline。对可信项目 allow 命中且无回调的路径登记缺口。轮界用 thread/settings/update 切模型，用 config/mcpServer/reload 刷新端点，同号 thread/resume 可带新版 baseInstructions。记录下一轮 turn_context.model、工具回值和从所选 Skill 路径读到的版本标记。启动前只读 config.toml 的全局 MCP **名字**，逐名关闭非选中项，先验真实树再登记参数。
+- **动作**　正式会话使用系统用户可访问的文件权限（受测版本候选为 `danger-full-access`），选能向可信端回调的审批模式，实机记录实际生效参数。收到权限请求由可信端对原工具/参数查老板清单，清单外立即按原请求准许，命中才等本人决定。走官方 app-server 初始化、thread/start 或 resume、turn/start。恢复快照里的历史轮只作历史。steer 带 expectedTurnId，匹配应答只记厂商已接受。取消在原 turnId 可用时只发一次 turn/interrupt。迟到 item/completed 按原 turnId、itemId。按类型处理权限、普通提问、秘密字段和已解决请求。权限答复经可信端，到期对原请求 decline。对可信项目 allow 命中且无回调的路径登记缺口。轮界用 thread/settings/update 切模型，用 config/mcpServer/reload 刷新端点，同号 thread/resume 可带新版 baseInstructions。记录下一轮 turn_context.model、工具回值和从所选 Skill 路径读到的版本标记。由 Codex 自行加载 config.toml 的全局 MCP，按线程追加 rawdesk 和岗位选用的 MCP。
 - **本地证明与完成标志**　回放跨轮相同 thread 的 tokenUsage.total 分项差、恢复后重复总量及较旧倒退值，重复/倒退增量为零，早停缺测保留。cached_input 内含于输入，计价前扣出。只经已绑 app-server 的 account/rateLimits/read 与通知取窗口，secondary 可空，credits 独列。用 collabAgentToolCall 等真实样本映射子项或标未知。脱敏回放可区分轮终后迟到的工具与新轮，实际父子调用归 Slice-8。
 
 ### Task-10 — agy 能协商 ACP、恢复会话并过滤历史回放
@@ -335,7 +335,7 @@ Slice-2 · Requirement-1、5、8，Decision-3 · **Reasoning: Medium (8)**
 
 - **目标与写面**　新增 `packages/driver-agy/src/{acp,events,capabilities}.ts` 及 `fixtures/provider-streams/agy/`。复用 `packages/contracts/schema/{tree,driver}.json` 的连线与序号、`apps/tree-proxy/src/process.rs` 的受管管道，按 6 的能力和可信答复端口接入。参考已测组合为 macOS arm64、agy 1.5.22、ACP 1、官方登录。 **新增依据**　现有包没有 agy ACP 协商、取消及 session/load 历史去重。
 - **动作**　正式会话使用 agy 默认的系统用户文件权限，省略 `--sandbox`，选择会发送 request_permission 的审批模式，以本机版本实测为准。可信端对回调核清单，清单外立即单次准许，命中才等本人。将 4 的 Skill 路径传入岗位提示，核下一轮真实读文件的标记。走 agy acp 的 initialize、session/new、prompt、update 和 request_permission。来信由引擎排到轮界。在同一连接串行核验代次、原尝试仍活动、已见本轮更新后才发一次 session/cancel，分别记录原 prompt 和工具收束。到期回原请求 outcome.cancelled。规则覆盖只列 CLI 可回读的实验范围。优先协商 session/resume，使用 session/load 恢复时，先确认无活轮并停新输入，在请求前开本会话恢复窗口，至匹配响应并排空旧队列才放行。期间历史更新全部不触发信件、工具、审批、唤醒和计费，其他会话及真实控制另行处理。交错无法辨认则断开该连接并核对。
-- **本地证明与完成标志**　用无消息号的 load 历史、其他会话的真更新、迟到取消和异常终态回放。原 prompt 的 result.usage 只取一次，usage_update 只表上下文占用，转录补证按转录与 step_index 去重。用已证无开轮的 usage --json 按模型组、窗口、重置时间读取 remaining_fraction。流程横幅/正文中的 400 不能判协议错误，真正的 schema 错误附字段路径。取消缺 usage 与断线缺终态分别记缺测。用已协商的 session/set_model 核实际模型及端点，旧系统提示仅能追加或撤回未证时在轮界新开会话。全局 MCP 屏蔽未证前按带全局 MCP 的整树计容量。
+- **本地证明与完成标志**　用无消息号的 load 历史、其他会话的真更新、迟到取消和异常终态回放。原 prompt 的 result.usage 只取一次，usage_update 只表上下文占用，转录补证按转录与 step_index 去重。用已证无开轮的 usage --json 按模型组、窗口、重置时间读取 remaining_fraction。流程横幅/正文中的 400 不能判协议错误，真正的 schema 错误附字段路径。取消缺 usage 与断线缺终态分别记缺测。用已协商的 session/set_model 核实际模型及端点，旧系统提示仅能追加或撤回未证时在轮界新开会话。按带全局 MCP 的整树计容量。
 
 ### Task-11 — 统一收取原轮证据、核对待答动作并向原岗报告
 

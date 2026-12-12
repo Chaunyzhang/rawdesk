@@ -1269,12 +1269,12 @@ Rationale: 2026-12-06 定。界面、给 Agent 看的说明、系统消息和文
 
 ### Atom-128
 
-Statement: 岗位干活的 Agent 不加载老板个人的规则、记忆、插件和全局 MCP 工具。Claude Code 和 agy 沿用老板现有的登录，不用再登。Codex 的个人配置和登录在官方程序的同一个目录里，没法只关个人配置、保留登录，所以单独给它一个目录：老板在 RawDesk 里点登录，走 Codex 官方页面登一次，额度和老板自己用的是同一份。老板原话：「单独目录登一次」。
+Statement: 岗位干活的 Agent 直接用这台电脑上它自己的登录和配置，跟老板在终端里用的是同一份。Claude Code 用 `~/.claude`，Codex 用 `~/.codex`（宿主已设 `CODEX_HOME` 时沿用它），agy 用它自己的默认目录。老板已经登过的 Agent 在 RawDesk 里不用再登。要用别的账号时，另选一个账号目录。做法照 T3 Code 和 Orca。老板原话：「这不合理，完全删掉以前的方案，学习 t3 和 orca」。
 Kind: Rule
 Belongs To: Product Core
 Status: Confirmed
 Related: Atom-105, Atom-118
-Rationale: 2026-12-06 定。起因是桌面端 issue #17：主体是 Agent，岗位选了 Agent 就用它自己的登录，不要先登记账号，配置目录由引擎定。研发查证（依据官方文档和帮助说明，尚未真登录验证）：Claude Code 用空设置来源、只带岗位 MCP、关自动记忆即可隔开个人配置；agy 沿用这台电脑的订阅目录，另给私有主目录并关默认自定义；Codex 的 app-server 不接受忽略用户配置的参数，`-c` 只能逐项覆盖，个人规则文件关不掉。老板在「单独目录登一次」和「沿用现有登录、带上个人规则和设置」之间选了前者。登录只经官方程序，RawDesk 仍不读、不复制、不存登录凭据（Atom-105）。
+Rationale: 2026-12-12 定。新实例把本机已登录的 Codex 显示成未登录，老板推翻了 2026-12-06「单独目录登一次」和岗位不加载老板个人规则、记忆、插件和全局 MCP 的隔离方案。T3 Code 和 Orca 默认沿用本机登录和配置，另选账号才指定目录，Claude 正式会话加载用户、项目和本地设置。老板自己的 MCP 照常加载，RawDesk 在上面叠加 `rawdesk` 工具服务和岗位选用的 MCP，同名由 Agent 自己合并。权限分两层。Agent 自带的权限模式按官方参数透传，参数与个人设置的优先级由 Agent 决定，RawDesk 不改它的规则。引擎在给 Agent 发消息前独立检查预算等约束，超限就停止派送。登录只经官方程序，RawDesk 仍不读、不复制、不存登录凭据（Atom-105）。
 
 ## Requirement-3 — 链接关系和 RAW（续）
 

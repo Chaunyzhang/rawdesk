@@ -103,6 +103,7 @@ it('exposes all reported ACP modes verbatim with default on currentModeId and ad
   expect(agyAsksOwner('auto')).toBe(true);
   expect(agyAsksOwner('plan')).toBe(true);
 
+  expect(agyLaunchArguments('full-access')).not.toContain('--include-default-customizations=false');
   expect(agyLaunchArguments(undefined)).not.toContain('--dangerously-skip-permissions');
   expect(agyLaunchArguments('full-access')).toContain('--dangerously-skip-permissions');
   for (const mode of ['default', 'accept-edits', 'auto', 'plan']) {

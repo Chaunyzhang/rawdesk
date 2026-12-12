@@ -177,7 +177,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
       ...(managedCli && { RAWDESK_CLI: managedCli }),
       ...(process.platform === 'win32' && { RAWDESK_MANAGED_NODE: process.execPath }),
     } : undefined;
-    const args = driver === 'codex' ? await codexLaunchArgs(config.configDir, ['rawdesk']) :
+    const args = driver === 'codex' ? [...codexLaunchArgs] :
       [...agyLaunchArguments(config.permissionMode ?? 'full-access'), ...agyDataArguments(env, config.configDir)];
     const url = await call<string>('launch', { command: config.executable, args, cwd: boot.cwd,
       env: { ...credentials, ...env } });

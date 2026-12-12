@@ -99,7 +99,7 @@ Codex 的 `thread/resume` 响应在 `thread.turns` 返回历史轮。首个新�
 
 | 厂商与协议版本 | PATH 与会话环境变量 | Skill 挂载与官方依据 | 审批、沙箱阻塞与隔离语义 |
 |---|---|---|---|
-| Claude Code（SDK `0.3.316`） | 宿主在启动环境注入受管 `PATH` 与 `RAWDESK_CLI`；内置 Skill 说明登录 shell 改写 PATH 时回退 `"$RAWDESK_CLI"` | 在树目录下每次重整生成 `.claude-plugin/plugin.json` 与 `skills/<skill>/SKILL.md`，经 SDK `Options.plugins: [{ type: 'local', path }]`（配合 `settingSources: []`）按会话挂载，且不把随机 `launchId` 路径纳入 `configurationDigest`；**真机配合 `settingSources: []` 的端到端加载效果标 `交阶段验收运行`** | 问不问完全照岗位所选 Agent 权限档与既有 `PreToolUse` / `canUseTool` 链路处理，RawDesk 只转接，不另加 `rawdesk` 免卡放行名单 |
+| Claude Code（SDK `0.3.316`） | 宿主在启动环境注入受管 `PATH` 与 `RAWDESK_CLI`；内置 Skill 说明登录 shell 改写 PATH 时回退 `"$RAWDESK_CLI"` | 在树目录下每次重整生成 `.claude-plugin/plugin.json` 与 `skills/<skill>/SKILL.md`，经 SDK `Options.plugins: [{ type: 'local', path }]`按会话挂载，且不把随机 `launchId` 路径纳入 `configurationDigest`；**真机与个人插件同时加载的效果标 `交阶段验收运行`** | 问不问完全照岗位所选 Agent 权限档与既有 `PreToolUse` / `canUseTool` 链路处理，RawDesk 只转接，不另加 `rawdesk` 免卡放行名单 |
 | Codex（app-server v2 协议类型生成） | 在 `thread/start` 与 `thread/resume` 的 `config`（`ThreadStartParams.config` / `ThreadResumeParams.config`，`Record<string, JsonValue>`）以 `shell_environment_policy.set.<KEY>: value` 钉住全部 `RAWDESK_*` 会话变量、`PATH` 与 `RAWDESK_CLI`；**真 Codex 实测能否穿透到命令标 `交阶段验收运行`** | 通过 app-server `skills/extraRoots/set`（`SkillsExtraRootsSetParams.extraRoots`）挂载 `<instanceRoot>/staged-skills/<digest>/skills` 根目录，不在 `developerInstructions` 追加 `SKILL.md` 路径（保持交接/重置前缀不变量，保留内置 `instructions_template`）；不支持 `-32601` 时降级不阻塞开轮；**真 Codex 对 `skills/extraRoots/set` 的端到端加载效果标 `交阶段验收运行`** | 问不问完全照岗位所选 Agent 权限档，RawDesk 只转接 `item/commandExecution/requestApproval`，不另加 `rawdesk` 放行名单；在 `workspace-write`/`read-only` 沙箱遇 `EPERM`/`EACCES`（含读 `instance-config.json` 与连 Unix Socket）返回 `ACCESS_DENIED` 与 MCP `tools_call` / 提权指引，不误报离线、`EFFECT_UNKNOWN` 或挂死 |
 | Antigravity（agy `1.5.27` ACP 1） | 继承宿主启动时的受管 `PATH` 与 `RAWDESK_CLI` | 核对 `agy acp --help` 仅暴露 `--app-data-dir` 与 `--include-default-customizations=false`，无独立 Skill 根目录参数；将 `<instanceRoot>/staged-skills/<digest>/skills` 下确定性 `SKILL.md` 路径前置注入 `_meta.antigravity.systemPrompt.append`（保持交接/重置前缀不变量） | 问不问完全照岗位所选 Agent 权限档（`default`/`accept-edits`/`plan`/`auto`/`full-access`，未选档或 `full-access` 传 `--dangerously-skip-permissions`），RawDesk 只转接 `session/request_permission`，不另加 `rawdesk` 免卡放行名单 |
 
@@ -109,19 +109,19 @@ Codex 的 `thread/resume` 响应在 `thread.turns` 返回历史轮。首个新�
 
 岗位按执行设备、实例和驱动选择 Agent，可另选模型。守护启动时查找本机的 Claude Code、Codex 和 agy，老板也能点「重新查找」。`agents.list` 的 Agent 视图列出安装情况、程序版本以及该 Agent 下各个登录的状态和额度窗口。窗口带厂商来源和观测时间，缺测显示未知。岗位用 `occupancy.selectAgent` 一次选好。在岗换 Agent 通过 `carryContext` 开关决定携带原文或仅带摘要，清空上下文单独走 `occupancy.reset`。
 
-岗位工作会话隔开老板个人的规则、记忆、插件和全局 MCP。Claude Code 和 agy 沿用已有官方登录；新发现的 Codex 在 RawDesk 指定的单独目录中完成一次官方登录。各厂商已验证的范围见下文。
+岗位工作会话、探测和交互登录都用执行机上老板真实的 `HOME`。已登录的 Agent 直接沿用本机登录，正式会话按 Agent 自己的规则加载个人规则、记忆、插件和 MCP。RawDesk 叠加 `rawdesk` 工具服务和岗位从世界清单选用的 MCP，同名冲突由 Agent 处理。另选账号时，按登记的 `configRef` 使用对应的 `configDir`。已有目录不迁移、不删除。[Atom-128](../product/Product-Atoms.md#atom-128)
 
-每个登录由官方程序维护。额度上限、预留和已用量沿用原登录的账本标识。升级时保留已有岗位的模型、登录源和手写执行档案。老板从 `agents.login` 取得当前执行机的程序、参数、工作目录和环境，在交互终端完成官方登录，再重新查找。密码、令牌和 Cookie 始终由官方程序或浏览器处理。
+岗位选的完全访问、需审批等模式由驱动通过官方参数传给 Agent，参数和用户设置的优先级由 Agent 决定。引擎在发消息前独立检查预算，超限就停止派送，无需修改 Agent 设置。
+
+每个登录由官方程序维护。额度上限、预留和已用量沿用原登录的账本标识。升级时保留已有岗位的模型、登录源和手写执行档案。需要登录时，老板从 `agents.login` 取得当前执行机的程序、参数、工作目录和环境，在交互终端完成官方登录，再重新查找。密码、令牌和 Cookie 始终由官方程序或浏览器处理。
 
 重新查找和活轮探测分别记录登录、额度窗口和余额的来源与时间。Claude 的官方状态确认原主体已登录后可以解除失登提醒，仍然耗尽的额度保留自己的提醒。Codex 的身份回包可以确认登录，额度取对应窗口的读数。agy 的用量回包可以确认原设备绑定的订阅槽，厂商未给账号主体时保留未知。工作台恢复等待中的来信时还要核对原任命、会话和执行目录。
 
-- **Claude Code** 沿用官方登录。默认目录省略 `CLAUDE_CONFIG_DIR`，自定义官方目录显式传入。SDK 设置 `settingSources: []`、`strictMcpConfig: true`、`mcpServers: {}` 和 `autoMemoryEnabled: false`，工作台通过原有 SDK 接口注入岗位工具与审批回调。实验 03 验证了全局 MCP 的屏蔽。个人规则、技能、插件及强制策略的实际覆盖范围需按厂商版本和平台验证。[Claude Agent SDK 参数](https://code.claude.com/docs/en/agent-sdk/typescript)
-- **Codex** 的 app-server 通过 `-c` 合并配置。新发现的 Agent 以实例内的独立 `HOME` 运行工作会话和状态探测。老板从工作台打开官方 `codex login`，在独立的 `CODEX_HOME` 下登录一次。交互登录保留宿主浏览器环境，探测和工作会话沿用该登录根。工作线程有各自的工具端点和执行作用域。旧手写档案和已绑定登录保留原 `CODEX_HOME` 以便续接。[Codex 配置位置](https://developers.openai.com/codex/config-advanced) · [Codex 官方登录](https://developers.openai.com/codex/auth)
-- **agy** 在实例内有独立的用户配置主目录。macOS 实测同一台设备的官方订阅共用一个登录。新实例通过现有设备订阅槽定位官方数据目录，升级沿用已固定的目录。交互登录保留宿主浏览器环境，通过 `--app-data-dir` 选择官方数据目录。工作会话使用 `--app-data-dir` 和 `--include-default-customizations=false`。实验 03 观察到仅传后一个参数仍会拉起全局 MCP。状态探测只用已验证零轮次的版本与命令，ACP 握手无法证明订阅身份。[Antigravity 自定义配置查找](https://antigravity.google/docs/customization-discovery/) · [Antigravity CLI 参数](https://antigravity.google/docs/cli/reference/)。以下为 **agy 1.5.27 在 macOS 上的实测结论，Windows 与 Linux 未测**：
+- **Claude Code** 默认用 `~/.claude`，仅另选目录时传 `CLAUDE_CONFIG_DIR`。正式会话启动和接回均用 `settingSources: ['user', 'project', 'local']`，保留自动记忆设置，允许 Claude 加载 `~/.claude.json` 等来源的 MCP。SDK 经 `setMcpServers` 添加会话服务。模型探测仅做初始化，使用空设置来源、严格 MCP 配置并关闭自动记忆。[Claude Agent SDK 参数](https://code.claude.com/docs/en/agent-sdk/typescript)
+- **Codex** 发现时沿用宿主已有的 `CODEX_HOME`，否则用 `~/.codex`。工作会话、探测和 `codex login` 只在所选目录不同于 `~/.codex` 时设置 `CODEX_HOME`。由 app-server 自己读取 `config.toml`，驱动在 `thread/start` 或 `thread/resume` 追加本轮服务，不用 `-c` 禁用全局 MCP。[Codex 配置位置](https://developers.openai.com/codex/config-advanced) · [Codex 官方登录](https://developers.openai.com/codex/auth)
+- **agy** 默认用 `~/.gemini/antigravity-cli`，无需 `--app-data-dir`。正式 ACP 会话加载默认自定义项。仅模型探测用 `--include-default-customizations=false`，该参数不能保证屏蔽所有全局 MCP。另选目录时，ACP 启动、模型探测与 `agy acp --login` 都传相对于真实主目录下 `.gemini` 的路径。状态探测只用已验证零轮次的版本与命令，ACP 握手无法证明订阅身份。[Antigravity 自定义配置查找](https://antigravity.google/docs/customization-discovery/) · [Antigravity CLI 参数](https://antigravity.google/docs/cli/reference/)。以下为 **agy 1.5.27 在 macOS 上的实测结论，Windows 与 Linux 未测**：
   - `--app-data-dir` 只接受相对 `$HOME/.gemini` 的路径，传绝对路径会报 `must not be absolute` 后退出。干活路径不按版本放行，旧版本若不认相对路径只能升级 agy；Windows 上若数据目录与启动主目录不在同一个盘，`agyDataArguments` 直接报错拒绝启动。
-  - 登录存在 macOS 登录钥匙串里，官方程序按 `$HOME/Library/Keychains` 查找，因此 macOS 上私有主目录只链入 `Library/Keychains` 这一项（指向老板真实主目录下的 `Library/Keychains`，不带入个人规则、记忆、插件与全局 MCP）；目标已存在时用 `lstat`/`readlink` 核对，指向别处则删掉重建，普通目录或文件不删并直接报错。
-  - 私有主目录里的 `Library/Keychains` 指向老板真实的钥匙串目录：Agent 在该环境下执行 `rm -rf ~/Library/Keychains/*` 这类命令删的是真实文件（`rm -rf ~/Library` 只删符号链接本身）。
-  - 三个入口的 `HOME`：交互登录使用老板真实 `HOME`（桌面端起登录时必须照原样使用返回环境变量里的 `HOME`，否则 `--app-data-dir` 相对路径会解析错位置）；工作会话与查额度探测使用实例内的私有 `HOME`（`agent-homes/agy`）。
+  - 官方程序通过 `$HOME/Library/Keychains` 访问 macOS 登录钥匙串。交互登录须沿用返回的 `HOME`，保证和工作会话使用同一份登录、解析到同一目录。
   - `usage` 不接受 `--app-data-dir`（参数放子命令前后都会报 `flags provided but not defined: -app-data-dir` 后退出），固定按启动 `HOME` 经钥匙串找到的那份登录查额度；当前零轮查额度白名单只放行 1.5.27。macOS 上 agy 一台机器只绑一个订阅，所以这份额度就是岗位在用的那个号（`boundUsage: true`）；以后放开 macOS 上 agy 多账号时须重新评估 `boundUsage`。1.5.22、1.5.23 的旧证据是在传绝对路径时测得的，改传相对路径后没有实测证据。
 
 - **短时断网或超时。** 记录最后确认位置，重连后先查原会话、回调、输入和动作状态。安全的读取可以退避重试，结果未知的写入走动作核对。
@@ -166,14 +166,14 @@ Codex 的 `thread/resume` 响应在 `thread.turns` 返回历史轮。首个新�
 
 - **工具清单的大小。** 生产按 `JSON.stringify(tools.tools)` 发出的工具 JSON，在 HB1 施工时的提交上共 206146 字节：ASCII 字节 202438，非 ASCII 字符 1236，共 95 件。
 - **Claude 默认延迟加载 MCP 工具。** 不设 `ENABLE_TOOL_SEARCH`，或设成 `true`：首次请求只带标了 alwaysLoad 的 3 件工具，约 32KB，其余只列名字。设成 `false`：95 件全装，约 206KB。设成 `auto`：CLI 先调 `count_tokens`，工具不到窗口的约 10% 时全装，否则只装 3 件。CLI 路径和驱动用的 SDK `setMcpServers` 路径结果相同。工作会话的环境变量在 `apps/driver-host/src/claude-host.ts` 和 `packages/driver-claude/src/sdk.ts` 组装，只带固定的几项，所以 `ENABLE_TOOL_SEARCH` 从用户 shell 传不进来。
-- **Claude 的其他部分。** 自带的系统提示约 14.6KB，内置工具约 50KB。按生产参数（`settingSources: []`）开会话时，工作目录里的 `CLAUDE.md` 不进请求。
+- **Claude 的其他部分。** 自带的系统提示约 14.6KB，内置工具约 50KB。按当时的参数（`settingSources: []`）开会话时，工作目录里的 `CLAUDE.md` 不进请求。
 - **Codex 开局装入全部 95 件工具，并改写 schema。** 用 `codex exec` 测时，RawDesk 部分是 148074 字节，比发出的少约 57KB。少的原因是 Codex 删掉了 `minLength`，把 `const` 改成 `enum`，删掉了一部分 `description`，并合并了一部分 `anyOf`、`oneOf`、`allOf`。`$ref`、`$defs`、`definitions` 都保留，Claude 也原样转发。Codex 自带的工具和输入约 41KB。
 - **Codex 会读工作目录里的 `AGENTS.md`，最多读 32KB。** 按生产参数开 app-server 会话，工作目录里放 40KB 或 80KB 的 `AGENTS.md`，请求里都只带前 32KB。
 - **agy** 连不到模拟服务，以上没有测。
 
 ### 标定方法
 
-每个模型家族开 7 个基础会话，另加 1～5 个 S4 说明文件会话；每个会话只发一条消息，只读第一次模型调用的输入用量。启动参数和生产相同，并屏蔽全局 MCP 和规则文件。
+每个模型家族开 7 个基础会话，另加 1～5 个 S4 说明文件会话；每个会话只发一条消息，只读第一次模型调用的输入用量。标定时屏蔽全局 MCP 和规则文件。当前工作会话会加载个人配置，实际占用可能更高。
 
 | 会话 | 内容 | 用途 |
 |---|---|---|
@@ -192,8 +192,8 @@ Codex 的 `thread/resume` 响应在 `thread.turns` 返回历史轮。首个新�
 
 ### 标定结果
 
-- **Claude（已标定）：** 2026-12-10 在本机基于提交 `3a0a5b22`、`Claude Code 2.1.316`（`@anthropic-ai/claude-agent-sdk 0.3.316`）与生产参数（`settingSources: []`、`strictMcpConfig: true`、`settings: { autoMemoryEnabled: false }`、`tools: { type: 'preset', preset: 'claude_code' }`、`disallowedTools: ['AskUserQuestion']`）逐模型完成实测。
-  - **测试负载规格：** 生产 `createSessionTools` 导出 93 件 MCP 工具 JSON（总计 213,386 UTF-8 字节：ASCII 208,322 字节、非 ASCII 1,688 字符，S1/S1′ 设 `ENABLE_TOOL_SEARCH=false` 并经本机 HTTP MCP 返回全量工具）；`S2` 纯中文 3,159 字符；`S5` 纯 ASCII 文本（日志与 JSON 混排）20,504 字节；`S3` 中英与 JSON 混排验证文本（2,969 ASCII + 2,010 非 ASCII）；`S4` 在工作目录写入 40KB 与 80KB `CLAUDE.md`，全部模型均保持 `0~1` token 抖动（`40KB == 80KB` 误差范围内），证实按生产参数启动时不读工作目录 `CLAUDE.md`。
+- **Claude（已标定）：** 2026-12-10 在本机基于提交 `3a0a5b22`、`Claude Code 2.1.316`（`@anthropic-ai/claude-agent-sdk 0.3.316`）与当时的生产参数（`settingSources: []`、`strictMcpConfig: true`、`settings: { autoMemoryEnabled: false }`、`tools: { type: 'preset', preset: 'claude_code' }`、`disallowedTools: ['AskUserQuestion']`）逐模型完成实测。
+  - **测试负载规格：** 生产 `createSessionTools` 导出 93 件 MCP 工具 JSON（总计 213,386 UTF-8 字节：ASCII 208,322 字节、非 ASCII 1,688 字符，S1/S1′ 设 `ENABLE_TOOL_SEARCH=false` 并经本机 HTTP MCP 返回全量工具）；`S2` 纯中文 3,159 字符；`S5` 纯 ASCII 文本（日志与 JSON 混排）20,504 字节；`S3` 中英与 JSON 混排验证文本（2,969 ASCII + 2,010 非 ASCII）；`S4` 在工作目录写入 40KB 与 80KB `CLAUDE.md`，全部模型均保持 `0~1` token 抖动（`40KB == 80KB` 误差范围内），证实该次标定不读工作目录 `CLAUDE.md`。
   - **代码位置：** 系数表填入 `packages/domains/occupancy/src/context-calibration.ts`（`calibrations`）；模型 `contextWindow` / `maxOutputTokens` 来源为各模型首次实测轮 `result.modelUsage` 的厂商实报值，填入 `packages/driver-claude/src/models.ts`。全部 13 个模型均通过 `S0/S0'` 稳定门槛（差值 `<= 2`）、`S1/S1'` 稳定门槛（差值 `<= 2`）及 `S3` 安全估算校验（估算值严格高于实测净增 `S3 - min(S0, S0')`）。
 
 | 完整模型名 | 核实别名 | 厂商实报窗口 / 最大输出 | S0 / S0′ | S1 / S1′ | S2 / S5 / S3 | S4(40K/80K) | `asciiScaled` | `nonAsciiScaled` | `openingTokens` | S3 实测净增 / 安全估算 | 标定版本 | 厂商版本 / 提交 / 证据位置 |

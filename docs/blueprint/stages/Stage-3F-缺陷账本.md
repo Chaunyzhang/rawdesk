@@ -784,7 +784,7 @@
 | 1. RAW 建业务 | **未测（待老板在场实测）**（0/0） | **未测（待老板在场实测）**（0/0） | **未测（待老板在场实测）**（0/0） | B/D 受控已过：`task-iorg/organization.test.ts`、`task-3f-08/field.test.ts`（`U18`）、`views.slice.test.ts`、`slice-ichain/chain.test.ts`。F 需老板在真实桌面选中 RAW 后下达建立「Skill实验室」并核权与版本。 |
 | 2. RAW→PM→Worker→PM→RAW→老板 | **未测（待老板在场实测）**（0/0） | **未测（待老板在场实测）**（0/0） | **未测（待老板在场实测）**（0/0） | B/D 受控已过：`task-3f-07/field.test.ts`（`U19a`）、`task-3f-04/appointments.test.ts`（`U19b`）、`task-i18/relay.test.ts`（`U21`）、`slice-ichain/chain.test.ts`、`slice-3f-07/paired-chain.slice.test.ts`。F 需真实派单回交、范围与原号去重、#18 分流及三家真开轮。 |
 | 3. 边说边推、插话和打断 | **未测（待老板在场实测）**（0/0） | **未测（待老板在场实测）**（0/0） | **未测（待老板在场实测）**（0/0） | B/D 受控已过：`task-3f-08/field.test.ts`（`U12`/`U16`）、`slice-i16/{claude,codex,agy}.slice.test.ts`、`views.slice.test.ts`、`U03`/`U14`（冷 253.14ms / 热 P50 65.18ms）。F 需真账号测量引擎至真实 CLI 入队 `≤100 ms`、桌面首字绘制与各厂商真实回显/打断。 |
-| 4. 选 Agent、重新登录及接续 | **未测（待老板在场实测）**（0/0） | **未测（待老板在场实测）**（0/0） | **未测（待老板在场实测）**（0/0） | B/D 受控已过：`task-3f-04/{appointments,login}.test.ts`（`U07a`/`U11`/`U17`）、`slice-i17/agents.slice.test.ts`、`slice-3f-06/{claude,display,downgrade,resume,reviewer,roundtrip}.slice.test.ts`、`install.slice.test.ts`。F 需老板在真实桌面走三家官方登录（含 Codex 独立 `CODEX_HOME`）、额度恢复、macOS 26.3 / Touch ID 与闭源桌面端 `U07f`/`U07g`。 |
+| 4. 选 Agent、重新登录及接续 | **未测（待老板在场实测）**（0/0） | **未测（待老板在场实测）**（0/0） | **未测（待老板在场实测）**（0/0） | B/D 受控已过：`task-3f-04/{appointments,login}.test.ts`（`U07a`/`U11`/`U17`）、`slice-i17/agents.slice.test.ts`、`slice-3f-06/{claude,display,downgrade,resume,reviewer,roundtrip}.slice.test.ts`、`install.slice.test.ts`。F 需老板在真实桌面核对三家本机登录和另选账号目录、额度恢复、macOS 26.3 / Touch ID 与闭源桌面端 `U07f`/`U07g`。 |
 
 ## Stage-3F 尚未关闭与并行收口项汇总
 

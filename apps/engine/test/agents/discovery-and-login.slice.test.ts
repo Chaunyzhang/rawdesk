@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { expect, it, vi } from 'vitest';
@@ -44,7 +44,7 @@ it('selects each discovered Agent, opens its official login, rescans and admits 
       'await import(' + JSON.stringify(pathToFileURL(join(checkout, 'apps/driver-host/target/src/main.js')).href) + ');');
     writeFileSync(join(root, 'exercise-login'), '');
     const inventory = startAgentInventory(root, root, host, stop.signal, () => discoverAgents(root, root, host, stop.signal,
-      { platform: process.platform, home: root, env: { PATH: [bin, join(root, 'other')].join(delimiter) } }));
+      { platform: process.platform, home: root, env: { PATH: [bin, join(root, 'other'), dirname(process.execPath)].join(delimiter) } }));
     scan.mockImplementation((_options, call) => new Promise((resolve, reject) =>
       inventory.dispatch(call.localAgents, { end(line: string) {
         const reply = JSON.parse(line);
@@ -110,6 +110,10 @@ it('selects each discovered Agent, opens its official login, rescans and admits 
         const launch = await view('agents.login', { agent });
         expect(getValidator('#/definitions/AgentLoginLaunch')(launch)).toBe(true);
         expect(launch.executable).toBe(found.executable);
+        expect(launch.env.HOME).toBe(root);
+        expect(launch.env).not.toHaveProperty('CODEX_HOME');
+        expect(launch.env).not.toHaveProperty('CLAUDE_CONFIG_DIR');
+        if (driverId === 'agy') expect(launch.args).toEqual(['acp', '--login']);
         await run(launch.executable, launch.args, { env: launch.env, cwd: launch.cwd, timeout: 3500 });
         const rescan = rescanAgents(options, f.writer, commit, profiles.publish);
         const refresh = (commandId: string) => rescan({ protocolMajor: 1, commandId, target: world, method: 'agents.rescan', params: {} }, owner);

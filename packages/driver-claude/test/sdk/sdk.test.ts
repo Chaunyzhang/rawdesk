@@ -30,12 +30,13 @@ it('checks the holder file identity and records actual safe launch flags before 
     const callbacks = { record: vi.fn(), disconnected: vi.fn(), answered: vi.fn(), permission: vi.fn() };
     const session = startClaude(config, 'session', port, callbacks);
     const request = query.mock.lastCall![0];
-    expect(request.options).toMatchObject({ strictMcpConfig: true, settingSources: [], mcpServers: {},
-      extraArgs: { 'system-prompt-snapshot': 'off', 'replay-user-messages': null }, maxBudgetUsd: 1,
-      settings: { autoMemoryEnabled: false } });
+    expect(request.options).toMatchObject({ settingSources: ['user', 'project', 'local'],
+      extraArgs: { 'system-prompt-snapshot': 'off', 'replay-user-messages': null }, maxBudgetUsd: 1 });
+    expect(request.options.strictMcpConfig).toBeUndefined();
+    expect(request.options.settings).toBeUndefined();
     expect(request.options.systemPrompt).toMatchObject({ append: config.systemPrompt });
-    const args = ['--append-system-prompt', config.systemPrompt, '--strict-mcp-config', '--setting-sources=',
-      '--system-prompt-snapshot', 'off', '--settings', '{"autoMemoryEnabled":false,"includeGitInstructions":false}', '--max-budget-usd=1'];
+    const args = ['--append-system-prompt', config.systemPrompt, '--setting-sources=user,project,local',
+      '--system-prompt-snapshot', 'off', '--max-budget-usd=1'];
     request.options.spawnClaudeCodeProcess!({ command: config.executable, args, cwd, env: {}, signal: new AbortController().signal });
     expect(() => request.options.spawnClaudeCodeProcess!({ command: config.executable, args,
       cwd: '/private/tmp', env: {}, signal: new AbortController().signal })).toThrow('identity changed');

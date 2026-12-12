@@ -177,7 +177,7 @@ macOS 桌面主进程展示操作、目标和影响，把同一操作摘要和�
 | H-45 | 从可见消息分叉对话，可附独立工作副本 | 对话、工作区 | `conversation.fork` | 可 | 可 | 可 |
 | H-46 | 按需查找、查看和调用全部可用工具（内建操作与已安装插件工具） | 会话工具、扩展 | `tools.search`、`tools.describe`、`tools.call` | 可 | 可 | 可 |
 | H-47 | 查询、读取、导出插件业务对象 | 扩展 | `resources.query`、`resources.read`、`resources.export` | 可 | 可 | 可 |
-| H-48 | 世界的 MCP 清单：登记老板或 Agent 要用的 MCP（本机命令或 URL，密钥只写凭据名，URL 里不带密钥），逐个岗位在岗位设定 `mcpServers` 里勾选，勾选后从下一轮起生效：三家驱动把勾了的那几项和 RawDesk 自己的 `rawdesk` 并列交给 Agent，没勾的不接；密钥只用岗位所在业务在跑这个岗位的那台电脑上获准的凭据；带凭据的项，命令、参数、URL 和设置要和老板最后一次保存时一样才接：岗位加的或改过的这类项要等老板再保存一次，`mcp.list` 里这一项标 `awaitingOwner`；不带凭据的项不用老板保存；本机命令型的项由驱动守护经同一个启动器起，三家都一样：环境变量只留这一项自己设定的变量，和 MCP SDK 在这个平台上给的那几个（Windows 是 APPDATA、HOMEDRIVE、HOMEPATH、LOCALAPPDATA、PATH、PROCESSOR_ARCHITECTURE、SYSTEMDRIVE、SYSTEMROOT、TEMP、USERNAME、USERPROFILE、PROGRAMFILES，其他平台是 HOME、LOGNAME、PATH、SHELL、TERM、USER），会话令牌、账号凭据和别的项的凭据值都看不到；Windows 上真命令是 `.cmd`、`.bat` 的，启动器照 cross-spawn 的做法经 cmd.exe 起；Claude Code 另设 `CLAUDE_CODE_MCP_ALLOWLIST_ENV` 只给白名单；没授权、没经老板保存、取不到值、设置里有 `${`（Claude Code 会把它换成自己的环境变量，登记时就拒收）或执行机上找不到命令的那一项不接；`occupancy.status` 的 `mcpServers` 按开轮时驱动的报告给出每一项实际接上没有和原因，agy 自己全局配置里的 MCP 关不掉，也列出来标明来源；删掉一个 MCP 时同一笔改动从各岗位设定里去掉它 | 扩展、组织、在岗运行 | `mcp.list`、`mcp.setServer`、`mcp.removeServer`、`organization.reviseSettings`、`occupancy.status` | 可 | 可 | 可；凭据授权仍走 B-2 |
+| H-48 | 世界的 MCP 清单：登记老板或 Agent 要用的 MCP（本机命令或 URL，密钥只写凭据名，URL 里不带密钥），逐个岗位在岗位设定 `mcpServers` 里勾选，勾选后从下一轮起生效：三家驱动把勾了的那几项和 RawDesk 自己的 `rawdesk` 并列交给 Agent，没勾的清单项不追加，Agent 自己配置的 MCP 照常加载（Atom-128）；密钥只用岗位所在业务在跑这个岗位的那台电脑上获准的凭据；带凭据的项，命令、参数、URL 和设置要和老板最后一次保存时一样才接：岗位加的或改过的这类项要等老板再保存一次，`mcp.list` 里这一项标 `awaitingOwner`；不带凭据的项不用老板保存；本机命令型的项由驱动守护经同一个启动器起，三家都一样：环境变量只留这一项自己设定的变量，和 MCP SDK 在这个平台上给的那几个（Windows 是 APPDATA、HOMEDRIVE、HOMEPATH、LOCALAPPDATA、PATH、PROCESSOR_ARCHITECTURE、SYSTEMDRIVE、SYSTEMROOT、TEMP、USERNAME、USERPROFILE、PROGRAMFILES，其他平台是 HOME、LOGNAME、PATH、SHELL、TERM、USER），会话令牌、账号凭据和别的项的凭据值都看不到；Windows 上真命令是 `.cmd`、`.bat` 的，启动器照 cross-spawn 的做法经 cmd.exe 起；Claude Code 另设 `CLAUDE_CODE_MCP_ALLOWLIST_ENV` 只给白名单；没授权、没经老板保存、取不到值、设置里有 `${`（Claude Code 会把它换成自己的环境变量，登记时就拒收）或执行机上找不到命令的那一项不接；`occupancy.status` 的 `mcpServers` 按开轮时驱动的报告给出每一项实际接上没有和原因，agy 的全局 MCP 另标来源和未知状态；删掉一个 MCP 时同一笔改动从各岗位设定里去掉它 | 扩展、组织、在岗运行 | `mcp.list`、`mcp.setServer`、`mcp.removeServer`、`organization.reviseSettings`、`occupancy.status` | 可 | 可 | 可；凭据授权仍走 B-2 |
 | A-1 | 三家原生驱动 | 在岗运行 | `occupancy.capabilities` | 可查 | 可查 | 可查 |
 | A-2 | 留存最终原文、查看、追加纠正与销毁 | 记忆、对话 | `memory.keywordSearch`、`memory.semanticSearch`、`memory.graph`、`memory.record`、`memory.destroy` | 可查、补正。禁止销毁 | 可查、补正。禁止销毁 | 可查、补正及销毁 |
 | A-3 | 运行架构图与实时活动 | 组织、在岗运行 | `activity.subscribe` | 可订阅 | 可订阅 | 可订阅 |
@@ -329,7 +329,7 @@ H-41 的取消意图随运行尝试持久化，固定在岗代次、会话和轮
 
 守护程序汇总实际运行在本设备的 Agent 及后代、代理和驱动、浏览器、插件、本地推理与训练。配对的执行机向世界主机报告本机可用资源和能力，实际启动位由该执行机的守护程序按启动号分配。用户自行启动的服务只计外部负载。结合剩余内存、压力、交换活动、GPU 或统一内存及句柄，避免重复计算共享页。可用余量扣除尚未兑现的启动预留后，要容得下新增占用与控制通道余量。每个启动号只领一份，启动后转为实占；守护重启先核对库存及预留。容量不足时仅排队新的资源申请。按实测高低水位回收可恢复的空闲 Agent、无活动页面或下载的浏览器、无请求的受管模型，压力回落后公平兑现。原生负载仍可能突然耗尽内存；系统终止进程后沿用动作核对。财务预算仍归各世界。
 
-每类会话的预留按该厂商和账号配置实测的整棵进程树占用的移动分位值计，分开空闲驻留和开轮增量；全局 MCP 没屏蔽掉的组合按带 MCP 的整树计。容量检查同时看线程、进程和文件描述符，任何一项到系统上限的 70% 时新的启动申请排队（本机 `kern.num_threads` 上限 61,440，Codex 每会话 85 到 141 个线程）。冷启动作为一种资源申请排队，同时进行的冷启动数按实测的 CPU 和磁盘余量决定，避免整机重启后几十个会话同时启动。这些排队只决定设备上进程启动的先后，不改变哪些岗位要恢复，也不限制 Agent 的工作。
+每类会话的预留按该厂商和账号配置实测的整棵进程树占用的移动分位值计，分开空闲驻留和开轮增量；全局 MCP 的进程也计入预留。容量检查同时看线程、进程和文件描述符，任何一项到系统上限的 70% 时新的启动申请排队（本机 `kern.num_threads` 上限 61,440，Codex 每会话 85 到 141 个线程）。冷启动作为一种资源申请排队，同时进行的冷启动数按实测的 CPU 和磁盘余量决定，避免整机重启后几十个会话同时启动。这些排队只决定设备上进程启动的先后，不改变哪些岗位要恢复，也不限制 Agent 的工作。
 
 ### 厂商子代理
 
@@ -735,7 +735,7 @@ Atom-120 将个人开发者、自媒体作者和电商运营所需的工具放�
 | 16 GB 专用 | 10 GiB | 约 29 | 约 6 | 约 18 | 约 72 |
 | 16 GB 与日常软件共用 | 约 5 GiB | 约 11 | 约 2 | 约 7 | 约 29 |
 
-Codex 工作时和 Claude 接近；agy 工作时子进程多约 80 MiB，按上表八成算。Codex、agy 的全局 MCP 没屏蔽时每个会话分别多约 400 MiB 和 120 MiB，上表数字减半以上。实际负载是几种的混合，按各自占用相加。
+Codex 工作时和 Claude 接近；agy 工作时子进程多约 80 MiB，按上表八成算。在该次实测中，Codex、agy 加载全局 MCP 时每个会话分别多约 400 MiB 和 120 MiB，上表数字减半以上。实际负载是几种的混合，按各自占用相加。
 
 **一年后的累计占用。** 按两档用量推算：第一档是 RawDesk 接手老板现在一个人用 Claude Code 和 Codex 的工作量（本机实测会话记录合计约 185 MiB/天）；第二档是 10 个会话每天工作 16 小时（约 0.8 GiB/天）。
 

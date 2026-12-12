@@ -84,7 +84,7 @@ export function attachClaude(config: Pick<SessionConfig, 'executable' | 'cwd' | 
   const sdk = (config.testQuery ?? query)({ prompt, options: {
     sessionId, cwd: config.cwd, ...(config.model && { model: config.model }), pathToClaudeCodeExecutable: config.executable,
     systemPrompt: { type: 'preset', preset: 'claude_code', append: config.systemPrompt },
-    settingSources: [], strictMcpConfig: true, ...(config.plugins?.length && { plugins: [...config.plugins] }), hooks: callbacks.hooks,
+    settingSources: ['user', 'project', 'local'], ...(config.plugins?.length && { plugins: [...config.plugins] }), hooks: callbacks.hooks,
     canUseTool: (tool, input, ctx) => callbacks.permission({ tool, input, toolUseId: ctx.toolUseID,
       requestId: ctx.requestId,
       ...(ctx.suggestions !== undefined && { suggestions: ctx.suggestions }),

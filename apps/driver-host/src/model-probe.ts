@@ -78,8 +78,7 @@ async function withJsonRpcStdio<T>(
 // No thread is started. Only initialize and model/list are sent.
 async function codexModels(config: Config, cwd: string, timeoutMs: number) {
   const env = await officialEnvironment('codex', config.configDir, cwd);
-  const args = await codexLaunchArgs(config.configDir, []);
-  return withJsonRpcStdio(config.executable, args, cwd, env, timeoutMs, 'Codex app-server', async rpc => {
+  return withJsonRpcStdio(config.executable, codexLaunchArgs, cwd, env, timeoutMs, 'Codex app-server', async rpc => {
     await rpc.request({ id: randomUUID(), method: 'initialize',
       params: { clientInfo: { name: 'rawdesk', version: '1' }, capabilities: { experimentalApi: true } } });
     rpc.send({ method: 'initialized' });
@@ -90,7 +89,7 @@ async function codexModels(config: Config, cwd: string, timeoutMs: number) {
 // agy only reports models and permission modes in session/new. Open a bare session with no prompt and reap immediately.
 async function agyModels(config: Config, cwd: string, timeoutMs: number) {
   const env = await officialEnvironment('agy', config.configDir, cwd);
-  const args = [...agyArguments, ...agyDataArguments(env, config.configDir)];
+  const args = [...agyArguments, '--include-default-customizations=false', ...agyDataArguments(env, config.configDir)];
   let nextId = 0;
   return withJsonRpcStdio(config.executable, args, cwd, env, timeoutMs, 'agy', async rpc => {
     const init = await rpc.request({

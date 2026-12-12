@@ -58,9 +58,9 @@ it.each([
     expect(launch).toHaveBeenCalledTimes(1);
     expect(launch.mock.calls[0]![0].args).not.toContain('--safe-mode');
     expect(launchArgs).toEqual([
-      ...(apiBudget ? ['--max-budget-usd=' + apiBudget.remainingUsd] : []), '--disallowedTools=AskUserQuestion', '--setting-sources=', '--strict-mcp-config',
+      ...(apiBudget ? ['--max-budget-usd=' + apiBudget.remainingUsd] : []), '--disallowedTools=AskUserQuestion', '--setting-sources=user,project,local',
       '--permission-mode=bypassPermissions', '--allow-dangerously-skip-permissions',
-      '--system-prompt-snapshot', 'off', '--replay-user-messages', '--settings', '{"autoMemoryEnabled":false}',
+      '--system-prompt-snapshot', 'off', '--replay-user-messages',
     ]);
     expect(JSON.stringify(launchArgs)).not.toContain(prompt);
   } finally {

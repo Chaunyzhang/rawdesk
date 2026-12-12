@@ -144,10 +144,11 @@ export function allocateDevInstance(home = homedir(), customRoot?: string) {
   }
 }
 
-function childEnvironment(inherited: NodeJS.ProcessEnv, home: string, instanceId: string) {
-  // Only platform/terminal settings cross the launch boundary. In particular there is no
-  // inherited instance selection, vendor session, MCP credential or executable preload.
+function childEnvironment(inherited: NodeJS.ProcessEnv, home: string, instanceId: string, supervisor = false) {
+  // The supervisor needs the owner's Codex directory for discovery. Do not inherit
+  // instance selection, vendor session tokens, MCP credentials or executable preloads.
   const env: Record<string, string> = { HOME: home, RAWDESK_INSTANCE_ID: instanceId };
+  if (supervisor && inherited.CODEX_HOME) env.CODEX_HOME = inherited.CODEX_HOME;
   for (const name of Object.keys(inherited)) {
     if (['LANG', 'TZ', 'TERM', 'USER', 'LOGNAME', '__CF_USER_TEXT_ENCODING'].includes(name) || name.startsWith('LC_')) {
       const value = inherited[name];
@@ -436,7 +437,7 @@ export function openDevInstance(instanceId: string, home = homedir()) {
     if ((program === 'supervisor' && selected.instanceId !== instanceId) ||
         args.some(arg => /^--instance(?:-root)?(?:=|$)/.test(arg))) throw localFailure('INSTANCE_MISMATCH');
     if (program !== 'cli' && args.length) throw localFailure('INVALID_ARGUMENT');
-    const env = childEnvironment(inherited, home, selected.instanceId);
+    const env = childEnvironment(inherited, home, selected.instanceId, program === 'supervisor');
     if (program === 'supervisor') {
       mkdirSync(wrappers, { recursive: true, mode: 0o700 });
       writeFileSync(join(wrappers, wrapperMarker), '', { flag: 'a', mode: 0o600 });
@@ -506,7 +507,7 @@ export function openDevInstance(instanceId: string, home = homedir()) {
       const checkout = resolve(import.meta.dirname, '../../../..');
       const installer = join(existsSync(join(checkout, script)) ? checkout : resolve(source ?? process.cwd()), script);
       execFileSync(installer, ['first-install', instanceId, root, repository, commit, 'simulated', ...(source ? [resolve(source)] : [])],
-        { env: childEnvironment(process.env, home, instanceId), stdio: 'inherit' });
+        { env: childEnvironment(process.env, home, instanceId, true), stdio: 'inherit' });
     },
     async requestCandidate(worldId: string, reference: string) {
       if (!worldId || !reference) throw localFailure('INVALID_ARGUMENT');

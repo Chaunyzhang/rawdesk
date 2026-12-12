@@ -14,7 +14,7 @@ liveSuite();
 async function setupDiscoveredRole(nodes: LiveNodes, withCodex: boolean) {
   const localBin = join(nodes.w.home, '.local', 'bin');
   const claudeDir = join(nodes.w.home, '.claude');
-  const codexDir = join(nodes.w.instanceRoot, 'agent-homes', 'codex', '.codex');
+  const codexDir = join(nodes.w.home, '.codex');
   mkdirSync(localBin, { recursive: true });
   mkdirSync(claudeDir, { recursive: true });
   if (withCodex) mkdirSync(codexDir, { recursive: true });

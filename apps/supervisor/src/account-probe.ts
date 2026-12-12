@@ -17,10 +17,10 @@ import { readRecord, readLaunch, recordedIdentity } from './inventory.js';
 
 export async function installedAccountStatus(instanceRoot: string, versionRoot: string, config: {
   driverId: string; accountRef: string; executable: string; configDir: string;
-}, signal?: AbortSignal, home?: string) {
+}, signal?: AbortSignal, home = homedir()) {
   const stdout = await probeProcess.probeOutput(process.execPath,
     [join(versionRoot, 'bin/driver-host.js'), '--account-status', JSON.stringify(config)],
-    { cwd: instanceRoot, env: { ...hostSystemEnvironment(), PATH: process.env.PATH, ...(home && { HOME: home, USERPROFILE: home }) }, signal, timeout: 7500 });
+    { cwd: instanceRoot, env: { ...hostSystemEnvironment(), PATH: process.env.PATH, HOME: home, USERPROFILE: home }, signal, timeout: 7500 });
   return JSON.parse(stdout) as AccountProbeResult | null;
 }
 
