@@ -458,7 +458,7 @@ export function placementExecution(db: DatabaseSync, writer: TransactionPort, co
     if ((command.method === 'organization.archive' || command.method === 'organization.update') && receipt.actionId) {
       const pending = db.prepare(`SELECT id FROM current_rows WHERE domain='occupancy.handoff'
         AND commit_sequence=? AND value_json ->> '$.commandId'=? ORDER BY id`).all(receipt.commitSequence, command.commandId);
-      await Promise.all(pending.map(({ id }) => worker.resume(String(id)).catch(error => fault(error, { segment: 'handoff-resume' }))));
+      await Promise.all(pending.map(({ id }) => worker.resume(String(id)).catch(error => fault(error, { segment: 'occupancy-handoff', callId: String(id) }))));
       return receipt;
     }
     const id = receipt.actionId ?? receipt.result.handoffId;

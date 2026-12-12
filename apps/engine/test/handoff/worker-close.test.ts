@@ -291,10 +291,13 @@ it('retires occupied members together, withdraws pending work and retries only t
   expect(released).toEqual([]);
   commit('clear.summary', tx => tx.apply({ deletes: [{ ref: summary, expectedVersion: 1 }] }));
   retryId = second.roleId;
-  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-  onTestFinished(() => log.mockRestore());
+  // With no log installed, a fault comes out as one allowlisted JSON line on stderr.
+  const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+  onTestFinished(() => stderr.mockRestore());
+  const faults = () => stderr.mock.calls.flatMap(([chunk]) => { try { return [JSON.parse(String(chunk))]; } catch { return []; } })
+    .filter(line => line.kind === 'fault' && line.segment === 'occupancy-handoff');
   const receipt = await archive(command, editorCaller);
-  expect(log).toHaveBeenCalledExactlyOnceWith('Occupancy handoff', expect.any(String), expect.any(Error));
+  expect(faults()).toEqual([expect.objectContaining({ callId: expect.any(String) })]);
   expect(result(receipt)).toMatchObject({ subject, version: 2 });
   expect(released.map(seat => seat.role.roleId).sort()).toEqual([writer.roleId, first.roleId].sort());
   expect(released.find(seat => seat.role.roleId === writer.roleId)?.trees).toEqual([tree]);
