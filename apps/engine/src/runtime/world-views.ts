@@ -28,6 +28,8 @@ import { canReadBlindReply, canReadGroup, isTrustedOwner } from '@rawdesk/conver
 import { conversationGroups } from '@rawdesk/search-views/conversation-groups';
 import { inboxPage, type PreparedInboxRow } from '@rawdesk/search-views/inbox-page';
 import { iterateChangedRounds, followsRounds, readRoundStates, type RoundUpdates } from './round-updates.js';
+import { readTimeline } from './conversation-timeline.js';
+import type { WorkRequest } from '@rawdesk/command-runtime/work-ports';
 
 export function conversationViewer(world: WorldAddress, caller: AuthenticatedCaller, trustedOwner: boolean) {
   return { author: { ...world, kind: caller.principal, subjectId: caller.subjectId }, trustedOwner };
@@ -102,6 +104,8 @@ export function readWorldView(db: DatabaseSync, tx: Pick<TransactionReader, 'wor
   const { method, params, commandId } = request;
   const { world } = tx;
   const viewer = conversationViewer(world, caller, query.trustedOwner);
+  if (method === 'conversation.timeline')
+    return readTimeline(db, tx, request as WorkRequest<'conversation.timeline'>, caller, viewer, live);
   if (method === 'revisions.read')
     return organizationRevisionReaders[method](tx, request as OrganizationRequest<typeof method>, caller);
   if (method === 'revisions.list')

@@ -176,7 +176,7 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
       const sourceId = String(link.sourceId);
       writeEntryWithRoles(stmts, {
         category: 'roundReply', worldId: world.worldId, entryKey: JSON.stringify([item.id, sourceId]),
-        recordId: originalId({ holder: holderOf(world), sourceId }), conversationId: 'owner/' + roleId,
+        recordId: originalId({ holder: link.holder as InstanceAddress, sourceId }), conversationId: 'owner/' + roleId,
         attemptId: item.id, roleId, roleIds: [roleId], occurredAtMs: nowMs,
         createdCommitSequence: commitSequence, createdOrdinal: ord, publishedCommitSequence: commitSequence, publishedOrdinal: ord,
       });

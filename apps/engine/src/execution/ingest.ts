@@ -377,7 +377,7 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
         if (report.error) notifyFailure(tx, intent, permit, report.error, report.sourceRef);
         const last = tx.readRow({ domain: 'execution.lastSpeech', id })?.value.sourceId;
         if (typeof last === 'string') {
-          put(tx, { domain: 'execution.roundReplyLink', id }, { sourceId: last, roleId: intent.round.role.roleId });
+          put(tx, { domain: 'execution.roundReplyLink', id }, { sourceId: last, holder: attempt.binding.execution, roleId: intent.round.role.roleId });
         } else if (report.finalText !== undefined) {
           const replyTo = intent.occurrence || intent.summary || intent.vendorTurn ? undefined : messageSource(db, tx.world, intent.causeId);
           original(tx, intent, attempt, report, report.sourceRef, 'reply', report.finalText, occurredAtMs, undefined, replyTo);

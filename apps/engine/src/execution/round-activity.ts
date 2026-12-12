@@ -615,6 +615,8 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
     group.sequence = Math.max(group.sequence, Number(r.commit_sequence));
     // Work and inbox commands can emit letters too. A reply edge in the memory graph
     // describes its cause, while the committed letter identifies its recipients.
+    if (r.domain === 'memory.original' && (source.kind === 'message' || source.kind === 'reply') &&
+        originalCommit.get('owner-inbox.source', source.sourceId)) continue;
     const letter = r.domain === 'memory.original' ? outgoingLetter(source) : undefined;
     const activity: ActivityDetail = letter ? { kind: 'speech', speechSource: 'message' } : detail(source);
     if (!letter && activity.kind === 'speech') {

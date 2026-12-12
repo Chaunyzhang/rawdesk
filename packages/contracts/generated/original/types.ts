@@ -1,81 +1,139 @@
 // Generated from packages/contracts/schema/original.json by scripts/gen-contracts.mjs. Do not edit.
 
-export type ReadRoundsParams = {
-    afterSequence?: number;
-    /**
-     * This progress reading’s sourceSequence, returned in position.filter.atSourceSequence.
-     */
-    atSourceSequence?: number;
-    attemptId?:        string;
-    atWatermark?:      number;
-    /**
-     * Previous page position.nextCursor. History pages contain up to 20 rounds.
-     */
-    cursor?:   string;
-    maxBytes?: number;
-    part?:     number;
-    sourceId?: string;
+export type TimelineParams = {
+    cursor?: string;
 }
 
-export type RoundActivitySnapshot = {
-    nextPart?: number;
-    position:  SnapshotPosition;
-    rounds:    RoundActivityView[];
-    /**
-     * UTF-8 slice of the serialized item or progress reading for the requested source.
-     * offsetBytes and totalBytes refer to that JSON. bodyBytes and vendorResultBytes refer to
-     * the original unescaped fields.
-     */
-    sourceChunk?: SourceChunk;
-}
-
-export type SnapshotPosition = {
-    complete:             boolean;
-    connectionGeneration: number;
-    filter:               { [key: string]: unknown };
-    nextCursor?:          string;
-    snapshotId:           string;
-    target:               TargetAddress;
-    watermark:            number;
+export type TimelineSnapshot = {
+    entries:      TimelineEntry[];
+    position:     SnapshotPosition;
+    speechDraft?: SpeechDraft;
 }
 
 /**
- * Each operation specifies the address at which its owner accepts the request.
+ * An inserted letter is placed at its confirmed input commit. value.commitSequence remains
+ * the original send commit.
  */
-export type TargetAddress = {
+export type TimelineEntry = {
+    commitSequence:    number;
+    kind:              TimelineEntryKind;
+    latestProgress?:   ToolProgressReading[];
+    round?:            RoundRef;
+    state?:            State;
+    terminalSourceId?: string;
+    value?:            ValueClass;
+    readMode?:         ReadMode;
+    readRound?:        RoundRef;
+    status?:           TimelineEntryStatus;
+    action?:           Action;
+}
+
+export type Action = "send" | "ask" | "dispatch" | "deliver" | "rework";
+
+export type TimelineEntryKind = "round" | "speech" | "activity" | "message" | "action" | "card" | "blindReply";
+
+/**
+ * Latest transient progress for this tool or task. sourceSequence is the CLI output
+ * sequence.
+ */
+export type ToolProgressReading = {
+    body:           string;
+    sourceSequence: number;
+    taskId?:        string;
+    toolCallId?:    string;
+}
+
+export type ReadMode = "start" | "insert";
+
+/**
+ * Original RawDesk round attempt. The role address names the holding world. The execution
+ * endpoint is bound independently.
+ */
+export type RoundRef = {
+    attemptId:           string;
+    occupancyGeneration: number;
+    role:                RoleAddress;
+    roundId:             string;
+    sessionId:           string;
+}
+
+export type RoleAddress = {
     deviceId:   string;
     instanceId: string;
-    roleId?:    string;
-    worldId?:   string;
+    roleId:     string;
+    worldId:    string;
 }
 
-export type RoundActivityView = {
-    items: RoundActivityItem[];
+export type State = "starting" | "inRound" | "waitingOwner" | "waitingCondition" | "idle" | "released" | "paused" | "terminated" | "needsReconciliation";
+
+export type TimelineEntryStatus = "pending" | "received" | "consumed";
+
+/**
+ * Sender comes from the authenticated connection. Recipients and membership version are
+ * fixed on commit.
+ *
+ * Every scoped record carries an explicit world or node scope in this world.
+ *
+ * Before reveal, the private reply is readable by its author, the designated collector, and
+ * the owner authenticated over a trusted connection. Never an ordinary Message or activity
+ * event.
+ */
+export type ValueClass = {
+    activity?:       ActivityDetail;
+    body:            string;
+    commitSequence?: number;
+    conversationId?: string;
+    holder?:         InstanceAddress;
+    messageId?:      string;
     /**
-     * Latest progress for tools whose final result has not arrived (a background launch's
-     * placeholder result does not count) and tasks without a completion notification. Omitted
-     * when no such progress is available.
+     * An empty list records a message for the world owner with no per-role delivery.
      */
-    latestProgress?:   ToolProgressReading[];
-    round:             RoundRef;
-    state:             State;
-    terminalSourceId?: string;
-    unavailable:       Unavailable[];
-    vendorTurn?:       VendorTurnCause;
-}
-
-export type RoundActivityItem = {
-    activity:          ActivityDetail;
-    body:              string;
-    commitSequence:    number;
-    conversationId?:   string;
-    holder:            InstanceAddress;
-    messageId?:        string;
-    recipients?:       RoleAddress[];
-    recordId:          string;
+    recipients?: RoleAddress[];
+    /**
+     * This letter’s original record once collected.
+     */
+    recordId?:         string;
     relatedSourceIds?: string[];
-    round:             RoundRef;
-    sourceId:          string;
+    round?:            RoundRef;
+    sourceId?:         string;
+    askStatus?:        AskStatus;
+    attachments?:      MessageAttachment[];
+    causeId?:          string;
+    causeKind?:        MessageCauseKind;
+    commandId?:        string;
+    groupId?:          string;
+    memberVersion?:    number;
+    mentions?:         RoleAddress[];
+    relationId?:       string;
+    replyToMessageId?: string;
+    scope?:            ScopeKind;
+    scopeId?:          string;
+    sender?:           MessageAuthor;
+    threadId?:         string;
+    workspace?:        WorkspaceRef;
+    worldId?:          string;
+    createdAtMs?:      number;
+    itemId?:           string;
+    kind?:             string;
+    materials?:        ConversationMaterialRequest[];
+    options?:          string[];
+    origin?:           ConversationMailboxRef;
+    questionState?:    QuestionState;
+    receipt?:          ReceiptRef;
+    recipient?:        MessageAuthor;
+    releasedSequence?: number;
+    resolution?:       Resolution;
+    responses?:        ConversationItemResponse[];
+    sourceRole?:       RoleAddress;
+    status?:           ValueStatus;
+    updatedAtMs?:      number;
+    version?:          number;
+    visibility?:       Visibility;
+    withdrawalReason?: string;
+    author?:           MessageAuthor;
+    collector?:        MessageAuthor;
+    replyId?:          string;
+    sourceRefs?:       RecordSourceRef[];
 }
 
 /**
@@ -113,42 +171,365 @@ export type ActivityKind = "speech" | "thinking" | "toolCall" | "command" | "too
  */
 export type SpeechSource = "action" | "reply" | "message";
 
+export type AskStatus = "pending" | "answered" | "closed";
+
+/**
+ * A file the owner attached to a message. Read it with artifacts.read under the message's
+ * visibility; byteLength and asset.version.digest cover the whole file.
+ */
+export type MessageAttachment = {
+    asset:      AttachmentAsset;
+    byteLength: number;
+    mediaType:  string;
+    name:       string;
+}
+
+/**
+ * The same shape as work.json ScopedArtifactRef: one immutable version on its holder,
+ * opened under the current authorization for scope.
+ */
+export type AttachmentAsset = {
+    scope:   ExecutionScope;
+    version: AttachmentVersion;
+}
+
+/**
+ * A workspace is selected separately. World work omits scopeId; node work identifies the
+ * world and node.
+ *
+ * Every scoped record carries an explicit world or node scope in this world.
+ */
+export type ExecutionScope = {
+    scope:    ScopeKind;
+    scopeId?: string;
+    worldId:  string;
+}
+
+export type ScopeKind = "world" | "node";
+
+/**
+ * The same shape as work.json ArtifactVersionRef. digest is SHA-256 of the whole file.
+ */
+export type AttachmentVersion = {
+    artifactId: string;
+    digest:     string;
+    holder:     InstanceAddress;
+    version:    number;
+}
+
 export type InstanceAddress = {
     deviceId:   string;
     instanceId: string;
 }
 
-export type RoleAddress = {
+/**
+ * The owner, role or system that sent the message. For a role, subjectId is its stable
+ * roleId.
+ */
+export type MessageAuthor = {
     deviceId:   string;
     instanceId: string;
-    roleId:     string;
+    kind:       AuthorKind;
+    subjectId:  string;
     worldId:    string;
 }
 
+export type AuthorKind = "owner" | "role" | "system";
+
 /**
- * Original RawDesk round attempt. The role address names the holding world. The execution
- * endpoint is bound independently.
+ * Meaning of causeId: a replied-to message, a related assignment, the original source being
+ * corrected, or an action referenced by approval mail.
  */
-export type RoundRef = {
-    attemptId:           string;
-    occupancyGeneration: number;
-    role:                RoleAddress;
-    roundId:             string;
-    sessionId:           string;
+export type MessageCauseKind = "message" | "assignment" | "correction" | "action";
+
+export type ConversationMaterialRequest = {
+    content: string;
+    reason:  string;
+}
+
+export type ConversationMailboxRef = {
+    conversationId: string;
+    messageId:      string;
+    role:           RoleAddress;
+}
+
+export type QuestionState = "held" | "pending" | "answered" | "withdrawn" | "skipped" | "stopped";
+
+/**
+ * The original command receipt on this world writer.
+ */
+export type ReceiptRef = {
+    commandId:      string;
+    commitSequence: number;
+}
+
+export type Resolution = "answered" | "withdrawn";
+
+export type ConversationItemResponse = {
+    author:    MessageAuthor;
+    body?:     string;
+    causeId:   string;
+    causeKind: MessageCauseKind;
+    invitee?:  RoleAddress;
+    kind:      ConversationItemResponseKind;
+    mail:      ConversationMailboxRef;
+    option?:   string;
+    receipt:   ReceiptRef;
+    recordId?: string;
+}
+
+export type ConversationItemResponseKind = "forward" | "opinion" | "answer" | "decision" | "withdraw";
+
+/**
+ * Use holder and sourceId before the original collector has assigned a recordId.
+ */
+export type RecordSourceRef = {
+    holder:    InstanceAddress;
+    recordId?: string;
+    sourceId:  string;
+}
+
+export type ValueStatus = "open" | "resolved";
+
+export type Visibility = "node" | "world" | "owner";
+
+export type WorkspaceRef = {
+    ownerDeviceId: string;
+    /**
+     * POSIX path under the registered root. Use . for the root itself.
+     */
+    relativePath: string;
+    rootId:       string;
+}
+
+export type SnapshotPosition = {
+    complete:             boolean;
+    connectionGeneration: number;
+    filter:               { [key: string]: unknown };
+    nextCursor?:          string;
+    snapshotId:           string;
+    target:               TargetAddress;
+    watermark:            number;
 }
 
 /**
- * Latest transient progress for this tool or task. sourceSequence is the CLI output
- * sequence.
+ * Each operation specifies the address at which its owner accepts the request.
  */
-export type ToolProgressReading = {
+export type TargetAddress = {
+    deviceId:   string;
+    instanceId: string;
+    roleId?:    string;
+    worldId?:   string;
+}
+
+export type SpeechDraft = {
+    roundId:  string;
+    sequence: number;
+    text:     string;
+}
+
+export type TimelineRound = {
+    commitSequence:    number;
+    kind:              TimelineRoundKind;
+    latestProgress?:   ToolProgressReading[];
+    round:             RoundRef;
+    state:             State;
+    terminalSourceId?: string;
+}
+
+export type TimelineRoundKind = "round";
+
+export type TimelineActivity = {
+    commitSequence: number;
+    kind:           TimelineActivityKind;
+    value:          RoundActivityItem;
+}
+
+export type TimelineActivityKind = "speech" | "activity";
+
+export type RoundActivityItem = {
+    activity:          ActivityDetail;
+    body:              string;
+    commitSequence:    number;
+    conversationId?:   string;
+    holder:            InstanceAddress;
+    messageId?:        string;
+    recipients?:       RoleAddress[];
+    recordId:          string;
+    relatedSourceIds?: string[];
+    round:             RoundRef;
+    sourceId:          string;
+}
+
+/**
+ * An inserted letter is placed at its confirmed input commit. value.commitSequence remains
+ * the original send commit.
+ */
+export type TimelineMessage = {
+    commitSequence: number;
+    kind:           TimelineMessageKind;
+    readMode?:      ReadMode;
+    readRound?:     RoundRef;
+    status?:        TimelineEntryStatus;
+    value:          Message;
+}
+
+export type TimelineMessageKind = "message";
+
+/**
+ * Sender comes from the authenticated connection. Recipients and membership version are
+ * fixed on commit.
+ *
+ * Every scoped record carries an explicit world or node scope in this world.
+ */
+export type Message = {
+    askStatus?:     AskStatus;
+    attachments?:   MessageAttachment[];
     body:           string;
-    sourceSequence: number;
-    taskId?:        string;
-    toolCallId?:    string;
+    causeId?:       string;
+    causeKind?:     MessageCauseKind;
+    commandId:      string;
+    commitSequence: number;
+    conversationId: string;
+    groupId?:       string;
+    memberVersion:  number;
+    mentions?:      RoleAddress[];
+    messageId:      string;
+    /**
+     * An empty list records a message for the world owner with no per-role delivery.
+     */
+    recipients: RoleAddress[];
+    /**
+     * This letter’s original record once collected.
+     */
+    recordId?:         string;
+    relationId?:       string;
+    replyToMessageId?: string;
+    round?:            RoundRef;
+    scope:             ScopeKind;
+    scopeId?:          string;
+    sender:            MessageAuthor;
+    threadId?:         string;
+    workspace?:        WorkspaceRef;
+    worldId:           string;
 }
 
-export type State = "starting" | "inRound" | "waitingOwner" | "waitingCondition" | "idle" | "released" | "paused" | "terminated" | "needsReconciliation";
+export type TimelineAction = {
+    action:         Action;
+    commitSequence: number;
+    kind:           TimelineActionKind;
+    value:          Message;
+}
+
+export type TimelineActionKind = "action";
+
+export type TimelineCard = {
+    commitSequence: number;
+    kind:           TimelineCardKind;
+    value:          ConversationOwnerItem;
+}
+
+export type TimelineCardKind = "card";
+
+/**
+ * Every scoped record carries an explicit world or node scope in this world.
+ */
+export type ConversationOwnerItem = {
+    body:              string;
+    conversationId:    string;
+    createdAtMs?:      number;
+    itemId:            string;
+    kind:              string;
+    materials?:        ConversationMaterialRequest[];
+    options?:          string[];
+    origin?:           ConversationMailboxRef;
+    questionState?:    QuestionState;
+    receipt?:          ReceiptRef;
+    recipient?:        MessageAuthor;
+    recordId?:         string;
+    releasedSequence?: number;
+    resolution?:       Resolution;
+    responses?:        ConversationItemResponse[];
+    round?:            RoundRef;
+    scope:             ScopeKind;
+    scopeId?:          string;
+    sourceId:          string;
+    sourceRole:        RoleAddress;
+    status:            ValueStatus;
+    updatedAtMs?:      number;
+    version?:          number;
+    visibility:        Visibility;
+    withdrawalReason?: string;
+    worldId:           string;
+}
+
+export type TimelineBlindReply = {
+    commitSequence: number;
+    kind:           TimelineBlindReplyKind;
+    value:          BlindReplyView;
+}
+
+export type TimelineBlindReplyKind = "blindReply";
+
+/**
+ * Before reveal, the private reply is readable by its author, the designated collector, and
+ * the owner authenticated over a trusted connection. Never an ordinary Message or activity
+ * event.
+ */
+export type BlindReplyView = {
+    author:         MessageAuthor;
+    body:           string;
+    collector:      MessageAuthor;
+    conversationId: string;
+    memberVersion:  number;
+    receipt:        ReceiptRef;
+    replyId:        string;
+    sourceRefs:     RecordSourceRef[];
+}
+
+export type ReadRoundsParams = {
+    afterSequence?: number;
+    /**
+     * This progress reading’s sourceSequence, returned in position.filter.atSourceSequence.
+     */
+    atSourceSequence?: number;
+    attemptId?:        string;
+    atWatermark?:      number;
+    /**
+     * Previous page position.nextCursor. History pages contain up to 20 rounds.
+     */
+    cursor?:   string;
+    maxBytes?: number;
+    part?:     number;
+    sourceId?: string;
+}
+
+export type RoundActivitySnapshot = {
+    nextPart?: number;
+    position:  SnapshotPosition;
+    rounds:    RoundActivityView[];
+    /**
+     * UTF-8 slice of the serialized item or progress reading for the requested source.
+     * offsetBytes and totalBytes refer to that JSON. bodyBytes and vendorResultBytes refer to
+     * the original unescaped fields.
+     */
+    sourceChunk?: SourceChunk;
+}
+
+export type RoundActivityView = {
+    items: RoundActivityItem[];
+    /**
+     * Latest progress for tools whose final result has not arrived (a background launch's
+     * placeholder result does not count) and tasks without a completion notification. Omitted
+     * when no such progress is available.
+     */
+    latestProgress?:   ToolProgressReading[];
+    round:             RoundRef;
+    state:             State;
+    terminalSourceId?: string;
+    unavailable:       Unavailable[];
+    vendorTurn?:       VendorTurnCause;
+}
 
 export type Unavailable = {
     field:       string;
@@ -213,7 +594,7 @@ export type GraphResult = {
     items:         OriginalRecord[];
     position:      SnapshotPosition;
     retrievalType: RetrievalType;
-    status:        Status;
+    status:        GraphResultStatus;
 }
 
 /**
@@ -269,24 +650,8 @@ export type OriginalRecord = {
     worldId:          string;
 }
 
-/**
- * The owner, role or system that sent the message. For a role, subjectId is its stable
- * roleId.
- */
-export type MessageAuthor = {
-    deviceId:   string;
-    instanceId: string;
-    kind:       AuthorKind;
-    subjectId:  string;
-    worldId:    string;
-}
-
-export type AuthorKind = "owner" | "role" | "system";
-
 export type OriginalRecordKind = "message" | "reply" | "assignment" | "delivery" | "action" | "result" | "correction" | "approval" | "rejection";
-
-export type ScopeKind = "world" | "node";
 
 export type RetrievalType = "graph";
 
-export type Status = "ok" | "empty" | "error";
+export type GraphResultStatus = "ok" | "empty" | "error";
