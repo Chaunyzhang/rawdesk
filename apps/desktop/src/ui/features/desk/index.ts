@@ -5,6 +5,7 @@ export { ActionsContext, useActions, type Actions, type PickedFolder } from './a
 export { LiveDesk, type Page, type InboxTab, type SettingsSection, type Route } from './live.js';
 export { RealDesk, type Phase } from './real.js';
 export * from './view.js';
+export { autoMode } from './permission-modes.js';
 export { closeReminder, openReminders, useOpenReminders, type OpenReminder } from './reminders.js';
 export {
   amounts,

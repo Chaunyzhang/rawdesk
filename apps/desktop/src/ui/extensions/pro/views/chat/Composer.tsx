@@ -1,7 +1,7 @@
 import { lazy, Suspense, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import { motion, useAnimationControls } from 'motion/react';
 import { ArrowUp, ChevronDown, FileText, Plus, Shield, Square, X } from 'lucide-react';
-import { effortName, effortsOf, findModel, modelsOf, useActions, type AgentStatus, type ChatView } from '../../../../features/desk/index.js';
+import { autoMode, effortName, effortsOf, findModel, modelsOf, useActions, type AgentStatus, type ChatView } from '../../../../features/desk/index.js';
 import { canPickFiles, pickPending, releasePending, takeFiles, useAgentModels, type PendingFile } from '../../../../shared/api/index.js';
 import { Button, IconButton } from '../../ui/controls.js';
 import { anchorOf, Menu, type Anchor } from '../../ui/Menu.js';
@@ -76,13 +76,9 @@ function ModelButton({ model, roleId }: { model: NonNullable<ChatView['model']>;
   );
 }
 
-/** 没选模式时那一项：Agent 照原来的设置跑，它要确认的操作 RawDesk 自动同意；不可逆操作照旧要老板批准 */
-const autoMode = { mode: '', name: '自动批准', description: 'Agent 要确认的操作自动同意；不可逆操作仍需你批准。' };
-
 /**
  * 发送键左边的权限模式按钮（照参考图：盾牌 + 模式名）。选的是岗位背后那家 Agent 自己的权限模式（Claude Code 的 Default、Plan……），
  * 和审批规则是两回事。选了会问的模式，Agent 做某一步前停下来问，对话里出一张卡，老板点允许或拒绝。下一轮起生效。
- * 菜单写 Agent 自己的叫法，鼠标停在一项上浮出说明（和模型菜单一样不写灰字）
  */
 function PermissionButton({ permission, roleId }: { permission: NonNullable<ChatView['permission']>; roleId: string }) {
   const act = useActions();

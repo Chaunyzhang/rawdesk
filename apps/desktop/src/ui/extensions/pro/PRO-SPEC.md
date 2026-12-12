@@ -8,6 +8,8 @@ Pro 自己的规范（闭源，只在产品仓 rawdesk-desktop）。基础版的
 
 ## 工程（拆分前写在基础版 §2 里的 Pro 条目）
 
+- 岗位设置和输入框的权限模式名称与说明沿用基础版 §6，使用同一份桌面端映射。
+
   - 守护：`ui-layers.json` + `code-audit.mjs`（分层、跨模块、写死颜色），`eslint.config.js`（hooks、页面层禁写死内联样式、特例写理由，以及新旧界面隔离：`src/ui` 不引用 `src/renderer`、主进程和 contracts 以外的包，preload 只能 `import type`；`src/renderer` 不引用 `src/ui`；基础版不引用 Pro：`src/ui` 除 `pro/`、`ui-tests` 除 `pro/` 都不能 import pro，Pro 不能 import `app`、`pages`，`ui-layers.json` 也把 pro 放在最上层），`stylelint.config.js`（数值必须来自 tokens、页面层不写视觉样式）。lint 只覆盖新界面和检查套件，主进程、preload、旧渲染层只守隔离那一条。
   - 开源与闭源（PROJECT_STRUCTURE 的分界）：基础版（纯 CSS，含全部 CSS 和 tokens）开源，Pro 不开源。Pro 只占两个目录：`src/ui/pro`（代码、自己的 tokens `pro/tokens/`、入口 `install.ts`）和 `ui-tests/pro`（替换检查、Pro 截图和标准照、性能、预算例外 `budgets.json`）。删掉这两个目录就是开源仓的桌面端，照样能类型检查、构建、过基础版的全部检查。基础版只留中性的材质槽 `shared/material`（`<Material name="composer" | "sidebar">` + `registerMaterial`，没注册时渲染为空），以及浮层下面内容的画家登记 `backdrop`；`vite.ui.config.ts` 在 `src/ui/pro/install.ts` 存在时把它插在基础版入口前面，先注册、再挂载；`style-dictionary.config.mjs` 在 `src/ui/pro/tokens` 存在时另外生成到 `src/ui/pro/generated/`。
   - 两种模式：基础版（纯 CSS，默认）和 Pro（`?mode=pro`，由 Pro 的入口读，正式开关第 4 批进设置）。Pro 的效果全在 `src/ui/pro`：`ComposerGlass`、`SidebarGlass` 是填槽的轻量外壳，不在 Pro 模式时什么都不渲染；`core/` 是共用底座（`GlSurface` 管上下文、尺寸、像素密度、主题、上下文丢失和替换标记；`loop` 是全应用唯一的帧循环，按物理 → 绘制 → 玻璃取样排序，停稳就停；`Spring`；连续圆角距离场）；`gl/` 是两个效果，各自只写着色器和动画逻辑，按需加载。颜色和尺寸从 CSS 变量读（Pro 自己的 `--color-halo-*`、`--color-fx-*`、`--fx-*`，基础版的 `--color-surface-input`、`--shadow-float`），深浅两套。效果照 UI 实验（`~/Documents/ui` 的 GlassLayer、ComposerGlass、spring、corner）读懂后重写，参数和算法一致，工程结构按本仓规矩。

@@ -4,7 +4,8 @@ import type { InboxItem, SystemMessage } from '@rawdesk/contracts/owner';
 import type { BudgetSnapshot, OccupancyStatus } from '@rawdesk/contracts/round';
 import { adoptPreviews, agentLogin, desk, pickDirectory, reportFault, reportTiming, uploadPending, type PendingFile } from '../../shared/api/index.js';
 import type { PickedFolder } from './actions.js';
-import { emptyManage, position, worlds, type AgentSeat, type AgentSource, type ChatWorld, type ManageData, type OrgChartData, type PermissionMode, type Sending, type TemplateInfo, type TemplatePluginItem, type World } from './fixtures.js';
+import { emptyManage, position, worlds, type AgentSeat, type AgentSource, type ChatWorld, type ManageData, type OrgChartData, type Sending, type TemplateInfo, type TemplatePluginItem, type World } from './fixtures.js';
+import { permissionMode } from './permission-modes.js';
 import { effortName, harnessName } from './agents.js';
 import { errorText, repeats, type EngineOp, type Notice, type Repeat, type Subject } from './ops.js';
 import { analyzeSubagents, DEFAULT_NODE_KIND_LABEL, hierarchyEdges, permissionAnswers, permissionAsk, relayOf } from './view.js';
@@ -12,7 +13,7 @@ import { dispatchedIn } from './dispatch.js';
 import { staleDraft, type SeenDraft } from './draft-gate.js';
 import { mergeRounds } from './rounds.js';
 import type { NotificationStatus, WakeStatus } from '@rawdesk/contracts/collaboration';
-import type { RecoveryStatus } from '@rawdesk/contracts/harness';
+import type { AgentPermissionMode, RecoveryStatus } from '@rawdesk/contracts/harness';
 import type { AssignmentView } from '@rawdesk/contracts/work';
 import type { OrganizationRelation, PluginInfo, PluginListResult, PluginToolList, RevisionSummary } from '@rawdesk/contracts/organization';
 import type { Route } from './live.js';
@@ -466,17 +467,10 @@ export class RealDesk {
       );
     }
     if (listed.ok) {
-      type Mode = { mode: string; displayName?: string; description?: string; asks: boolean; isDefault?: boolean };
-      const { catalog = [] } = listed.value as { catalog?: { agent: { driverId: string }; models?: { permissionModes?: Mode[] } }[] };
+      const { catalog = [] } = listed.value as { catalog?: { agent: { driverId: string }; models?: { permissionModes?: AgentPermissionMode[] } }[] };
       this.world.permissionModes = new Map(
         catalog.flatMap((c) => {
-          const modes: PermissionMode[] = (c.models?.permissionModes ?? []).map((m) => ({
-            mode: m.mode,
-            name: m.displayName ?? m.mode,
-            asks: m.asks,
-            ...(m.description ? { description: m.description } : {}),
-            ...(m.isDefault ? { isDefault: true } : {}),
-          }));
+          const modes = (c.models?.permissionModes ?? []).map((mode) => permissionMode(c.agent.driverId, mode));
           return modes.length ? [[c.agent.driverId, modes] as const] : [];
         }),
       );

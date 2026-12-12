@@ -11,6 +11,7 @@ import type { Org, PluginScanError, RevisionSummary } from '@rawdesk/contracts/o
 import type { AssignmentView, WorkerList } from '@rawdesk/contracts/work';
 import type { MailSnapshot, PendingFile } from '../../shared/api/index.js';
 import { filler } from './filler.js';
+import { permissionMode } from './permission-modes.js';
 
 /*
  * 三组测试数据（零 / 常规 / 超多），每个对象都是接口里的类型（@rawdesk/contracts，wire 视图），页面经 view.ts 换成要显示的样子。
@@ -417,11 +418,13 @@ export interface PermissionMode {
 
 /** Claude Code 报的权限模式（照 driver-claude 的 permission-modes.ts） */
 const claudeModes: PermissionMode[] = [
-  { mode: 'default', name: 'Default', description: 'Ask before edits and commands.', asks: true, isDefault: true },
-  { mode: 'acceptEdits', name: 'Accept edits', description: 'Make file edits without asking; ask before commands.', asks: true },
-  { mode: 'plan', name: 'Plan mode', description: 'Read and plan without changing anything; ask before carrying out the plan.', asks: true },
-  { mode: 'bypassPermissions', name: 'Bypass permissions', description: 'Run every tool without asking.', asks: false },
-];
+  { mode: 'default', asks: true, isDefault: true },
+  { mode: 'acceptEdits', asks: true },
+  { mode: 'plan', asks: true },
+  { mode: 'auto', asks: true },
+  { mode: 'dontAsk', asks: false },
+  { mode: 'bypassPermissions', asks: false },
+].map((mode) => permissionMode('claude', mode));
 
 export type AgentSource = 'missing' | 'legacy' | 'explicit' | 'unavailable' | 'suspectedIdentityChange';
 

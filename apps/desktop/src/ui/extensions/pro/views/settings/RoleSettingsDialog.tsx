@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { Bot, Clock, FolderOpen, History, Puzzle, ScrollText, UserRound } from 'lucide-react';
-import { DEFAULT_NODE_KIND_LABEL, effortsOf, findModel, harnesses, modelsOf, repeats, useActions, type EngineOp, type Repeat, type RolePanelView, type RoleSection } from '../../../../features/desk/index.js';
+import { autoMode, DEFAULT_NODE_KIND_LABEL, effortsOf, findModel, harnesses, modelsOf, repeats, useActions, type EngineOp, type Repeat, type RolePanelView, type RoleSection } from '../../../../features/desk/index.js';
 import { useAgentModels } from '../../../../shared/api/index.js';
 import { Ask } from '../../ui/Ask.js';
 import { Button, Select, Switch, TextArea, TextInput } from '../../ui/controls.js';
@@ -169,9 +169,6 @@ function Folders({ view }: { view: RolePanelView }) {
     </Block>
   );
 }
-
-/** 权限模式里“不用 Agent 自己的模式”那一项（和输入框旁的模式按钮同一个叫法） */
-const autoMode = { mode: '', name: '自动批准', description: 'Agent 要确认的操作自动同意；不可逆操作仍需你批准。' };
 
 /**
  * Agent 与模型：哪家 Agent、哪个登录、模型、思考强度、权限模式。读岗位的 Agent 绑定（agents.bindings，数据层 view.agent），

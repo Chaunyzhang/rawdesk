@@ -183,10 +183,10 @@ it('reads the Agent, login, model, effort and permission mode from agents.bindin
   });
   // 没选 Agent 的岗位：没有 driverId，界面按“未设置”
   expect(w.seats?.get('new')?.driverId).toBeUndefined();
-  expect(w.permissionModes?.get('claude')?.map((m) => [m.mode, m.name, m.asks])).toEqual([
-    ['default', 'Default', true],
-    ['plan', 'Plan mode', true],
-    ['bypassPermissions', 'Bypass permissions', false],
+  expect(w.permissionModes?.get('claude')?.map((m) => [m.mode, m.asks])).toEqual([
+    ['default', true],
+    ['plan', true],
+    ['bypassPermissions', false],
   ]);
 
   const chat = chatView(w);
@@ -195,7 +195,7 @@ it('reads the Agent, login, model, effort and permission mode from agents.bindin
 
   const panel = rolePanelView(w, 'raw');
   expect(panel.agent?.loginRef).toBe('login-raw');
-  expect(panel.permissionModes['claude']).toHaveLength(3);
+  expect(panel.permissionModes['claude']).toEqual(chat.permission?.modes);
   expect(rolePanelView(w, 'new').agent).toBeUndefined();
 });
 

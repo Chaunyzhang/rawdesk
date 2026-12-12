@@ -1,7 +1,7 @@
 import { Bot, Clock, FolderOpen, History, Puzzle, ScrollText, UserRound } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Button, Dialog, FormRow, Input, Select, Switch, Text, TextArea, useSubmit } from '../shared/ui/index.js';
-import { DEFAULT_NODE_KIND_LABEL, useActions, type RolePanelView, effortsOf, findModel, harnesses, modelsOf, repeats, type Repeat, type RoleSection } from '../features/desk/index.js';
+import { autoMode, DEFAULT_NODE_KIND_LABEL, useActions, type RolePanelView, effortsOf, findModel, harnesses, modelsOf, repeats, type Repeat, type RoleSection } from '../features/desk/index.js';
 import { useAgentModels } from '../shared/api/index.js';
 import { Block, Entry, Form, Line, NoFolder, RevisionList, SettingsFrame, type FrameSection } from './SettingsDialog.js';
 
@@ -186,9 +186,6 @@ function Folders({ view }: { view: RolePanelView }) {
   );
 }
 
-/** 没选权限模式时那一项：Agent 照它原来的设置跑，它要确认的操作 RawDesk 自动同意；不可逆操作照旧要老板批准 */
-const autoMode = { mode: '', name: '自动批准', description: 'Agent 要确认的操作自动同意；不可逆操作仍需你批准。' };
-
 /**
  * 岗位用的 Agent（引擎放在岗位的 Agent 绑定上，occupancy.selectAgent 一次交齐）：哪家、哪个登录、模型、思考强度、权限模式。
  * 权限模式是那家 Agent 自己的（Claude Code 的 Default、Plan……），选了会问的模式，Agent 动手前老板收件箱里出一张审批卡；那家没报就不出这一行
@@ -207,7 +204,6 @@ function Agent({ view }: { view: RolePanelView }) {
   // 正在用的登录不在这次登记过的里面（接口查不到以前登记的，Chaunyzhang/rawdesk#7）也列上，下拉里看得到
   const logins = [...accounts.map((a) => a.accountRef), ...(agent.loginRef && !accounts.some((a) => a.accountRef === agent.loginRef) ? [agent.loginRef] : [])];
   const modes = view.permissionModes[agent.driverId] ?? [];
-  // 菜单只写 Agent 自己的叫法（灰字位置放不下说明）；选中那种的说明写在“权限模式”下面
   const mode = [autoMode, ...modes].find((m) => m.mode === agent.permissionMode) ?? autoMode;
   const changed = JSON.stringify(agent) !== JSON.stringify(saved) || !view.agent;
   const check = useSubmit();
