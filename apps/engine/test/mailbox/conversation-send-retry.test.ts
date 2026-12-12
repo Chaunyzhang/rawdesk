@@ -694,7 +694,9 @@ it('returns WRITE_CONFLICT on owner inbox.reply reusing messageId while keeping 
     const conv = await f.callMcp(rawSecret, 'conversation_read', {
       target: f.raw, params: { conversationId: 'owner/raw' },
     }) as { entries: Array<{ kind: string; value: { messageId?: string } }> };
-    expect(conv.entries.filter(e => e.kind === 'message').map(e => e.value.messageId)).toEqual(['reply-msg-1']);
+    expect(conv.entries.filter(entry => entry.kind === 'message')).toMatchObject([
+      { value: { messageId: 'reply-msg-1', threadId: 'ask-msg-1', replyToMessageId: 'ask-msg-1' } },
+    ]);
     expect(item1).toMatchObject({ questionState: 'answered' });
   } finally {
     f.db.close();

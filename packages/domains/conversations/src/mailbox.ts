@@ -118,11 +118,6 @@ export function sendMessage(command: CommandEnvelope<'conversation.send'>, conte
   }));
   const result: SentMessage = { conversationId: message.conversationId, messageId: message.messageId, deliveries };
   const rows = [
-    ...(context.reply ? [{ ref: { domain: 'conversations.thread', id: message.messageId }, expectedVersion: 0,
-      next: { version: 1, value: context.reply } }] : []),
-    ...(ask ? [{ ref: { domain: 'conversations.pendingAsk', id: message.messageId }, expectedVersion: 0,
-      next: { version: 1, value: { roleId: localRecipients[0]!.roleId,
-        ...(message.causeKind === 'assignment' && { assignmentId: message.causeId }) } } }] : []),
     ...(expanded ? [{
       ref: membershipRef(message.conversationId), expectedVersion: previousVersion,
       next: { version: memberVersion, value: { members: [...members.values()] } },
@@ -131,6 +126,11 @@ export function sendMessage(command: CommandEnvelope<'conversation.send'>, conte
       ref: { domain: 'conversations.message', id: message.messageId }, expectedVersion: 0,
       next: { version: 1, value: message },
     },
+    ...(context.reply ? [{ ref: { domain: 'conversations.thread', id: message.messageId }, expectedVersion: 0,
+      next: { version: 1, value: context.reply } }] : []),
+    ...(ask ? [{ ref: { domain: 'conversations.pendingAsk', id: message.messageId }, expectedVersion: 0,
+      next: { version: 1, value: { roleId: localRecipients[0]!.roleId,
+        ...(message.causeKind === 'assignment' && { assignmentId: message.causeId }) } } }] : []),
     ...deliveries.map(delivery => ({
       ref: { domain: 'conversations.delivery', id: JSON.stringify([delivery.messageId, delivery.recipient.roleId]) },
       expectedVersion: 0, next: { version: 1, value: delivery },

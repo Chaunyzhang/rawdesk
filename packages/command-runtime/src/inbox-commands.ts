@@ -10,7 +10,7 @@ import { membershipRef, sendMessage, type ConversationMembership } from '@rawdes
 import { queuedDelivery, recordDelivery } from '@rawdesk/conversations/delivery';
 import { asMember, closedRecipientHint, memberKey, sameWorld } from '@rawdesk/conversations/members';
 import { isTrustedOwner, type ConversationViewer } from '@rawdesk/conversations/visibility';
-import { appendOriginal, originalId, originalRecord } from '@rawdesk/memory/originals';
+import { originalId, originalRecord } from '@rawdesk/memory/originals';
 import { explicitRelation } from '@rawdesk/memory/relations';
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { hasRole, isClosedWorker } from '@rawdesk/organization/workers';
@@ -164,7 +164,7 @@ function checkPublication(tx: TransactionReader, { causeKind, causeId, recordId 
   if ([cause, canonical, original].some(ref => ref && !services.canReadSource(tx, publicReader, ref))) {
     fail('ACCESS_DENIED', 'params.source');
   }
-  return origin ? original : undefined;
+  return origin ? original ?? { holder: origin.holder, sourceId: origin.sourceId } : undefined;
 }
 
 function postingMembership(tx: TransactionReader, conversationId: string, to?: RoleAddress, origin?: Pick<InboxOrigin, 'memberVersion'>) {
@@ -192,10 +192,13 @@ function post(tx: TransactionReader, commandId: string, caller: SessionCaller, s
   const to = asRole(recipient);
   const membership = postingMembership(tx, params.conversationId, to, origin);
   const recipients = to ? [to] : [];
+  const replyId = origin && params.causeKind === 'message' ? params.causeId : undefined;
+  const reply = replyId && { replyToMessageId: replyId,
+    threadId: String(tx.readRow({ domain: 'conversations.thread', id: replyId })?.value.threadId ?? replyId) };
   const { workspace, roots } = directory;
   const sent = sendMessage({ protocolMajor: 1, method: 'conversation.send', commandId, target: tx.world,
     params: { ...params, ...scope, workspace, recipients, mentions: recipients } },
-  { sender, workspace, roots, ...(membership && { membership }), commitSequence: tx.commitSequence,
+  { sender, workspace, roots, ...(reply && { reply }), ...(membership && { membership }), commitSequence: tx.commitSequence,
     hasRole: address => hasRole(tx, address), closed: address => isClosedWorker(tx, address) });
   const attempt = activeAttempt(tx, caller, sender, role);
   const round = attempt?.binding.round;
@@ -274,7 +277,6 @@ function open(tx: TransactionReader, request: Open, caller: SessionCaller, actor
       { ref: pendingQuestion(item.itemId), expectedVersion: 0, next: { version: 1, value: {
         roleId: target.roleId, ...(item.round && { attemptId: item.round.attemptId }),
       } } });
-    if (!attempt) extra.push(...cardOriginal(tx, item, source));
   }
   return itemDecision(tx, request, item, item.version, 'opened', recipient, mail ?? { rows: [], events: [] }, [
     ...extra,
@@ -283,14 +285,15 @@ function open(tx: TransactionReader, request: Open, caller: SessionCaller, actor
   ]);
 }
 
-function cardOriginal(tx: TransactionReader, item: InboxItem, source: Record<string, unknown>) {
+export function cardOriginal(item: InboxItem, source: Record<string, unknown>) {
   const replyTo = source.replyTo as RecordSourceRef | undefined;
-  const record = originalRecord({ ...sourceRef(tx, item.sourceId), kind: replyTo ? 'reply' : 'message', body: item.body,
+  const record = originalRecord({ holder: source.holder as InstanceAddress, sourceId: item.sourceId,
+    kind: replyTo ? 'reply' : 'message', body: item.body,
     role: item.sourceRole, author: source.sender as MessageAuthor, commandId: String(source.commandId),
     occurredAtMs: Number(source.occurredAtMs), conversationId: item.conversationId, scope: item.scope, worldId: item.worldId,
     ...(item.scopeId && { scopeId: item.scopeId }), ...(item.round && { round: item.round }),
     ...(typeof source.causeId === 'string' && { causeId: source.causeId }) });
-  return appendOriginal(tx, record, replyTo ? [explicitRelation(record.recordId, 'reply', originalId(replyTo))] : []).rows;
+  return { record, relations: replyTo ? [explicitRelation(record.recordId, 'reply', originalId(replyTo))] : [] };
 }
 
 export function finishQuestion(tx: TransactionReader, itemId: string, stopped: boolean): DomainChanges {
@@ -304,7 +307,6 @@ export function finishQuestion(tx: TransactionReader, itemId: string, stopped: b
   const source = tx.readRow({ domain: 'owner-inbox.source', id: item.sourceId })!.value;
   return {
     rows: [{ ref, expectedVersion: current.version, next: { version, value: next } },
-      ...(item.questionState === 'held' ? cardOriginal(tx, next, source) : []),
       ...(stopped ? [] : registerNotification(tx, next, version, item.recipient))],
     ...(stopped && { deletes: [{ ref: pendingQuestion(itemId), expectedVersion: 1 }] }),
     events: [{ eventId: JSON.stringify(['owner-inbox.item', itemId, version]), kind: stopped ? 'inbox.stopped' : 'inbox.opened',
