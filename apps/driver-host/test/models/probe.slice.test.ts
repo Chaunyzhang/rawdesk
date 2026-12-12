@@ -12,13 +12,9 @@ const host = fileURLToPath(new URL('../../target/src/main.js', import.meta.url))
 // The SDK starts a .mjs script with node on every platform. The Codex fixture is started directly.
 const claude = fileURLToPath(new URL('fake-claude.mjs', import.meta.url));
 const codex = () => { const path = fileURLToPath(new URL('fake-codex.cjs', import.meta.url)); chmodSync(path, 0o700); return path; };
-const wireVendor = fileURLToPath(new URL('../../../supervisor/test/support/wire-vendor.cjs', import.meta.url));
 const agy = (dir: string) => {
-  const path = join(dir, 'agy');
-  writeFileSync(path, '#!' + process.execPath + '\nrequire(' + JSON.stringify(wireVendor) + ');\n');
-  chmodSync(path, 0o700);
   writeFileSync(join(dir, 'agy-probe'), '');
-  return path;
+  return fileURLToPath(new URL('fake-agy.cjs', import.meta.url));
 };
 // What the supervisor gives a probe: the system variables Windows needs, PATH and the owner's home.
 const environment = (home: string) => {
@@ -107,6 +103,9 @@ it.skipIf(process.platform === 'win32')('asks Codex only for initialize and mode
     { model: 'gpt-fixture-b', efforts: ['high'], defaultEffort: 'high', isDefault: false, displayName: 'Fixture B', description: 'b' },
   ]);
   expect(output.sourceRef).toMatch(/^codex\/model\/list\//);
+  const personal = await probe('codex', codex(), home => join(home, '.codex'), root =>
+    writeFileSync(join(root, 'home', '.codex', 'config.toml'), '[mcp_servers.personal]\ncommand = "fixture"'));
+  expect(personal.log[0]).toMatchObject({ home: personal.home, codexHome: null, argv: ['app-server', '--stdio'] });
   const [start, ...received] = result.log;
   expect(received.map(entry => entry.received)).toEqual(['initialize', 'initialized', 'model/list', 'model/list']);
   expect(start).toMatchObject({ argv: ['app-server', '--stdio'], codexHome: result.dir });
@@ -131,7 +130,7 @@ it('fails within its deadline when Claude never answers, leaving no CLI behind',
 }, 5000);
 
 it.skipIf(process.platform === 'win32')('opens a bare ACP session for agy with initialize and session/new only, sends no prompt, and reaps the process', async () => {
-  const result = await probe('agy', agy);
+  const result = await probe('agy', agy, home => join(home, '.gemini', 'antigravity-cli'));
   expect('output' in result, JSON.stringify(result)).toBe(true);
   const { output } = result as { output: { models: unknown[]; permissionModes?: unknown[]; sourceRef: string } };
   for (const model of output.models) expect(validModel(model)).toBe(true);
@@ -152,8 +151,8 @@ it.skipIf(process.platform === 'win32')('opens a bare ACP session for agy with i
   const [start, ...received] = result.log;
   expect(start).toMatchObject({
     cwd: canonicalRoot,
-    home: join(canonicalRoot, 'agent-homes', 'agy'),
-    argv: ['acp', '--stdio', '--disable-telemetry', '--include-default-customizations=false', '--app-data-dir', expect.any(String)],
+    home: result.home,
+    argv: ['acp', '--stdio', '--disable-telemetry', '--include-default-customizations=false'],
   });
   expect(received).toEqual([
     { received: 'initialize', id: 1, params: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'RawDesk', version: '1' } } },

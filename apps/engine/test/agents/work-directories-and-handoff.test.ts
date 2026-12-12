@@ -3,15 +3,15 @@ import type { RoleAddress } from '@rawdesk/contracts/base';
 import { drainPlacementPool, execution, setup as remotePlacement } from '../handoff/peer-placement-fixture.js';
 import { openLoginItems, seat } from '../support/login-seat.js';
 import { scope } from '../support/role-commands.js';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os, { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, resolve, win32, posix } from 'node:path';
 import { afterAll, expect, it, vi } from 'vitest';
 
 afterAll(() => { drainPlacementPool(); });
 import { accountHandlers } from '@rawdesk/command-runtime/account-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
-import { agentEnvironment, agyDataArguments, officialEnvironment, officialLogin, prepareAgentEnvironment, runWithTestProfileEnv, type LocalAgent, type LocalAgentList } from '@rawdesk/contracts/harness';
+import { agentEnvironment, agyDataArguments, officialEnvironment, officialLogin, runWithTestProfileEnv, type LocalAgent, type LocalAgentList } from '@rawdesk/contracts/harness';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
 import { accountBindingChange, registerAccount, readRegisteredAccount, readAgentBinding, readAccountBinding } from '@rawdesk/occupancy/accounts';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
@@ -24,19 +24,20 @@ import { nextMailSelection, prepareMailWake, put } from '../../src/execution/wak
 import { placementExecution } from '../../src/execution/handoff-worker.js';
 import { account, business, ceo, world, editor, fixture, global, host, owner, repo } from '../support/world.js';
 
-it.each(['win32', 'darwin', 'linux'] as const)('selects the native work customization directories on %s', platform => {
-  const root = platform === 'win32' ? 'D:\\Raw Desk' : '/tmp/raw desk';
+it.each(['win32', 'darwin', 'linux'] as const)('uses the owner home and only overrides non-default account directories on %s', platform => {
+  const path = platform === 'win32' ? win32 : posix;
   const user = platform === 'win32' ? 'C:\\Users\\Owner' : '/home/owner';
-  for (const driver of ['codex', 'agy'] as const) {
-    const dir = platform === 'win32' ? 'D:\\Official Login' : '/tmp/official login';
-    const env = agentEnvironment(driver, dir, user, root, platform);
-    expect(env.HOME).toBe([root, 'agent-homes', driver].join(platform === 'win32' ? '\\' : '/'));
-    if (platform === 'win32') expect(env.USERPROFILE).toBe(env.HOME);
-    if (driver === 'codex') expect(env.CODEX_HOME).toBe(dir);
+  const root = path.join(user, 'Raw Desk');
+  const home = { HOME: user, ...(platform === 'win32' && { USERPROFILE: user }) };
+  for (const driver of ['claude', 'codex'] as const) {
+    const dir = path.join(user, '.' + driver);
+    expect(agentEnvironment(driver, platform === 'win32' ? dir.toUpperCase() : dir, user, root, platform)).toEqual(home);
+    const alternate = path.join(root, 'agent-homes', driver, '.' + driver);
+    expect(agentEnvironment(driver, alternate, user, root, platform)).toEqual({
+      ...home, [driver === 'codex' ? 'CODEX_HOME' : 'CLAUDE_CONFIG_DIR']: alternate,
+    });
   }
-  if (platform === 'win32')
-    expect(agentEnvironment('claude', user.toUpperCase() + '\\.CLAUDE', user, root, platform)).toEqual({});
-  expect(agentEnvironment('claude', root, user, root, platform)).toEqual({ CLAUDE_CONFIG_DIR: root });
+  expect(agentEnvironment('agy', path.join(user, '.gemini', 'antigravity-cli'), user, root, platform)).toEqual(home);
 });
 
 it('publishes an occupied Agent change using the carryContext handoff', async () => {
@@ -244,36 +245,38 @@ it('keeps a Claude quota reminder through sign-in until an official quota recove
   } finally { f.db.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
-it.each(['codex', 'agy'])('prepares work directories before first use and retains host browser paths for %s login', async driver => {
-  const root = mkdtempSync(join(tmpdir(), 'rawdesk-i17-env-'));
+it.each(['claude', 'codex', 'agy'])('uses the same host environment for %s work, probes and official login', async driver => {
+  const root = mkdtempSync(join(tmpdir(), 'rawdesk-login-'));
+  const home = join(root, 'owner');
+  const hostEnv = { HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: join(home, 'config'), XDG_DATA_HOME: join(home, 'data'),
+    APPDATA: join(home, 'roaming'), LOCALAPPDATA: join(home, 'local') };
   try {
-    await runWithTestProfileEnv({
-      HOME: root, USERPROFILE: root,
-      XDG_CONFIG_HOME: join(root, 'browser', 'XDG_CONFIG_HOME'),
-      XDG_DATA_HOME: join(root, 'browser', 'XDG_DATA_HOME'),
-      APPDATA: join(root, 'browser', 'APPDATA'),
-      LOCALAPPDATA: join(root, 'browser', 'LOCALAPPDATA'),
-    }, async () => {
-      const dir = join(root, 'vendor');
-      const home = join(root, 'agent-homes', driver);
-      expect(existsSync(home)).toBe(false);
-      const launch = await officialLogin({ executable: driver, configDir: dir, registration: { execution: host, driverId: driver,
-        configRef: 'vendor', authMode: 'subscription' } }, root);
-      expect(launch?.env).toMatchObject({ HOME: root, USERPROFILE: root, APPDATA: join(root, 'browser', 'APPDATA'),
-        LOCALAPPDATA: join(root, 'browser', 'LOCALAPPDATA'), XDG_CONFIG_HOME: join(root, 'browser', 'XDG_CONFIG_HOME'), XDG_DATA_HOME: join(root, 'browser', 'XDG_DATA_HOME') });
-      const subdirs = process.platform === 'win32' ? ['AppData/Roaming', 'AppData/Local'] : ['.config', '.local/share'];
-      for (const path of subdirs) expect(existsSync(join(home, path))).toBe(true);
-      rmSync(home, { recursive: true });
+    await runWithTestProfileEnv({ ...hostEnv, CODEX_HOME: 'unrelated', CLAUDE_CONFIG_DIR: 'unrelated' }, async () => {
+      const dir = driver === 'agy' ? join(home, '.gemini', 'antigravity-cli') : join(home, '.' + driver);
+      const login = (configDir: string) => officialLogin({ executable: driver, configDir, registration: { execution: host,
+        driverId: driver, configRef: 'vendor', authMode: 'subscription' } }, root);
+      const launch = await login(dir);
       const work = await officialEnvironment(driver, dir, root);
-      expect(work.HOME).toBe(home);
-      for (const path of subdirs) expect(existsSync(join(home, path))).toBe(true);
+      for (const env of [launch!.env, work]) {
+        expect(env).toMatchObject(hostEnv);
+        expect(env).not.toHaveProperty('CODEX_HOME');
+        expect(env).not.toHaveProperty('CLAUDE_CONFIG_DIR');
+      }
+      if (driver === 'agy') {
+        expect(launch!.args).toEqual(['acp', '--login']);
+        expect(agyDataArguments(work, dir)).toEqual([]);
+      } else {
+        const alternate = join(root, 'alternate');
+        const key = driver === 'codex' ? 'CODEX_HOME' : 'CLAUDE_CONFIG_DIR';
+        for (const env of [(await login(alternate))!.env, await officialEnvironment(driver, alternate, root)])
+          expect(env).toMatchObject({ ...hostEnv, [key]: alternate });
+      }
+      expect(existsSync(join(root, 'agent-homes'))).toBe(false);
     });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-// agy 1.5.27 reads --app-data-dir under $HOME/.gemini and exits with "must not be absolute" on an absolute path;
-// it finds the macOS login through $HOME/Library/Keychains (boss 2026-12-09: the Antigravity Worker crashed 11 times).
-it('names the agy data directory relative to the home each agy process runs with, and lets the private home reach the login keychain', async () => {
+it('passes an existing custom agy directory relative to the owner home for work and login', async () => {
   const root = mkdtempSync(join(tmpdir(), 'rawdesk-agy-data-'));
   try {
     await runWithTestProfileEnv({ HOME: root, USERPROFILE: root }, async () => {
@@ -287,31 +290,7 @@ it('names the agy data directory relative to the home each agy process runs with
         expect(resolve(env.HOME!, '.gemini', args[1]!)).toBe(dir);
       }
       expect(login!.args.slice(0, 2)).toEqual(['acp', '--login']);
-      if (process.platform !== 'win32') {
-        const user = join(root, 'user');
-        mkdirSync(join(user, 'Library', 'Keychains'), { recursive: true });
-        const instance = join(root, 'instance');
-        for (let i = 0; i < 2; i++) await prepareAgentEnvironment('agy', dir, user, instance, 'darwin');
-        const keychainLink = join(instance, 'agent-homes', 'agy', 'Library', 'Keychains');
-        expect(readlinkSync(keychainLink)).toBe(join(user, 'Library', 'Keychains'));
-
-        // Replaces a symlink pointing elsewhere, but refuses and preserves an existing regular directory or file.
-        rmSync(keychainLink);
-        symlinkSync(join(root, 'elsewhere'), keychainLink);
-        await prepareAgentEnvironment('agy', dir, user, instance, 'darwin');
-        expect(readlinkSync(keychainLink)).toBe(join(user, 'Library', 'Keychains'));
-
-        rmSync(keychainLink);
-        mkdirSync(keychainLink, { recursive: true });
-        writeFileSync(join(keychainLink, 'keep.txt'), 'keep');
-        await expect(prepareAgentEnvironment('agy', dir, user, instance, 'darwin')).rejects.toThrow(keychainLink);
-        expect(readFileSync(join(keychainLink, 'keep.txt'), 'utf8')).toBe('keep');
-
-        rmSync(keychainLink, { recursive: true });
-        writeFileSync(keychainLink, 'keep-file');
-        await expect(prepareAgentEnvironment('agy', dir, user, instance, 'darwin')).rejects.toThrow(keychainLink);
-        expect(readFileSync(keychainLink, 'utf8')).toBe('keep-file');
-      }
+      expect(work.HOME).toBe(root);
     });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

@@ -1,10 +1,9 @@
-import { subscriptionDirectory } from '../../src/cold-start.js';
 import { fakeAgent, reapProbes } from '../support/fake-agent.js';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, watch, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 import { hostSystemEnvironment } from '../../src/host-platform.js';
 import { discoverAgents } from '../../src/agent-discovery.js';
 import { startAgentInventory } from '../../src/agent-inventory.js';
@@ -27,7 +26,7 @@ function createDiscoveryEnv(tag: string, driverHostPrefix = '') {
     platform === 'win32' ? join(local, 'agy/bin/agy.exe') : join(root, '.local/bin/agy'),
   ];
   for (const file of paths) fakeAgent(file, root);
-  const env = { ...hostSystemEnvironment(), PATH: [join(root, 'empty'), pathDir].join(platform === 'win32' ? ';' : ':'), LOCALAPPDATA: local };
+  const env = { ...hostSystemEnvironment(), PATH: [join(root, 'empty'), pathDir, dirname(process.execPath)].join(platform === 'win32' ? ';' : ':'), LOCALAPPDATA: local };
   mkdirSync(join(root, 'bin'));
   writeFileSync(
     join(root, 'bin/driver-host.js'),
@@ -73,15 +72,16 @@ it('discovers all three fake Agents with login states and coalesces concurrent s
     const profiles = JSON.parse(readFileSync(fx.profileFile, 'utf8'));
     expect(profiles.keep).toBe('legacy');
     expect(profiles.accounts.custom).toEqual({ driverId: 'manual' });
+    expect(existsSync(join(fx.root, 'agent-homes'))).toBe(false);
     const codex = profiles.accounts[startup.agents[1]!.registration.configRef];
     expect(codex).toMatchObject({
       driverVersion: startup.agents[1]!.driverVersion,
-      configDir: join(fx.root, 'agent-homes/codex/.codex'),
+      configDir: join(fx.root, '.codex'),
       model: 'official-default',
       windows: [{ windowId: 'default.primary', reservedBps: 1 }],
     });
     expect(profiles.accounts[startup.agents[2]!.registration.configRef].sharedRoot).toBe(
-      join(subscriptionDirectory(fx.root, instance, 'agy'), 'official-data'),
+      join(fx.root, '.gemini', 'antigravity-cli'),
     );
   } finally {
     fx.shutdown.abort();
@@ -162,30 +162,6 @@ it('cancels an interrupted in-flight status probe on shutdown and leaves no chil
   } finally {
     fx.shutdown.abort();
     await inventory?.list().catch(() => {});
-    fx.cleanup();
-  }
-}, 10_000);
-
-it.runIf(process.platform === 'darwin')('isolates an unreplaceable agy Keychains directory to agy unknown without failing discovery of other Agents', async () => {
-  const fx = createDiscoveryEnv('keychains');
-  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-  try {
-    const keychains = join(fx.root, 'agent-homes', 'agy', 'Library', 'Keychains');
-    mkdirSync(keychains, { recursive: true });
-    writeFileSync(join(keychains, 'keep.txt'), 'keep');
-
-    const found = await discoverAgents(fx.root, fx.root, instance, fx.shutdown.signal, { home: fx.root, env: fx.env, platform: 'darwin' });
-    expect(found.map(entry => [entry.agent.name, entry.agent.state])).toEqual([
-      ['Claude Code', 'loginRequired'],
-      ['Codex', 'available'],
-      ['Antigravity', 'unknown'],
-    ]);
-    expect(found[2]!.agent.reason).toBe('找到程序了，但还无法确认这个 Agent 的登录状态。');
-    expect(readFileSync(join(keychains, 'keep.txt'), 'utf8')).toBe('keep');
-    expect(log.mock.calls.some(([tag, driver, error]) =>
-      tag === 'Agent environment' && driver === 'agy' && String(error).includes(keychains))).toBe(true);
-  } finally {
-    log.mockRestore();
     fx.cleanup();
   }
 }, 10_000);

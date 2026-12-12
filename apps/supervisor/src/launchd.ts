@@ -95,7 +95,8 @@ export async function registerLaunchAgent(instanceId: string, templatePath: stri
   const temp = agent.plist + '.' + randomUUID();
   try {
     await writeFile(temp, xml, { flag: 'wx', mode: 0o600 });
-    const env = { HOME: home, PATH: directories.join(delimiter), RAWDESK_INSTANCE_ID: instanceId, RAWDESK_INSTANCE_ROOT: root };
+    const env = { HOME: home, PATH: directories.join(delimiter), ...(process.env.CODEX_HOME && { CODEX_HOME: process.env.CODEX_HOME }),
+      RAWDESK_INSTANCE_ID: instanceId, RAWDESK_INSTANCE_ROOT: root };
     await execute('/usr/bin/plutil', ['-insert', 'EnvironmentVariables', '-json', JSON.stringify(env), temp]);
     await execute('/usr/bin/plutil', ['-insert', 'StandardOutPath', '-string', join(logs, 'supervisor.stdout.log'), temp]);
     await execute('/usr/bin/plutil', ['-insert', 'StandardErrorPath', '-string', join(logs, 'supervisor.stderr.log'), temp]);

@@ -92,8 +92,7 @@ export async function agyAccountStatus(config: Config, cwd: string, version: str
 // This process has no thread or tool session. Only initialization and the two account reads are sent.
 async function coldCodex(config: Config, cwd: string) {
   const env = await officialEnvironment('codex', config.configDir, cwd);
-  const args = await codexLaunchArgs(config.configDir, []);
-  const child = spawn(config.executable, args, { cwd, env, stdio: ['pipe','pipe','ignore'] });
+  const child = spawn(config.executable, codexLaunchArgs, { cwd, env, stdio: ['pipe','pipe','ignore'] });
   const lines = createInterface({ input: child.stdout });
   const iter = lines[Symbol.asyncIterator]();
   child.on('error', () => lines.close());

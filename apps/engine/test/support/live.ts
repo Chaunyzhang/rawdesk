@@ -1016,8 +1016,14 @@ function liveNodes(p: { world: WorldAddress; w: Site; x: Site; start(site: Site)
       p.setWaiting(undefined);
     }
   }
-  const replies = (role: RoleAddress) => rows('execution.finalEvidence')
-    .filter(entry => entry.value.kind === 'reply' && entry.value.round.role.roleId === role.roleId).map(entry => entry.value);
+  const replies = (role: RoleAddress) => {
+    // At terminal the engine links the last speech, or writes a reply when only final text was reported.
+    const linked = new Set(rows('execution.roundReplyLink').filter(entry => entry.value.roleId === role.roleId)
+      .map(entry => entry.value.sourceId));
+    return rows('execution.finalEvidence')
+      .filter(entry => linked.has(entry.id) || (entry.value.kind === 'reply' && entry.value.round.role.roleId === role.roleId))
+      .map(entry => entry.value);
+  };
   async function send(role: RoleAddress, body: string, messageId: string = randomUUID()) {
     const receipt = await cli(['conversation', 'send'], world, { ...business('a'), conversationId: 'desk/' + role.roleId, messageId, body,
       recipients: [role], workspace: studio });

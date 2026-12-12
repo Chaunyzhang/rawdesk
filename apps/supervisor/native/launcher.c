@@ -271,7 +271,7 @@ int main(int argc, char **argv) {
         fputs("INSTANCE_MISMATCH: launcher ID, instance root or inherited instance differs\n", stderr);
         return EXIT_FAILURE;
     }
-    // A role session's HOME is isolated. Keep its verified ID-named directory for the transport.
+    // Keep the verified instance directory for transport, independent of the Agent's HOME.
     if (setenv("RAWDESK_INSTANCE_ID", id, 1) || setenv("RAWDESK_INSTANCE_ROOT", root, 0)) fail("instance environment");
     int supervisor = strcmp(argv[2], "supervisor") == 0;
     int desktop = strcmp(argv[2], "desktop") == 0;

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect } from 'vitest';
+import { expect, onTestFinished, vi } from 'vitest';
 import type { WorldAddress, InstanceAddress, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { Host } from '../../src/host-session.js';
 
@@ -317,8 +317,11 @@ export async function proveVendorRecovery(f: Fixture, driver: string, release: (
   const status = () => f.query('occupancy.recoveryStatus', target, {});
   const set = (key: string, contents: string) => writeFileSync(join(dir, key), contents);
   const agy = driver === 'agy';
-  const agyHome = join(f.root, 'agent-homes', 'agy');
+  const agyHome = join(f.root, 'owner');
   if (agy) {
+    vi.stubEnv('HOME', agyHome);
+    vi.stubEnv('USERPROFILE', agyHome);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     mkdirSync(agyHome, { recursive: true });
     writeFileSync(join(agyHome, 'usage.json'), readFileSync(new URL('../../../../fixtures/provider-streams/agy/quota.json', import.meta.url), 'utf8'));
   }

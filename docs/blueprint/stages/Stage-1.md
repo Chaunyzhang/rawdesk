@@ -294,7 +294,7 @@ Slice-2 · Decision-1、4，实验的控制耗时与未确认缓冲 · **Reasoni
 Slice-2 · Requirement-1、4、8，Decision-1、3 · **Reasoning: Medium (7)**
 
 - **目标与写面**　`apps/driver-host/src/{session,checkpoint,engine-link}.ts`、`packages/driver-claude/src/{sdk,events}.ts`。只在 Claude 绑定加载 SDK，消费 Task-6 的代理接口。 **新增依据**　原生代理只持有 I/O，官方会话对象与回调由可信宿主持有。
-- **动作**　以 `spawnClaudeCodeProcess` 接代理持有的真实 CLI，以官方登录配置引用和明确可执行路径启动。按会话使用持有机解析出的本地 cwd 调 SDK，获取获准凭据、岗位设定与实际版本。会话传 `--strict-mcp-config --setting-sources=`、`extraArgs["system-prompt-snapshot"]="off"`、`DISABLE_AUTOUPDATER=1` 和获准的 `CLAUDE_CONFIG_DIR`，保留真实 HOME。订阅额度从 `rate_limit_event.rate_limit_info.unifiedWindows` 读取。共用宿主不改进程全局环境或当前目录。首轮用 CLI 原生工具读材料，显式会话配置只发布已接好的服务，RawDesk MCP 在 Task-16 接好后才加入。可信端按连接核对两端的设备号、实例号及开轮凭证，独占发送权。只断引擎连接时，宿主保持 SDK、原管道和待答回调，按守护登记与新写者重握手并报活轮、原请求与水位。引擎连接代次可换，厂商连接仍须有效；真实厂商断连、超时或取消按原状态处理。保存会话号、原请求、活动轮、读取位置后才确认代理。报告最终正文、工具结果、实际配置、usage 与额度窗口的依据。
+- **动作**　以 `spawnClaudeCodeProcess` 接代理持有的真实 CLI，以官方登录配置引用和明确可执行路径启动。按会话使用持有机解析出的本地 cwd 调 SDK，获取获准凭据、岗位设定与实际版本。会话传 `--setting-sources=user,project,local`、`extraArgs["system-prompt-snapshot"]="off"`、`DISABLE_AUTOUPDATER=1`，保留真实 HOME，仅另选目录时传 `CLAUDE_CONFIG_DIR`。订阅额度从 `rate_limit_event.rate_limit_info.unifiedWindows` 读取。共用宿主不改进程全局环境或当前目录。首轮用 CLI 原生工具读材料，显式会话配置只发布已接好的服务，RawDesk MCP 在 Task-16 接好后才加入。可信端按连接核对两端的设备号、实例号及开轮凭证，独占发送权。只断引擎连接时，宿主保持 SDK、原管道和待答回调，按守护登记与新写者重握手并报活轮、原请求与水位。引擎连接代次可换，厂商连接仍须有效；真实厂商断连、超时或取消按原状态处理。保存会话号、原请求、活动轮、读取位置后才确认代理。报告最终正文、工具结果、实际配置、usage 与额度窗口的依据。
 - **本地证明与完成标志**　用自制脱敏报文核对相同来源的重复用量、终态与单独的工具结果。检查适配器包以外的导入。固定版本的宿主可与代理端口编译对接，真实 SDK 结论在 Slice-2 取得。
 
 ### Task-10 — 引擎验证本人的单次授权，业务凭据按执行归属注入

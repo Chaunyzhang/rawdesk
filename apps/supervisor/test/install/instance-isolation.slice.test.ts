@@ -91,7 +91,7 @@ it('prepares managed tools only for the supervisor and removes inherited session
   await mkdir(tools);
   await mkdir(foreign);
   await symlink(join(foreign, 'missing-marker-target'), join(foreign, wrapperMarker), directoryLink);
-  const inherited = { PATH: [foreign, tools].join(delimiter), RAWDESK_INSTANCE_ID: 'prod',
+  const inherited = { PATH: [foreign, tools].join(delimiter), CODEX_HOME: join(home, 'codex-account'), RAWDESK_INSTANCE_ID: 'prod',
     RAWDESK_ROOT: prod.instanceRoot, RAWDESK_SESSION_TOKEN: 'foreign-token', MCP_SESSION_TOKEN: 'foreign-token',
     RAWDESK_SUPERVISOR_LOCK_FD: '99', TMPDIR: prod.instanceRoot, LANG: 'C' };
   const query = ['conversation', 'read', '--world=world', '--role=ceo'];
@@ -112,6 +112,7 @@ it('prepares managed tools only for the supervisor and removes inherited session
     else await writeFile(toolPath(tool), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
   }
   const supervisor = await dev.launch('supervisor', [], undefined, inherited);
+  expect(supervisor.env.CODEX_HOME).toBe(inherited.CODEX_HOME);
   expect(supervisor.env.PATH).toBe([dev.wrappers, tools].join(delimiter));
   expect(supervisor.env.RAWDESK_GIT).toBe(await realpath(toolPath('git')));
   expect(supervisor.env.RAWDESK_GH).toBe(await realpath(toolPath('gh')));

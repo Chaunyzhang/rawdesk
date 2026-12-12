@@ -1,7 +1,7 @@
 import type { HarnessCapabilities, RoleMcpServer, RuntimeIdentity } from '@rawdesk/contracts/harness';
 import { nonEmptyString, object } from './events.js';
 
-export const agyArguments = ['acp', '--stdio', '--disable-telemetry', '--include-default-customizations=false'] as const;
+export const agyArguments = ['acp', '--stdio', '--disable-telemetry'] as const;
 export const agyFullAccessArgument = '--dangerously-skip-permissions';
 
 // Host agy ACP implements Full Access via launch flag while keeping ACP session mode at default; omitted leaves agy's own default unchanged.
@@ -10,7 +10,7 @@ export function agyLaunchArguments(permissionMode?: string): string[] {
     ? [...agyArguments, agyFullAccessArgument]
     : [...agyArguments];
 }
-// This flag did not remove every global MCP process in the measured tree.
+// Account for the global MCP servers agy starts from the user configuration.
 export const capacityScope = 'wholeTreeIncludingGlobalMcp';
 
 export function negotiate(result: Record<string, unknown>) {

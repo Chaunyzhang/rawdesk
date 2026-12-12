@@ -45,7 +45,7 @@ it('retries an unsuccessful initial scan on the next list and logs its original 
   } finally { stderr.mockRestore(); }
 });
 
-it('retains the pinned agy directory, publishes subject and balance changes, and reports a lost pin', async () => {
+it('discovers host directories independently of old agy registrations and updates subject and balance', async () => {
   vi.spyOn(probeProcess, 'probeOutput').mockResolvedValue('1.5.22');
   vi.spyOn(driverDeclarationMod, 'driverDeclaration').mockResolvedValue({ actualDriverVersion: '1' } as never);
   const installedAccountStatus = vi.spyOn(accountProbe, 'installedAccountStatus');
@@ -66,11 +66,15 @@ it('retains the pinned agy directory, publishes subject and balance changes, and
     mkdirSync(pin, { recursive: true });
     writeFileSync(join(pin, 'source.json'), JSON.stringify(await directoryIdentity(original)));
     writeFileSync(join(root, 'execution.json'), JSON.stringify({ accounts: { manual: { driverId: 'agy', configDir: original } } }));
-    const discover = () => discoverAgents(root, dir, execution, signal, { platform: process.platform, home: dir, env: { PATH: bin } });
+    const discover = () => discoverAgents(root, dir, execution, signal, { platform: process.platform, home: dir,
+      env: { PATH: bin, CODEX_HOME: join(dir, 'other-codex'), CLAUDE_CONFIG_DIR: join(dir, 'other-claude') } });
     installedAccountStatus.mockResolvedValue({ authenticated: true, subjectId: 'first', identitySource: 'one', ordinaryUsageAllowed: true });
     const inventory = startAgentInventory(root, dir, execution, signal, discover);
-    const agy = (await inventory.list()).agents.find(a => a.registration.driverId === 'agy')!;
-    expect(agy.configDir).toBe(original);
+    const { agents } = await inventory.list();
+    expect(agents.map(agent => agent.configDir)).toEqual([
+      join(dir, '.claude'), join(dir, 'other-codex'), join(dir, '.gemini', 'antigravity-cli'),
+    ]);
+    const agy = agents[2]!;
     const ref = agy.registration.configRef;
     installedAccountStatus.mockResolvedValue({ authenticated: true, subjectId: 'second', identitySource: 'two', ordinaryUsageAllowed: true });
     await inventory.rescan();
@@ -78,10 +82,7 @@ it('retains the pinned agy directory, publishes subject and balance changes, and
     installedAccountStatus.mockResolvedValue({ authenticated: true, subjectId: 'second', identitySource: 'two', ordinaryUsageAllowed: false });
     await inventory.rescan();
     expect(record().agentBalances[ref].ordinaryUsageAllowed).toBe(false);
-    rmSync(original, { recursive: true });
-    const missing = (await inventory.rescan()).agents.find(a => a.registration.driverId === 'agy')!;
-    expect(missing).toMatchObject({ state: 'unavailable', version: '1.5.22', driverVersion: '1' });
-    expect(record().accounts[missing.registration.configRef]).toBeUndefined();
-    expect(record().accounts[ref].configDir).toBe(original);
+    expect(record().accounts.manual.configDir).toBe(original);
+    expect(record().accounts[ref].configDir).toBe(agy.configDir);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

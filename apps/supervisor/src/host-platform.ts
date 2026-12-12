@@ -1,4 +1,5 @@
 import { fork, spawn, type SpawnOptions } from 'node:child_process';
+import { homedir } from 'node:os';
 import type { ProcessIdentity } from '@rawdesk/contracts/tree';
 import { sameProcess } from '@rawdesk/process-platform/process-identity';
 import { basename, dirname } from 'node:path';
@@ -22,7 +23,7 @@ export function forkDriverHost(file: string, args: string[], environment: NodeJS
   // supervisor collects its exit if it dies without being asked to.
   const diagnostics = processDiagnostics();
   const build = basename(cwd ?? dirname(dirname(file)));
-  const options: SpawnOptions = { cwd, env: { ...hostSystemEnvironment(), ...environment,
+  const options: SpawnOptions = { cwd, env: { ...hostSystemEnvironment(), HOME: homedir(), ...environment,
     ...(diagnostics && { RAWDESK_DIAGNOSTICS_ROOT: diagnostics.root, RAWDESK_BUILD: build }) }, detached: true,
     stdio: ['ignore', 'inherit', 'inherit', 'ipc'] };
   const child = process.platform === 'win32' ? spawn(process.execPath, [file, ...args], { ...options, windowsHide: true })
