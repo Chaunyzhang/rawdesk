@@ -34,6 +34,12 @@ function snapshotRow(row: Record<string, SQLOutputValue>): WorldSnapshot['rows']
 
 export { mailWakesRole as wakesRole } from './group-read.js';
 
+// Events written before versions and times read as version 1 with every time unknown.
+export function readStoredEvent<T extends { eventVersion?: number; times?: unknown }>(event: T) {
+  return { ...event, eventVersion: event.eventVersion ?? 1,
+    times: event.times ?? { vendorAtMs: 'unknown', hostReceivedAtMs: 'unknown', committedAtMs: 'unknown' } };
+}
+
 export function snapshotReader(db: DatabaseSync) {
   const rows = db.prepare(`SELECT domain, id, version, value_json, commit_sequence FROM current_rows
     WHERE domain IN (SELECT value FROM json_each(?)) ORDER BY commit_sequence, domain, id`);
@@ -52,7 +58,7 @@ export function snapshotReader(db: DatabaseSync) {
       } else {
         if (query.domains?.length) snapshot.rows = rows.all(JSON.stringify(query.domains)).map(snapshotRow);
         if (query.eventsAfter !== undefined) {
-          snapshot.events = events.all(query.eventsAfter).map(row => JSON.parse(String(row.event_json)));
+          snapshot.events = events.all(query.eventsAfter).map(row => readStoredEvent(JSON.parse(String(row.event_json))));
         }
       }
       db.exec('COMMIT');

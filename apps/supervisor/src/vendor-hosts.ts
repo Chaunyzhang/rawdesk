@@ -15,6 +15,7 @@ import { holderCapacity } from './host-capacity.js';
 import { HostPool, type Resources } from './host-pool.js';
 import type { HostPeer, OpenRound } from './host-session.js';
 import type { startTree } from './start-tree.js';
+import { fault, note } from '@rawdesk/diagnostics/log';
 
 export interface VendorConfig {
   model?: string; officialDefaultModel?: boolean; reasoningEffort?: string; permissionMode?: string; account?: RegisteredAccount; driverVersion: string; executable: string; configDir: string; sharedRoot?: string;
@@ -27,7 +28,7 @@ function sharedProcess(versionRoot: string, hostLaunchId: string, instanceId: st
     { PATH: process.env.PATH, TMPDIR: tmpdir(), RAWDESK_INSTANCE_ID: instanceId }, versionRoot);
   const registered = recordHost?.(child.pid!, versionRoot).then(async forget => {
     if (child.exitCode !== null || child.signalCode !== null) { await forget(); throw Error('Shared host exited'); }
-    child.once('exit', () => { void forget().catch(error => console.error('Shared host inventory', error)); });
+    child.once('exit', () => { void forget().catch(error => fault(error, { segment: 'shared-host-inventory' })); });
   }).catch(async error => {
     if (child.pid && child.exitCode === null && child.signalCode === null) {
       const exited = once(child, 'exit');
@@ -89,9 +90,9 @@ export function vendorHosts(instanceRoot: string, local: InstanceAddress, record
     const shared = sharedProcess(directory, id, local.instanceId, rss => {
       void pool.markDraining(id).then(drain => {
         if (children.get(id) !== shared || !drain) return;
-        console.warn('Driver host waiting for safe points', id, rss);
+        note({ kind: 'process', segment: 'driver-host-pressure', callId: id, result: 'waiting-safe-point', readings: { rssBytes: rss } });
         for (const schedule of transfers.values()) schedule();
-      }).catch(error => console.error('Driver host pressure observation', error));
+      }).catch(error => fault(error, { segment: 'driver-host-pressure' }));
     }, recordHost);
     children.set(id, shared);
     shared.child.once('exit', () => {
@@ -174,7 +175,7 @@ export function vendorHosts(instanceRoot: string, local: InstanceAddress, record
     function schedule() {
       if (!capabilities.sharedEngineContinuation || moving || !transfer || !pool.draining.has(id) || !peer.connected) return;
       const previous = id, current = transfer;
-      moving = move(previous, current).catch(error => console.error('Original tree recycle', error)).finally(() => {
+      moving = move(previous, current).catch(error => fault(error, { segment: 'original-tree-recycle' })).finally(() => {
         moving = undefined;
         if (previous !== id || transfer !== current) schedule();
       });
@@ -219,10 +220,10 @@ export function vendorHosts(instanceRoot: string, local: InstanceAddress, record
       async sample(phase: 'idle' | 'hot' | 'finished', version?: string) {
         if (phase === 'finished') { await pool.observe(open.tree.launchId, 'idle', proof); return; }
         if (!identity) throw Error('Missing verified tree for resource sample');
-        const sample = await capacity.usage(identity).catch(error => { console.error('Vendor tree sample', String(error)); return undefined; });
+        const sample = await capacity.usage(identity).catch(error => { fault(error, { segment: 'vendor-tree-sample', category: 'vendor' }); return undefined; });
         if (phase === 'idle') idle = sample;
         else if (sample && version && idle) await capacity.record(request, version, idle, sample)
-          .catch(error => console.error('Vendor sample persistence', String(error)));
+          .catch(error => fault(error, { segment: 'vendor-sample-persistence', category: 'disk' }));
         await pool.observe(open.tree.launchId, phase === 'idle' ? 'openingRound' : 'hot', proof);
       },
       release: () => pool.release(open.tree),

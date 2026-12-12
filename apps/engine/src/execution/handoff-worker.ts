@@ -31,6 +31,7 @@ import { abandonedRequest, closeProviderRequests } from './provider-requests.js'
 import { handOverRound, processStopFailedItemId } from './hand-over.js';
 import { settingsFor } from './role-input.js';
 import { attemptBatchesSql, attemptBatchKeys, attemptRef, clearRetiredWorkerWakes, deliveryRef, inputRef, intentRef, nextMailSelection, openInputRef, put, refreshWake, requeueUnsentMail, type FrozenLetterState, type MailIntent, type RoundBatch } from './wake.js';
+import { fault } from '@rawdesk/diagnostics/log';
 
 type CarryRequest = Parameters<typeof prepareHandoffMaterial>[2];
 type Profile = {
@@ -420,11 +421,11 @@ export function summaryWorker(db: DatabaseSync, commit: Commit, services: Placem
           if (checking.has(summary.handoffId)) continue;
           checking.add(summary.handoffId);
           void services.withTarget(summary, () => step(summary, nowMs)).then(id => id && resume(id))
-            .catch(error => console.error('Occupancy handoff', summary.handoffId, error)).finally(() => checking.delete(summary.handoffId));
+            .catch(error => fault(error, { segment: 'occupancy-handoff', callId: summary.handoffId })).finally(() => checking.delete(summary.handoffId));
           continue;
         }
         const id = step(summary, nowMs);
-        if (id) void resume(id).catch(error => console.error('Occupancy handoff', id, error));
+        if (id) void resume(id).catch(error => fault(error, { segment: 'occupancy-handoff', callId: id }));
         const at = summary.phase === 'waiting' ? summary.waitUntil : summary.writeUntil;
         if (!id && at !== undefined && at > nowMs) next = Math.min(next ?? at, at);
       }
@@ -464,7 +465,7 @@ export function placementExecution(db: DatabaseSync, writer: TransactionPort, co
       // The world commit is durable (carrying its handoff actionId); log the error and return the saved
       // receipt instead of reporting an already-committed command as failed. Callers check progress via
       // occupancy.status and retry with the original commandId or let startup recovery drive the remaining release.
-      console.error('Occupancy handoff', id, error);
+      fault(error, { segment: 'occupancy-handoff', callId: id });
       return receipt;
     }
     const row = stored.get(command.target.worldId!, caller.source.deviceId, caller.principal, caller.subjectId, caller.sourceGeneration, command.commandId);

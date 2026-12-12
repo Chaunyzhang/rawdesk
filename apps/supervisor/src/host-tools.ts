@@ -20,6 +20,7 @@ import type { DispatchHandler } from './host-dispatch.js';
 import type { HostPeer, Host, HostMessageHandler } from './host-session.js';
 import type { WriterCall } from './runtime/engine-control.js';
 import type { startSupervisor } from './start.js';
+import { fault } from '@rawdesk/diagnostics/log';
 
 type ApprovalCard = WireApprovalCard;
 export function isManagedToolCwd(value: unknown, platform: NodeJS.Platform = process.platform): value is string {
@@ -107,9 +108,9 @@ export function toolSessions({ sockets, hosts, gitTools, ledger, signalFor }: {
     delete call.environment;
     wakeTool(call);
     if ((call.direct || !call.released) && call.permission && call.permission.phase !== 'claimed') {
-      return unusedDispatch(call, call.permission.dispatch).catch(error => console.error('Closing unused dispatch', error));
+      return unusedDispatch(call, call.permission.dispatch).catch(error => fault(error, { segment: 'close-unused-dispatch' }));
     } else if (call.card?.approval.state === 'pending') {
-      return ledgerCall(call, 'closed', call.source).catch(error => console.error('Closing approval', call.source.binding.actionId, error));
+      return ledgerCall(call, 'closed', call.source).catch(error => fault(error, { segment: 'close-approval', callId: call.source.binding.actionId }));
     }
   }
   function unusedDispatch(call: ToolCall, dispatch: Dispatch) {

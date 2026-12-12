@@ -28,6 +28,7 @@ import { rootCredentialReader } from './session.js';
 import { HostedSessions, type SessionAuthority } from './sessions.js';
 import { vendorAdapter } from './vendor-adapter.js';
 import { mcpReport, roleMcpPlan, type RoleMcpConfig, type RoleMcpPlan } from './role-mcp.js';
+import { fault } from '@rawdesk/diagnostics/log';
 
 export interface VendorBoot {
   meterSource?: { tree: TreeChallenge['tree']; checkpoint: string };
@@ -108,7 +109,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
   };
   function sample(phase: 'hot' | 'idle' | 'finished') {
     return call('resource', { phase, version: runtime?.version }).catch(error => {
-      console.error('Vendor resource sample', tree.launchId, phase, String(error));
+      fault(error, { segment: 'vendor-resource-sample', callId: tree.launchId, category: 'vendor' });
     });
   }
   function cancelUnsentAllow(frame: ExecutionFrame) {
@@ -201,7 +202,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
       milestone: step => call('resource', { milestone: step }),
       // Recording the list never holds up the session.
       observedModels: observed => void call('resource', { models: { ...observed, observedAtMs: Date.now() } })
-        .catch(error => console.error('Vendor model list', tree.launchId, String(error))),
+        .catch(error => fault(error, { segment: 'vendor-model-list', callId: tree.launchId, category: 'vendor' })),
       write(message) {
         const bytes = Buffer.from(JSON.stringify(message) + '\n');
         const next = writes.then(() => writeSdkInput({ tree, header: proxyHeader, write }, bytes));

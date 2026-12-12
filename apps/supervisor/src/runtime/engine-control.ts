@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
 import { transferableAbortSignal } from 'node:util';
@@ -8,6 +9,8 @@ import type { LocalEndpoint } from '@rawdesk/device-transport/local';
 import { wrapperMarker } from '@rawdesk/system-integrations/git/resolve';
 import type { startSupervisor } from '../start.js';
 import { installedBuildVerifier, versionDirectory } from './launcher.js';
+import { fault, note } from '@rawdesk/diagnostics/log';
+import { recordAudit } from '@rawdesk/diagnostics/audit';
 
 export type WriterCall = (writer: WriterIdentity, action: string, value?: unknown, signal?: AbortSignal) => Promise<unknown>;
 
@@ -35,8 +38,9 @@ export function startEngineControl(endpoint: LocalEndpoint, versionRoot: string,
     if (error) call.reject(error);
     else call.resolve(result);
   });
-  control.on('error', error => { controlFailure = error; });
-  control.once('exit', () => {
+  control.on('error', error => { controlFailure = error; fault(error, { segment: 'engine-control' }); });
+  control.once('exit', code => {
+    if (code !== 0) note({ kind: 'crash', segment: 'engine-control', code: 'exit-' + code, result: 'thread-exit' });
     controlFailure ??= new Error('Engine control reader exited');
     for (const call of calls.values()) call.reject(controlFailure);
     calls.clear();
@@ -54,7 +58,15 @@ export function startEngineControl(endpoint: LocalEndpoint, versionRoot: string,
     merges: { world: WorldAddress; actionId: string; repository: string; updateId?: string; retentionOwner?: string }[]; publications: {
     ticket: UpdateTicket; candidate: BuildRef; initiatingRoleId: string }[] }>('inspect', {});
   const manifestAt = (directory: string) => call<SignedBuild>('manifest', { directory });
-  const verifyBuild = installedBuildVerifier(instanceRoot, build => manifestAt(join(instanceRoot, versionDirectory(build))));
+  const verifyInstalled = installedBuildVerifier(instanceRoot, build => manifestAt(join(instanceRoot, versionDirectory(build))));
+  // Every check of a signed build is audited, accepted or refused, by build id.
+  const verifyBuild: typeof verifyInstalled = async (...args) => {
+    const build = args[0] as { buildId?: string };
+    const audit = (result: string) => recordAudit({ auditId: randomUUID(), atMs: Date.now(), kind: 'signedBuild', actorKind: 'updater',
+      targetRef: build?.buildId ?? 'unknown', operation: 'build.verify', result }, error => fault(error, { segment: 'build-audit', category: 'disk' }));
+    try { const verified = await verifyInstalled(...args); audit('verified'); return verified; }
+    catch (error) { audit('refused'); throw error; }
+  };
   const writerCall = (writer: WriterIdentity, action: string, value?: unknown, signal?: AbortSignal) => call('writer', { writer, action, value }, {}, signal);
   return { call, inspect, manifestAt, verifyBuild, writerCall, terminate: () => control.terminate(), get failure() { return controlFailure; } };
 }

@@ -17,6 +17,8 @@ import { transient, type startEngineControl } from './engine-control.js';
 import { selectedDirectory, versionDirectory } from './launcher.js';
 import { RuntimeSupervisor } from './rollback.js';
 import { HandoffTimeout, isActivated, matchesAttempt, readJournal, type RuntimePorts } from './select.js';
+import { fault } from '@rawdesk/diagnostics/log';
+import { recordAudit } from '@rawdesk/diagnostics/audit';
 
 export function worldEngines(deps: {
   endpoint: LocalEndpoint; versionRoot: string; sockets: string; local: InstanceAddress; supervisor: Awaited<ReturnType<typeof startSupervisor>>;
@@ -168,6 +170,11 @@ export function worldEngines(deps: {
     verify: verifyBuild,
     async registerWriter(writer) {
       const previous = writers.get(writer.world.worldId);
+      if (previous && previous.build.buildId !== writer.build.buildId) {
+        recordAudit({ auditId: randomUUID(), atMs: Date.now(), kind: 'signedBuild', actorKind: 'updater', targetRef: writer.build.buildId,
+          operation: 'build.activate', authorization: previous.build.buildId, result: 'switched', ruleVersion: writer.writerEpoch },
+          error => onError(error));
+      }
       await withEngine(writer.engineLaunchId, async () => {
         supervisor.register(writer.engineLaunchId);
         supervisor.registerWorld(writer.world.worldId, writer.engineLaunchId);
@@ -193,8 +200,11 @@ export function worldEngines(deps: {
     },
     async probe(writer) {
       const running = await ports.running();
-      if (running?.engineLaunchId !== writer.engineLaunchId || running.buildId !== basename(versionDirectory(writer.build)))
-        return { reason: 'Selected engine is offline or differs from the running build' };
+      if (running?.engineLaunchId !== writer.engineLaunchId || running.buildId !== basename(versionDirectory(writer.build))) {
+        // A selected engine that died points rollback at the crash summary the supervisor collected.
+        const crashRef = supervisor.crashOf(writer.engineLaunchId);
+        return { reason: 'Selected engine is offline or differs from the running build', ...(crashRef && { crashRef }) };
+      }
       await writerCall(writer, 'probe');
     },
     async notifyFailure(observation, initiatingRoleId) {
@@ -241,7 +251,7 @@ export function worldEngines(deps: {
           try {
             await call('prepareMerge', { writer, actionId, repository, updateId,
               ...(retentionOwner && !supervisor.children.has(retentionOwner) && { stoppedLaunchId: retentionOwner }) });
-          } catch (error) { console.error('Prepare merged update', world.worldId, actionId, error); }
+          } catch (error) { fault(error, { segment: 'prepare-merged-update', callId: actionId }); }
         }
         for (const pub of publications) {
           try {

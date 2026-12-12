@@ -13,6 +13,7 @@ import { applyPendingCollection, reconcilePending, type PendingSourceRow, type R
 import type { FinalReaders } from './final-reader.js';
 import { type Start, configurationBytes } from './writer-config.js';
 import { collectRoundNotice, type DraftSink, type RoundNotice } from './round-updates.js';
+import { fault } from '@rawdesk/diagnostics/log';
 
 const messageKey = (id: string) => Buffer.from(JSON.stringify(['conversations.message', id]));
 
@@ -178,7 +179,7 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
           if (received) peerLettersCompleted();
         }
       } catch (error) {
-        console.error('Letter completion', world.worldId, error);
+        fault(error, { segment: 'letter-completion' });
       }
     });
   }
@@ -206,7 +207,7 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
     }, stopped.signal).catch(error => {
       finished = undefined;
       if (stopped.signal.aborted) return;
-      console.error('Pending memory reconciliation', world.worldId, error);
+      fault(error, { segment: 'memory-reconciliation' });
       // Replay from pending storage even if no more source commits arrive.
       retry = setTimeout(collect, 1000).unref();
     });

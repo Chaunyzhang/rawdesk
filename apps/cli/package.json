@@ -8,6 +8,7 @@
   "dependencies": {
     "@rawdesk/contracts": "workspace:*",
     "@rawdesk/device-transport": "workspace:*",
+    "@rawdesk/diagnostics": "workspace:*",
     "@rawdesk/process-platform": "workspace:*",
     "@rawdesk/system-integrations": "workspace:*"
   }

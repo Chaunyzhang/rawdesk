@@ -95,7 +95,7 @@ export function openDeviceTrust(endpoint: LocalEndpoint, now = Date.now, options
     const audit = (version: number, decisionId?: string): OwnerAudit => ({
       auditId: randomUUID(), commandId, identityKind: caller.principal === 'role' ? 'role' : 'owner',
       subjectId: caller.subjectId, operation: typeof method === 'string' && method ? method : 'devices.trust',
-      targetRef, authorizationVersion: version, result: decisionId ? 'applied' : 'denied',
+      targetRef, authorizationVersion: version, result: decisionId ? 'applied' : 'denied', atMs: at,
       ...(checked && { controlId: control.controlId }), ...(decisionId && { decisionId }),
     });
     function deny(code: ErrorCode, location: string): never {

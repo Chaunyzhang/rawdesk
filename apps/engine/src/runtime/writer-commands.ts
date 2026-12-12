@@ -1,6 +1,9 @@
 import { channel } from 'node:diagnostics_channel';
 import { deliveryTiming } from '@rawdesk/diagnostics/delivery-timing';
 import { markCommand } from '@rawdesk/diagnostics/control-timing';
+import { diagnosticsFor } from '@rawdesk/diagnostics/log';
+import { startMetrics } from '@rawdesk/diagnostics/metrics';
+import type { WalReadings } from '@rawdesk/sqlite-store/wal-maintenance';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Socket } from 'node:net';
@@ -18,6 +21,7 @@ import { failure } from '../execution/broker.js';
 import { startCollection } from './final-collection.js';
 import type { FinalReaders } from './final-reader.js';
 import { bindWorldWriter, privateMethod, runtimeKey, type Start } from './writer-config.js';
+import { setAuditRoot } from '@rawdesk/diagnostics/audit';
 
 export type WorldCommand = (command: WireCommandEnvelope, caller: AuthenticatedCaller, registered?: RegisteredOwnerControl) => unknown;
 export type WriterAction = (value: any) => unknown;
@@ -57,8 +61,36 @@ export function serveWriterCommands(commands: ReadonlyMap<string, WorldCommand>,
   ownerFor: (caller: AuthenticatedCaller) => RegisteredOwnerControl | undefined,
   lifetime: { close?(): void; state: WriterState; sockets: Set<Socket>; pending: ReadonlyMap<string, Promise<unknown>>;
     collection: { close(): Promise<void> }; committed: BroadcastChannel; db: DatabaseSync; instanceRoot?: string;
-    walMaintenance: { close(): Promise<void> } }, port?: MessagePort) {
+    walMaintenance: { close(): Promise<void>; readings?(): WalReadings | undefined } }, port?: MessagePort) {
   const settings = channel('rawdesk.writer-settings');
+  // The writer thread samples its own database: WAL, free pages, allocated bytes and commit latency.
+  const diagnostics = lifetime.instanceRoot ? diagnosticsFor(lifetime.instanceRoot) : undefined;
+  if (lifetime.instanceRoot) setAuditRoot(lifetime.instanceRoot);
+  const pageCounts = diagnostics && (() => {
+    const read = (key: string) => Number(lifetime.db.prepare('PRAGMA ' + key).get()?.[key] ?? 0);
+    const pageSize = read('page_size');
+    return { freelistPages: read('freelist_count'), pages: read('page_count'), allocatedBytes: read('page_count') * pageSize,
+      freeBytes: read('freelist_count') * pageSize };
+  });
+  // Pending mail has no commit time, so its age counts from when this writer first saw it.
+  const firstSeen = new Map<string, number>();
+  const backlog = diagnostics && (() => {
+    const now = Date.now();
+    const pending = lifetime.db.prepare(`SELECT id FROM current_rows WHERE domain='wakeups.mail' AND value_json ->> '$.status'='pending'`)
+      .all().map(row => String(row.id));
+    const live = new Set(pending);
+    for (const id of firstSeen.keys()) if (!live.has(id)) firstSeen.delete(id);
+    for (const id of pending) if (!firstSeen.has(id)) firstSeen.set(id, now);
+    const cooldown = Number(lifetime.db.prepare(`SELECT max(value_json ->> '$.retryAtMs') AS at FROM current_rows
+      WHERE domain='occupancy.accountStatus' AND value_json ->> '$.state'='cooldown'`).get()?.at ?? 0);
+    return { pendingMail: pending.length, oldestMailAgeMs: pending.length ? now - Math.min(...firstSeen.values()) : 0,
+      accountCooldownMs: Math.max(0, cooldown - now) };
+  });
+  const metrics = diagnostics && startMetrics(diagnostics, { process: false, gauges: {
+    wal: () => lifetime.walMaintenance.readings?.() as Record<string, number> | undefined,
+    db: () => lifetime.state.closing ? undefined : pageCounts!(),
+    backlog: () => lifetime.state.closing ? undefined : backlog!(),
+  } });
   if (settings.hasSubscribers) {
     const pragma = (key: string) => lifetime.db.prepare('PRAGMA ' + key).get()?.[key];
     settings.publish({ journalMode: pragma('journal_mode'), synchronous: pragma('synchronous'), fullfsync: pragma('fullfsync') });
@@ -68,18 +100,22 @@ export function serveWriterCommands(commands: ReadonlyMap<string, WorldCommand>,
       const handle = commands.get(command.method);
       if (!handle) throw localFailure('INVALID_ARGUMENT', command.commandId);
       markCommand(command, 'startedMs');
+      const started = performance.now();
       const signed = ['owner.challenge', 'owner.applySettings', 'devices.pair', 'devices.unpair', 'privacy.setGrant', 'budget.setLimit',
         'approvals.approve', 'approvals.reject', 'approvals.setRules'];
       const receipt = await handle(command, caller, signed.includes(command.method) ? ownerFor(caller) : undefined);
+      diagnostics?.observe('commit:' + command.method, performance.now() - started,
+        typeof receipt === 'object' && receipt !== null && 'error' in receipt);
       if (typeof receipt === 'object' && receipt !== null && 'commitSequence' in receipt) {
         markCommand(command, 'committedMs');
         if (command.method === 'conversation.send' && command.target.worldId && typeof command.params.messageId === 'string' && lifetime.instanceRoot)
-          deliveryTiming(lifetime.instanceRoot)?.(command.target.worldId, [command.params.messageId], 'committed');
+          deliveryTiming(lifetime.instanceRoot)(command.target.worldId, [command.params.messageId], 'committed', undefined, undefined, command.commandId);
       }
       return receipt;
     } catch (error) { throw failure(error, command.commandId); }
   }, async () => {
     lifetime.state.closing = true;
+    await metrics?.stop();
     lifetime.close?.();
     for (const socket of lifetime.sockets) socket.destroy();
     await Promise.allSettled(lifetime.pending.values());

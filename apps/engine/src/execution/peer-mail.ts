@@ -17,6 +17,7 @@ import type { Commit, WriterState } from '../runtime/writer-commands.js';
 import { broker, BrokerNotConnected } from './broker.js';
 import type { worldPeerMail } from './peer-receive.js';
 import type { PendingOriginal, PendingRecovery } from './pending-recovery.js';
+import { fault } from '@rawdesk/diagnostics/log';
 
 const receiveMail = 'devices.receiveMail';
 const lookupMail = 'devices.lookupMail';
@@ -328,7 +329,7 @@ export function peerMailWriter({ db, world, sourceGeneration, mailbox, commit, t
           return;
         }
         if (code === 'ACCESS_DENIED' || code === 'PROTOCOL_UNSUPPORTED') continue;
-        if (active() && !code) console.error('Peer mail delivery failed', world.worldId);
+        if (active() && !code) fault(undefined, { code: 'PEER_DELIVERY_FAILED', segment: 'peer-mail', category: 'network' });
       }
     }
     clearRetry(key);
@@ -378,7 +379,7 @@ export function peerMailWriter({ db, world, sourceGeneration, mailbox, commit, t
     return running;
   }
   function notify() {
-    void kick().catch(() => console.error('Peer mail scan failed', world.worldId));
+    void kick().catch(error => fault(error, { segment: 'peer-mail-scan' }));
   }
   return { services, incoming, kick, notify,
     recover(run: () => void) {

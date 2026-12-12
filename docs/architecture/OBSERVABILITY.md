@@ -34,6 +34,37 @@
 
 入口生成请求关联号，跨边界保留命令、动作、设备/世界及适用的岗位代次、会话、轮次、调用号。观察事实分厂商发生、宿主收到、本地提交三个时点。账户标识用不含登录名的本地编号。事件命名与协议在 [工程规范](ENGINEERING_STANDARDS.md)。插件日志加包与版本，不能写老板审计记录。
 
+### 本机记录的文件与查法
+
+所有记录都在实例根目录下，三个平台同一目录结构、同一格式（UTF-8 JSON Lines），由 RawDesk 自己写，不依赖 launchd 或 Electron 收 stdout。只存在本机，不接外部统计平台。
+
+| 记录 | 位置 | 每行的字段 | 保留 |
+|---|---|---|---|
+| 操作日志 | `logs/ops/<组件>/<UTC 日期>.jsonl`；低优先条目在 `<日期>.low.jsonl` | 公共：`time`、`build`、`component`、`launchId`、`pid`。`kind=op`：`method`、`type`（command、query、subscription、internal）、`commandId`、`result` 或稳定错误码、`durationMs`。`kind=fault`：`code`、`category`（network、login、disk、plugin、permission、vendor、protocol、internal）、`at`（文件:行）、`segment`、关联号、裁剪后的 `stack`。另有 `subscription`、`process`、`crash`、`dropped` | 与追踪、崩溃摘要合计：至少 30 天；总量不超过 2 GiB，也不超过磁盘余量的一成 |
+| 跨进程追踪 | `logs/trace/<组件>/<日期>.jsonl` | `kind=span`：`segment`、`spanId`、`commandId` 或 `correlationId`、`attemptId`、`result`，开始一行、结束一行，`readings.startAt`、`readings.endAt` 各取本机时钟。`kind=mark`：单点，`readings.at` | 同上 |
+| 崩溃摘要 | `logs/crash/<组件>/<日期>-<crashId>.json` | 进程身份、构建、接口版本、`origin`、错误码、出错位置、裁剪后的调用栈、`exitCode` 或 `signal`、最后确认序号、由谁收（`collectedBy`）。不收内存转储 | 同上 |
+| 指标 | `logs/metrics/<组件>/<日期>.low.jsonl` 原样本，`<日期>.jsonl` 每小时汇总 | 进程：Node 堆、外部分配、物理占用、句柄、计时器、监听、套接字、线程（Linux）、事件循环停顿。宿主：磁盘余量、诊断占用。世界写线程：WAL 字节和未检查点帧、空闲页和实际分配字节、待投递信数和最老年龄、账号冷却剩余、各命令提交耗时。每个操作名的次数、P50、P95、最大值 | 原样本 2 天，汇总 90 天 |
+| 安全审计 | `audit/audit.sqlite` | 时间、类别（owner、signedBuild、credentialInjection、destruction、deviceTrust）、执行者类型与编号、目标、操作、授权来源、结果、原规则版本、命令号；销毁只带随机范围和代次 | 只增不改。触发器拒绝改和删，哈希链让绕过 SQLite 的改动在读时报出 |
+
+日志只写白名单字段：时间、构建、组件、启动号、进程号、命令号、关联号、调用号（启动号、轮次）、操作名、结果或稳定错误码、出错位置、耗时、分段名和数字读数。参数、路径、文件夹名、消息正文、客户内容、令牌、Cookie、密钥、授权头、账号名、邮箱一律不写；调用栈里的用户目录换成 `~`，URL 只留协议和主机，形似令牌的串打码。字段形状不对的编号换成摘要。
+
+读请求满 200 毫秒一律记；更快的按 16 条记 1 条，低优先，记录里注明抽样倍数。命令、失败、订阅开始和结束一律记。磁盘紧张（余量低于 1 GiB）时先删 30 天内最老的低优先分片，写 `logs/pressure.json` 供老板视图提示；未到紧张只停收新的低优先条目，不删窗口内的记录。
+
+关掉桌面也能查，引擎没起也能查：
+
+```
+rawdesk diagnostics logs     --instance <id> [--component engine,supervisor] [--since 2h] [--method m] [--command-id c] [--code E]
+rawdesk diagnostics slow     --instance <id> [--since 24h] [--limit 10]
+rawdesk diagnostics lost     --instance <id>               # 只有开始、没有结束的段
+rawdesk diagnostics trace    <命令号> --instance <id>      # 这一笔经过的每一段和各段耗时
+rawdesk diagnostics metrics  --instance <id> [--since 6h]  # 当前读数、每小时趋势、各操作名耗时分布
+rawdesk diagnostics audit    --instance <id> [--actor a] [--target t]
+rawdesk diagnostics crashes  --instance <id>
+rawdesk diagnostics export   --instance <id> [--since 7d] [--out 文件] [--yes]   # 先预览，加 --yes 才写出
+```
+
+诊断包是一个 gzip 压缩的 JSON Lines 文件：首行是版本与平台信息，其后是操作日志、追踪、指标小时汇总和崩溃摘要。每行再过一次白名单，写出前再扫一遍本机用户名和令牌样式。原始协议、聊天和业务材料不进包。
+
 动作账、命令回执、逐收件人消息消费、审批消费分别报告行数、单位时间净增长、已可把大结果换成引用但仍待处理的条数及最老等待时长。按未确认、待对账、重试窗口未闭合分别看仍须保留原结果的记录。检查点另报采集耗时、逻辑字节、实际新增占用和剩余磁盘；空间紧张时通知老板。
 
 支持页按厂商、实际驱动与程序版本、设备、认证模式记录传输可达、开轮、轮中介入、审批和恢复的独立证据。显示插件实际贡献版本、状态迁移水位、旧权限排空状态。浏览身份按网站、平台及复用方式显示最后验证日期。老板从等待项可见条件和占用资源；盲评正文、通知、搜索和跨机副本均按揭示权限过滤，老板经可信连接认证后揭示前也能读。磁盘拒写时本地控制结果分别标注 OS 已响应、终态已提交或待核对。

@@ -700,8 +700,11 @@ export function createTransactionEngine(
             const key = rowKey(ref.domain, ref.id);
             stagedRows.delete(key);
           }
+          const committedAtMs = Date.now();
           for (const event of changes.events ?? []) {
-            putEvent().run(event.eventId, commitSequence, JSON.stringify({ ...event, commitSequence }));
+            // The local commit time is this writer's own; vendor and host times only come from the producer.
+            const times = { vendorAtMs: event.times?.vendorAtMs ?? 'unknown', hostReceivedAtMs: event.times?.hostReceivedAtMs ?? 'unknown', committedAtMs };
+            putEvent().run(event.eventId, commitSequence, JSON.stringify({ ...event, commitSequence, eventVersion: event.eventVersion ?? 1, times }));
             stagedEvents.push(event);
           }
           if (changes.rows?.length || changes.deletes?.length || changes.events?.length) {

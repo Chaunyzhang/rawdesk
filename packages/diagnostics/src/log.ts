@@ -1,0 +1,199 @@
+import { randomBytes } from 'node:crypto';
+import { threadId } from 'node:worker_threads';
+import {
+  categoryOf, cleanFields, errorFields, type Component, type FaultCategory, type LogFields, type LooseFields,
+} from './fields.js';
+import { DiagnosticSink, type Priority } from './sink.js';
+import { retention, type Retention } from './retention.js';
+
+export const SLOW_READ_MS = 200;
+const FAST_READ_SAMPLE = 16;
+
+export interface Identity { component: Component; build: string; launchId: string }
+
+export interface OpFields {
+  method: string;
+  commandId?: string | undefined;
+  kind: 'command' | 'query' | 'subscription' | 'internal';
+  result: string;
+  durationMs: number;
+  segment?: string;
+  correlationId?: string | undefined;
+  callId?: string | undefined;
+  attemptId?: string | undefined;
+}
+
+export interface FaultContext {
+  code?: string;
+  category?: FaultCategory;
+  at?: string;
+  commandId?: string | undefined;
+  correlationId?: string | undefined;
+  callId?: string | undefined;
+  attemptId?: string | undefined;
+  method?: string;
+  segment?: string;
+}
+
+export interface SpanIds { commandId?: string | undefined; correlationId?: string | undefined; callId?: string | undefined; attemptId?: string | undefined }
+
+export interface Span { readonly spanId: string; end(result?: string, extra?: { code?: string }): number }
+
+export interface MethodStats { count: number; failed: number; durations: number[] }
+
+export interface Diagnostics {
+  readonly identity: Identity;
+  readonly root: string;
+  op(fields: OpFields): void;
+  fault(error: unknown, context?: FaultContext): void;
+  note(fields: LooseFields & { kind: LogFields['kind'] }, priority?: Priority): void;
+  span(segment: string, ids: SpanIds, startedAt?: number): Span;
+  // A single point on a path, for boundaries that only see one side (a message
+  // received, a frame written). Joined to spans by command or correlation id.
+  mark(segment: string, ids: SpanIds, at?: number): void;
+  // Counts a duration toward the per-method distribution without writing a line.
+  observe(method: string, durationMs: number, failed?: boolean): void;
+  // Per-method durations since the last metrics sample; the sampler drains it.
+  takeMethodStats(): Map<string, MethodStats>;
+  flush(): Promise<void>;
+  flushSync(): void;
+  readonly retention: Retention;
+}
+
+export interface DiagnosticsOptions extends Identity {
+  root: string;
+  now?: () => number;
+  maxQueued?: number;
+  maxShardBytes?: number;
+  retention?: Retention;
+  append?: (file: string, data: string) => Promise<void>;
+  console?: boolean;
+}
+
+export function createDiagnostics(options: DiagnosticsOptions): Diagnostics {
+  const { root, component, build, launchId } = options;
+  const now = options.now ?? Date.now;
+  const budget = options.retention ?? retention(root, { now });
+  const sinkOf = (stream: 'ops' | 'trace') => new DiagnosticSink({ now, root, component, budget, stream,
+    ...(options.maxQueued !== undefined && { maxQueued: options.maxQueued }),
+    ...(options.maxShardBytes !== undefined && { maxShardBytes: options.maxShardBytes }),
+    ...(options.append && { append: options.append }) });
+  const ops = sinkOf('ops');
+  const trace = sinkOf('trace');
+  const base = { build: safeBuild(build), component, launchId: cleanFields({ callId: launchId }).callId, pid: process.pid };
+  const mirror = options.console ?? process.env.RAWDESK_LOG_CONSOLE === '1';
+  let reads = 0;
+  let stats = new Map<string, MethodStats>();
+
+  function line(sink: DiagnosticSink, fields: LooseFields, priority: Priority) {
+    const record = { ...base, ...cleanFields(fields) };
+    sink.write(record, priority);
+    if (mirror) process.stderr.write(JSON.stringify(record) + '\n');
+  }
+
+  function observe(method: string, durationMs: number, failed: boolean) {
+    const entry = stats.get(method) ?? { count: 0, failed: 0, durations: [] };
+    entry.count++;
+    if (failed) entry.failed++;
+    if (entry.durations.length < 4096) entry.durations.push(durationMs);
+    stats.set(method, entry);
+  }
+
+  return {
+    identity: { component, build, launchId },
+    root,
+    retention: budget,
+    op({ method, commandId, kind, result, durationMs, segment, correlationId, callId, attemptId }) {
+      const failed = /^[A-Z][A-Z_]+$/.test(result) && !['OK'].includes(result);
+      observe(method, durationMs, failed);
+      let priority: Priority = 'high';
+      let sampled: number | undefined;
+      if (kind === 'query' && !failed && durationMs < SLOW_READ_MS) {
+        if (reads++ % FAST_READ_SAMPLE !== 0) return;
+        priority = 'low';
+        sampled = FAST_READ_SAMPLE;
+      }
+      line(ops, { kind: 'op', method, commandId, correlationId, callId, attemptId, result, durationMs, segment, type: kind,
+        ...(sampled && { readings: { sampled } }) }, priority);
+    },
+    fault(error, context = {}) {
+      const fromError = errorFields(error);
+      const code = context.code ?? fromError.code;
+      line(ops, { kind: 'fault', code, category: categoryOf(code, context.category), at: context.at ?? fromError.at,
+        commandId: context.commandId, correlationId: context.correlationId, callId: context.callId, attemptId: context.attemptId, method: context.method,
+        segment: context.segment, stack: fromError.stack }, 'high');
+    },
+    note(fields, priority = 'high') { line(ops, fields, priority); },
+    span(segment, ids, startedAt = now()) {
+      const spanId = randomBytes(6).toString('hex');
+      line(trace, { kind: 'span', segment, ...ids, result: 'started', spanId, readings: { startAt: startedAt } }, 'high');
+      let ended = false;
+      return {
+        spanId,
+        end(result = 'ok', extra = {}) {
+          const endAt = now();
+          if (ended) return endAt - startedAt;
+          ended = true;
+          line(trace, { kind: 'span', segment, ...ids, result, code: extra.code, spanId,
+            durationMs: endAt - startedAt, readings: { startAt: startedAt, endAt } }, 'high');
+          return endAt - startedAt;
+        },
+      };
+    },
+    mark(segment, ids, at = now()) {
+      line(trace, { kind: 'mark', segment, ...ids, readings: { at } }, 'high');
+    },
+    observe(method, durationMs, failed = false) { observe(method, durationMs, failed); },
+    takeMethodStats() { const taken = stats; stats = new Map(); return taken; },
+    async flush() { await Promise.all([ops.flush(), trace.flush()]); },
+    flushSync() { ops.flushSync(); trace.flushSync(); },
+  };
+}
+
+const safeBuild = (build: string) => cleanFields({ result: build }).result ?? 'unknown';
+
+// Code deep inside a process reports faults without threading a logger through
+// every call. Entry points install the process instance once.
+let installed: Diagnostics | undefined;
+export function installDiagnostics(diagnostics: Diagnostics) {
+  installed = diagnostics;
+  process.once('exit', () => diagnostics.flushSync());
+  return diagnostics;
+}
+export const processDiagnostics = () => installed;
+export function resetDiagnosticsForTest() { installed = undefined; perRoot.clear(); }
+
+// Worker threads and helpers that only know the instance root share one sink per
+// root, named after the process's own identity when it has one.
+const perRoot = new Map<string, Diagnostics>();
+export function diagnosticsFor(root: string) {
+  if (installed?.root === root) return installed;
+  let diagnostics = perRoot.get(root);
+  if (!diagnostics) {
+    diagnostics = createDiagnostics({ root, component: installed?.identity.component ?? 'engine', build: installed?.identity.build ?? 'unknown',
+      launchId: (installed?.identity.launchId ?? 'thread') + '.' + threadId });
+    perRoot.set(root, diagnostics);
+    process.once('exit', () => diagnostics!.flushSync());
+  }
+  return diagnostics;
+}
+
+// Replaces console.error at fault sites. Without an installed sink (unit tests,
+// bare scripts) the same whitelisted line goes to stderr so nothing is lost.
+export function fault(error: unknown, context: FaultContext = {}) {
+  if (installed) { installed.fault(error, context); return; }
+  const fromError = errorFields(error);
+  const code = context.code ?? fromError.code;
+  process.stderr.write(JSON.stringify(cleanFields({ kind: 'fault', code, category: categoryOf(code, context.category),
+    at: context.at ?? fromError.at, commandId: context.commandId, callId: context.callId, attemptId: context.attemptId,
+    method: context.method, segment: context.segment })) + '\n');
+}
+
+export function note(fields: LooseFields & { kind: LogFields['kind'] }, priority: Priority = 'high') {
+  if (installed) installed.note(fields, priority);
+}
+
+export function span(segment: string, ids: SpanIds, startedAt?: number): Span {
+  if (installed) return installed.span(segment, ids, startedAt);
+  return { spanId: '', end: () => 0 };
+}

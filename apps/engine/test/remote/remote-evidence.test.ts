@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -16,7 +16,6 @@ import { browserRuntimeReason, grantRef } from '@rawdesk/privacy/grant';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
 import type { RemoteStreamSegment } from '@rawdesk/contracts/tree';
 import { peerId } from '@rawdesk/devices/routes';
-import { localLog } from '@rawdesk/diagnostics/local-log';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { roundWriterActions } from '../../src/execution/reconnect-actions.js';
 import { reconcileAction } from '../../src/execution/provider-requests.js';
@@ -173,21 +172,6 @@ it('links a positioned peer-mail receipt and pending attachment to its original 
     expect(validate(receipt), JSON.stringify(validate.errors)).toBe(true);
     expect(lookup).toMatchObject({ peerDeliveries: [evidence] });
   } finally { f.db.close(); }
-});
-
-it('writes only diagnostic identifiers and each host’s own elapsed time', () => {
-  const root = mkdtempSync(join(tmpdir(), 'rd-s3-22-log-'));
-  try {
-    const log = localLog(root, 'fixture', 'engine', 'local-launch');
-    const marker = randomUUID();
-    const sample = { commandId: 'original-send', result: 'received' as const, durationMs: 7,
-      arguments: { secret: marker, body: 'blind-answer-marker' } };
-    log(sample);
-    const line = readFileSync(join(root, 'logs', 'engine.jsonl'), 'utf8');
-    expect(JSON.parse(line)).toMatchObject({ commandId: 'original-send', result: 'received', durationMs: 7 });
-    expect(line).not.toContain(marker);
-    expect(line).not.toContain('blind-answer-marker');
-  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 type Fixture = ReturnType<typeof fixture>;

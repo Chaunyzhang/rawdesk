@@ -9,6 +9,7 @@ import { broker } from './broker.js';
 import { captureAccountSample, samplingAccount, recheckAccountWake, type PeerAccountCheck, type OfficialObservation } from './account-recovery.js';
 import { budgetFor } from './round-config.js';
 import { intentRef, type MailIntent, type WakeRequest } from './wake.js';
+import { fault } from '@rawdesk/diagnostics/log';
 
 export function worldAccountProbes(options: Start, world: WorldAddress, db: DatabaseSync, commit: Commit, state: WriterState, committed: Pick<BroadcastChannel, 'postMessage'>) {
   const pending = new Map<string, Promise<OfficialObservation | undefined>>();
@@ -64,7 +65,7 @@ export function worldAccountProbes(options: Start, world: WorldAddress, db: Data
         });
       } while (observation.again);
     }
-    const work = drain().catch(error => { if (active()) console.error('Official account observation', error); });
+    const work = drain().catch(error => { if (active()) fault(error, { segment: 'account-observation', category: 'login' }); });
     roles.set(role.roleId, work);
     void work.finally(() => {
       observations.delete(attemptId);

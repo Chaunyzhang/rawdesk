@@ -15,6 +15,7 @@ import { holder } from './broker.js';
 import { closeProviderRequests } from './provider-requests.js';
 import { attemptRef, batchRef, handOverRef, intentRef, openInputRef, put, reconnectRef, wakeReturnedMail,
   type HandOver, type MailIntent, type RoundBatch } from './wake.js';
+import { fault } from '@rawdesk/diagnostics/log';
 
 // Why a local round's result went unrecorded. Kept for diagnosis; nobody is shown it.
 export const lostRoundRef = (attemptId: string) => ({ domain: 'execution.lostRound', id: attemptId });
@@ -150,7 +151,7 @@ export async function handOverAttempt(deps: HandOverDeps, attemptId: string) {
       });
     } catch (error) {
       if (state.closing || state.relinquished) return false;
-      console.error('Hand-over of', attemptId, 'waits: its process could not be stopped', error);
+      fault(error, { segment: 'hand-over-stop', callId: attemptId });
       commit('execution.processStopFailed', tx => {
         recordProcessStopFailed(tx, attemptId, error instanceof Error ? error.message : String(error));
       });
