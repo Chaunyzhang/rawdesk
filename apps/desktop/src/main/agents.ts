@@ -123,15 +123,37 @@ export async function agentLogins(instanceRoot: string): Promise<AgentLogin[]> {
   return logins;
 }
 
-// The models an agent offers for the instance's login, asked from the agent itself. Claude Code answers the
-// stream-json initialize handshake with the models its account can use; no message is sent, so nothing is billed.
-// Answers are kept ten minutes per executable and login directory; an agent that cannot be asked yields no models
-// (the UI then takes a typed model name). Codex and Antigravity are not asked yet.
+// The models an agent offers, as the engine asked the agent itself on its last find (agent-models.json: Codex
+// model/list, agy's model table, Claude's handshake). Like T3 Code, the list comes from the agent, not from us.
+// A login the engine has listed wins: one that is signed in first. Nothing listed yields no models.
+type TableModel = { model?: unknown; displayName?: unknown; aliases?: unknown; efforts?: unknown; isDefault?: unknown };
+type TableEntry = { driverId?: unknown; table?: { state?: unknown; models?: TableModel[] } };
+
+async function engineModels(instanceRoot: string, driverId: string): Promise<AgentModel[]> {
+  const read = await readFile(join(instanceRoot, 'agent-models.json'), 'utf8').catch(() => '');
+  let entries: TableEntry[] = [];
+  try { entries = Object.values((JSON.parse(read || '{}') as { entries?: Record<string, TableEntry> }).entries ?? {}); }
+  catch { return []; }
+  const listed = entries.find(e => e.driverId === driverId && e.table?.state === 'listed' && e.table.models?.length);
+  const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+  return (listed?.table?.models ?? []).flatMap(m => typeof m.model === 'string' && m.model ? [{
+    id: m.model,
+    name: typeof m.displayName === 'string' && m.displayName ? m.displayName : m.model,
+    aliases: strings(m.aliases),
+    efforts: strings(m.efforts),
+    recommended: m.isDefault === true,
+  }] : []);
+}
+
+// Claude Code's fallback when the engine has no list yet: it answers the stream-json initialize handshake with the
+// models its account can use; no message is sent, so nothing is billed. Answers are kept ten minutes per executable
+// and login directory.
 const modelTtl = 10 * 60_000;
 const modelCache = new Map<string, { at: number; models: Promise<AgentModel[]> }>();
 
 export async function agentModels(instanceRoot: string, driverId: string): Promise<AgentModel[]> {
-  if (driverId !== 'claude') return [];
+  const listed = await engineModels(instanceRoot, driverId);
+  if (listed.length || driverId !== 'claude') return listed;
   const document = await executionProfile(instanceRoot);
   // The engine's own find first (signed in before not signed in); the Stage-1 profile names one Claude Code login.
   const found = localAgents(document ?? {}).filter(a => a.driverId === driverId && a.state !== 'unavailable')
