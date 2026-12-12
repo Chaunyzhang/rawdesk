@@ -4,7 +4,7 @@ import type { InboxItem, SystemMessage } from '@rawdesk/contracts/owner';
 import type { BudgetSnapshot, OccupancyStatus } from '@rawdesk/contracts/round';
 import { adoptPreviews, agentLogin, desk, pickDirectory, reportFault, reportTiming, uploadPending, type PendingFile } from '../../shared/api/index.js';
 import type { PickedFolder } from './actions.js';
-import { emptyManage, position, worlds, type AgentSeat, type AgentSource, type ChatWorld, type ManageData, type OrgChartData, type Sending, type TemplateInfo, type TemplatePluginItem, type World } from './fixtures.js';
+import { emptyManage, position, worlds, type AccountSettings, type AgentSeat, type AgentSource, type ChatWorld, type ManageData, type OrgChartData, type Sending, type TemplateInfo, type TemplatePluginItem, type World } from './fixtures.js';
 import { permissionMode } from './permission-modes.js';
 import { rolePlacements } from './placement.js';
 import { effortName, harnessName } from './agents.js';
@@ -870,6 +870,15 @@ export class RealDesk {
   // ---------- 管理类：读（老板 2026-12-05：引擎支持的能力都要有界面可以操作） ----------
 
   /** 只读当前看得见的那一块：概况栏或岗位设置开着读这个岗位的派活、定时、历史；设置、业务设置开着读它们要的；用量页读预算 */
+  /** 自动换账号开关和各家账号（agents.accountSettings，老板 2026-12-12「1开关2跟orca」） */
+  private async readAccountSettings(company: CreatedOrganization) {
+    const x = await desk.harness().query({ method: 'agents.accountSettings', target: company.world, params: {} } as never);
+    if (x.ok) {
+      this.manage.accountSettings = x.value as AccountSettings;
+      delete this.manage.errors.accounts;
+    } else this.manage.errors.accounts = `无法读取账号：${errorText(x.error)}`;
+  }
+
   private async readManage(company: CreatedOrganization) {
     const r = this.route;
     const role = this.address(r.roleId);
@@ -916,6 +925,7 @@ export class RealDesk {
           m.folders = x;
         }),
       );
+      if (r.settings === 'agents') jobs.push(this.readAccountSettings(company));
     }
     // 公司设置（老板 2026-12-06 按主体分层）：基本要本机目录（挑默认目录），用量读预算，审批规则、修改记录打开时才读
     if (r.company) {
@@ -1502,6 +1512,15 @@ export class RealDesk {
           ? await this.command('organization', 'organization.update', company.world, { subject: engineSubject(op.subject), restoreVersion: op.version }, object?.version)
           : await this.command('organization', 'organization.reviseSettings', company.world, { subject: engineSubject(op.subject), restoreVersion: op.version }, object?.settingsVersion ?? 0);
         done = `已恢复到第 ${op.version} 版`;
+        break;
+      }
+      case 'accounts.configure': {
+        const x = await this.command('harness', 'agents.configureAccounts', company.world, op.params);
+        if (x.ok && x.value) this.manage.accountSettings = x.value as AccountSettings;
+        const p = op.params;
+        done = p.action === 'automatic' ? (p.enabled ? '已开启自动换账号' : '已关闭自动换账号')
+          : p.action === 'saveAgy' ? '已保存账号' : p.action === 'selectAgy' ? '已切换账号' : '已删除账号';
+        outcome = x;
         break;
       }
       case 'account.register': {

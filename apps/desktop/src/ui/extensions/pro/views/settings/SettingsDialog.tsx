@@ -175,6 +175,7 @@ function Accounts({ view }: { view: SettingsView }) {
   const icons = useAgentIcons();
   const check = useCheck();
   const [adding, setAdding] = useState<(typeof drivers)[number]>();
+  const [removing, setRemoving] = useState<{ id: string; name: string }>();
   const [configRef, setConfig] = useState('');
   const [authMode, setAuth] = useState<'subscription' | 'apiKey'>('subscription');
   const missing = configRef.trim() ? undefined : '请选择配置目录';
@@ -189,14 +190,39 @@ function Accounts({ view }: { view: SettingsView }) {
               <Entry
                 lead={<span className={styles['logo']}>{src ? <img src={src} alt="" /> : <Bot size={16} strokeWidth={1.75} />}</span>}
                 end={
-                  <Button variant="soft" onClick={() => setAdding(d)}>
-                    添加账号…
-                  </Button>
+                  d.value === 'agy' ? (
+                    // 照 Orca：agy 一台电脑只有一份登录，先在 agy 里登好，再存下来；切换就是换这份登录
+                    <Button variant="soft" onClick={() => act?.engine({ kind: 'accounts.configure', params: { action: 'saveAgy' } })}>
+                      保存当前账号
+                    </Button>
+                  ) : (
+                    <Button variant="soft" onClick={() => setAdding(d)}>
+                      添加账号…
+                    </Button>
+                  )
                 }
-                sub={mine.length ? undefined : '默认登录'}
+                sub={mine.length || (d.value === 'agy' && view.agyAccounts?.length) ? undefined : '默认登录'}
               >
                 {d.label}
               </Entry>
+              {d.value === 'agy' &&
+                (view.agyAccounts ?? []).map((a) => (
+                  <div key={a.id} className={styles['account']}>
+                    <span>{a.name}</span>
+                    {a.current ? (
+                      <Tag tone="ok">当前</Tag>
+                    ) : (
+                      <span className={styles['accountActions']}>
+                        <Button variant="soft" onClick={() => act?.engine({ kind: 'accounts.configure', params: { action: 'selectAgy', id: a.id } })}>
+                          切换
+                        </Button>
+                        <Button variant="soft" onClick={() => setRemoving(a)}>
+                          删除
+                        </Button>
+                      </span>
+                    )}
+                  </div>
+                ))}
               {mine.map((a) => (
                 <div key={a.accountRef} className={styles['account']}>
                   <span>{a.accountRef}</span>
@@ -207,6 +233,35 @@ function Accounts({ view }: { view: SettingsView }) {
           );
         })}
       </Block>
+      <Block title="自动换账号">
+        {view.autoSwitch === undefined ? (
+          <Problem text={view.errors.accounts ?? '无法读取账号'} />
+        ) : (
+          <Entry
+            end={
+              <Switch
+                checked={view.autoSwitch}
+                label="额度用完时自动换账号"
+                onChange={(enabled) => act?.engine({ kind: 'accounts.configure', params: { action: 'automatic', enabled } })}
+              />
+            }
+          >
+            额度用完时自动换账号
+          </Entry>
+        )}
+      </Block>
+      <Ask
+        open={!!removing}
+        title={`删除 ${removing?.name ?? ''}？`}
+        confirm="删除"
+        onClose={() => setRemoving(undefined)}
+        onConfirm={() => {
+          if (removing) act?.engine({ kind: 'accounts.configure', params: { action: 'deleteAgy', id: removing.id } });
+          setRemoving(undefined);
+        }}
+      >
+        {null}
+      </Ask>
       {/* 登记账号是一个小弹窗（和 CSS 版一样），不在卡里就地展开 */}
       <Ask
         open={!!adding}

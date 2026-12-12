@@ -601,6 +601,8 @@ export interface ManageData {
   businessBudgets: Map<string, BudgetSnapshot>;
   /** 这次登记过的账号（接口查不到已登记的账号，Chaunyzhang/rawdesk#7） */
   accounts: { accountRef: string; driverId: string; configRef: string; authMode: string }[];
+  /** agents.accountSettings：额度用完自动换账号的开关和各家账号（agy 是存下来的多个登录）；设置开着 Agent 登录时读 */
+  accountSettings?: AccountSettings;
   /** occupancy.recoveryStatus 的 blockers：这一轮还活着的资源（子 Agent 要从这里拿编号和父轮），按岗位 */
   live: Map<string, LiveResource[]>;
   /** 可用组织模板（tools.call templates.list）；undefined 表示尚未加载 */
@@ -612,7 +614,13 @@ export interface ManageData {
   /** 各组织的组织图（tools.call templates.orgChart），按 orgId */
   orgCharts: Map<string, OrgChartData>;
   /** 读不出来的原因（一句人话），按区块 */
-  errors: Partial<Record<'rules' | 'grants' | 'budget' | 'runtime' | 'notifications' | 'wakes' | 'revisions' | 'plugins' | 'templates', string>>;
+  errors: Partial<Record<'accounts' | 'rules' | 'grants' | 'budget' | 'runtime' | 'notifications' | 'wakes' | 'revisions' | 'plugins' | 'templates', string>>;
+}
+
+/** 引擎 agents.accountSettings 的结果（引擎 #73） */
+export interface AccountSettings {
+  automaticAccountSwitching: boolean;
+  accounts: { driverId: string; id: string; paused: boolean; configRef?: string; email?: string; current?: boolean }[];
 }
 
 export const emptyManage = (): ManageData => ({

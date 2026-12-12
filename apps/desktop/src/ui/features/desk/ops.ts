@@ -80,6 +80,8 @@ export type EngineOp =
   | { kind: 'skill.install'; roleId: string; rootId: string; relativePath: string }
   // 设置
   | { kind: 'account.register'; driverId: string; configRef: string; authMode: 'subscription' | 'apiKey' }
+  /** agents.configureAccounts：自动换账号开关、保存 / 切换 / 删除 agy 账号（引擎 #73） */
+  | { kind: 'accounts.configure'; params: { action: 'automatic'; enabled: boolean } | { action: 'saveAgy' } | { action: 'selectAgy' | 'deleteAgy'; id: string } }
   | { kind: 'notifications'; enabled: boolean; sound: boolean }
   | { kind: 'company.rename'; name: string }
   | { kind: 'company.office'; office: WorkspaceRef }

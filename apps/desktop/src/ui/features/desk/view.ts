@@ -2039,11 +2039,15 @@ export interface SettingsView {
   folders: FolderView[];
   /** Agent 登录 */
   accounts: { accountRef: string; driver: string; configRef: string; authMode: string }[];
+  /** 额度用完自动换账号（默认关）；读不到时没有 */
+  autoSwitch?: boolean;
+  /** 存下来的 agy 账号（照 Orca：一台电脑一份 agy 登录，切换就是换这份登录）；current 是 agy 现在登着的那个 */
+  agyAccounts?: { id: string; name: string; current: boolean }[];
   /** 模板插件列表（plugins.list 里 kind === 'template' 的项） */
   templates: TemplatePluginItem[];
   pluginsLoaded: boolean;
   pluginErrors: PluginScanError[];
-  errors: Partial<Record<'runtime' | 'notifications' | 'plugins', string>>;
+  errors: Partial<Record<'runtime' | 'notifications' | 'plugins' | 'accounts', string>>;
 }
 
 /**
@@ -2084,6 +2088,8 @@ export function settingsView(w: World): SettingsView {
     ...(m?.notifications ? { notifications: m.notifications.settings } : {}),
     folders: foldersOf(w),
     accounts: (m?.accounts ?? []).map((a) => ({ accountRef: a.accountRef, driver: a.driverId, configRef: a.configRef, authMode: a.authMode === 'apiKey' ? 'API 密钥' : '订阅' })),
+    ...(m?.accountSettings ? { autoSwitch: m.accountSettings.automaticAccountSwitching } : {}),
+    agyAccounts: (m?.accountSettings?.accounts ?? []).filter((a) => a.driverId === 'agy').map((a, i) => ({ id: a.id, name: a.email ?? `账号 ${i + 1}`, current: a.current === true })),
     templates: (m?.plugins ?? []).filter((p) => p.kind === 'template'),
     pluginsLoaded: m?.plugins !== undefined,
     pluginErrors: m?.pluginErrors ?? [],
@@ -2091,6 +2097,7 @@ export function settingsView(w: World): SettingsView {
       ...(m?.errors.runtime ? { runtime: m.errors.runtime } : {}),
       ...(m?.errors.notifications ? { notifications: m.errors.notifications } : {}),
       ...(m?.errors.plugins ? { plugins: m.errors.plugins } : {}),
+      ...(m?.errors.accounts ? { accounts: m.errors.accounts } : {}),
     },
   };
 }

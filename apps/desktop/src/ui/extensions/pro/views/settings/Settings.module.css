@@ -290,6 +290,13 @@
   font-size: var(--p-t-ui);
 }
 
+/* 存下来的 agy 账号那一行：切换、删除靠右 */
+.accountActions {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
 /* 表单：和上面的设置行一样，每行（按钮那行也算）至少 44 高、上下留 8、行间一道细线；按钮那行靠右 */
 .form {
   display: flex;
