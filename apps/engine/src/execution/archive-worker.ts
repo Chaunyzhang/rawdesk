@@ -1,18 +1,23 @@
+import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { CommandHandler } from '@rawdesk/command-runtime/execute';
-import type { AuthenticatedCaller, DomainChanges } from '@rawdesk/command-runtime/ports';
-import type { Receipt, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { repairArchivedMembers } from '@rawdesk/command-runtime/organization-commands';
+import type { AuthenticatedCaller, DomainChanges, TransactionReader, VersionedRow } from '@rawdesk/command-runtime/ports';
+import type { Receipt, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { occupancyOf } from '@rawdesk/occupancy/close-worker';
+import { organizationWorker } from '@rawdesk/organization/relations';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
+import type { Commit } from '../runtime/writer-commands.js';
 import { placementRunner } from './handoff-worker.js';
 
-function combine(first: DomainChanges, second: DomainChanges): DomainChanges {
+function combine(changes: DomainChanges[]): DomainChanges {
   return {
-    rows: [...first.rows ?? [], ...second.rows ?? []],
-    deletes: [...first.deletes ?? [], ...second.deletes ?? []],
-    events: [...first.events ?? [], ...second.events ?? []],
-    outbox: [...first.outbox ?? [], ...second.outbox ?? []],
-    outboxDeletes: [...first.outboxDeletes ?? [], ...second.outboxDeletes ?? []],
-    reviewedMail: [...first.reviewedMail ?? [], ...second.reviewedMail ?? []],
+    rows: changes.flatMap(change => change.rows ?? []),
+    deletes: changes.flatMap(change => change.deletes ?? []),
+    events: changes.flatMap(change => change.events ?? []),
+    outbox: changes.flatMap(change => change.outbox ?? []),
+    outboxDeletes: changes.flatMap(change => change.outboxDeletes ?? []),
+    reviewedMail: changes.flatMap(change => change.reviewedMail ?? []),
   };
 }
 
@@ -29,27 +34,41 @@ export function archiveWorkerHandler(archive: CommandHandler, close: CommandHand
     decide(tx, command, caller) {
       const archived = archive.decide(tx, command, caller);
       if ('error' in archived) return archived;
-      const subject = command.params?.subject as { kind?: unknown; id?: unknown } | undefined;
-      const worker = subject?.kind === 'role' && typeof subject.id === 'string'
-        ? tx.readRow({ domain: 'organization.worker', id: subject.id })?.value as { role?: RoleAddress; archived?: boolean } | undefined
-        : undefined;
-      if (!worker || worker.archived || !worker.role) return archived;
-      const closed = close.decide(tx, {
-        protocolMajor: command.protocolMajor,
-        commandId: command.commandId,
-        method: 'occupancy.close',
-        target: worker.role,
-        params: {},
-      }, caller);
-      if ('error' in closed) return closed;
-      return {
-        status: archived.status,
-        result: archived.result,
-        ...(closed.actionId !== undefined && { actionId: closed.actionId }),
-        changes: combine(archived.changes, closed.changes),
-      };
+      const changes = [archived.changes];
+      const staged = new Map<string, VersionedRow>();
+      const view: TransactionReader = { ...tx, readRow: ref => staged.get(ref.domain + '\0' + ref.id) ?? tx.readRow(ref) };
+      let actionId: string | undefined;
+      for (const { ref, expectedVersion, next } of archived.changes.rows ?? []) {
+        if (ref.domain !== 'organization.role' || !next.value.archived || expectedVersion === undefined) continue;
+        const target = { ...tx.world, roleId: ref.id };
+        const worker = organizationWorker(tx, ref.id);
+        const { current } = occupancyOf(tx, target, false);
+        if (worker?.archived || (!worker && !current?.sessionId)) continue;
+        const closed = close.decide(view, {
+          protocolMajor: command.protocolMajor, commandId: command.commandId, method: 'occupancy.close', target,
+          ...(worker ? { params: {} } : { expectedVersion, params: { kind: 'placement', occupancyGeneration: current?.occupancyGeneration } }),
+        }, caller);
+        if ('error' in closed) return closed;
+        actionId ??= closed.actionId;
+        changes.push(closed.changes);
+        for (const row of closed.changes.rows ?? []) staged.set(row.ref.domain + '\0' + row.ref.id, row.next);
+      }
+      return actionId ? { ...archived, actionId, changes: combine(changes) } : archived;
     },
   };
+}
+
+export function repairArchivedOrganizations(commit: Commit, actor: AuthenticatedCaller, placementHandlers: object) {
+  const runner = placementRunner(placementHandlers);
+  if (!runner) throw new Error('Placement execution runner is unavailable');
+  const handler = archiveWorkerHandler(repairArchivedMembers, runner.closeHandler);
+  return commit('organization.repairArchive', tx => {
+    const decision = handler.decide(tx, { protocolMajor: 1, method: 'organization.archive', commandId: randomUUID(),
+      target: tx.world, params: {} }, actor);
+    if ('error' in decision) return decision;
+    if (decision.changes.rows?.length) tx.apply(decision.changes);
+    return undefined;
+  });
 }
 
 export function archiveClosesWorker(

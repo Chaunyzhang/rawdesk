@@ -354,7 +354,7 @@ const descriptions: Record<string, string> = {
   'occupancy.close': '收回你派出的临时岗：它交了货、不再需要时调用。target 填它的岗位地址（assignments_delegate 回执里的 result.worker，或 organization_spawn_worker 回执里的 result.role），' +
     'params 填 {}，不用填 expectedVersion，引擎按它现在的状态收回。收回后它退出所在的群，再给它发信会被退回；对话和做过的事都留档。' +
     '结束常驻岗位当前的工位才用 params {"kind":"placement","occupancyGeneration":当前代数}，并填 expectedVersion。',
-  'organization.archive': '归档节点或岗位，历史保留。target 用当前世界的地址，params 示例 {"subject":{"kind":"role","id":"岗位ID"}}，' +
+  'organization.archive': '归档组织（org）、节点（node）或岗位（role），历史保留。归档组织或节点会同时归档全部下级节点和岗位。target 用当前世界的地址，params 示例 {"subject":{"kind":"role","id":"岗位ID"}}，' +
     'expectedVersion 填 subject 当前版本。归档还没收回的临时岗就是收回它，和 occupancy_close 一样。',
   'inbox.ask': '需要老板拿主意、做选择或拍板的唯一提问方式（用提问卡，不用厂商自带提问框）。target 可不填（默认填当前岗位自己的地址 {deviceId,instanceId,worldId,roleId}）。' +
     'params 必填：itemId（卡片唯一ID）、messageId（附带消息唯一ID）、conversationId（问老板填 "owner/<你的roleId>"，如 "owner/raw"，或填你已加入的群聊会话ID）、' +
