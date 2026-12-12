@@ -307,6 +307,8 @@
 
 ## 5. Interaction
 
+- 侧栏与架构页（基础版与 Pro）：世界直属只显示无组织、无节点归属的岗位。所属组织已归档、缺失或节点链无效时，隐藏该岗位和它派出的临时 Worker，不改引擎数据。
+
 - 交互状态表（LAY-2、LAY-3、LAY-5、IX-8、IX-9）：
 
 | 对象 / 部件 | 操作 | 状态（hover / focus / loading / empty / error / permission / offline …） | 反馈与落位 | 截图画面名 |

@@ -10,6 +10,7 @@ import type { AssignmentView } from '@rawdesk/contracts/work';
 import type { AgentSeat, AgentSource, ChatWorld, OrgChartRoleNode, PermissionMode, TemplateInfo, TemplateNodeKindInfo, TemplatePluginItem, TemplateRoleKindInfo, World } from './fixtures.js';
 import { repeats, type Repeat } from './ops.js';
 import { nodeOf } from './scope.js';
+import { rolePlacements } from './placement.js';
 import { isThinking, toolInput, workText } from './work-text.js';
 import { dispatchReceiptsIn, type DispatchReceipt, type RoleNotReadyReason } from './dispatch.js';
 import { isGlobalSystemKind, isRoleSystemKind, isSystemKind, isSystemMessageOpen } from './system-item.js';
@@ -243,22 +244,10 @@ function ownerOf(w: Pick<World, 'workers'>, roleId: string): string {
 
 /**
  * 一个人在侧栏哪一层（老板 2026-12-06）：组织岗位是那个组织，临时 Worker 算派它的岗位所在组织，
- * 世界级（如 RAW，和组织已归档的）是 undefined，即首页。
+ * 世界级（如 RAW）是 undefined，即首页。
  */
 export function levelOf(w: Pick<World, 'organization' | 'workers'>, roleId: string): string | undefined {
-  const structure = w.organization.worlds[0]?.structure;
-  const objects = structure?.objects ?? [];
-  const activeOrgIds = new Set((structure?.orgs ?? []).filter((o) => !o.archived).map((o) => o.id));
-  const owner = ownerOf(w, roleId);
-  const roleObj = objects.find((o) => o.subject.kind === 'role' && o.subject.id === owner);
-  if (roleObj?.orgId && activeOrgIds.has(roleObj.orgId)) return roleObj.orgId;
-  const placedNodeId = roleObj?.nodeId ?? nodeOf(roleObj?.values.executionScope);
-  if (placedNodeId) {
-    const nodeObj = objects.find((o) => o.subject.kind === 'node' && o.subject.id === placedNodeId && !o.archived);
-    if (nodeObj?.orgId && activeOrgIds.has(nodeObj.orgId)) return nodeObj.orgId;
-    if (nodeObj && !nodeObj.orgId) return nodeObj.subject.id;
-  }
-  return undefined;
+  return rolePlacements(w.organization.worlds[0]).roleGroupOf.get(ownerOf(w, roleId));
 }
 
 /** 组织在已安装模板里声明的层级链接种类（来自 templates.orgChart）；模板未安装或未声明时为空 */
@@ -279,30 +268,9 @@ export function sidebarView(w: World, level?: string): SidebarView {
   const worldSnap = w.organization.worlds[0];
   const objects = worldSnap?.structure?.objects ?? [];
   const activeOrgs = (worldSnap?.structure?.orgs ?? []).filter((o) => !o.archived);
-  const activeOrgIds = new Set(activeOrgs.map((o) => o.id));
   const activeNodes = objects.filter((o) => o.subject.kind === 'node' && !o.archived);
-  const nodeById = new Map(activeNodes.map((n) => [n.subject.id, n]));
-  const roleObjById = new Map(objects.filter((o) => o.subject.kind === 'role').map((o) => [o.subject.id, o]));
+  const { roleObjById, roleGroupOf, roleNodeOf } = rolePlacements(worldSnap);
   const view = (id: string, name: string): RoleView => ({ id, name, status: agentStatus(w.occupancy.get(id)) });
-
-  const roleNodeOf = new Map<string, string | undefined>();
-  const roleGroupOf = new Map<string, string | undefined>();
-  for (const o of roleObjById.values()) {
-    const explicitNode = o.nodeId ? nodeById.get(o.nodeId) : undefined;
-    const scopeNodeId = nodeOf(o.values.executionScope);
-    const scopeNode = scopeNodeId ? nodeById.get(scopeNodeId) : undefined;
-    const placedNode = explicitNode ?? scopeNode;
-    roleNodeOf.set(o.subject.id, placedNode?.subject.id);
-    if (o.orgId && activeOrgIds.has(o.orgId)) {
-      roleGroupOf.set(o.subject.id, o.orgId);
-    } else if (placedNode?.orgId && activeOrgIds.has(placedNode.orgId)) {
-      roleGroupOf.set(o.subject.id, placedNode.orgId);
-    } else if (placedNode && !placedNode.orgId) {
-      roleGroupOf.set(o.subject.id, placedNode.subject.id);
-    } else {
-      roleGroupOf.set(o.subject.id, undefined);
-    }
-  }
 
   const dispatched = new Map<string, number>();
   for (const x of w.workers.workers) if (!x.worker.archived) dispatched.set(x.worker.initiatorRole.roleId, (dispatched.get(x.worker.initiatorRole.roleId) ?? 0) + 1);
@@ -344,10 +312,10 @@ export function sidebarView(w: World, level?: string): SidebarView {
 
   // 临时 Worker 在引擎的岗位表里也有一条（5815fe8 实测：RAW 派出的 Worker 在 roles 里）：只画在“临时 Worker”下，不再当正式岗位画一遍（老板 2026-12-08：“出现两个……选中也是同时选中两个”）
   const workerIds = new Set(w.workers.workers.map((x) => x.worker.role.roleId));
-  const ids = roles.map((r) => r.address.roleId).filter((id) => !workerIds.has(id));
+  const ids = [...roleGroupOf.keys()].filter((id) => !workerIds.has(id));
   // 临时 Worker 按派它的正式岗位分到世界级或某个组织；引擎没单独给 Worker 的状态时用列表里带的
   const workers = w.workers.workers
-    .filter((x) => !x.worker.archived)
+    .filter((x) => !x.worker.archived && roleGroupOf.has(ownerOf(w, x.worker.role.roleId)))
     .map((x) => {
       const id = x.worker.role.roleId;
       const harness = harnessName(w, id);
@@ -363,7 +331,7 @@ export function sidebarView(w: World, level?: string): SidebarView {
       return { row: item, group: roleGroupOf.get(ownerOf(w, id)) };
     });
 
-  const here = levelOf(w, w.chat.roleId);
+  const here = roleGroupOf.get(ownerOf(w, w.chat.roleId));
   const top = ids.filter((id) => roleGroupOf.get(id) === undefined).map((id) => row(id, 0));
 
   const orgGroups: OrgGroup[] = activeOrgs.map((o) => {
@@ -3053,7 +3021,7 @@ export function orgView(w: World): OrgView {
     top: s.top.map(strip),
     orgs,
     workers: w.workers.workers
-      .filter((x) => !x.worker.archived)
+      .filter((x) => !x.worker.archived && roleById.has(ownerOf(w, x.worker.role.roleId)))
       .map((x) => {
         const harness = harnessName(w, x.worker.role.roleId) ?? harnessOf(x.worker.initiatorRole.roleId);
         const defaultHelperRoleId = roleById.get(ownerOf(w, x.worker.role.roleId))?.defaultHelperRoleId;

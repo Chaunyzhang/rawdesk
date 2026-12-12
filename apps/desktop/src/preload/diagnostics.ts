@@ -5,7 +5,7 @@ export const diagnosticsChannels = { report: 'diagnostics:report' } as const;
 export const diagnosticsGlobal = 'rawdeskDiagnostics';
 
 export type DiagnosticsReport =
-  | { kind: 'fault'; code: string; stack?: string; segment?: string; commandId?: string; method?: string }
+  | { kind: 'fault'; code: string; stack?: string; segment?: string; commandId?: string; correlationId?: string; method?: string }
   | { kind: 'timing'; segment: string; durationMs: number; result?: string; commandId?: string };
 
 export interface DiagnosticsApi {

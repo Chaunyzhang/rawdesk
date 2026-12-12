@@ -110,7 +110,7 @@ export function rendererReport(report: unknown) {
   if (value.kind === 'fault') {
     const category = faultCategories.includes(value.category as FaultCategory) ? value.category as FaultCategory : undefined;
     diagnostics.fault({ code: text('code') ?? 'RENDERER_ERROR', stack: text('stack') }, {
-      ...(text('code') && { code: text('code')! }), ...(category && { category }), commandId: text('commandId'),
+      ...(text('code') && { code: text('code')! }), ...(category && { category }), commandId: text('commandId'), correlationId: text('correlationId'),
       ...(text('segment') && { segment: 'renderer.' + text('segment') }), ...(text('method') && { method: text('method')! }),
     });
   } else if (value.kind === 'timing' && typeof value.durationMs === 'number' && Number.isFinite(value.durationMs) && text('segment')) {

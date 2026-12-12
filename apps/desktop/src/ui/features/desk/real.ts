@@ -6,6 +6,7 @@ import { adoptPreviews, agentLogin, desk, pickDirectory, reportFault, reportTimi
 import type { PickedFolder } from './actions.js';
 import { emptyManage, position, worlds, type AgentSeat, type AgentSource, type ChatWorld, type ManageData, type OrgChartData, type Sending, type TemplateInfo, type TemplatePluginItem, type World } from './fixtures.js';
 import { permissionMode } from './permission-modes.js';
+import { rolePlacements } from './placement.js';
 import { effortName, harnessName } from './agents.js';
 import { errorText, repeats, type EngineOp, type Notice, type Repeat, type Subject } from './ops.js';
 import { analyzeSubagents, DEFAULT_NODE_KIND_LABEL, hierarchyEdges, permissionAnswers, permissionAsk, relayOf } from './view.js';
@@ -221,6 +222,16 @@ export class RealDesk {
     );
   }
 
+  private hiddenRoles = new Set<string>();
+
+  private checkPlacements(company: CreatedOrganization) {
+    const { invalid } = rolePlacements(company);
+    for (const [roleId, code] of invalid) {
+      if (!this.hiddenRoles.has(roleId)) reportFault({ code }, 'orphanRole', { correlationId: roleId });
+    }
+    this.hiddenRoles = new Set(invalid.keys());
+  }
+
   private take(company: CreatedOrganization | undefined) {
     this.company = company;
     if (!company) {
@@ -228,6 +239,7 @@ export class RealDesk {
       this.changed();
       return;
     }
+    this.checkPlacements(company);
     this.world.organization = { worlds: [company] };
     if (!this.route.roleId) this.route = this.levels.follow(this.route, { roleId: company.roles[0]?.address.roleId ?? '' }, this.world);
     this.phase = { kind: 'ready' };
@@ -408,6 +420,7 @@ export class RealDesk {
     const mine = snapshot.worlds.find((c) => c.world.worldId === company.world.worldId);
     if (!mine) return;
     this.company = mine;
+    this.checkPlacements(mine);
     this.world.organization = { ...snapshot, worlds: [mine] };
   }
 

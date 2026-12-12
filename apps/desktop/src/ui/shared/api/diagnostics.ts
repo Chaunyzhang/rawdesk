@@ -11,12 +11,13 @@ function send(report: Report) {
 }
 
 /** 一次出错：错误码取 error.code，没有就取类型名；消息不送 */
-export function reportFault(error: unknown, segment: string, ids: { commandId?: string; method?: string } = {}) {
+export function reportFault(error: unknown, segment: string, ids: { commandId?: string; correlationId?: string; method?: string } = {}) {
   const value = error as { code?: unknown; name?: unknown; stack?: unknown; error?: { code?: unknown } } | null;
   const code = typeof value?.error?.code === 'string' ? value.error.code
     : typeof value?.code === 'string' ? value.code : typeof value?.name === 'string' ? value.name : 'RENDERER_ERROR';
   send({ kind: 'fault', code, segment, ...(typeof value?.stack === 'string' && { stack: value.stack }),
-    ...(ids.commandId && { commandId: ids.commandId }), ...(ids.method && { method: ids.method }) });
+    ...(ids.commandId && { commandId: ids.commandId }), ...(ids.correlationId && { correlationId: ids.correlationId }),
+    ...(ids.method && { method: ids.method }) });
 }
 
 /** 一段耗时：从点下到看见结果，或首轮读的一项 */
