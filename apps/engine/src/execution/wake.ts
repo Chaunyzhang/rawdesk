@@ -246,7 +246,7 @@ export const inFlightMailboxSql = `SELECT m.value_json AS mail, d.value_json AS 
     AND d.value_json ->> '$.status' <> 'consumed'
     AND ${offeredToMatchesSql("d.value_json ->> '$.recipient")}
     AND NOT EXISTS (SELECT 1 FROM current_rows i WHERE i.domain='execution.mailInput' AND i.id=d.id
-      AND i.value_json ->> '$.attemptId' IS NOT NULL)
+      AND (i.value_json ->> '$.attemptId' IS NOT NULL OR i.value_json ->> '$.waiting'=1))
   ORDER BY m.commit_sequence, m.id`;
 
 export const roleAttemptsSql = `SELECT value_json FROM current_rows
@@ -688,7 +688,9 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   if (summary) rowsToWrite.push(rowWrite(summaryRef(round.role), { ...summary, phase: 'opening', attemptId: round.attemptId,
     writeUntil: request.summary!.nowMs + summaryWriteMs }));
   for (const message of mail) {
-    rowsToWrite.push(rowWrite(inputRef(deliveryRef(message.messageId, round.role.roleId)), { attemptId: round.attemptId }));
+    const ref = inputRef(deliveryRef(message.messageId, round.role.roleId));
+    const failures = tx.readRow(ref)?.value.rateFailures;
+    rowsToWrite.push(rowWrite(ref, { attemptId: round.attemptId, ...(typeof failures === 'number' && { rateFailures: failures }) }));
   }
   if (marker && selectedEntries.some(entry => entry.wakes)) {
     rowsToWrite.push(rowWrite(mailWakeupRef(round.role), { ...marker.value, status: 'inRound' }));

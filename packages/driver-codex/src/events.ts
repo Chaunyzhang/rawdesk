@@ -176,6 +176,9 @@ export function turnObservations(method: string, p: Fields, binding: TurnBinding
       const e = fields(turn.error);
       report.error = { code: e.codexErrorInfo === 'unauthorized' ? 'ACCOUNT_LOGIN_REQUIRED'
         : e.codexErrorInfo === 'usageLimitExceeded' ? 'ACCOUNT_QUOTA_EXHAUSTED' : 'VENDOR_ERROR',
+        ...(e.codexErrorInfo === 'responseTooManyRequests' || e.codexErrorInfo === 'rateLimitExceeded' || e.httpStatusCode === 429
+          ? { rateLimited: true } : {}),
+        ...(typeof e.retryAtMs === 'number' && Number.isSafeInteger(e.retryAtMs) && e.retryAtMs > 0 && e.retryAtMs <= 8640000000000000 && { retryAtMs: e.retryAtMs }),
         evidenceLevel: 'direct', vendorReason: typeof e.message === 'string' && e.message ? e.message : JSON.stringify(e) };
     }
     reports.push(report);

@@ -34,9 +34,9 @@ const publisher: AuthenticatedCaller = { ...owner, principal: 'role', subjectId:
 const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
 const control = { address: world, controlId: 'desktop', publicKey };
 const budget = createBudgetPort();
-const units: AccountUnits = () => ({ worldCurrency: 'USD', creditsCurrency: 'CREDIT' });
+const units: AccountUnits = () => ({ worldCurrency: 'USD' });
 const money: LedgerScope = { kind: 'accountMoney', scopeId: 'account', currency: 'USD' };
-const credits: LedgerScope = { kind: 'accountCredits', scopeId: 'account', currency: 'CREDIT' };
+
 const business: LedgerScope = { kind: 'node', scopeId: 'books', currency: 'USD' };
 const global: LedgerScope = { kind: 'world', scopeId: world.worldId, currency: 'USD' };
 const envelope = { protocolMajor: 1, target: world };
@@ -60,7 +60,7 @@ function transaction<T>(writer: TransactionPort, run: (tx: WriteTransaction) => 
   return result;
 }
 
-it('keeps business and two window ledgers writable alongside both account limits', () => {
+it('keeps business and two window ledgers writable alongside the account money limit', () => {
   const directory = mkdtempSync(join(tmpdir(), 'rawdesk-accounting-'));
   const path = join(directory, 'world.sqlite');
   let db: DatabaseSync | undefined;
@@ -76,10 +76,8 @@ it('keeps business and two window ledgers writable alongside both account limits
     };
     const writer = worldTransactions(db, world);
     for (const [i, scope] of oldScopes.entries()) expect(oldLimit(writer, scope, 0, 100 + i)).toMatchObject({ status: 'applied' });
-    for (const scope of [money, credits]) {
-      const command = signedLimit(writer, { scope, limit: 2_000_000 }, 0, scope.kind);
-      expect(executeAccountingLimit(writer, command, owner, control, budget, units)).toMatchObject({ status: 'applied' });
-    }
+    const command = signedLimit(writer, { scope: money, limit: 2_000_000 }, 0, money.kind);
+    expect(executeAccountingLimit(writer, command, owner, control, budget, units)).toMatchObject({ status: 'applied' });
     for (const [i, scope] of oldScopes.entries()) {
       expect(transaction(writer, tx => readLedger(tx, scope).value)).toMatchObject({ scope, limit: 100 + i, limitVersion: 1 });
       expect(oldLimit(writer, scope, 1, 200 + i)).toMatchObject({ status: 'applied', result: { version: 2 } });
@@ -91,76 +89,61 @@ it('keeps business and two window ledgers writable alongside both account limits
     expect(snapshot.node?.limit).toBe(200);
     expect(snapshot.accountWindows.map(w => w.limit).sort()).toEqual([202, 203]);
     expect(snapshot).not.toHaveProperty('accountCredits');
-    expect(rows.filter(r => r.ref.domain === 'budget.ledger')).toHaveLength(6);
-    for (const scope of [money, credits]) {
-      expect(transaction(writer, tx => readLedger(tx, scope).value)).toMatchObject({ scope, limit: 2_000_000, limitVersion: 1 });
-    }
+    expect(rows.filter(r => r.ref.domain === 'budget.ledger')).toHaveLength(5);
+    expect(transaction(writer, tx => readLedger(tx, money).value)).toMatchObject({ scope: money, limit: 2_000_000, limitVersion: 1 });
   } finally {
     db?.close();
     rmSync(directory, { recursive: true, force: true });
   }
 });
 
-it('binds the credits flag, amount, unit, account and rule version to a single audited owner decision', () => {
+it('binds the amount, unit, account and rule version to a single audited owner decision', () => {
   const db = borrowMemoryDb(world);
   try {
     const writer = worldTransactions(db, world);
-    const rule = (creditsEnabled?: boolean): BudgetLimit => ({ scope: credits, limit: 500, ...(creditsEnabled !== undefined && { creditsEnabled }) });
+    const rule: BudgetLimit = { scope: money, limit: 500 };
     const submit = (cmd: AccountingRequest<'budget.setLimit'>, readUnits = units) => executeAccountingLimit(writer, cmd, owner, control, budget, readUnits);
-    const first = signedLimit(writer, rule(), 0, 'default');
-    const other = { ...rule(), scope: { ...credits, scopeId: 'other' } };
+    const first = signedLimit(writer, rule, 0, 'default');
+    const other = { ...rule, scope: { ...money, scopeId: 'other' } };
     expect(submit({ ...first, commandId: 'changed-target', params: { ...first.params, limit: other } }))
       .toMatchObject({ error: { code: 'ACCESS_DENIED', location: 'owner.challenge.operation' } });
     expect(submit(first)).toMatchObject({ status: 'applied', result: { version: 1 } });
-    const target = limitTarget(credits);
-    expect(target.targetId).toBe('budget.limit:accountCredits:account');
-    expect(limitTarget(money).targetId).toBe('budget.limit:accountMoney:account');
+    const target = limitTarget(money);
+    expect(target.targetId).toBe('budget.limit:accountMoney:account');
     const stored = () => transaction(writer, tx => tx.readRow(target.row))!;
-    expect(stored().value.creditsEnabled).toBe(false);
-
-    const enable = signedLimit(writer, rule(true), 1, 'enable');
-    const stale = signedLimit(writer, rule(false), 1, 'stale');
-    for (const [i, changed] of [rule(false), { ...rule(true), limit: 501 }, { ...rule(true), scope: { ...credits, currency: 'USD' } }].entries()) {
-      expect(submit({ ...enable, commandId: 'tampered/' + i, params: { ...enable.params, limit: changed } }))
+    const raise = signedLimit(writer, { ...rule, limit: 600 }, 1, 'raise');
+    const stale = signedLimit(writer, rule, 1, 'stale');
+    for (const [i, changed] of [{ ...rule, limit: 501 }, { ...rule, scope: { ...money, currency: 'EUR' } }].entries()) {
+      expect(submit({ ...raise, commandId: 'tampered/' + i, params: { ...raise.params, limit: changed } }))
         .toMatchObject({ error: { code: 'ACCESS_DENIED' } });
     }
-    expect(executeAccountingLimit(writer, enable, publisher, undefined, budget, units)).toMatchObject({ error: { code: 'ACCESS_DENIED' } });
-    const enabled = submit(enable);
-    expect(enabled).toMatchObject({ status: 'applied', result: { version: 2 } });
-    expect(submit(enable)).toEqual(enabled);
+    expect(executeAccountingLimit(writer, raise, publisher, undefined, budget, units)).toMatchObject({ error: { code: 'ACCESS_DENIED' } });
+    const raised = submit(raise);
+    expect(raised).toMatchObject({ status: 'applied', result: { version: 2 } });
+    expect(submit(raise)).toEqual(raised);
     expect(submit(stale)).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
-    const unitConflict = signedLimit(writer, { ...rule(true), scope: { ...credits, currency: 'EUR' } }, 2, 'unit');
-    expect(submit(unitConflict)).toMatchObject({ error: { code: 'WRITE_CONFLICT', retry: 'reconcileFirst' } });
-    expect(submit(unitConflict, () => ({ worldCurrency: 'USD', creditsCurrency: 'EUR' })))
-      .toMatchObject({ error: { code: 'WRITE_CONFLICT', retry: 'reconcileFirst' } });
     const wrongWorldCurrency = signedLimit(writer, { scope: { ...money, currency: 'EUR' }, limit: 10 }, 0, 'wrong-money');
     expect(submit(wrongWorldCurrency)).toMatchObject({ error: { code: 'WRITE_CONFLICT', retry: 'reconcileFirst' } });
-    const unknownUnit = signedLimit(writer, { ...rule(true), scope: { ...credits, scopeId: 'unobserved' } }, 0, 'unknown-unit');
-    expect(submit(unknownUnit, () => ({ worldCurrency: 'USD' }))).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
 
     transaction(writer, tx => {
-      const ledger = readLedger(tx, credits);
+      const ledger = readLedger(tx, money);
       ledger.value.used = 120;
       ledger.value.reserved = 30;
       const changes: BudgetChanges = { rows: [], events: [] };
       saveLedger(changes, ledger);
       tx.apply(changes);
     });
-    expect(submit(signedLimit(writer, rule(false), 2, 'disable'), () => ({ worldCurrency: 'USD' }))).toMatchObject({ status: 'applied' });
-    expect(stored()).toMatchObject({ version: 3, value: rule(false) });
-    const on = submit(signedLimit(writer, rule(true), 3, 'again'));
+    expect(submit(signedLimit(writer, rule, 2, 'lower'), () => ({ worldCurrency: 'USD' }))).toMatchObject({ status: 'applied' });
+    expect(stored()).toMatchObject({ version: 3, value: rule });
+    const on = submit(signedLimit(writer, { ...rule, limit: 600 }, 3, 'again'));
     expect(on).toMatchObject({ status: 'applied', result: { version: 4 } });
-    expect(stored()).toMatchObject({ version: 4, value: rule(true) });
-    expect(transaction(writer, tx => readLedger(tx, credits).value)).toMatchObject({ used: 120, reserved: 30, limitVersion: 4 });
+    expect(stored()).toMatchObject({ version: 4, value: { ...rule, limit: 600 } });
+    expect(transaction(writer, tx => readLedger(tx, money).value)).toMatchObject({ used: 120, reserved: 30, limitVersion: 4 });
     if ('error' in on) throw Error(on.error.location);
     const committed = db.prepare(`SELECT domain FROM current_rows WHERE commit_sequence=? ORDER BY domain`).all(on.commitSequence);
     expect(committed.map(row => row.domain)).toEqual(['budget.ledger', 'budget.limit', 'owner.audit', 'owner.decision']);
     expect(db.prepare("SELECT commit_sequence FROM command_receipts WHERE command_id='again'").get()!.commit_sequence).toBe(on.commitSequence);
     expect(db.prepare("SELECT COUNT(*) AS n FROM current_rows WHERE domain='owner.decision'").get()!.n).toBe(4);
-    const euro = { ...credits, scopeId: 'euro-account', currency: 'EUR' };
-    expect(submit(signedLimit(writer, { ...rule(true), scope: euro }, 0, 'official-eur'),
-      () => ({ worldCurrency: 'USD', creditsCurrency: 'EUR' }))).toMatchObject({ status: 'applied' });
-    expect(transaction(writer, tx => readLedger(tx, euro).value).scope.currency).toBe('EUR');
   } finally { db.close(); }
 });
 
@@ -333,7 +316,7 @@ it('carries each account ledger identity through an 80 percent budget alert', ()
   const db = borrowMemoryDb(world);
   try {
     const writer = worldTransactions(db, world);
-    for (const scope of [money, credits]) {
+    for (const scope of [money]) {
       const rule = signedLimit(writer, { scope, limit: 100 }, 0, 'limit/' + scope.kind);
       expect(executeAccountingLimit(writer, rule, owner, control, budget, units)).toMatchObject({ status: 'applied' });
       transaction(writer, tx => {

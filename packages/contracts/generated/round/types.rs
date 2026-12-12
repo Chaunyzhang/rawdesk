@@ -408,8 +408,7 @@ pub struct WindowReading {
 /// previousNetMicros is the sum of all signed posting amounts for this consumption ID in
 /// this ledger. The signed price correction equals recalculatedMicros minus
 /// previousNetMicros. Each price version applies once to each applicable node, world or
-/// accountMoney ledger. Account credits track official balance changes and subscription
-/// windows track basis points.
+/// accountMoney ledger. Subscription windows track basis points.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Repricing {
@@ -419,8 +418,7 @@ pub struct Repricing {
 }
 
 /// scopeId is the node, world or verified account reference. All money uses millionths of
-/// the world currency. Account credits use millionths of the official balance unit (CREDIT
-/// for pure credits). Only subscription windows have a windowId and use basis points.
+/// the world currency. Only subscription windows have a windowId and use basis points.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LedgerScope {
@@ -438,9 +436,6 @@ pub struct LedgerScope {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LedgerScopeKind {
-    #[serde(rename = "accountCredits")]
-    AccountCredits,
-
     #[serde(rename = "accountMoney")]
     AccountMoney,
 
@@ -453,13 +448,7 @@ pub enum LedgerScopeKind {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct BudgetLimit {
-    /// Only on the accountCredits rule. Absent means disabled. Its limit is independent of the
-    /// account money limit.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub credits_enabled: Option<bool>,
-
     pub limit: i64,
 
     pub scope: LedgerScope,
@@ -532,10 +521,6 @@ pub struct LedgerBalance {
     pub basis: Option<UsageBasis>,
 
     pub correction: i64,
-
-    /// Read projection of the accountCredits limit rule at limitVersion. Absent means disabled.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub credits_enabled: Option<bool>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<i64>,

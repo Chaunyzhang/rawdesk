@@ -78,6 +78,10 @@ export interface ClaudeModelProbe {
 
 // Initialize only: no user message, no session file, no MCP servers, no personal settings or memory.
 export async function listClaudeModels(probe: ClaudeModelProbe): Promise<AgentModel[]> {
+  return withClaudeProbe(probe, async sdk => claudeModelTable(await sdk.supportedModels()));
+}
+
+export async function withClaudeProbe<Result>(probe: ClaudeModelProbe, run: (sdk: ReturnType<typeof query>) => Promise<Result>) {
   const input = new PassThrough({ objectMode: true });
   let child: ChildProcess | undefined;
   const abort = new AbortController();
@@ -93,10 +97,9 @@ export async function listClaudeModels(probe: ClaudeModelProbe): Promise<AgentMo
   } });
   let timer: NodeJS.Timeout | undefined;
   try {
-    const rows = await Promise.race([sdk.supportedModels(), new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(Error('Claude model list timed out')), probe.timeoutMs);
+    return await Promise.race([run(sdk), new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(Error('Claude control request timed out')), probe.timeoutMs);
     })]);
-    return claudeModelTable(rows);
   } finally {
     clearTimeout(timer);
     input.end();

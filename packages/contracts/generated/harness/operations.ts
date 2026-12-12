@@ -219,7 +219,7 @@ export const operations = {
     "mcp": "occupancy_select_agent"
   },
   "agents.login": {
-    "description": "Get the official interactive login invocation for an installed local Agent.",
+    "description": "Start official login for a local Agent, or check the returned flowId. Only agy launches in a terminal.",
     "kind": "query",
     "owner": "occupancy",
     "callers": [
@@ -227,7 +227,7 @@ export const operations = {
     ],
     "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/AgentLoginParams",
-    "result": "#/definitions/AgentLoginLaunch",
+    "result": "#/definitions/AgentLoginResult",
     "error": "base.json#/definitions/CommandError",
     "cli": null,
     "mcp": null
@@ -316,7 +316,7 @@ export interface OperationTypes {
   "agents.login": {
     target: import("../base/types.js").WorldAddress;
     params: import("./types.js").AgentLoginParams;
-    result: import("./types.js").AgentLoginLaunch;
+    result: import("./types.js").AgentLoginResult;
   };
   "agents.bindings": {
     target: import("../base/types.js").WorldAddress;

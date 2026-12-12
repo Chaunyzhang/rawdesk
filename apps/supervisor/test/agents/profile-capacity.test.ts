@@ -49,10 +49,10 @@ it('publishes declared capacities, resolves official-default via agent-models, u
     execution,
     stop.signal,
     async () => [
-      { agent: agent('claude', 'available'), subject: undefined, loginObservation: undefined, balance: undefined, windowIds: undefined,
+      { agent: agent('claude', 'available'), subject: undefined, balance: undefined, windowIds: undefined,
         modelCapacities: structuredClone(claudeModelCapacities) },
-      { agent: agent('codex', 'loginRequired'), subject: undefined, loginObservation: undefined, balance: undefined, windowIds: undefined },
-      { agent: agent('agy', 'unknown'), subject: undefined, loginObservation: undefined, balance: undefined, windowIds: undefined },
+      { agent: agent('codex', 'loginRequired'), subject: undefined, balance: undefined, windowIds: undefined },
+      { agent: agent('agy', 'unknown'), subject: undefined, balance: undefined, windowIds: undefined },
     ],
     async probed => {
       if (probed.registration.driverId !== 'claude') throw new Error('unexpected model probe for ' + probed.registration.driverId);

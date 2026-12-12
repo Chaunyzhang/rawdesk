@@ -126,11 +126,11 @@
 
 ### Slice-6 — 账号各自运行，停派后能原号恢复或显式换号
 
-**依据与 Task**　Requirement-1、8、16，退出 6。Task-21～23。换号续做接 Task-25、26，credits 的本人授权和token 计价接 Task-32、33。
+**依据与 Task**　Requirement-1、8、16，退出 6。Task-21～23。换号续做接 Task-25、26，账号预算和 token 计价接 Task-32、33。
 
 **入口与路径**　老板或 Agent 经 H-39 登记官方配置引用、绑定岗位。在支持多订阅的同一厂商组合上让两个真实账号各开一轮，刷新其一。另在一台 Mac 的同一实际状态根上启动两个 agy 会话。
 
-**能力测试与通过条件**　核对两个账号各自的官方身份证据、工具端点和原账。agy 实测初始化最大并发为一，同启动号重试只创建一次，就绪后两会话可同时工作。分别触发额度耗尽和登录失效，保留绑定并逐封收信，失效时老板见一个具名重登事项。由老板在官方程序重登或等原窗口恢复，核验同账号后只重新准入一次。再让老板或 Agent 从 H-39 显式选同厂商另一账号，按所选模式继续原任务。改用 API key 也须显式选择。核对两边入账和原未确认动作。Codex 普通用量停用时，只有老板已开启 credits 且有独立可用限额才派新轮。故障输入可用该组合脱敏回报，双账号开轮、刷新、换号续做及 agy 双冷启均须真实。
+**能力测试与通过条件**　核对两个账号各自的官方身份证据、工具端点和原账。agy 实测初始化最大并发为一，同启动号重试只创建一次，就绪后两会话可同时工作。分别触发额度耗尽和登录失效，保留绑定并逐封收信，失效时老板见一个具名重登事项。由老板在官方程序重登或等原窗口恢复，核验同账号后只重新准入一次。再让老板或 Agent 从 H-39 显式选同厂商另一账号，按所选模式继续原任务。改用 API key 也须显式选择。核对两边入账和原未确认动作。Codex 普通用量用满时照发，适用的金额预算用满时停止新轮。故障输入可用该组合脱敏回报，双账号开轮、刷新、换号续做及 agy 双冷启均须真实。
 
 ### Slice-7 — 上级可以换掉执行者，继续收同一份派单的货
 
@@ -152,7 +152,7 @@
 
 **依据与 Task**　Requirement-1、8、16，退出 6、7。Task-31～33，复用三家驱动的实际读数和预算入口。
 
-**入口与路径**　老板在既有 Budget 设置账号金额限额及 credits 开关和独立限额，读一行订阅窗口百分比。通过 CLI 调用 `budget.read` 查看三本账，取一个 API key 轮的原始 token 明细和适用价格表，用 `pricing.publish` 补适用价格，再由同一消费号读回差额。
+**入口与路径**　老板在既有 Budget 设置账号金额限额，读一行订阅窗口百分比。通过 CLI 调用 `budget.read` 查看三本账，取一个 API key 轮的原始 token 明细和适用价格表，用 `pricing.publish` 补适用价格，再由同一消费号读回差额。
 
 **能力测试与通过条件**　用同厂商两个可比报价和一份含输入、输出、缓存的 token 明细开真实轮。先核缺价时最高的整份报价，再按各分项用量乘适用单价求和独立复算。补价并重送，只追加一次差额，原估值和来源可查。业务与世界同记同一消费，世界级办公室轮只记世界及适用账号。订阅窗口单列百分比、时点与依据。受控读数分别达到 80%、100% 时，核一次提醒、停新派送和定时、原轮收束及逐封收信。恢复仅兑现一次原发生项。用 Slice-8 真实父子样本核已含、独立与待核对的分项。
 
@@ -213,13 +213,13 @@
 | Task-29 | 13、14、16、27 | Astra（high） → Neon | 供 CLI 和 Air 共用的活动、未读交货与原信地址 |
 | Task-30 | 15、17、26 | Opus（Claude Code） → Neon | 原聊天的稳定地址、介入回执及覆盖依据 |
 | Task-31 | 12 | Astra（max） → Opus | token 计价、补价和账号限额契约，009 迁移 |
-| Task-32 | 4、21、31 | Astra（max） → Neon | 本机计价、补差、账号及 credits 准入 |
-| Task-33 | 17、26、31 · 上段 Task-36 合入 | Opus（Claude Code） → Neon | 账号金额及 credits 限额表单、开关与订阅窗口百分比 |
+| Task-32 | 4、21、31 | Astra（max） → Neon | 本机计价、补差、账号预算准入 |
+| Task-33 | 17、26、31 · 上段 Task-36 合入 | Opus（Claude Code） → Neon | 账号金额限额表单与订阅窗口百分比 |
 | Task-34 | 7、8、22、27 | Astra（high） → Neon | 真实 SDK 负载、计划回收与容量结果入口 |
 | Task-35 | 6 | Astra（high） → Opus | 实际背压、独立控制、持久提交的负载入口 |
 | Task-36 | 25、31、32 · 上段 Task-36 合入 | Astra（max） → Neon | 旧库升级、现行库退版和签名构建兼容证明 |
 
-**实测前置**　表中「上段」专指 Stage-1 已合入的源码，不参与本段 DAG 计数。7、8 开写查正式 PreToolUse/reattach 及原 CLI 保活，17、33、36 查固定持钥程序。真机沿用首轮与轮中证据，34 另取原号 canUseTool 与回收实测，35 消费正式代理及备份。21、22 的首次绑定先接 Slice-2，显式换号接 25。23 写状态，所有来源停派/恢复及 credits 的真实准入在 Slice-6 接 32 后验。接口协调 70 的 Stage-1 gapsc 交接同时核原轮重连写事务与续报入口、按需启动世界的常设写线程、原树登记新守护和引擎连接后由原 EngineLink 续送旧轮回报，以及身份报告里的实际 RLIMIT_NOFILE 软上限。6、35 共用同一未确认字节字段。对应现场只影响需要它的验收。
+**实测前置**　表中「上段」专指 Stage-1 已合入的源码，不参与本段 DAG 计数。7、8 开写查正式 PreToolUse/reattach 及原 CLI 保活，17、33、36 查固定持钥程序。真机沿用首轮与轮中证据，34 另取原号 canUseTool 与回收实测，35 消费正式代理及备份。21、22 的首次绑定先接 Slice-2，显式换号接 25。23 写状态，所有来源的预算准入和派单恢复在 Slice-6 接 32 后验。接口协调 70 的 Stage-1 gapsc 交接同时核原轮重连写事务与续报入口、按需启动世界的常设写线程、原树登记新守护和引擎连接后由原 EngineLink 续送旧轮回报，以及身份报告里的实际 RLIMIT_NOFILE 软上限。6、35 共用同一未确认字节字段。对应现场只影响需要它的验收。
 
 **并行窗口**　1 后可同时写 2、3、5、6。6 后可写 9、10、12、35，7、8 还需表列的上段源码。2 与 6 都交付后可开 21。36 个本段 Task 的传递可达关系最大匹配为 23，最大反链为 **13 个独立写面**。一组可同时施工的 Task 为 7、8、9、10、14、15、16、17、21、24、26、31、35。登录、换版、窗口操作与负载实验由同一台 Mac 错时取证。
 
@@ -228,7 +228,7 @@
 | 接线提交的固定作者 | 独占公共文件（各次修改沿用同一窗口） |
 |---|---|
 | 本机后端接线 Astra（max），按下表由 Opus 或 Neon 审 | 接线在进程入口只做创建、组装和登记，开轮、消息处理等流程写进所属模块（项目结构「依赖方向」表下「进程入口」一段）；入口搬家任务（Task-entry，只搬不改行为）先于其余 Slice 接线合入。独占 `apps/{engine,supervisor,driver-host,cli}/src/main.ts`、`apps/tree-proxy/src/main.rs`、`apps/engine/src/server.ts`、`apps/engine/src/mcp/{server,identity}.ts`、`apps/supervisor/src/runtime/select.ts`、`apps/cli/src/tool.ts`、`packages/{device-transport/src/local,command-runtime/src/owner-authorize,sqlite-store/src/world-db,sqlite-store/src/read-worker}.ts` 及打包接入 `scripts/package-macos.mjs`。world-db.ts 的 serveWorldThread 串行 await 异步处理器，包括异常、关闭和在途任务，仍由同一世界写线程提交。server.ts、engine/main.ts、supervisor/select.ts 统一取 1 的 macOSLayout.worldDatabase。Slice-1 按作用域取有效根和岗位列表，settingsFor 及唤醒调用 4 的版本判断，create 的目标与会话世界在处理器再校验。Slice-3 的 read-worker 按历史成员快照读唤醒资格，根据投递事实读信。接口协调 69 的两岗单聊在 read-worker.ts 和 main.ts 的排队判断里都排除 execution.mailSource 标识的终态答复。Slice-10 的 main.rs 将 seal.sock 接到 RawOutput::archive_snapshot 并转发配额停读。普通命令、查询、订阅走同一公开目录及已认证连接。 |
-| 本机最小桌面接线 Opus（Claude Code），Neon 审 | 独占 `apps/desktop/src/{main.ts,preload.ts,preload/owner.ts,main/owner-control.ts,renderer/App.tsx,renderer/Chat.tsx,renderer/ChatBody.tsx,renderer/errors.ts}`。沿用已验证地址与 rawdeskMail/Owner/Work。OwnerOperation.targetId(params, world) 兼容原单参实现，调用时传原 change.world。OwnerClient.query 增入 approval/accounting 操作，preload/owner.ts 仅透传获准 IPC。可信主进程挂 approvals.readRules、approvals.setRules、decisionOperations 和 31 的 credits 目标，普通 approvals.read 仍按原读权。审批新方法用第 17 项接线，账号限额用第 33 项接线。接口协调 67 的换版重启沿用 Stage-1 的 main.ts，退回走 CLI。Air 的正式界面消费已交付的稳定地址与读口。 |
+| 本机最小桌面接线 Opus（Claude Code），Neon 审 | 独占 `apps/desktop/src/{main.ts,preload.ts,preload/owner.ts,main/owner-control.ts,renderer/App.tsx,renderer/Chat.tsx,renderer/ChatBody.tsx,renderer/errors.ts}`。沿用已验证地址与 rawdeskMail/Owner/Work。OwnerOperation.targetId(params, world) 兼容原单参实现，调用时传原 change.world。OwnerClient.query 增入 approval/accounting 操作，preload/owner.ts 仅透传获准 IPC。可信主进程挂 approvals.readRules、approvals.setRules、decisionOperations 和 31 的账号预算目标，普通 approvals.read 仍按原读权。审批新方法用第 17 项接线，账号限额用第 33 项接线。接口协调 67 的换版重启沿用 Stage-1 的 main.ts，退回走 CLI。Air 的正式界面消费已交付的稳定地址与读口。 |
 | 厂商证据汇总 Astra，Opus 审 | 各驱动作者交付本组合脱敏最小夹具和实测摘要。接线作者在 `docs/architecture/EXTERNAL_SERVICES.md` 对应表串行登记参数、单位、版本、认证、依据和未知项。原始现场记录留实例，不随代码提交。 |
 
 功能文件按以下顺序交接。`mailbox.ts` 归 4 → 13，`wake.ts` 归 4 → 13 → 19，`dispatch.ts` 归 4 → 19，`assignment-commands.ts` 归 4 → 14，`occupancy/attempt.ts` 归 4 → 25，`execution/ingest.ts` 归 4 → 11，`budget/{limits,reserve}.ts` 归 4 → 32。只有 32 改 admit-round.ts 的账号准入，11、19、23 通过兼容端口调用。公共入口按表逐次串行合入。Slice-5 使用 27、28 的释放证据，Slice-8 使用 19 的发生项，各自可以先接相应 Task。
@@ -242,7 +242,7 @@
 | Slice-3 | 12～15 接写线程、历史成员读取与跨对话取信、工作清单及原信链接。 | 后端 Opus、桌面 Neon。点名、并发认领、盲评和交货。 |
 | Slice-4 | 16、17 接 13 的可见范围、Stage-1 的本人入口和两处事项视图。 | 后端 Opus、桌面 Neon。一问一答、转请、撤回及实际提醒。 |
 | Slice-5 | 18～20 接 11 的终态、现有开轮及真实本机来源命令，27、28 提供后台占用及释放证据。 | 后端 Neon、桌面 Neon。等待和三种来源各走一次真实开轮。 |
-| Slice-6 | 21～23 接账号状态及恢复，25、26 接显式切换。32 的 admitRound 接账号状态与 credits 准入，33 接已有 Budget。 | 后端 Opus、桌面 Neon。双真实账号刷新及换号、agy 双冷启。 |
+| Slice-6 | 21～23 接账号状态及恢复，25、26 接显式切换。32 的 admitRound 接账号预算准入，33 接已有 Budget。 | 后端 Opus、桌面 Neon。双真实账号刷新及换号、agy 双冷启。 |
 | Slice-7 | 24～26 经已接的三家驱动切换。新代工作令牌和旧卡处置接 11，材料取 4、13 的实际选择。 | 后端 Neon、桌面 Neon。上级工具启动、关闭、重置、两种交接及原单收货。 |
 | Slice-8 | 27～30 接驱动实际子项、宿主/守护的独占交接、活动订阅、聊天与 CLI，消费 19 的自循环。正式架构图和看板由界面那边做，Air 接入同一实例后核两条跳转。 | 后端 Opus、桌面 Neon。真父子调用、空闲同号恢复、两轮实际换版。 |
 | 外部交付 · Air | Air 上的 Opus 制作岗位看板和实时架构图，读取 Task-29 的未读交货与活动读口，使用 Task-30 的稳定聊天地址。 | Slice-8 和第 10 节接到同一实例，核看板到原信（退出 1）、架构图到原聊天（退出 4）。 |
@@ -507,8 +507,8 @@ Slice-9 · Requirement-8、16，Decision-2，H-38 · **Reasoning: Medium (7)** �
 
 - **目标与写面**　扩 `packages/contracts/schema/{round,owner}.json` 与生成组，登记 `schema/accounting.json`、`packages/command-runtime/src/pricing-ports.ts`、`009-accounting.sql`。复用 PriceTable/PriceLookup、ledgerId、002 的 round_ledger_scope 与 round_posting_source 约束。 **新增依据**　三家用量、模型价格版本和两种账号限额要有可复算的共同格式。
 - **动作**　沿用 `budget.read`、可信 `budget.setLimit`，登记按来源授权的 `pricing.publish`。冻结每模型的输入、输出、缓存读/写 token、来源号、水位、父子包含关系、价格版本/适用期、币种及单价的 token 分母。金额以币种的百万分之一存储，沿用 priceUsage 的定点舍入。保留原消费号、原估值及依据，按消费号、适用价格版本、账目作用域幂等记差额。
-- **动作**　LedgerScope 新增 `accountMoney`、`accountCredits`，两者均为 `{kind,scopeId:accountRef,currency}`，无 windowId。accountMoney 的 currency 取世界记账币种。accountCredits 的 currency 取官方余额标注的币种，纯 credits 记作 CREDIT，限额以该单位的百万分之一存整数。沿用该账号已定单位，单位不匹配时报待核对。`accountWindow` 继续无 currency、上限 10000 基点。沿用 ledgerId 和 002 的（kind、scopeId、无窗口）唯一键。`budget.limit` 的 credits 规则为 `{scope,limit,creditsEnabled}`，缺失默认关闭。`budget.ledger` 持有同 scope 的预留、已用与阈值。可信 `budget.setLimit` 在一次挑战里绑定 `creditsEnabled`、limit、单位、expectedVersion，启用必须给独立限额。目标号分别为 `budget.limit:accountMoney:<accountRef>`、`budget.limit:accountCredits:<accountRef>`。规则版本、本人审计和回执同事务提交。
-- **本地证明与完成标志**　旧业务账及两个订阅窗口照常读写，两种账号行不撞索引。验证重复来源、同价格版本补价、关闭/重新启用、过期规则版本、错单位或换目标均有预期结果。11、19、23 的原调用方继续编译，limits/reserve/settle、admitRound/admitWorkRound 的旧签名保留，增量经 pricing-ports 新端口或可选参数提供。
+- **动作**　LedgerScope 新增 `accountMoney`，结构为 `{kind,scopeId:accountRef,currency}`，币种取世界记账币种。`accountWindow` 继续无 currency、上限 10000 基点。沿用 ledgerId 和 002 的（kind、scopeId、无窗口）唯一键。`budget.ledger` 持有同 scope 的预留、已用与阈值。可信 `budget.setLimit` 在一次挑战里绑定 limit、单位、expectedVersion。目标号为 `budget.limit:accountMoney:<accountRef>`。规则版本、本人审计和回执同事务提交。
+- **本地证明与完成标志**　旧业务账及两个订阅窗口照常读写，账号金额与窗口行不撞索引。验证重复来源、同价格版本补价、过期规则版本、错单位或换目标均有预期结果。11、19、23 的原调用方继续编译，limits/reserve/settle、admitRound/admitWorkRound 的旧签名保留，增量经 pricing-ports 新端口或可选参数提供。
 
 ### Task-32 — 三家 token 按价格表入原账，补价只记差额
 
@@ -516,16 +516,16 @@ Slice-9 · Requirement-8、16，退出 6、7 · **Reasoning: Medium (8)** · **C
 
 - **目标与写面**　承接 4 的 `budget/src/{limits,reserve}.ts`，扩 `budget/src/settle.ts`、`packages/command-runtime/src/admit-round.ts`。新增 `budget/src/prices.ts` 和 `packages/command-runtime/src/pricing-commands.ts`。复用 priceUsage、correct、reconcileReservation、releaseUnsentPermit、budget.alert 及 contracts/round 的 modelUsageDifferences。 **新增依据**　同一轮的重放、父子明细和价格补齐须保持相同的消费归属。
 - **动作**　驱动交稳定来源号、原始读数、水位及规范化增量。Claude 取逐模型相邻结果，Codex 按 thread 高水位去掉回放，agy 以本轮结果/转录步号区分上下文占用。驱动检查点绑定厂商会话、计量序列或原步骤号、原尝试及消费号，重送仍交同一增量。只有预算持久核销来源号并记金额，按 002 的消费、作用域、来源键保证一笔，预算不再对该增量求差。父轮已含只计父项，已证独立另计，证据不足保留分项待核。已知价逐模型用各 token 分项乘对应单价后求和。缺价时按每款可比模型对整份用量报价取最高总额，无可比价时保留本机估值、时间和可信度。补齐所属期间的模型价格后，仅追加本次重算与已入账净额之差。
-- **动作**　`admitWorkRound → admitRound` 是所有来源的准入路径。32 在写事务内先经 6 的账号状态读口核 23 的已提交状态，再检查岗位、世界/业务及账号的已用加预留。耗尽、需重登或仍在冷却就保留来信和唤醒，恢复后同一事务按原发生项预留一次。Codex 的 ordinaryUsageAllowed=false 时只在本人开启 credits 且其独立限额可用时派送。业务轮用同一消费号记业务和世界，纯世界轮只计世界及适用账号。API key 的账号刹车按 token 计出的金额。订阅窗口按百分比。岗位只作统计。换号和窗口重置保留原归属。沿用 31 的旧签名，23 与本 Task 可按已冻端口分别施工。
-- **本地证明与完成标志**　固定 token 向量独立手算已知价，缺价时用两款各有一项最贵的模型验证最高总报价。补价两次只有一笔订正。重复读数、跨轮恢复、水位倒退、父子三种包含情况和缓存读写均能回溯。用两个账号、办公室轮和业务轮验证 80% 一次提醒、100% 停新轮、原轮与收信继续。重登/恢复与重送竞争只开一轮。普通连接不能改 credits，老板显式换号后新轮才归新账号。
+- **动作**　`admitWorkRound → admitRound` 是所有来源的准入路径。32 在写事务内检查岗位、世界/业务及账号的已用加预留。普通额度用满后，付费调用计入账号金额预算。登录、额度和限流按实际报错让单子排队，恢复后重试。业务轮用同一消费号记业务和世界，纯世界轮只计世界及适用账号。API key 的账号刹车按 token 计出的金额。订阅窗口按百分比。岗位只作统计。换号和窗口重置保留原归属。沿用 31 的旧签名，23 与本 Task 可按已冻端口分别施工。
+- **本地证明与完成标志**　固定 token 向量独立手算已知价，缺价时用两款各有一项最贵的模型验证最高总报价。补价两次只有一笔订正。重复读数、跨轮恢复、水位倒退、父子三种包含情况和缓存读写均能回溯。用两个账号、办公室轮和业务轮验证 80% 一次提醒、100% 停新轮、原轮与收信继续。重登/恢复与重送竞争只开一轮。老板显式换号后新轮才归新账号。
 
-### Task-33 — 在现有 Budget 设置账号限额和 credits 开关
+### Task-33 — 在现有 Budget 设置账号限额
 
 Slice-9 · Requirement-8、16，退出 6、7 · **Reasoning: Medium (5)**
 
 - **目标与写面**　仅扩 `apps/desktop/src/renderer/Budget.tsx`，复用 budget.alert、现有本人挑战及 31 的 budget.read/setLimit。正式用量面板由界面那边做。 **新增依据**　老板须能用本人确认设置账号刹车并查看订阅窗口百分比。
-- **动作**　现有 Budget 仅接账号金额限额表单、credits 开关及独立限额表单，订阅窗口百分比占一行。按消费号查模型、token 分项、价格版本、原估值和补差走 CLI 的 `budget.read`，明细展示交 Air。用 31 的两种 targetId、实际规则版本和同一规范摘要提交账号金额限额或 credits 开关/限额。既有业务/世界限额、隐私授权的目标号及本人确认沿用原接口。
-- **本地证明与完成标志**　从本机表单设账号金额限额、开启或关闭 credits 并设置独立限额，回读本人授权结果，核订阅百分比一行。通过 CLI 调用 `budget.read` 按原消费号复算已知价样本及补价差额。普通 MCP/CLI 提交 credits 开关被拒，错账号或旧版本的签准无法消费。
+- **动作**　现有 Budget 仅接账号金额限额表单，订阅窗口百分比占一行。按消费号查模型、token 分项、价格版本、原估值和补差走 CLI 的 `budget.read`，明细展示交 Air。用 31 的账号金额 targetId、实际规则版本和同一规范摘要提交账号金额限额。既有业务/世界限额、隐私授权的目标号及本人确认沿用原接口。
+- **本地证明与完成标志**　从本机表单设账号金额限额，回读本人授权结果，核订阅百分比一行。通过 CLI 调用 `budget.read` 按原消费号复算已知价样本及补价差额。普通 MCP/CLI 无本人授权改限额被拒，错账号或旧版本的签准无法消费。
 
 ### Task-34 — 以真实 SDK 多会话回收结果确定每个宿主可承载的数量
 
@@ -570,7 +570,7 @@ Slice-11 · Decision-1、2，Atom-66、124，直接回归 · **Reasoning: Medium
 | 同两组交货核组织和问答 · 退出 1、5 | 在默认世界与用户改出的扁平世界各跟一份真实协作。老板在桌面改关系，Agent 经工具再改/回退并引用具名配置。核办公室、两个文件夹和仓库、安装更新分享的 Skill、业务规则的实际使用/首次生效轮、撤岗后四类历史。用 Air 交付的看板打开未读交货的原信。跨级群点名，另一岗后醒读信，并发认领、转交、打回和回原单。复用同场提问的材料/原因、答复、撤回和普通卡转请，通知、声音及两个入口同号。用已取得的盲评、条件等待以及三种来源的唯一发生号核对唤醒。 |
 | 两种交接及老板介入 · 退出 2、4 | 上级用真实会话工具启动、关闭、重置下级各一次，再做跨 Harness 的 carry、clear，覆盖 Claude、Codex、agy。比对原代、原尝试、接任会话的实际首轮输入、三种在途信及旧凭证失效。两种交接后分别回原派单，交办方决定是否达标。上级自身换代后从原岗收货。老板从 Air 接到本机的实时架构图打开三家和临时 Worker 原聊天，在长工具期间纠偏，再对指定轮另行打断。核四种插话证据、原轮与工具终态、直接上级的查看入口。按 Slice-8 的真实父子样本核审批、单停、费用和后台占用。 |
 | 原号恢复与自循环两轮 · 退出 3 | 复用真实运行中的一次空闲释放，让新信触发原账号同会话恢复。让另一自循环岗留一项活审批或未完工具，选可区分的候选 driver-host 及厂商程序，在轮界送新信。查旧持有者、原请求完成、新握手及水位后下一轮只开一次。核两轮实际宿主/SDK 或驱动/厂商版本、一个原工具效果、一笔原消费和一封新信。 |
-| 停派、恢复、换号和计价 · 退出 6、7 | 同批工作令一个业务/账号到线、另一个继续。查 80% 一次提醒、100% 停新派送/定时、原轮收束及逐封收信。分别恢复耗尽和失效的原账号，再从 H-39 显式换账号或 API key，查待唤醒兑现次数及两边归属。引用 Slice-6 的双真实账号与 agy 冷启记录。用 Slice-9 的消费号核原始 token 分项、适用价格表、业务/世界金额、订阅窗口及唯一补价差额，核实普通操作不能取得 credits 本人授权。 |
+| 停派、恢复、换号和计价 · 退出 6、7 | 同批工作令一个业务/账号到线、另一个继续。查 80% 一次提醒、100% 停新派送/定时、原轮收束及逐封收信。分别恢复耗尽和失效的原账号，再从 H-39 显式换账号或 API key，查待唤醒兑现次数及两边归属。引用 Slice-6 的双真实账号与 agy 冷启记录。用 Slice-9 的消费号核原始 token 分项、适用价格表、业务/世界金额、订阅窗口及唯一补价差额，核实普通操作不能越过预算刹车。 |
 | 本人批准合并、原实例签名换版 · 直接回归 | 让长工具、待答审批和已派出尚未取得回执的 MCP 派单同时在途。记录 Agent/代理 PID 和启动时刻、请求号、派单次数、原未读水位与费用。老板在可信桌面逐次本人确认原 PR 的合并，核 head、目标和远端实际结果 SHA。由原实例更新器按该 SHA 构建、测试、验兼容、签名并换版。交锁窗口再送一封信。在同一实例复做 issue 的操作，用出改进。核三笔在途结果仍回原号、派单恰好一次、原输入未重发及新一轮实载构建。 |
 | 退回及联读 · 直接回归、四项运行义务 | 退回上一健康版，让它接回原树并在**现行世界库**写一封回复。对照岗位、会话、在岗写权、信箱水位、已消费批准、已扣费用和工作树。关闭桌面，从 CLI 的 runtime status/update-status、occupancy.status、activity.query 与预算读口沿同一关联号查逐岗消费缺口、发生项、预留及交货。与世界事件、本机脱敏日志、安全审计、厂商原应答及原仓库交叉核对。盲评读权与转请意见仍按当时范围，三刹车决定和消费能追到原动作。 |
 | 容量与控制 · 阶段退出 | 直接引用 Slice-10 同构建/受测组合的两会话容量读数，以及单树小额度和 2 到 3 棵模拟树两组背压结果。收齐宿主内存、回调尾延迟、本机控制、持久提交和主线程停顿五项读数及样本规模、P99、最大、超时和实际停读点。容量结论须能在宿主分配参数查回。 |

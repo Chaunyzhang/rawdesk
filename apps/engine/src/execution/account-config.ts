@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { join } from 'node:path';
 import type { AccountBudgetState } from '@rawdesk/budget/reserve';
 import type { ExecutionScope, RoleAddress } from '@rawdesk/contracts/base';
-import type { AccountRegistration, AgentRef, HarnessSelection, LocalAgent, LoginObservationCapabilities, RegisteredAccount } from '@rawdesk/contracts/harness';
+import type { AccountRegistration, AgentRef, HarnessSelection, LocalAgent, RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { InboxItem } from '@rawdesk/contracts/owner';
 import type { WindowReservation } from '@rawdesk/contracts/round';
 import type { TransactionReader } from '@rawdesk/command-runtime/ports';
@@ -33,16 +33,15 @@ export interface ExecutionConfig {
   // Installed profile for this model, and optional per-model capacities for this Agent installation.
   contextCapacity?: ModelCapacitySpec & { model: string };
   contextCapacities?: Record<string, ModelCapacitySpec>;
-  estimatedCredits?: { currency: string; amount: number };
   // References to the injection port and their destination environment names.
   credentials?: Record<string, Record<string, string>>;
 }
 
 type ExecutionDocument = Record<string, unknown> & {
   localAgents?: LocalAgent[];
+  alternateAgents?: LocalAgent[];
+  loginCompletedAt?: Record<string, number>;
   agentBalances?: Record<string, Pick<AccountBudgetState, 'ordinaryUsageAllowed' | 'credits'>>;
-  agentLoginObservations?: Record<string, { sourceRef: string; observedAtMs: number; capabilities: LoginObservationCapabilities }>;
-  agentSubjects?: Record<string, { subjectId: string; sourceRef: string }>;
   accounts?: Record<string, Partial<ExecutionConfig> & { driverId?: string; authMode?: string; sharedRoot?: string; discovered?: boolean }>;
 };
 type Cached = { document?: ExecutionDocument; error?: unknown };
@@ -123,14 +122,12 @@ export function defaultLogin(installed: LocalAgent): { registration: LocalAgent[
 
 export function discoveredLogin(root: string, login: RegisteredAccount, fresh = false) {
   const document = cachedConfig(root, fresh).document;
-  const agent = installedFromDocument(document, login.registration);
+  const installed = installedFromDocument(document, login.registration);
+  const agent = installed?.registration.configRef === login.registration.configRef ? installed : document?.alternateAgents?.find(candidate =>
+    sameAgent(candidate.registration, login.registration) && candidate.registration.configRef === login.registration.configRef);
   if (!agent || agent.registration.authMode !== login.registration.authMode || agent.registration.configRef !== login.registration.configRef) return;
   const key = agent.registration.configRef;
-  const evidence = document?.agentLoginObservations?.[key];
-  const capabilities = evidence && evidence.sourceRef === agent.observation?.sourceRef &&
-    evidence.observedAtMs === agent.observation?.observedAtMs ? evidence.capabilities : undefined;
-  return { agent, capabilities,
-    subject: document?.agentSubjects?.[key], balance: document?.agentBalances?.[key] };
+  return { agent, loginCompletedAt: document?.loginCompletedAt?.[key], balance: document?.agentBalances?.[key] };
 }
 
 export function registeredLogin(tx: TransactionReader, agent: AgentRef, loginRef: string) {
@@ -152,7 +149,7 @@ export function verifyLocalLogin(root: string, tx: TransactionReader, agent: Age
   return { registration: account.registration, accountRef: account.accountRef, profile };
 }
 
-export function selectLocalLogin(root: string, tx: TransactionReader, ref: AgentRef, previous?: HarnessSelection,
+export function selectLocalLogin(root: string, tx: TransactionReader, ref: AgentRef, _previous?: HarnessSelection,
   loginRef?: string): { registration: LocalAgent['registration']; accountRef?: string } | undefined {
   const installed = installedAgent(root, ref);
   if (loginRef !== undefined) {
@@ -160,26 +157,20 @@ export function selectLocalLogin(root: string, tx: TransactionReader, ref: Agent
     return resolved && { registration: resolved.registration, ...(resolved.accountRef && { accountRef: resolved.accountRef }) };
   }
   if (!installed || installed.state === 'unavailable') return;
-  if (previous) {
-    const known = readRegisteredAccount(tx, previous.accountRef);
-    if (known && sameAgent(known.account.registration, ref)) return { registration: known.account.registration };
-  }
   return defaultLogin(installed);
 }
 
 function parseProfile(document: object): ExecutionConfig | undefined {
   const { executable, configDir, model, accountRef, accountConfigVersion, driverVersion, currency, estimatedMicros,
-    estimateSource, windows, credentials, contextCapacity, contextCapacities, estimatedCredits } = document as ExecutionConfig;
+    estimateSource, windows, credentials, contextCapacity, contextCapacities } = document as ExecutionConfig;
   if (![executable, configDir, model, accountRef, accountConfigVersion, driverVersion, currency, estimateSource]
     .every(value => typeof value === 'string' && value.length > 0) ||
     !Number.isSafeInteger(estimatedMicros) || estimatedMicros < 0 || !Array.isArray(windows)) return;
-  if (estimatedCredits !== undefined && (!estimatedCredits || typeof estimatedCredits.currency !== 'string' || !estimatedCredits.currency ||
-      !Number.isSafeInteger(estimatedCredits.amount) || estimatedCredits.amount < 0)) return;
   const capacities = contextCapacities && typeof contextCapacities === 'object' && !Array.isArray(contextCapacities)
     ? contextCapacities : undefined;
   return { executable, configDir, model, accountRef, accountConfigVersion, driverVersion, currency, estimatedMicros,
     estimateSource, windows, ...(contextCapacity && { contextCapacity }), ...(capacities && { contextCapacities: capacities }),
-    ...(estimatedCredits && { estimatedCredits }), ...(credentials !== undefined && { credentials }) };
+    ...(credentials !== undefined && { credentials }) };
 }
 
 export type LaunchProfile = ExecutionConfig & { authMode?: RegisteredAccount['registration']['authMode'];

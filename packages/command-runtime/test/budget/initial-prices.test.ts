@@ -199,7 +199,7 @@ function createSeededWorldFixture(seedName = 'world-init') {
       owner,
       control,
       budget,
-      () => ({ worldCurrency: 'USD', creditsCurrency: 'CREDIT' }),
+      () => ({ worldCurrency: 'USD' }),
     );
   }
 

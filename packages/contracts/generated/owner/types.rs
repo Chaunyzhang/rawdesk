@@ -63,9 +63,8 @@ pub struct DeviceChallengeRequest {
     pub settings_bytes: Option<String>,
 
     /// For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
-    /// accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
-    /// operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a
-    /// credential grant use
+    /// accountWindow. accountMoney uses the accountRef as scopeId. The operation digest binds
+    /// the limit, unit and expectedVersion. For a credential grant use
     /// privacy.grant:world:<worldId>:<deviceId>:<instanceId>:<credentialRef> or
     /// privacy.grant:node:<worldId>:<scopeId>:<deviceId>:<instanceId>:<credentialRef>. For a
     /// browser identity use privacy.browserIdentityGrant: followed by the compact JSON array
@@ -244,11 +243,7 @@ pub struct BudgetSetting {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct BudgetLimitEdit {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub credits_enabled: Option<bool>,
-
     pub limit: Option<BudgetLimitValue>,
 
     pub scope: LedgerScope,
@@ -270,8 +265,7 @@ pub enum BudgetLimitValueEnum {
 }
 
 /// scopeId is the node, world or verified account reference. All money uses millionths of
-/// the world currency. Account credits use millionths of the official balance unit (CREDIT
-/// for pure credits). Only subscription windows have a windowId and use basis points.
+/// the world currency. Only subscription windows have a windowId and use basis points.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LedgerScope {
@@ -289,9 +283,6 @@ pub struct LedgerScope {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Kind {
-    #[serde(rename = "accountCredits")]
-    AccountCredits,
-
     #[serde(rename = "accountMoney")]
     AccountMoney,
 
@@ -309,11 +300,7 @@ pub struct PreviousBudgetSetting {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Limit {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub credits_enabled: Option<bool>,
-
     pub limit: Option<BudgetLimitValue>,
 
     pub scope: LedgerScope,
@@ -597,9 +584,8 @@ pub struct ChallengeRequest {
     pub settings_bytes: Option<String>,
 
     /// For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
-    /// accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
-    /// operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a
-    /// credential grant use
+    /// accountWindow. accountMoney uses the accountRef as scopeId. The operation digest binds
+    /// the limit, unit and expectedVersion. For a credential grant use
     /// privacy.grant:world:<worldId>:<deviceId>:<instanceId>:<credentialRef> or
     /// privacy.grant:node:<worldId>:<scopeId>:<deviceId>:<instanceId>:<credentialRef>. For a
     /// browser identity use privacy.browserIdentityGrant: followed by the compact JSON array
@@ -634,7 +620,7 @@ pub struct SettingsReceipt {
 }
 
 /// Original handler for node, world and subscription window rules. The accounting handler
-/// also checks the established unit of account money and credits.
+/// also checks the established unit of account money.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SetLimitParams {
     pub limit: BudgetLimit,
@@ -643,13 +629,7 @@ pub struct SetLimitParams {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct BudgetLimit {
-    /// Only on the accountCredits rule. Absent means disabled. Its limit is independent of the
-    /// account money limit.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub credits_enabled: Option<bool>,
-
     pub limit: i64,
 
     pub scope: LedgerScope,

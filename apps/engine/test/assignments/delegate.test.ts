@@ -14,7 +14,7 @@ import { checkRoleReadiness } from '../../src/execution/role-readiness.js';
 import { assignmentSettings } from '../../src/execution/round-config.js';
 import { callCli, createSessionTools, sessionHttpReply } from '../../src/mcp/server.js';
 import { groups } from '../../src/runtime/readers.js';
-import { business, ceo, editor, fixture, global, host, office, shop, studio, world } from '../support/world.js';
+import { business, ceo, editor, fixture, host, office, shop, studio, world } from '../support/world.js';
 
 const validateDelegateResult = workValidator('#/definitions/DelegateResult');
 const FIXED_NOW_MS = new Date(2026, 11, 8, 12, 0, 0).getTime();
@@ -92,7 +92,7 @@ it('creates a worker in the caller’s business, dispatches to it and records it
   expect(letter.body).toBe('查预设模板在哪调\n\n只读调查，交回模板文件位置和改法');
 });
 
-it('surfaces DSP1 readiness reasons for notConnected existing roles and unready inherited new workers', () => {
+it('reports missing Agents but accepts workers inheriting logged-out or exhausted Agents', () => {
   const { f, delegate, template, accountRef } = studioWorld({ nowMs: FIXED_NOW_MS });
   const pm = template('pm');
   f.write(tx => f.configure(tx, pm, business('a'), '需求', 1));
@@ -132,15 +132,10 @@ it('surfaces DSP1 readiness reasons for notConnected existing roles and unready 
   if ('error' in loginReq) throw Error(JSON.stringify(loginReq.error));
   const lrResult = loginReq.result as DelegateResult;
   expect(validateDelegateResult(lrResult), JSON.stringify(validateDelegateResult.errors)).toBe(true);
-  expect(lrResult).toMatchObject({
-    created: true,
-    claimed: true,
-    reasonCode: 'loginRequired',
-    reason: '这个岗位的 Agent 还没登录，老板登录后自动开工。',
-  });
-  expect('retryAtMs' in lrResult).toBe(false);
+  expect(lrResult).toMatchObject({ created: true, claimed: true });
+  expect(lrResult).not.toHaveProperty('reasonCode');
+  expect(lrResult).not.toHaveProperty('retryAtMs');
 
-  // 4. Created worker inheriting quotaExhausted account with retryAtMs -> returns quotaExhausted + retryAtMs.
   const retryAtMs = new Date(2026, 11, 8, 15, 30, 0).getTime();
   f.write(tx => tx.apply({
     rows: [{
@@ -153,13 +148,9 @@ it('surfaces DSP1 readiness reasons for notConnected existing roles and unready 
   if ('error' in quotaEx) throw Error(JSON.stringify(quotaEx.error));
   const qeResult = quotaEx.result as DelegateResult;
   expect(validateDelegateResult(qeResult), JSON.stringify(validateDelegateResult.errors)).toBe(true);
-  expect(qeResult).toMatchObject({
-    created: true,
-    claimed: true,
-    reasonCode: 'quotaExhausted',
-    reason: '这个岗位的 Agent 额度用完了，预计 15点30分恢复，恢复后自动开工。',
-    retryAtMs,
-  });
+  expect(qeResult).toMatchObject({ created: true, claimed: true });
+  expect(qeResult).not.toHaveProperty('reasonCode');
+  expect(qeResult).not.toHaveProperty('retryAtMs');
 });
 
 it('hands work to an existing role by roleId, falls back displayName to roleId, and leaves the claim to it', () => {

@@ -1,14 +1,15 @@
 import * as probeProcess from './probe-process.js';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join, posix, win32 } from 'node:path';
+import { isAbsolute, join, posix, win32 } from 'node:path';
 import type { InstanceAddress } from '@rawdesk/contracts/base';
-import { loginObservationFor, agentEnvironment, type LoginObservationCapabilities, localAgentNames as names, type LocalAgent } from '@rawdesk/contracts/harness';
+import { agentEnvironment, type AccountProbeResult, localAgentNames as names, type LocalAgent } from '@rawdesk/contracts/harness';
 import * as accountProbe from './account-probe.js';
 import * as driverDeclarationMod from './driver-declaration.js';
 import { hostSystemEnvironment } from './host-platform.js';
+import { readRecord } from './inventory.js';
 import { fault } from '@rawdesk/diagnostics/log';
 
 type Driver = keyof typeof names;
@@ -67,6 +68,50 @@ async function firstExecutable(candidates: Set<string>, signal: AbortSignal) {
 
 export async function discoverAgents(root: string, versionRoot: string, execution: InstanceAddress,
   signal: AbortSignal, location: SearchLocation = { platform: process.platform, home: homedir(), env: process.env }) {
+  const profiles = await readRecord<{ accounts?: Record<string, { driverId?: string; authMode?: string; executable?: string;
+    configDir?: string; discovered?: boolean }> }>(join(root, 'execution.json'));
+  async function readLogin(agent: LocalAgent) {
+    const { registration: { driverId, configRef }, executable, configDir, version } = agent;
+    let balance: Pick<NonNullable<Awaited<ReturnType<typeof accountProbe.installedAccountStatus>>>, 'ordinaryUsageAllowed' | 'credits'> | undefined;
+    let details: Pick<AccountProbeResult, 'email' | 'resetCredits' | 'resetsAt'> | undefined;
+    let windowIds: string[] | undefined;
+    let subject: { subjectId: string; sourceRef: string } | undefined;
+    if (!version || !agent.driverVersion) {
+      agent.state = 'unavailable';
+      agent.reason = !version ? '找到程序了，但读不到它的版本。' : '当前版本的工作台无法启动这个 Agent。';
+    } else {
+      const reading = await accountProbe.installedAccountStatus(root, versionRoot, { driverId, configDir, executable, version, accountRef: configRef }, signal, location.home)
+        .catch(error => {
+          if (!signal.aborted) fault(error, { segment: 'agent-account-status', callId: driverId, category: 'login' });
+          return undefined;
+        });
+      signal.throwIfAborted();
+      if (reading) {
+        const { email, resetCredits, resetsAt } = reading;
+        details = { ...(email && { email }), ...(resetCredits && { resetCredits }), ...(resetsAt && { resetsAt }) };
+      }
+      if (reading?.subjectId && reading.identitySource) subject = { subjectId: reading.subjectId, sourceRef: reading.identitySource };
+      if (reading?.credits || typeof reading?.ordinaryUsageAllowed === 'boolean')
+        balance = { ...(typeof reading.ordinaryUsageAllowed === 'boolean' && { ordinaryUsageAllowed: reading.ordinaryUsageAllowed }),
+          ...(reading.credits && { credits: reading.credits }) };
+      agent.observation = reading?.state ?? { accountRef: configRef, state: 'unknown', observedAtMs: Date.now(), sourceRef: `${driverId}/probe/${randomUUID()}` };
+      if (reading?.state?.windows?.length) windowIds = [...new Set(reading.state.windows.map(w => w.windowId))];
+      if (reading?.authenticated === true) agent.authenticated = true;
+      if (reading?.state?.state === 'loginRequired') {
+        agent.state = 'loginRequired';
+        agent.authenticated = false;
+        agent.reason = 'Agent 未登录，请登录。';
+      } else if (reading?.state?.state === 'exhausted') {
+        agent.state = 'exhausted';
+        agent.reason = '这个 Agent 的常规额度已用完。';
+      } else if (reading?.state?.state === 'available') {
+        agent.state = 'available';
+      } else {
+        agent.reason = reading?.authenticated ? '额度查询失败，请刷新。' : '登录状态未知，请刷新。';
+      }
+    }
+    return { agent, windowIds, subject, balance, ...(details && { details }) };
+  }
   const found = await Promise.all((Object.keys(names) as Driver[]).map(async driverId => {
     const { candidates, configDir } = agentPaths(driverId, location);
     const executable = await firstExecutable(candidates, signal);
@@ -87,44 +132,18 @@ export async function discoverAgents(root: string, versionRoot: string, executio
     if (declaration && 'actualDriverVersion' in declaration && typeof declaration.actualDriverVersion === 'string') {
       agent.driverVersion = declaration.actualDriverVersion;
     }
-    let balance: Pick<NonNullable<Awaited<ReturnType<typeof accountProbe.installedAccountStatus>>>, 'ordinaryUsageAllowed' | 'credits'> | undefined;
-    let loginObservation: LoginObservationCapabilities | undefined;
-    let windowIds: string[] | undefined;
-    let subject: { subjectId: string; sourceRef: string } | undefined;
-    let modelCapacities = declaration?.modelCapacities;
-    if (!version || !agent.driverVersion) {
-      agent.state = 'unavailable';
-      modelCapacities = undefined;
-      agent.reason = !version ? '找到程序了，但读不到它的版本。' : '当前版本的工作台无法启动这个 Agent。';
-    } else {
-      const reading = await accountProbe.installedAccountStatus(root, versionRoot, { driverId, configDir, executable, accountRef: configRef }, signal, location.home)
-        .catch(error => {
-          if (!signal.aborted) fault(error, { segment: 'agent-account-status', callId: driverId, category: 'login' });
-          return undefined;
-        });
-      if (signal.aborted) return;
-      if (reading) loginObservation = loginObservationFor(reading);
-      if (reading?.subjectId && reading.identitySource) subject = { subjectId: reading.subjectId, sourceRef: reading.identitySource };
-      if (reading?.credits || typeof reading?.ordinaryUsageAllowed === 'boolean')
-        balance = { ...(typeof reading.ordinaryUsageAllowed === 'boolean' && { ordinaryUsageAllowed: reading.ordinaryUsageAllowed }),
-          ...(reading.credits && { credits: reading.credits }) };
-      if (reading?.state) agent.observation = reading.state;
-      if (reading?.state?.windows?.length) windowIds = [...new Set(reading.state.windows.map(w => w.windowId))];
-      if (reading?.authenticated === true) agent.authenticated = true;
-      if (reading?.state?.state === 'loginRequired') {
-        agent.state = 'loginRequired';
-        agent.authenticated = false;
-        agent.reason = 'Agent 没登录。在官方程序登录后重新查找。';
-      } else if (reading?.state?.state === 'exhausted') {
-        agent.state = 'exhausted';
-        agent.reason = '这个 Agent 的常规额度已用完。';
-      } else if (reading?.authenticated && (loginObservation?.loginOnlyRecovery || reading.state?.state === 'available')) {
-        agent.state = 'available';
-      } else {
-        agent.reason = reading?.authenticated ? '这个 Agent 已登录，暂时查不到可用额度。' : '找到程序了，但还无法确认这个 Agent 的登录状态。';
+    const alternatives: LocalAgent[] = [];
+    if (version && agent.driverVersion && driverId !== 'agy') {
+      for (const [key, profile] of Object.entries(profiles?.accounts ?? {})) {
+        if (!profile || profile.discovered || profile.driverId !== driverId || profile.executable !== executable ||
+            (profile.authMode ?? 'subscription') !== 'subscription' || typeof profile.configDir !== 'string' ||
+            !isAbsolute(profile.configDir) || profile.configDir === configDir || key === configRef) continue;
+        alternatives.push({ ...agent, configDir: profile.configDir, registration: { ...agent.registration, configRef: key } });
       }
     }
-    return { agent, windowIds, subject, balance, loginObservation, ...(modelCapacities && { modelCapacities }) };
+    const [primary, alternates] = await Promise.all([readLogin(agent), Promise.all(alternatives.map(readLogin))]);
+    const modelCapacities = version && agent.driverVersion && declaration?.modelCapacities;
+    return { ...primary, ...(alternates.length && { alternates }), ...(modelCapacities && { modelCapacities }) };
   }));
   signal.throwIfAborted();
   return found.filter(entry => entry !== undefined);

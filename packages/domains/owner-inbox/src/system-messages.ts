@@ -34,8 +34,8 @@ export function budgetBody(scope: LedgerScope, threshold: number, name?: string)
 }
 
 export function failureBody(kind: string, role: string, agent: string) {
-  if (kind === 'execution.ACCOUNT_LOGIN_REQUIRED') return role + ' 用的 ' + agent + ' 需要重新登录，登录后自动恢复。';
-  if (kind === 'execution.ACCOUNT_QUOTA_EXHAUSTED') return role + ' 用的 ' + agent + ' 额度用完了，额度恢复后自动继续。';
+  if (kind === 'execution.ACCOUNT_LOGIN_REQUIRED') return role + ' 用的 ' + agent + ' 未登录，请重新登录。';
+  if (kind === 'execution.ACCOUNT_QUOTA_EXHAUSTED') return role + ' 用的 ' + agent + ' 额度已用完，请稍后重试。';
   return role + ' 这一轮，' + agent + ' 的模型服务出错，这一轮没做完。';
 }
 

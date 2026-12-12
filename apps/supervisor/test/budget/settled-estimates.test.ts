@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 import type { RoundPermit, OpenRoundRejected } from '@rawdesk/contracts/driver';
 import { load, rows, type Transaction } from '../delivery/world-round-fixture.js';
 const { fixture, basis, device, global } = await load('packages/command-runtime/test/support/world.ts');
@@ -54,34 +54,6 @@ it('an old terminal and replayed quota reading clear only the original window ho
     expect(rows(f.db, 'budget.reservation').find(r => r.permit.consumptionId === permit.consumptionId)?.windows)
       .toMatchObject([{ remainingBps: 0 }]);
   } finally { f.db.close(); }
-});
-it.each(['pending', 'first-balance', 'official-decrease'])('reverses only the original credit estimate at %s', mode => {
-  const f = fixture(), clock = vi.spyOn(Date, 'now').mockReturnValue(200);
-  try {
-    const account = f.register('credits', 'subscription'), scope = { kind: 'accountCredits', scopeId: account, currency: 'CREDIT' };
-    expect(f.setLimit({ scope, creditsEnabled: true, limit: 1000 }).status).toBe('applied');
-    const balance = (amount: number, time: number) => ({ currency: 'CREDIT', balanceMicros: amount, basis: { ...basis, observedAtMs: time } });
-    f.accountState({ state: 'exhausted', accountRef: account, ordinaryUsageAllowed: false,
-      ...(mode === 'official-decrease' && { credits: balance(400, 100) }) });
-    const admit = (id: string, amount: number) => f.admit(f.seat(id, account)(id), { estimatedMicros: 20,
-      estimatedCredits: { amount, currency: 'CREDIT' } }).permit;
-    const original = admit('original', 60);
-    admit('unrelated', 15);
-    f.write((tx: Transaction) => {
-      tx.apply(f.budget.consumePermit(tx, original));
-      tx.apply(reconcileReservation(tx, original.consumptionId, 'abandoned', 'abandoned').changes);
-    });
-    if (mode !== 'pending') f.write((tx: Transaction) => tx.apply(f.budget.observeCredits(tx, account, balance(330, 300))));
-    const reject = () => f.write((tx: Transaction) => tx.apply(correctUnsentSettlement(tx, original, refusal(original))));
-    expect(f.balance(scope)).toMatchObject({ used: mode === 'pending' ? 0 : mode === 'first-balance' ? 60 : 70,
-      reserved: mode === 'pending' ? 75 : 15 });
-    reject(); reject();
-    expect(f.balance(scope)).toMatchObject({ used: mode === 'official-decrease' ? 70 : 0, reserved: 15 });
-    expect(rows(f.db, 'budget.posting').filter(p => p.scope.kind === 'accountCredits').map(p => p.amount))
-      .toEqual(mode === 'first-balance' ? [-60] : []);
-    expect(rows(f.db, 'budget.permitUse')).toHaveLength(1);
-    expect(rows(f.db, 'budget.reservation').find(r => r.permit.intentId === original.intentId)).toMatchObject({ state: 'settled', netMicros: 0 });
-  } finally { clock.mockRestore(); f.db.close(); }
 });
 
 it.each(['estimate', 'covered', 'new-cycle'])('late refusal updates the window only while its estimate is outstanding (%s)', mode => {

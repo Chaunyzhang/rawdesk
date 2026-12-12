@@ -2,7 +2,7 @@ import { readExecutionScope, type ActivityEvent, type WorldAddress, type RoleAdd
 import type { AccountingSnapshot, ConsumptionDetail, PublishedPriceTable, ReadAccountingParams, UsageEvidence } from '@rawdesk/contracts/accounting';
 import type { BudgetLimitEdit, SettingDecision } from '@rawdesk/contracts/owner';
 import type { BudgetLimit, BudgetPosting, BudgetSnapshot, LedgerBalance, LedgerScope, UsageBasis, WindowReading } from '@rawdesk/contracts/round';
-import type { AccountBudgetState, StoredReservation } from './reserve.js';
+import type { StoredReservation } from './reserve.js';
 
 type Ref = { domain: string; id: string };
 type Row = { version: number; value: Record<string, unknown> };
@@ -55,9 +55,6 @@ type StoredLedger = LedgerBalance & {
   windowReportedBps?: number;
   windowReadingVersion?: number;
   windowCycle?: number;
-  creditsBalance?: { amount: number; observedAtMs: number };
-  creditsFirstObservedAtMs?: number;
-  pendingCredits?: { consumptionId: string; amount: number; throughMs: number }[];
 };
 
 function ledgerState(scope: LedgerScope, stored: Row | undefined, limitRow: Row | undefined) {
@@ -69,7 +66,6 @@ function ledgerState(scope: LedgerScope, stored: Row | undefined, limitRow: Row 
   const value: StoredLedger = { scope, used: 0, reserved: 0, correction: 0, ...usage, limitVersion: limitRow?.version ?? 0 };
   if (rule?.limit !== undefined) value.limit = rule.limit;
   else delete value.limit;
-  if (scope.kind === 'accountCredits') value.creditsEnabled = rule?.creditsEnabled ?? false;
   return { id: ledgerId(scope), version: stored?.version ?? 0, value };
 }
 
@@ -122,6 +118,7 @@ function readConsumption(consumptionId: string, { rows }: BudgetRows): Consumpti
       }
     } else if (ref.domain === 'budget.posting' && row.value.consumptionId === consumptionId) {
       const posting = row.value as BudgetPosting;
+      if (!['world', 'node', 'accountMoney', 'accountWindow'].includes(posting.scope.kind)) continue;
       postings.push(posting);
       versions.add(posting.pricingVersion);
     }
@@ -135,7 +132,7 @@ function readConsumption(consumptionId: string, { rows }: BudgetRows): Consumpti
 }
 
 export function readBudget(
-  world: WorldAddress, currency: string, params: ReadAccountingParams, snapshot: BudgetRows, creditsCurrency?: string,
+  world: WorldAddress, currency: string, params: ReadAccountingParams, snapshot: BudgetRows,
   carryNodeBudget = true,
 ): AccountingSnapshot {
   const owner = params.scope === undefined && params.worldId === undefined && params.scopeId === undefined
@@ -153,19 +150,11 @@ export function readBudget(
   }
   function balance(scope: LedgerScope): LedgerBalance {
     const id = ledgerId(scope);
-    const { used, reserved, correction, limitVersion, limit, basis, creditsEnabled } = ledgerState(scope, usages.get(id), limits.get(id)).value;
-    return { scope, used, reserved, correction, limitVersion, ...(limit !== undefined && { limit }), ...(basis && { basis }),
-      ...(creditsEnabled !== undefined && { creditsEnabled }) };
+    const { used, reserved, correction, limitVersion, limit, basis } = ledgerState(scope, usages.get(id), limits.get(id)).value;
+    return { scope, used, reserved, correction, limitVersion, ...(limit !== undefined && { limit }), ...(basis && { basis }) };
   }
-  let accounts: Pick<AccountingSnapshot, 'accountMoney' | 'accountCredits'> = {};
-  if (params.includeAccountLimits && params.accountRef) {
-    const scopeId = params.accountRef;
-    const id = ledgerId({ kind: 'accountCredits', scopeId });
-    const state = snapshot.rows.find(({ ref }) => ref.domain === 'occupancy.accountStatus' && ref.id === scopeId)?.row.value as AccountBudgetState | undefined;
-    const unit = creditsCurrency ?? state?.credits?.currency ?? ((limits.get(id) ?? usages.get(id))?.value.scope as LedgerScope | undefined)?.currency;
-    accounts = { accountMoney: balance({ kind: 'accountMoney', scopeId, currency }),
-      ...(unit && { accountCredits: balance({ kind: 'accountCredits', scopeId, currency: unit }) }) };
-  }
+  const accounts = params.includeAccountLimits && params.accountRef
+    ? { accountMoney: balance({ kind: 'accountMoney', scopeId: params.accountRef, currency }) } : {};
   const consumption = params.consumptionId && readConsumption(params.consumptionId, snapshot);
   return { ...(owner.scope === 'node' && carryNodeBudget && { node: balance({ kind: 'node', scopeId: owner.scopeId, currency }) }),
     world: balance({ kind: 'world', scopeId: world.worldId, currency }),
@@ -213,7 +202,7 @@ export function saveLedger(changes: BudgetChanges, ledger: Ledger, source = ledg
       }
     }
   }
-  const { limit, creditsEnabled, ...usage } = balance;
+  const { limit, ...usage } = balance;
   changes.rows.push(rowChange('budget.ledger', ledger.id, ledger.version, usage));
 }
 
@@ -226,7 +215,7 @@ export function setLimit(tx: BudgetReader, request: BudgetLimitEdit, decision: S
   const { scope } = request;
   const limit = request.limit === 'unlimited' ? null : request.limit;
   if (limit !== null) quantity(limit);
-  if ((limit === null && (scope.kind === 'accountCredits' || scope.kind === 'accountMoney')) ||
+  if ((limit === null && scope.kind === 'accountMoney') ||
       (scope.kind === 'accountWindow' && limit !== null && limit > 10000) ||
       (scope.kind === 'world' && scope.scopeId !== tx.world.worldId)) {
     throw new RangeError('Invalid limit for this budget scope');
@@ -246,7 +235,7 @@ export function setLimit(tx: BudgetReader, request: BudgetLimitEdit, decision: S
   const changes: BudgetChanges = { rows: [rowChange('budget.limit', ledger.id, version, limit === null ? { scope } : request)], events: [{
     eventId: JSON.stringify(['budget.limitChanged', decision.decisionId, ledger.id, version + 1]), kind: 'budget.limitChanged',
     target: tx.world, commandId: decision.commandId, causeId: decision.decisionId,
-    data: { scope, previousLimit, limit, version: version + 1, ...(scope.kind === 'accountCredits' && { creditsEnabled: request.creditsEnabled ?? false }) },
+    data: { scope, previousLimit, limit, version: version + 1 },
   }] };
   saveLedger(changes, ledger);
   return changes;

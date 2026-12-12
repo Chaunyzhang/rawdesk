@@ -1,3 +1,4 @@
+import { finishDispatches } from './dispatch-retry.js';
 import { issuedSubagentStop } from './subagent-reports.js';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
@@ -273,7 +274,8 @@ export function mailUnconfirmed(tx: WriteTransaction, promptId: string, sourceRe
   if (changed) put(tx, batchRef(promptId), { ...batch, letters });
 }
 
-function finishMailDelivery(db: DatabaseSync, tx: WriteTransaction, intent: MailIntent, released: boolean) {
+function finishMailDelivery(db: DatabaseSync, tx: WriteTransaction, intent: MailIntent, released: boolean, terminal?: D.RoundTerminal) {
+  const messages = new Set(intent.messageIds);
   const { round } = intent;
   const open = tx.readRow(openInputRef(round.attemptId))?.value as RoundBatch | undefined;
   const openLetters: Record<string, FrozenLetterState> = { ...open?.letters };
@@ -309,7 +311,12 @@ function finishMailDelivery(db: DatabaseSync, tx: WriteTransaction, intent: Mail
     const batch = tx.readRow(batchRef(promptId))?.value as RoundBatch | undefined;
     if (batch && isDeepStrictEqual(batch.target?.round, round) && batch.sendEvidence?.state !== 'notSent') {
       mailUnconfirmed(tx, promptId);
+      for (const id of batch.messageIds) messages.add(id);
     }
+  }
+  if (terminal) {
+    const recorded = tx.readRow({ domain: 'execution.report', id: JSON.stringify([round.attemptId, terminal.header.requestId]) });
+    finishDispatches(tx, terminal, messages, Number(recorded!.value.occurredAtMs));
   }
 }
 
@@ -601,7 +608,7 @@ export function ingestInterventionReport(...args: Parameters<typeof ingestReport
     if (receipt && report.kind === 'driver.terminal') tx.apply(recordInterrupt(tx, { ...receipt, terminal: { state: report.state, sourceRef: report.sourceRef,
       ...(report.error && { error: report.error }) } }));
     const intent = tx.readRow(intentRef(id))!.value as MailIntent;
-    finishMailDelivery(db, tx, intent, report.kind === 'driver.openRejected');
+    finishMailDelivery(db, tx, intent, report.kind === 'driver.openRejected', report.kind === 'driver.terminal' ? report : undefined);
   }
   return ack;
 }

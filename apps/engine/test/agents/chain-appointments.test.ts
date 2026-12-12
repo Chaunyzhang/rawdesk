@@ -2,22 +2,16 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { dispatchOwned } from '@rawdesk/assignments/work';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import { recheckWait, waitHandlers } from '@rawdesk/command-runtime/wait-commands';
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import { sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import type { AgentBindings, HarnessSelection } from '@rawdesk/contracts/harness';
-import { queuedDelivery, recordDelivery, roundDeliveryRef } from '@rawdesk/conversations/delivery';
-import { sendMessage } from '@rawdesk/conversations/mailbox';
-import { asMember } from '@rawdesk/conversations/members';
 import { accountBindingChange, readAccountBinding, registerAccount } from '@rawdesk/occupancy/accounts';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { observeAccountStatus } from '@rawdesk/occupancy/account-status';
-import { markMailPending } from '@rawdesk/wakeups/mail';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
-import { worldPlacement } from '../../src/execution/placement.js';
-import { accountRecheckRef, publicAccountRecovery, recheckAccountWake } from '../../src/execution/account-recovery.js';
+
 import { waitServices } from '../../src/execution/world-commands.js';
 import { recordTerminalLoops, recoverWakeWork, triggerHandlers } from '../../src/execution/triggers.js';
 import { releaseWaitRounds } from '../../src/execution/wait-boundary.js';
@@ -27,7 +21,7 @@ import { agentReaders } from '../../src/execution/agent-commands.js';
 import { missingAccountNotice, refreshExecutionConfig } from '../../src/execution/account-config.js';
 import { prepareRound } from '../../src/execution/prepare-round.js';
 import { assignmentSettings, creatorAgent } from '../../src/execution/round-config.js';
-import { nextMailSelection, prepareMailWake, put, type WakeRequest } from '../../src/execution/wake.js';
+import { prepareMailWake } from '../../src/execution/wake.js';
 import { mailHandlers } from '../../src/server.js';
 import type { Worker } from '@rawdesk/contracts/work';
 import { header, link } from '../support/role-commands.js';
@@ -199,30 +193,12 @@ it.each(['wait', 'loop'] as const)('opens the %s on the role seat scope and busi
     occurrence: { occurrenceId: occurrence!.occurrenceId } } });
 });
 
-it.each(['cooldown', 'loginRequired'] as const)('redeems the wake on the seat scope after the business Agent recovers from %s', async state => {
-  const f = setup(), { accountRef, identity } = appointEditor(f);
+it.each(['cooldown', 'loginRequired', 'exhausted'] as const)('admits mail on the business Agent despite %s', state => {
+  const f = setup(), { accountRef } = appointEditor(f);
   const clock = vi.spyOn(Date, 'now').mockReturnValue(100);
   onTestFinished(() => clock.mockRestore());
   f.write(tx => tx.apply(observeAccountStatus(tx, { accountRef, state, observedAtMs: 100,
     sourceRef: 'stopped', ...(state === 'cooldown' && { retryAtMs: 110 }) }).changes));
   expect(f.offer(global, 'offer', office, editor).status).toBe('applied');
-  let wake: WakeRequest | undefined;
-  const prepare = () => prepareRound({ ...f.deps, recheck(request) { wake = request; } }, editor);
-  if (state === 'cooldown') {
-    expect(prepare()).toBeUndefined();
-    expect(wake).toBeUndefined();
-  }
-  clock.mockReturnValue(120);
-  expect(prepare()).toBeUndefined();
-  expect(wake).toBeDefined();
-  const pending = accountRecheckRef(editor, wake!.round.sessionId, business('a'), accountRef);
-  expect(f.write(tx => tx.readRow(pending)?.value.pending)).toBe(true);
-  const recovery = f.write(tx => publicAccountRecovery(f.db, tx, { method: 'occupancy.recoveryStatus',
-    protocolMajor: 1, commandId: 'read', target: editor, params: {} }));
-  expect(recovery).toMatchObject({ pendingWakeId: 'offer', account: { accountRef, state } });
-  const resumed = await recheckAccountWake(f.db, wake!, { write: f.write, budget: f.budget, readOfficialStatus: async () => ({
-    identity, authenticated: true, state: { accountRef, state: state === 'loginRequired' ? 'unknown' : 'available',
-      observedAtMs: 120, sourceRef: 'restored' } }) });
-  expect(resumed).toMatchObject({ scope: business('a'), workspace: office, messageIds: ['offer'] });
-  expect(f.write(tx => tx.readRow(pending)?.value)).toEqual({ pending: false, attemptId: resumed!.round.attemptId });
+  expect(prepareRound(f.deps, editor)?.config.accountRef).toBe(accountRef);
 });

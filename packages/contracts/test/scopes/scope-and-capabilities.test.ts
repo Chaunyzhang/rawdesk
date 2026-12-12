@@ -97,7 +97,7 @@ it.each([
   const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const control = { address: source, controlId: 'ctrl-1', publicKey };
   const orgHandlers = organizationHandlers();
-  const units = () => ({ worldCurrency: 'USD', creditsCurrency: 'CREDIT' });
+  const units = () => ({ worldCurrency: 'USD' });
   const budget = createBudgetPort();
 
   try {

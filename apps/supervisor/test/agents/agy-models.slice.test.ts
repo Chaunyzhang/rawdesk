@@ -103,7 +103,6 @@ it.skipIf(process.platform === 'win32')('probes agy once per version and login, 
   const discover = async () => [{
     agent: scanAgent(),
     subject,
-    loginObservation: undefined,
     balance: undefined,
     windowIds: undefined,
   }];

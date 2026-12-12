@@ -410,9 +410,8 @@ pub struct ChallengeRequest {
     pub settings_bytes: Option<String>,
 
     /// For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
-    /// accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
-    /// operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a
-    /// credential grant use
+    /// accountWindow. accountMoney uses the accountRef as scopeId. The operation digest binds
+    /// the limit, unit and expectedVersion. For a credential grant use
     /// privacy.grant:world:<worldId>:<deviceId>:<instanceId>:<credentialRef> or
     /// privacy.grant:node:<worldId>:<scopeId>:<deviceId>:<instanceId>:<credentialRef>. For a
     /// browser identity use privacy.browserIdentityGrant: followed by the compact JSON array
@@ -498,9 +497,8 @@ pub struct DeviceChallengeRequest {
     pub settings_bytes: Option<String>,
 
     /// For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
-    /// accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
-    /// operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a
-    /// credential grant use
+    /// accountWindow. accountMoney uses the accountRef as scopeId. The operation digest binds
+    /// the limit, unit and expectedVersion. For a credential grant use
     /// privacy.grant:world:<worldId>:<deviceId>:<instanceId>:<credentialRef> or
     /// privacy.grant:node:<worldId>:<scopeId>:<deviceId>:<instanceId>:<credentialRef>. For a
     /// browser identity use privacy.browserIdentityGrant: followed by the compact JSON array

@@ -128,33 +128,6 @@ it('revocation between environment injection and permit use prevents the first w
   } finally { f.db.close(); }
 });
 
-it('window restoration and a due cooldown probe can redeem the pending input only once', async () => {
-  const f = local.fixture(), clock = vi.spyOn(Date, 'now').mockReturnValue(3000);
-  try {
-    const current = seat(f, local.editor, local.business('a'), local.repo);
-    current.driverState({ state: 'cooldown', retryAtMs: 4000, observedAtMs: 3000, sourceRef: 'vendor-limit' });
-    f.write((tx: Transaction) => ingestInterventionReport(f.db, tx, f.budget, link, current.session.tree,
-      { kind: 'driver.terminal', header: header('finished'), target: current.target, state: 'completed', sourceRef: 'finished' }, 3000));
-    current.mail('pending-letter');
-    expect(current.recovery(3999).state).toBe('waiting');
-    clock.mockReturnValue(4000);
-    expect(current.recovery(4000).state).toBe('rechecking');
-    const source = current.official(4000);
-    source.state.windows = [{ accountRef: current.accountRef, windowId: 'w', usedBps: 100,
-      basis: { kind: 'reported', sourceRef: 'official/reset', observedAtMs: 4000 } }];
-    const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
-    const first = current.recheck(current.request(), async () => { entered.resolve(); await release.promise; return source; });
-    await entered.promise;
-    let second;
-    try { second = await current.recheck(current.request(), async () => source); } finally { release.resolve(); }
-    const redeemed = [await first, second].filter(Boolean);
-    expect(redeemed).toHaveLength(1);
-    expect(redeemed[0].messageIds).toEqual(['pending-letter']);
-    expect(rows(f.db, 'budget.reservation')).toHaveLength(2);
-    expect(rows(f.db, 'budget.permitUse')).toHaveLength(1);
-  } finally { clock.mockRestore(); f.db.close(); }
-});
-
 it.each([40, 70])('two terminal callbacks and reordered prices settle actual %i against 60 once per bucket', async actual => {
   const f = fixture();
   try {

@@ -420,7 +420,7 @@ describe('runtime prompts, delegate helpers, capability gates, and tool schema',
       const budgetOnlyId = keys['only-budget']!;
       const credOnlyId = keys['only-cred']!;
       const budget = createBudgetPort();
-      const units = () => ({ worldCurrency: 'USD', creditsCurrency: 'CREDIT' });
+      const units = () => ({ worldCurrency: 'USD' });
       const countDomain = (domain: string) =>
         Number((db.prepare('SELECT count(*) AS n FROM current_rows WHERE domain=?').get(domain) as { n: number }).n);
 

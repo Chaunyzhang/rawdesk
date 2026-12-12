@@ -150,13 +150,14 @@ function establish(p: Proof) {
 }
 
 // The writing round, admitted only through the held dispatch, with the summary frozen in its intent.
-function openSummary(p: Proof, handoffId: string) {
+function openSummary(p: Proof, handoffId: string, vendorSessionId = 'old') {
   return open(p, tx => {
-    const round = { role: editor, sessionId: 'old', occupancyGeneration: 1, attemptId: randomUUID(), roundId: randomUUID() };
+    const seat = tx.readRow({ domain: 'occupancy.current', id: editor.roleId })!.value as Occupant;
+    const round = { role: editor, sessionId: seat.sessionId!, occupancyGeneration: seat.occupancyGeneration, attemptId: randomUUID(), roundId: randomUUID() };
     return prepareMailWake(p.f.db, tx, p.f.budget, { round, tree: { treeId: round.attemptId, launchId: round.attemptId, treeGeneration: 1 },
-      workspace: studio, credentialRefs: [], summary: { handoffId, nowMs: p.clock.now }, resume: { vendorSessionId: 'old', generation: 2 },
+      workspace: studio, credentialRefs: [], summary: { handoffId, nowMs: p.clock.now }, resume: { vendorSessionId, generation: 2 },
       estimate: estimate(round.attemptId) });
-  });
+  }, vendorSessionId);
 }
 
 const failedAt = (reason: string) => ({ status: 'failed', error: { location: 'handoff.summary.' + reason, retry: reason === 'accountOffline' ? 'loginAgain' : 'correctInput' } });
@@ -434,16 +435,13 @@ it('prepares the local summary round in the original session: the live idle tree
   }
   writeFileSync(file, saved);
   refreshExecutionConfig(root);
-  // Only a logged-out account fails the handoff as offline before any round.
   await id('offline');
   const status = { domain: 'occupancy.accountStatus', id: String((p.seat as { accountRef: string }).accountRef) };
   p.f.write(tx => {
     const version = tx.readRow(status)?.version ?? 0;
     tx.apply({ rows: [{ ref: status, expectedVersion: version, next: { version: version + 1, value: { accountRef: status.id, state: 'loginRequired' } } }] });
   });
-  expect(prepare()).toBeUndefined();
-  p.advance();
-  expect(p.stored('offline')).toMatchObject(failedAt('accountOffline'));
+  expect(prepare()).toBeDefined();
   expect(p.row('occupancy.current', editor.roleId)).toMatchObject({ occupancyGeneration: 1, sessionId: 'old' });
 });
 
@@ -600,23 +598,16 @@ it('reads terminal applied and failed summary handoff statuses from occupancy.st
     const gen3 = open(p, undefined, 'sess-gen3')!;
     report(p, gen3, openedReport(gen3));
     report(p, gen3, terminal(gen3, { state: 'completed', finalText: 'gen3 ok' }));
-    const currentSeat = p.row('occupancy.current', editor.roleId) as Occupant;
     const failedCmd = await p.send('occupancy.selectAgent', {
       scope, occupancyGeneration: 3, agent: { driverId: 'chosen', execution: host }, carryContext: false,
     }, { id: 'status-failed', version: 3 });
     expect(failedCmd, JSON.stringify(failedCmd)).toMatchObject({ status: 'received' });
     const failedId = String((failedCmd as { actionId: string }).actionId);
-    p.f.write(tx => {
-      const statusRef = { domain: 'occupancy.accountStatus', id: currentSeat.accountRef };
-      const version = tx.readRow(statusRef)?.version ?? 0;
-      tx.apply({ rows: [{ ref: statusRef, expectedVersion: version, next: { version: version + 1, value: { accountRef: currentSeat.accountRef, state: 'loginRequired' } } }] });
-    });
+    const failure = openSummary(p, failedId, 'sess-gen3')!;
+    report(p, failure, openedReport(failure));
+    report(p, failure, terminal(failure, { state: 'failed', error: { code: 'ACCOUNT_LOGIN_REQUIRED', vendorReason: 'logged out', evidenceLevel: 'direct' } }));
     const options = { instance: host, endpoint: { instanceRoot: dir, instanceId: host.instanceId }, launch: 'rd-reader', buildId: 'b',
       build: { buildId: 'b', artifactDigest: 'a'.repeat(64) }, previous: [] } as Start;
-    expect(p.f.write(tx => {
-      const source = selectLocalMail(p.f.db, tx, editor);
-      return source && prepareLocalInput({ options, db: p.f.db, idle: new Map() }, tx, editor, source);
-    })).toBeUndefined();
     p.advance();
     expect(p.stored('status-failed')).toMatchObject(failedAt('accountOffline'));
 

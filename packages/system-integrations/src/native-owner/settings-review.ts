@@ -90,7 +90,7 @@ export function settingsReview(raw: string, details: string, detailsHash: string
     return credential.valueVersion;
   }
   function budget(edit: BudgetLimitEdit, previous: boolean) {
-    fields(edit, ['scope', 'limit'], ['creditsEnabled']);
+    fields(edit, ['scope', 'limit']);
     const { scope, limit } = edit;
     const window = scope?.kind === 'accountWindow';
     fields(scope, ['kind', 'scopeId', window ? 'windowId' : 'currency']);
@@ -101,10 +101,8 @@ export function settingsReview(raw: string, details: string, detailsHash: string
       case 'node': subject = '节点「' + id + '」预算'; break;
       case 'accountWindow': subject = 'Agent「' + id + '」的「' + name(scope.windowId) + '」额度'; break;
       case 'accountMoney': subject = 'Agent「' + id + '」的金额预算'; break;
-      case 'accountCredits': subject = 'Agent「' + id + '」的点数预算'; break;
       default: throw new Error('INVALID_ARGUMENT');
     }
-    if ('creditsEnabled' in edit) { check(scope.kind === 'accountCredits'); on(edit.creditsEnabled); }
     if (limit === null || limit === 'unlimited') {
       check(previous || scope.kind === 'world' || scope.kind === 'node' || window);
       return { subject, amount: '不限' };
@@ -124,8 +122,7 @@ export function settingsReview(raw: string, details: string, detailsHash: string
         fields(before, ['limit']); fields(params, ['limit']);
         const from = budget(before.limit!, true), to = budget(params.limit!, false);
         check(sameSettingsTarget(item, issuer.worldId));
-        return to.subject + '上限从' + from.amount + '改为' + to.amount + (params.limit!.scope.kind === 'accountCredits' ?
-          '，允许使用点数从' + on(before.limit!.creditsEnabled ?? false) + '改为' + on(params.limit!.creditsEnabled ?? false) : '');
+        return to.subject + '上限从' + from.amount + '改为' + to.amount;
       }
       case 'approvals.setRules':
         fields(before, ['rules']); fields(params, ['rules']);
@@ -198,6 +195,5 @@ export function settingsReview(raw: string, details: string, detailsHash: string
   const { kind, scopeId, windowId } = edit.scope;
   check(request.targetId === ['budget.limit', kind, scopeId, ...(windowId ? [windowId] : [])].join(':'), 'OWNER_DIGEST_MISMATCH');
   const title = (world === '所选项目' ? '所选世界的预算设置' : '世界「' + world + '」的预算设置') + '（实例「' + instance + '」，版本 ' + request.targetVersion + '）';
-  return title + '\n' + subject + '上限改为' + amount +
-    (kind === 'accountCredits' ? '\n允许动用 credits：' + (edit.creditsEnabled ? '开启' : '关闭') : '');
+  return title + '\n' + subject + '上限改为' + amount;
 }

@@ -60,7 +60,7 @@ export function peerScriptInterpreter(executable: string, launch: { command?: un
 
 interface Profile extends VendorConfig {
   driverId: string; authMode?: string; accountRef?: string; accountConfigVersion?: string; estimatedMicros: number;
-  windows: unknown[]; estimatedCredits?: { currency: string; amount: number };
+  windows: unknown[];
   contextCapacity?: ProfileCapacity; contextCapacities?: Record<string, ProfileCapacitySpec>;
   credentials?: Record<string, Record<string,string>>;
   resources?: Record<string, { credentialRef: string; resourceKind?: 'credential' | 'browserIdentity' }[]>;
@@ -564,7 +564,7 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
         contextCapacities: data.contextCapacities,
       }, table);
       return { accountRef: account.accountRef, driverVersion: data.driverVersion, contextCapacity,
-        estimate: { estimatedMicros: data.estimatedMicros, windows: data.windows, estimatedCredits: data.estimatedCredits },
+        estimate: { estimatedMicros: data.estimatedMicros, windows: data.windows },
         credentialNames: data.credentials, credentialRefs: Object.fromEntries([...new Set([...Object.keys(data.credentials ?? {}), ...Object.keys(data.resources ?? {})])]
           .map(business => [business, [...Object.keys(data.credentials?.[business] ?? {}), ...(data.resources?.[business] ?? [])]])) };
     },

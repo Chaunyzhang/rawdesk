@@ -98,23 +98,30 @@ it('selects each discovered Agent, opens its official login, rescans and admits 
         expect((await view('agents.bindings', { scope: global })).roles).toContainEqual(binding);
         expect((await view('agents.bindings', { scope: business('b') })).roles.find(b => b.role.roleId === ceo.roleId))
           .toMatchObject({ scope: business('b'), source: 'missing' });
-        expect(wake()).toBeUndefined();
-        expect(notices()).toContainEqual(expect.objectContaining({ kind: 'execution.ACCOUNT_LOGIN_REQUIRED', status: 'open', body: expect.stringContaining(found.name + ' 需要重新登录') }));
-        expect(read({ domains: ['budget.reservation'] }).rows).toHaveLength(0);
         const priorList = await view('agents.list', {});
         expect(priorList).not.toHaveProperty('catalog');
         expect(priorList.agents[0]).not.toHaveProperty('observation');
         const denied = readers['agents.login']!({ protocolMajor: 1, commandId: 'role-login', target: world,
           method: 'agents.login', params: { agent } }, { ...ctx, caller: { ...owner, principal: 'role', subjectId: ceo.roleId } });
         await expect(denied[Symbol.asyncIterator]().next()).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
-        const launch = await view('agents.login', { agent });
-        expect(getValidator('#/definitions/AgentLoginLaunch')(launch)).toBe(true);
-        expect(launch.executable).toBe(found.executable);
-        expect(launch.env.HOME).toBe(root);
-        expect(launch.env).not.toHaveProperty('CODEX_HOME');
-        expect(launch.env).not.toHaveProperty('CLAUDE_CONFIG_DIR');
-        if (driverId === 'agy') expect(launch.args).toEqual(['acp', '--login']);
-        await run(launch.executable, launch.args, { env: launch.env, cwd: launch.cwd, timeout: 3500 });
+        async function signIn(loginRef?: string, deviceCode = false) {
+          const launch = await view('agents.login', { agent, ...(loginRef && { loginRef }), ...(deviceCode && { deviceCode }) });
+          expect(getValidator('#/definitions/AgentLoginResult')(launch)).toBe(true);
+          if ('flowId' in launch) {
+            expect(launch).toMatchObject({ status: 'pending', url: 'https://example.invalid/' + (deviceCode ? 'device' : driverId) });
+            expect(launch.userCode).toBe(deviceCode ? 'ABCD' : undefined);
+            await vi.waitFor(async () => expect(await view('agents.login', { agent, flowId: launch.flowId }))
+              .toEqual({ flowId: launch.flowId, status: 'completed' }), { timeout: 8000 });
+          } else {
+            expect(driverId).toBe('agy');
+            expect(launch.executable).toBe(found.executable);
+            expect(launch.env.HOME).toBe(root);
+            expect(launch.args).toEqual(['acp', '--login']);
+            await run(launch.executable, launch.args, { env: launch.env, cwd: launch.cwd, timeout: 3500 });
+          }
+        }
+        await signIn();
+        if (driverId === 'codex') await signIn(binding.selection!.accountRef, true);
         const rescan = rescanAgents(options, f.writer, commit, profiles.publish);
         const refresh = (commandId: string) => rescan({ protocolMajor: 1, commandId, target: world, method: 'agents.rescan', params: {} }, owner);
         if (driverId === 'agy') {
@@ -122,9 +129,6 @@ it('selects each discovered Agent, opens its official login, rescans and admits 
           expect((await refresh('signed-in-without-quota')).status).toBe('applied');
           expect((await view('agents.list', { view: 'agents' })).catalog!.find(s => s.agent.driverId === driverId))
             .toMatchObject({ authenticated: true, state: 'exhausted' });
-          expect(notices().some(n => n.kind === 'execution.ACCOUNT_LOGIN_REQUIRED' && n.status === 'open')).toBe(false);
-          expect(notices()).toContainEqual(expect.objectContaining({ kind: 'execution.ACCOUNT_QUOTA_EXHAUSTED', status: 'open' }));
-          expect(wake()).toBeUndefined();
           rmSync(join(root, 'fixture-exhausted'));
         }
         expect((await refresh('scan')).status).toBe('applied');
@@ -134,22 +138,18 @@ it('selects each discovered Agent, opens its official login, rescans and admits 
         const login = status!.logins[0]!;
         expect(status!.defaultLoginRef).toBe(login.loginRef);
         expect(login.placements).toEqual([{ role: ceo, scope: global }]);
-        if (driverId === 'claude') expect(login.state.windows).toBeUndefined();
-        else expect(login.state.windows?.[0]?.basis.kind).toBe('reported');
-        expect(notices()).toContainEqual(expect.objectContaining({ kind: 'execution.ACCOUNT_LOGIN_REQUIRED', status: 'resolved' }));
-        if (driverId === 'agy')
-          expect(notices()).toContainEqual(expect.objectContaining({ kind: 'execution.ACCOUNT_QUOTA_EXHAUSTED', status: 'resolved' }));
+        expect(login.state.windows?.[0]?.basis.kind).toBe('reported');
+        expect(Date.parse(login.resetsAt![login.state.windows![0]!.windowId]!)).toBe(Date.UTC(2027, 0, 1));
+        if (driverId === 'claude') expect(login).toMatchObject({ email: 'fixture@example.invalid', resetsAt: { five_hour: '2027-01-01T00:00:00Z' },
+          state: { windows: [{ windowId: 'five_hour', usedBps: 3250 }] } });
         if (driverId === 'claude') {
           rmSync(join(found.configDir, 'fixture-signed-in'));
           expect((await refresh('lost-again')).status).toBe('applied');
           expect((await view('agents.list', { view: 'agents' })).catalog!.find(a => a.agent.driverId === driverId))
             .toMatchObject({ authenticated: false, state: 'loginRequired', defaultLoginRef: binding.selection!.accountRef });
-          expect(wake()).toBeUndefined();
-          expect(read({ domains: ['budget.reservation'] }).rows).toHaveLength(0);
-          const relogin = await view('agents.login', { agent, loginRef: login.loginRef });
-          await run(relogin.executable, relogin.args, { env: relogin.env, cwd: relogin.cwd, timeout: 3500 });
-          expect((await refresh('relogin')).status).toBe('applied');
-          expect(notices().filter(n => n.kind === 'execution.ACCOUNT_LOGIN_REQUIRED')).toMatchObject([{ status: 'resolved' }]);
+          await signIn(login.loginRef);
+          expect((await view('agents.list', { view: 'agents' })).catalog!.find(item => item.agent.driverId === driverId))
+            .toMatchObject({ authenticated: true, state: 'available', defaultLoginRef: login.loginRef });
         }
         const started = wake();
         expect(started?.config).toMatchObject({ executable: found.executable, configDir: found.configDir, model: 'work-model', accountRef: login.loginRef });

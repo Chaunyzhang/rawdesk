@@ -1,14 +1,12 @@
-import { expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 import type { LedgerScope } from '@rawdesk/contracts/round';
 import { ledgerId, rowChange } from '@rawdesk/budget/limits';
-import { releaseUnsentPermit } from '@rawdesk/budget/reserve';
-import { reconcileReservation } from '@rawdesk/budget/settle';
 import { clearBudgetReminder } from '@rawdesk/owner-inbox/system-messages';
 import { accountBindingChange, readAccountBinding, readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import { assignOccupant, bind } from '@rawdesk/occupancy/attempt';
 import { accountHandlers } from '../../src/account-commands.js';
 import { execute } from '../../src/execute.js';
-import { basis, boss, business, device, world, editor, fixture, global, ordinary, scope } from '../support/world.js';
+import { basis, boss, business, device, world, fixture, global, scope } from '../support/world.js';
 
 it('enforces the account money limit across business and office while another bound account can still open', () => {
   const f = fixture();
@@ -74,49 +72,26 @@ it('enforces the account money limit across business and office while another bo
   } finally { f.db.close(); }
 });
 
-it('requires owner-approved credits and holds their own unit until an official account balance covers the closed round', () => {
+it.each(['world', 'node', 'accountMoney'] as const)('allows paid subscription usage until the %s budget is full', kind => {
   const f = fixture();
   try {
-    const a = f.register('subscription', 'subscription');
-    const credits: LedgerScope = { kind: 'accountCredits', scopeId: a, currency: 'CREDIT' };
-    const state = { accountRef: a, state: 'exhausted' as const, observedAtMs: 100, sourceRef: 'ordinary-spent',
-      ordinaryUsageAllowed: false, credits: { currency: 'CREDIT', balanceMicros: 1_000, basis } };
-    f.accountState(state);
-    const round = f.seat('one', a)('credits'), next = f.seat('two', a, true)('next');
-    const estimate = { estimatedMicros: 6, estimatedCredits: { currency: 'CREDIT', amount: 80 } };
-    expect(f.admit(round, estimate).admitted).toBe(false);
-    for (const actor of [editor, ordinary]) expect(f.setLimit({ scope: credits, limit: 100, creditsEnabled: true }, actor))
-      .toMatchObject({ error: { code: 'ACCESS_DENIED' } });
-    expect(f.read({ ...scope, accountRef: a, includeAccountLimits: true }).accountCredits)
-      .toMatchObject({ scope: credits, limitVersion: 0, creditsEnabled: false });
-    for (const [i, enabled] of [true, false, true].entries()) {
-      expect(f.setLimit({ scope: credits, limit: 100, creditsEnabled: enabled }).status).toBe('applied');
-      expect(f.read({ ...scope, accountRef: a, includeAccountLimits: true })).toMatchObject({
-        accountMoney: { limitVersion: 0 }, accountCredits: { limit: 100, limitVersion: i + 1, creditsEnabled: enabled } });
-    }
-    const flags = f.db.prepare("SELECT event_json FROM events WHERE event_json->>'$.kind'='budget.limitChanged' ORDER BY commit_sequence")
-      .all().map(row => JSON.parse(String(row.event_json)).data.creditsEnabled);
-    expect(flags).toEqual([true, false, true]);
-    expect(f.admit(round, estimate).admitted).toBe(true);
-    expect(f.balance(credits)).toMatchObject({ reserved: 80, used: 0 });
-    expect(f.admit(next, estimate)).toMatchObject({ admitted: false, exhausted: [credits] });
-    const last = f.admit(next, { ...estimate, estimatedCredits: { currency: 'CREDIT', amount: 20 } });
-    if (!last.admitted) throw Error('expected remaining 20 credits');
-    expect(f.balance(credits).reserved).toBe(100);
-    expect(f.admit(f.seat('three', a)('later'), estimate).admitted).toBe(false);
-    f.write(tx => tx.apply(releaseUnsentPermit(tx, last.permit, { interruptCommandId: 'unsent' })));
-    expect(f.balance(credits).reserved).toBe(80);
-    f.finish(round, { consumptionId: 'round/credits', sourceId: 'end', tokens: {}, model: 'new', basis });
-    const closed = f.read({ ...scope, accountRef: a, includeAccountLimits: true });
-    expect(closed).toMatchObject({ world: { used: 6, reserved: 0 }, accountMoney: { used: 0, reserved: 0 },
-      accountCredits: { limitVersion: 3, creditsEnabled: true, reserved: 80, used: 0 } });
-    const sample = { currency: 'CREDIT', balanceMicros: 925, basis: { ...basis, sourceRef: 'official/2', observedAtMs: 110 } };
-    f.write(tx => tx.apply(f.budget.observeCredits(tx, a, sample)));
-    f.write(tx => expect(f.budget.observeCredits(tx, a, sample).rows).toEqual([]));
-    expect(f.balance(credits)).toMatchObject({ used: 75, reserved: 0, basis: sample.basis });
-    expect(() => f.write(tx => tx.apply(f.budget.observeCredits(tx, a, { ...sample, currency: 'USD' })))).toThrow('budget.ledger.currency');
-    expect(f.db.prepare("SELECT value_json ->> '$.body' AS body FROM current_rows WHERE domain='owner-inbox.item' AND value_json->>'$.kind'='budget.alert'")
-      .all().map(r => r.body)).toContain('Codex 的额度已用到 80%。');
+    const accountRef = f.register('subscription', 'subscription');
+    f.accountState({ accountRef, state: 'exhausted', observedAtMs: 100, sourceRef: 'ordinary-spent',
+      ordinaryUsageAllowed: false, credits: { currency: 'CREDIT', balanceMicros: 1_000, basis } });
+    const money: LedgerScope = { kind: 'accountMoney', scopeId: accountRef, currency: 'USD' };
+    const obsolete = { kind: 'accountCredits', scopeId: accountRef, currency: 'CREDIT' };
+    f.write(tx => tx.apply({ rows: [rowChange('budget.limit', JSON.stringify([obsolete.kind, accountRef, null]), 0,
+      { scope: obsolete, limit: 0, creditsEnabled: false })] }));
+    const budgets = [global, business, money];
+    const target = budgets.find(item => item.kind === kind)!;
+    expect(f.setLimit({ scope: target, limit: 6 }).status).toBe('applied');
+    const seat = f.seat('writer', accountRef);
+    const first = seat('paid');
+    expect(f.admit(first, { estimatedMicros: 6 }).admitted).toBe(true);
+    f.finish(first);
+    expect(budgets.map(item => f.balance(item).used)).toEqual([6, 6, 6]);
+    expect(f.read({ ...scope, accountRef, includeAccountLimits: true })).not.toHaveProperty('accountCredits');
+    expect(f.admit(seat('next'), { estimatedMicros: 1 })).toMatchObject({ admitted: false, exhausted: [target] });
   } finally { f.db.close(); }
 });
 
@@ -156,51 +131,5 @@ it('keeps a late window reading on its original round after the subscription win
     observe(350, 250); // Below our estimate, above the prior official 100: same window.
     expect(f.admit(fourth, quote).admitted).toBe(true);
     expect(f.balance(window)).toMatchObject({ used: 350, reserved: 2_000 });
-  } finally { f.db.close(); }
-});
-
-it('reconciles and accepts a late terminal without releasing a concurrent credits hold twice', () => {
-  const f = fixture();
-  const clock = vi.spyOn(Date, 'now').mockReturnValue(120);
-  try {
-    const a = f.register('concurrent', 'subscription');
-    const credits: LedgerScope = { kind: 'accountCredits', scopeId: a, currency: 'CREDIT' };
-    const sample = (amount: number, observedAtMs: number) => ({ currency: 'CREDIT', balanceMicros: amount, basis: { ...basis, observedAtMs } });
-    f.accountState({ accountRef: a, state: 'exhausted', ordinaryUsageAllowed: false, credits: sample(1_000, 100) });
-    expect(f.setLimit({ scope: credits, limit: 200, creditsEnabled: true }).status).toBe('applied');
-    const one = f.seat('one', a)('one'), two = f.seat('two', a)('two');
-    const quote = { estimatedCredits: { currency: 'CREDIT', amount: 80 } };
-    const first = f.admit(one, quote);
-    if (!first.admitted) throw Error('expected first permit');
-    f.write(tx => tx.apply(f.budget.consumePermit(tx, first.permit)));
-    expect(f.admit(two, quote).admitted).toBe(true);
-    f.write(tx => tx.apply(reconcileReservation(tx, 'round/one', 'lost-host').changes));
-    f.finish(one);
-    f.finish(one);
-    expect(f.balance(credits)).toMatchObject({ reserved: 160, pendingCredits: [{ amount: 80, throughMs: 120 }] });
-    f.write(tx => tx.apply(f.budget.observeCredits(tx, a, sample(925, 125))));
-    expect(f.balance(credits)).toMatchObject({ used: 75, reserved: 80 });
-    f.finish(two, { consumptionId: 'round/two', sourceId: 'end/2', tokens: {}, model: 'new', basis: { ...basis, observedAtMs: 130 } });
-    f.write(tx => tx.apply(f.budget.observeCredits(tx, a, sample(850, 135))));
-    expect(f.balance(credits)).toMatchObject({ used: 150, reserved: 0 });
-  } finally { clock.mockRestore(); f.db.close(); }
-});
-
-it('releases a closed credits hold immediately when the official balance already covers the reported terminal time', () => {
-  const f = fixture();
-  try {
-    const a = f.register('balance-first', 'subscription');
-    const credits: LedgerScope = { kind: 'accountCredits', scopeId: a, currency: 'CREDIT' };
-    f.accountState({ accountRef: a, state: 'exhausted', ordinaryUsageAllowed: false,
-      credits: { currency: 'CREDIT', balanceMicros: 1_000, basis: { ...basis, observedAtMs: 100 } } });
-    expect(f.setLimit({ scope: credits, limit: 160, creditsEnabled: true }).status).toBe('applied');
-    const one = f.seat('one', a)('covered');
-    const quote = { estimatedCredits: { currency: 'CREDIT', amount: 80 } };
-    expect(f.admit(one, quote).admitted).toBe(true);
-    f.write(tx => tx.apply(f.budget.observeCredits(tx, a, { currency: 'CREDIT', balanceMicros: 925, basis: { ...basis, observedAtMs: 110 } })));
-    f.finish(one, { consumptionId: 'round/covered', sourceId: 'terminal/105', model: 'new', tokens: {}, basis });
-    expect(f.read({ ...scope, accountRef: a, includeAccountLimits: true })).toMatchObject({
-      accountMoney: { scope: { currency: 'USD' }, limitVersion: 0 },
-      accountCredits: { used: 75, reserved: 0, limitVersion: 1, creditsEnabled: true } });
   } finally { f.db.close(); }
 });

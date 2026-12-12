@@ -151,11 +151,11 @@
       "required": ["permitId", "intentId", "reservationId", "consumptionId", "binding"]
     },
     "LedgerScope": {
-      "description": "scopeId is the node, world or verified account reference. All money uses millionths of the world currency. Account credits use millionths of the official balance unit (CREDIT for pure credits). Only subscription windows have a windowId and use basis points.",
+      "description": "scopeId is the node, world or verified account reference. All money uses millionths of the world currency. Only subscription windows have a windowId and use basis points.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "kind": {"type": "string", "enum": ["node", "world", "accountWindow", "accountMoney", "accountCredits"]},
+        "kind": {"type": "string", "enum": ["node", "world", "accountWindow", "accountMoney"]},
         "scopeId": {"type": "string", "minLength": 1},
         "currency": {"type": "string", "minLength": 1},
         "windowId": {"type": "string", "minLength": 1}
@@ -163,7 +163,7 @@
       "required": ["kind", "scopeId"],
       "oneOf": [
         {
-          "properties": {"kind": {"type": "string", "enum": ["node", "world", "accountMoney", "accountCredits"]}},
+          "properties": {"kind": {"type": "string", "enum": ["node", "world", "accountMoney"]}},
           "required": ["currency"],
           "not": {"required": ["windowId"]}
         },
@@ -298,7 +298,7 @@
       }
     },
     "Repricing": {
-      "description": "previousNetMicros is the sum of all signed posting amounts for this consumption ID in this ledger. The signed price correction equals recalculatedMicros minus previousNetMicros. Each price version applies once to each applicable node, world or accountMoney ledger. Account credits track official balance changes and subscription windows track basis points.",
+      "description": "previousNetMicros is the sum of all signed posting amounts for this consumption ID in this ledger. The signed price correction equals recalculatedMicros minus previousNetMicros. Each price version applies once to each applicable node, world or accountMoney ledger. Subscription windows track basis points.",
       "type": "object", "additionalProperties": false,
       "properties": {
         "previousNetMicros": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
@@ -311,11 +311,9 @@
       "additionalProperties": false,
       "properties": {
         "scope": {"$ref": "#/definitions/LedgerScope"},
-        "limit": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
-        "creditsEnabled": {"description": "Only on the accountCredits rule. Absent means disabled. Its limit is independent of the account money limit.", "type": "boolean", "default": false}
+        "limit": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
       },
       "required": ["scope", "limit"],
-      "dependencies": {"creditsEnabled": {"properties": {"scope": {"properties": {"kind": {"const": "accountCredits"}}}}}},
       "if": {
         "properties": {"scope": {"properties": {"kind": {"const": "accountWindow"}}}}
       },
@@ -337,11 +335,9 @@
           "description": "Version of this scope's budget.limit row. Starts at zero and increments only on a committed limit change. Use it for both budget.setLimit expectedVersion and the owner challenge targetVersion.",
           "type": "integer", "minimum": 0, "maximum": 9007199254740991
         },
-        "basis": {"$ref": "#/definitions/UsageBasis"},
-        "creditsEnabled": {"description": "Read projection of the accountCredits limit rule at limitVersion. Absent means disabled.", "type": "boolean"}
+        "basis": {"$ref": "#/definitions/UsageBasis"}
       },
-      "required": ["scope", "used", "reserved", "correction", "limitVersion"],
-      "dependencies": {"creditsEnabled": {"properties": {"scope": {"properties": {"kind": {"const": "accountCredits"}}}}}}
+      "required": ["scope", "used", "reserved", "correction", "limitVersion"]
     },
     "RoundAttempt": {
       "type": "object",

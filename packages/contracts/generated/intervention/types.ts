@@ -341,6 +341,8 @@ export type RoundEnd = {
 export type TerminalFailure = {
     code:             Code;
     evidenceLevel:    EvidenceLevel;
+    rateLimited?:     boolean;
+    retryAtMs?:       number;
     vendorReason:     string;
     vendorRequestId?: string;
 }

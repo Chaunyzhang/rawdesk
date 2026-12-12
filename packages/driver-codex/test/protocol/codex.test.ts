@@ -395,6 +395,23 @@ it('publishes contract window readings for queries and sparse notifications with
     usedBps: 4213, basis: { kind: 'reported', sourceRef: 'raw:2', observedAtMs: 2 } }]);
 });
 
+it('attaches the exhausted window reset only to Codex quota failures and keeps explicit rate-limit deadlines', () => {
+  const { driver, host } = rig('t');
+  const binding = { target: target('t', 'one'), consumptionId: 'c' };
+  host.activeTurn = () => binding;
+  host.lookupTurn = () => binding;
+  driver.observe({ method: 'account/rateLimits/updated', params: { rateLimits: { limitId: 'codex',
+    primary: { usedPercent: 100, resetsAt: 450 }, secondary: { usedPercent: 25, resetsAt: 900 } } } }, evidence);
+  const failure = (error: Fields) => driver.observe({ method: 'turn/completed', params: { threadId: 't',
+    turn: { id: 'one', status: 'failed', error } } }, evidence);
+  expect(failure({ codexErrorInfo: 'usageLimitExceeded', message: 'quota' })).toMatchObject([
+    { kind: 'driver.terminal', error: { code: 'ACCOUNT_QUOTA_EXHAUSTED', retryAtMs: 450000 } },
+  ]);
+  expect(failure({ httpStatusCode: 429, message: 'busy', retryAtMs: 10000 })).toMatchObject([
+    { kind: 'driver.terminal', error: { code: 'VENDOR_ERROR', rateLimited: true, retryAtMs: 10000 } },
+  ]);
+});
+
 it('preserves retry, reroute and unknown notifications and prices subsequent readings on the reported model', () => {
   const { driver, host } = rig('t');
   let binding = { target: target('t', 'one'), model: 'old', consumptionId: 'c' };

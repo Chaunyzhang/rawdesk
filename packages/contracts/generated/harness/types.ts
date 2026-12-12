@@ -863,9 +863,20 @@ export type AgentSelectionReceipt = {
 export type AgentSelectionReceiptState = "selected" | "active" | "pendingHandoff";
 
 export type AgentLoginParams = {
-    agent:     AgentRef;
-    loginRef?: string;
+    agent:       AgentRef;
+    deviceCode?: boolean;
+    flowId?:     string;
+    loginRef?:   string;
 }
+
+export type AgentLoginFlow = {
+    flowId:    string;
+    status:    Status;
+    url?:      string;
+    userCode?: string;
+}
+
+export type Status = "pending" | "completed" | "failed";
 
 /**
  * Run directly in the owner's interactive terminal on this execution instance. No login
@@ -935,8 +946,11 @@ export type AgentStatus = {
 export type AgentLoginStatus = {
     authenticated?: boolean;
     authMode:       AuthMode;
+    email?:         string;
     loginRef:       string;
     placements?:    Placement[];
+    resetCredits?:  AgentResetCredits;
+    resetsAt?:      { [key: string]: string };
     state:          AccountState;
 }
 
@@ -944,6 +958,22 @@ export type Placement = {
     role:  RoleAddress;
     scope: ExecutionScope;
 }
+
+export type AgentResetCredits = {
+    availableCount: number;
+    nextCreditId?:  string;
+    nextExpiresAt?: string;
+    options?:       Option[];
+}
+
+export type Option = {
+    availableCount: number;
+    creditId:       string;
+    expiresAt?:     string;
+    kind:           OptionKind;
+}
+
+export type OptionKind = "session" | "weekly" | "fable" | "full";
 
 /**
  * The Agent's model list for the default login on this device. unavailable carries no
@@ -1042,3 +1072,5 @@ export type RoleAgentBinding = {
 }
 
 export type Source = "missing" | "legacy" | "explicit" | "unavailable" | "suspectedIdentityChange";
+
+export type AgentLoginResult = AgentLoginLaunch | AgentLoginFlow;

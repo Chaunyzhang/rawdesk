@@ -374,7 +374,7 @@ export function worldReaders(options: Start, control: ReturnType<typeof controls
       const currency = snapshot.rows.filter(row => row.ref.domain === 'budget.ledger' || row.ref.domain === 'budget.limit').map(row => row.row.value.scope as LedgerScope)
         .find(scope => (scope.kind === 'world' && scope.scopeId === world.worldId) ||
           (params.scope === 'node' && scope.kind === 'node' && scope.scopeId === params.scopeId))?.currency ?? 'USD';
-      yield readBudget(world, currency, params, snapshot, undefined, carryNodeBudget);
+      yield readBudget(world, currency, params, snapshot, carryNodeBudget);
     },
     async *'budget.usageHistory'(wire, context) {
       // Owner only: the whole world's spending by role, for the statistics page.

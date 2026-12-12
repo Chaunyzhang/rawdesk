@@ -178,14 +178,14 @@
           "x-result": {"$ref": "#/definitions/AgentSelectionReceipt"}
         },
         {
-          "description": "Get the official interactive login invocation for an installed local Agent.",
+          "description": "Start official login for a local Agent, or check the returned flowId. Only agy launches in a terminal.",
           "properties": {
             "method": {"const": "agents.login"},
             "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/AgentLoginParams"}
           },
           "x-kind": "query", "x-owner": "occupancy", "x-callers": ["owner"],
-          "x-result": {"$ref": "#/definitions/AgentLoginLaunch"}
+          "x-result": {"$ref": "#/definitions/AgentLoginResult"}
         },
         {
           "description": "Read effective Agent selections for each role.",
@@ -631,8 +631,29 @@
     },
     "AgentLoginParams": {
       "type": "object", "additionalProperties": false,
-      "properties": {"agent": {"$ref": "#/definitions/AgentRef"}, "loginRef": {"type": "string", "minLength": 1}},
+      "properties": {"agent": {"$ref": "#/definitions/AgentRef"}, "loginRef": {"type": "string", "minLength": 1},
+        "flowId": {"type": "string", "minLength": 1}, "deviceCode": {"type": "boolean"}},
       "required": ["agent"]
+    },
+    "AgentLoginResult": {
+      "oneOf": [{"$ref": "#/definitions/AgentLoginLaunch"}, {"$ref": "#/definitions/AgentLoginFlow"}]
+    },
+    "AgentLoginFlow": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "flowId": {"type": "string"}, "status": {"type": "string", "enum": ["pending", "completed", "failed"]},
+        "url": {"type": "string"}, "userCode": {"type": "string"}
+      }, "required": ["flowId", "status"]
+    },
+    "AgentResetCredits": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "availableCount": {"type": "integer", "minimum": 0}, "nextExpiresAt": {"type": "string"}, "nextCreditId": {"type": "string"},
+        "options": {"type": "array", "items": {"type": "object", "additionalProperties": false,
+          "properties": {"kind": {"type": "string", "enum": ["session", "weekly", "fable", "full"]},
+            "creditId": {"type": "string"}, "availableCount": {"type": "integer", "minimum": 0}, "expiresAt": {"type": "string"}},
+          "required": ["kind", "creditId", "availableCount"]}}
+      }, "required": ["availableCount"]
     },
     "AgentLoginLaunch": {
       "description": "Run directly in the owner's interactive terminal on this execution instance. No login output passes through the engine.",
@@ -647,6 +668,8 @@
       "properties": {
         "loginRef": {"type": "string"}, "authMode": {"$ref": "#/definitions/AccountRegistration/properties/authMode"},
         "state": {"$ref": "driver.json#/definitions/AccountState"}, "authenticated": {"type": "boolean"},
+        "email": {"type": "string"}, "resetCredits": {"$ref": "#/definitions/AgentResetCredits"},
+        "resetsAt": {"type": "object", "additionalProperties": {"type": "string"}},
         "placements": {"type": "array", "items": {"type": "object", "additionalProperties": false,
           "properties": {"role": {"$ref": "base.json#/definitions/RoleAddress"}, "scope": {"$ref": "base.json#/definitions/ExecutionScope"}},
           "required": ["role", "scope"]}}

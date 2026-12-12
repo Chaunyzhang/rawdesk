@@ -27,7 +27,7 @@ const archived = (roleIdExpr: string) => `EXISTS (SELECT 1 FROM current_rows w W
   AND w.id=${roleIdExpr} AND w.value_json ->> '$.archived'=1)`;
 
 // Roles of this world at work now: a round starting or open, or an unpaused wake waiting to start one.
-// The earliest pending wake, wait deadline, account cooldown reset, or backoff retry due within the lead time also keeps the computer awake.
+// The earliest pending wake, wait deadline, or backoff retry due within the lead time also keeps the computer awake.
 export function keepAwakeWork(db: DatabaseSync, world: WorldAddress, nowMs: number) {
   const inRound = db.prepare(`SELECT c.id AS roleId FROM current_rows c
     JOIN current_rows a ON a.domain='occupancy.attempt' AND a.id=c.value_json ->> '$.attemptId'

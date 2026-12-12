@@ -129,6 +129,7 @@ function terminalFailure(round: ClaudeRound, msg: SDKResultMessage): D.TerminalF
   const quota = assistant?.reason === 'billing_error' ||
     (round.quotaRejected && (assistant?.reason === 'rate_limit' || (api && msg.api_error_status === 429)));
   return { code: login ? 'ACCOUNT_LOGIN_REQUIRED' : quota ? 'ACCOUNT_QUOTA_EXHAUSTED' : 'VENDOR_ERROR',
+    ...(!login && !quota && (assistant?.reason === 'rate_limit' || api && msg.api_error_status === 429) && { rateLimited: true }),
     vendorReason, evidenceLevel: 'direct', ...(assistant?.requestId && { vendorRequestId: assistant.requestId }) };
 }
 

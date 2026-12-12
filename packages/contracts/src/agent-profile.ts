@@ -2,36 +2,19 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import os from 'node:os';
 import { posix, win32 } from 'node:path';
 import type { AccountState } from '../generated/driver/types.js';
-import type { AgentLoginLaunch, AgentModelTable, LocalAgent } from '../generated/harness/types.js';
+import type { AgentLoginLaunch, AgentResetCredits, AgentModelTable, LocalAgent } from '../generated/harness/types.js';
 import type { UsageBasis } from '../generated/round/types.js';
-
-// Private probe IPC. A bound usage sample can identify a verified local login
-// slot without providing a vendor subject. Login-only recovery says nothing about quota.
-export interface LoginObservationCapabilities {
-  boundUsageProbe?: boolean;
-  loginOnlyRecovery?: boolean;
-}
 
 export interface AccountProbeResult {
   state?: AccountState;
   authenticated?: boolean;
   subjectId?: string;
   identitySource?: string;
-  boundUsage?: boolean;
   ordinaryUsageAllowed?: boolean | null;
   credits?: { currency: string; balanceMicros: number; basis: UsageBasis };
-  loginObservation?: LoginObservationCapabilities;
-}
-
-// Attach the result to this private sample, alongside the original evidence.
-// Callers check the registration, subject, generation and observation time before recovery.
-export function loginObservationFor(sample: AccountProbeResult, declaration = sample.loginObservation):
-  LoginObservationCapabilities | undefined {
-  if (!declaration || sample.authenticated !== true || !sample.state?.sourceRef ||
-      sample.state.observedAtMs === undefined || sample.state.state === 'loginRequired') return;
-  const bound = declaration.boundUsageProbe === true && sample.boundUsage === true;
-  const login = declaration.loginOnlyRecovery === true && (bound || !!(sample.subjectId && sample.identitySource));
-  if (bound || login) return { ...(bound && { boundUsageProbe: true }), ...(login && { loginOnlyRecovery: true }) };
+  email?: string;
+  resetCredits?: AgentResetCredits;
+  resetsAt?: Record<string, string>;
 }
 
 export const localAgentNames = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity' } as const;
@@ -92,9 +75,9 @@ export async function officialEnvironment(driver: string, configDir: string, ins
 export async function officialLogin(agent: Pick<LocalAgent, 'registration' | 'executable' | 'configDir'>,
   cwd: string): Promise<AgentLoginLaunch | undefined> {
   const { execution, driverId, authMode } = agent.registration;
-  if (authMode !== 'subscription' || !Object.hasOwn(localAgentNames, driverId)) return;
+  if (authMode !== 'subscription' || driverId !== 'agy') return;
   const env = await officialEnvironment(driverId, agent.configDir, cwd, true);
-  const args = driverId === 'claude' ? ['auth', 'login'] : driverId === 'codex' ? ['login'] : ['acp', '--login', ...agyDataArguments(env, agent.configDir)];
+  const args = ['acp', '--login', ...agyDataArguments(env, agent.configDir)];
   return { execution, executable: agent.executable, args, cwd, env };
 }
 
