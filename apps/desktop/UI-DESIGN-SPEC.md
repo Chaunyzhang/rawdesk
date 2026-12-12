@@ -322,7 +322,25 @@
 
 ## 6. Content
 
-- 权限模式（基础版与 Pro，2026-12-12）：岗位设置和输入框使用同一份中文名称及简短的审批范围说明。按 Agent 和模式键匹配；未知模式只显示厂商名称，缺名时用键。不选模式仍为「自动批准」。
+- 权限模式（基础版与 Pro，2026-12-12）：岗位设置和输入框使用同一份中文名称及简短的审批范围说明。按 Agent 和模式键匹配；未知模式只显示厂商名称，缺名时用键。不选模式仍为「自动批准」。老板 2026-12-12 定这版（取代 12-09「菜单写 Agent 自己的叫法」），映射在 `src/ui/features/desk/permission-modes.ts`：
+
+  | Agent | 模式键 | 厂商原名 | 名称 | 说明 |
+  |---|---|---|---|---|
+  | Claude Code | `default` | Default | 操作前确认 | 修改文件或执行命令前需确认。 |
+  | Claude Code | `acceptEdits` | Accept edits | 自动批准编辑 | 自动批准文件修改，执行命令前需确认。 |
+  | Claude Code | `plan` | Plan mode | 计划模式 | 仅读取和制定计划，执行前需确认。 |
+  | Claude Code | `auto` | Auto | 自动审核 | 自动批准安全操作，风险不明时需确认。 |
+  | Claude Code | `dontAsk` | Don't ask | 仅限已授权 | 仅执行已授权操作，其他请求自动拒绝。 |
+  | Claude Code | `bypassPermissions` | Bypass permissions | 完全访问 | 调用所有工具均无需确认。 |
+  | Codex | `read-only` | Read Only | 只读 | 允许读取文件和执行安全命令，其他操作需确认。 |
+  | Codex | `auto` | Auto | 工作目录内自动批准 | 允许在工作目录内修改文件和执行命令，超出范围需确认。 |
+  | Codex | `full-access` | Full Access | 完全访问 | 在任意目录修改文件或执行命令均无需确认。 |
+  | Antigravity | `default` | Default | 操作前确认 | 修改文件或执行命令前需确认。 |
+  | Antigravity | `accept-edits` | Accept edits | 自动批准编辑 | 自动批准文件修改，执行命令前需确认。 |
+  | Antigravity | `plan` | Plan | 计划模式 | 仅读取和制定计划，执行前需确认。 |
+  | Antigravity | `auto` | Auto | 自动审核 | 自动批准文件修改和安全命令，不可逆操作需确认。 |
+  | Antigravity | `full-access` | Full Access | 完全访问 | Agent 执行命令无需确认。 |
+  | （不选模式） | 空 | — | 自动批准 | 自动批准 Agent 的请求，不可逆操作仍需审批。 |
 
 - 术语表：
 
