@@ -350,6 +350,10 @@ export type WorldAddress = {
 
 export type SendMessageParams = {
     /**
+     * Ask one local role for a reply.
+     */
+    ask?: boolean;
+    /**
      * Owner uploads from artifacts.upload. Only the owner may attach; sending binds each one to
      * this message's scope.
      */
@@ -432,8 +436,31 @@ export type RecipientReceipt = {
     commitSequence: number;
     memberVersion:  number;
     messageId:      string;
+    readMode?:      ReadMode;
+    readRound?:     RoundRef;
     recipient:      RoleAddress;
     status:         RecipientReceiptStatus;
+}
+
+export type ReadMode = "start" | "insert";
+
+/**
+ * Original RawDesk round attempt. The role address names the holding world. The execution
+ * endpoint is bound independently.
+ */
+export type RoundRef = {
+    attemptId:           string;
+    occupancyGeneration: number;
+    role:                RoleClass;
+    roundId:             string;
+    sessionId:           string;
+}
+
+export type RoleClass = {
+    deviceId:   string;
+    instanceId: string;
+    roleId:     string;
+    worldId:    string;
 }
 
 export type RecipientReceiptStatus = "pending" | "received" | "consumed";
@@ -508,6 +535,7 @@ export type ConversationMailState = "inFlight" | "processed";
  * Every scoped record carries an explicit world or node scope in this world.
  */
 export type Message = {
+    askStatus?:     AskStatus;
     attachments?:   MessageAttachment[];
     body:           string;
     causeId?:       string;
@@ -526,14 +554,19 @@ export type Message = {
     /**
      * This letter’s original record once collected.
      */
-    recordId?:   string;
-    relationId?: string;
-    scope:       ScopeKind;
-    scopeId?:    string;
-    sender:      MessageAuthor;
-    workspace?:  WorkspaceRef;
-    worldId:     string;
+    recordId?:         string;
+    relationId?:       string;
+    replyToMessageId?: string;
+    round?:            RoundRef;
+    scope:             ScopeKind;
+    scopeId?:          string;
+    sender:            MessageAuthor;
+    threadId?:         string;
+    workspace?:        WorkspaceRef;
+    worldId:           string;
 }
+
+export type AskStatus = "pending" | "answered" | "closed";
 
 /**
  * The owner, role or system that sent the message. For a role, subjectId is its stable
@@ -572,25 +605,6 @@ export type RoundReply = {
     conversationId: string;
     round:          RoundRef;
     sourceId:       string;
-}
-
-/**
- * Original RawDesk round attempt. The role address names the holding world. The execution
- * endpoint is bound independently.
- */
-export type RoundRef = {
-    attemptId:           string;
-    occupancyGeneration: number;
-    role:                RoleClass;
-    roundId:             string;
-    sessionId:           string;
-}
-
-export type RoleClass = {
-    deviceId:   string;
-    instanceId: string;
-    roleId:     string;
-    worldId:    string;
 }
 
 export type ConversationBlindReplyEntry = {
@@ -665,28 +679,32 @@ export type ConversationOwnerItemEntryKind = "ownerItem";
  * Every scoped record carries an explicit world or node scope in this world.
  */
 export type ConversationOwnerItem = {
-    body:           string;
-    conversationId: string;
-    createdAtMs?:   number;
-    itemId:         string;
-    kind:           string;
-    materials?:     ConversationMaterialRequest[];
-    options?:       string[];
-    origin?:        ConversationMailboxRef;
-    receipt?:       ReceiptRef;
-    recipient?:     MessageAuthor;
-    recordId?:      string;
-    resolution?:    Resolution;
-    responses?:     ConversationItemResponse[];
-    scope:          ScopeKind;
-    scopeId?:       string;
-    sourceId:       string;
-    sourceRole:     RoleAddress;
-    status:         ConversationOwnerItemStatus;
-    updatedAtMs?:   number;
-    version?:       number;
-    visibility:     Visibility;
-    worldId:        string;
+    body:              string;
+    conversationId:    string;
+    createdAtMs?:      number;
+    itemId:            string;
+    kind:              string;
+    materials?:        ConversationMaterialRequest[];
+    options?:          string[];
+    origin?:           ConversationMailboxRef;
+    questionState?:    QuestionState;
+    receipt?:          ReceiptRef;
+    recipient?:        MessageAuthor;
+    recordId?:         string;
+    releasedSequence?: number;
+    resolution?:       Resolution;
+    responses?:        ConversationItemResponse[];
+    round?:            RoundRef;
+    scope:             ScopeKind;
+    scopeId?:          string;
+    sourceId:          string;
+    sourceRole:        RoleAddress;
+    status:            ConversationOwnerItemStatus;
+    updatedAtMs?:      number;
+    version?:          number;
+    visibility:        Visibility;
+    withdrawalReason?: string;
+    worldId:           string;
 }
 
 export type ConversationMaterialRequest = {
@@ -699,6 +717,8 @@ export type ConversationMailboxRef = {
     messageId:      string;
     role:           RoleAddress;
 }
+
+export type QuestionState = "held" | "pending" | "answered" | "withdrawn" | "skipped" | "stopped";
 
 export type Resolution = "answered" | "withdrawn";
 
@@ -764,6 +784,7 @@ export type ConversationEntryKind = "message" | "roundReply" | "blindReply" | "o
  * event.
  */
 export type ValueClass = {
+    askStatus?:      AskStatus;
     attachments?:    MessageAttachment[];
     body:            string;
     causeId?:        string;
@@ -782,34 +803,39 @@ export type ValueClass = {
     /**
      * This letter’s original record once collected.
      */
-    recordId?:    string;
-    relationId?:  string;
-    scope?:       ScopeKind;
-    scopeId?:     string;
-    sender?:      MessageAuthor;
-    workspace?:   WorkspaceRef;
-    worldId?:     string;
-    round?:       RoundRef;
-    sourceId?:    string;
-    author?:      MessageAuthor;
-    collector?:   MessageAuthor;
-    receipt?:     ReceiptRef;
-    replyId?:     string;
-    sourceRefs?:  RecordSourceRef[];
-    createdAtMs?: number;
-    itemId?:      string;
-    kind?:        string;
-    materials?:   ConversationMaterialRequest[];
-    options?:     string[];
-    origin?:      ConversationMailboxRef;
-    recipient?:   MessageAuthor;
-    resolution?:  Resolution;
-    responses?:   ConversationItemResponse[];
-    sourceRole?:  RoleAddress;
-    status?:      ConversationOwnerItemStatus;
-    updatedAtMs?: number;
-    version?:     number;
-    visibility?:  Visibility;
+    recordId?:         string;
+    relationId?:       string;
+    replyToMessageId?: string;
+    round?:            RoundRef;
+    scope?:            ScopeKind;
+    scopeId?:          string;
+    sender?:           MessageAuthor;
+    threadId?:         string;
+    workspace?:        WorkspaceRef;
+    worldId?:          string;
+    sourceId?:         string;
+    author?:           MessageAuthor;
+    collector?:        MessageAuthor;
+    receipt?:          ReceiptRef;
+    replyId?:          string;
+    sourceRefs?:       RecordSourceRef[];
+    createdAtMs?:      number;
+    itemId?:           string;
+    kind?:             string;
+    materials?:        ConversationMaterialRequest[];
+    options?:          string[];
+    origin?:           ConversationMailboxRef;
+    questionState?:    QuestionState;
+    recipient?:        MessageAuthor;
+    releasedSequence?: number;
+    resolution?:       Resolution;
+    responses?:        ConversationItemResponse[];
+    sourceRole?:       RoleAddress;
+    status?:           ConversationOwnerItemStatus;
+    updatedAtMs?:      number;
+    version?:          number;
+    visibility?:       Visibility;
+    withdrawalReason?: string;
 }
 
 export type SnapshotPosition = {

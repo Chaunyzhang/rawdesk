@@ -42,22 +42,20 @@ export type Revision = {
 export type Source = "system" | "owner";
 
 /**
- * Local direct mail. The engine selects a dialogue from the participating roles.
+ * Reply to a local role letter by ID. Routing, sender, thread and cause arguments are
+ * ignored.
  */
-export type DirectMessageParams = {
-    body:            string;
-    causeId?:        string;
-    causeKind?:      MessageCauseKind;
-    conversationId?: string;
-    groupId?:        string;
-    mentions?:       RoleAddress[];
-    messageId:       string;
-    recipients:      RoleAddress[];
-    relationId?:     string;
-    scope?:          ScopeKind;
-    scopeId?:        string;
-    workspace?:      WorkspaceRef;
-    worldId?:        string;
+export type ReplyMessageParams = {
+    body:             string;
+    causeId?:         string;
+    causeKind?:       MessageCauseKind;
+    conversationId?:  string;
+    mentions?:        RoleAddress[];
+    messageId:        string;
+    recipients?:      RoleAddress[];
+    replyToMessageId: string;
+    sender?:          MessageAuthor;
+    threadId?:        string;
 }
 
 /**
@@ -71,6 +69,40 @@ export type RoleAddress = {
     instanceId: string;
     roleId:     string;
     worldId:    string;
+}
+
+/**
+ * The owner, role or system that sent the message. For a role, subjectId is its stable
+ * roleId.
+ */
+export type MessageAuthor = {
+    deviceId:   string;
+    instanceId: string;
+    kind:       SenderKind;
+    subjectId:  string;
+    worldId:    string;
+}
+
+export type SenderKind = "owner" | "role" | "system";
+
+/**
+ * Local direct mail. The engine selects a dialogue from the participating roles.
+ */
+export type DirectMessageParams = {
+    ask?:            boolean;
+    body:            string;
+    causeId?:        string;
+    causeKind?:      MessageCauseKind;
+    conversationId?: string;
+    groupId?:        string;
+    mentions?:       RoleAddress[];
+    messageId:       string;
+    recipients:      RoleAddress[];
+    relationId?:     string;
+    scope?:          ScopeKind;
+    scopeId?:        string;
+    workspace?:      WorkspaceRef;
+    worldId?:        string;
 }
 
 export type ScopeKind = "world" | "node";
@@ -515,20 +547,6 @@ export type Delivery = {
 }
 
 /**
- * The owner, role or system that sent the message. For a role, subjectId is its stable
- * roleId.
- */
-export type MessageAuthor = {
-    deviceId:   string;
-    instanceId: string;
-    kind:       InitiatorKind;
-    subjectId:  string;
-    worldId:    string;
-}
-
-export type InitiatorKind = "owner" | "role" | "system";
-
-/**
  * References supplied by the delivery author. Holder-verified artifact versions are
  * returned in artifacts.
  */
@@ -582,6 +600,7 @@ export type PeerMailContentKind = "message" | "dispatch" | "delivery";
  * Every scoped record carries an explicit world or node scope in this world.
  */
 export type Message = {
+    askStatus?:     AskStatus;
     attachments?:   MessageAttachment[];
     body:           string;
     causeId?:       string;
@@ -600,14 +619,19 @@ export type Message = {
     /**
      * This letter’s original record once collected.
      */
-    recordId?:   string;
-    relationId?: string;
-    scope:       ScopeKind;
-    scopeId?:    string;
-    sender:      MessageAuthor;
-    workspace?:  WorkspaceRef;
-    worldId:     string;
+    recordId?:         string;
+    relationId?:       string;
+    replyToMessageId?: string;
+    round?:            RoundRef;
+    scope:             ScopeKind;
+    scopeId?:          string;
+    sender:            MessageAuthor;
+    threadId?:         string;
+    workspace?:        WorkspaceRef;
+    worldId:           string;
 }
+
+export type AskStatus = "pending" | "answered" | "closed";
 
 /**
  * A file the owner attached to a message. Read it with artifacts.read under the message's
@@ -738,9 +762,13 @@ export type RecipientReceipt = {
     commitSequence: number;
     memberVersion:  number;
     messageId:      string;
+    readMode?:      ReadMode;
+    readRound?:     RoundRef;
     recipient:      RoleAddress;
     status:         Status;
 }
+
+export type ReadMode = "start" | "insert";
 
 export type Status = "pending" | "received" | "consumed";
 
@@ -1031,7 +1059,7 @@ export type PairParams = WorldPairParams | DevicePairParams;
 
 export type UnpairParams = WorldUnpairParams | DeviceUnpairParams;
 
-export type SendMailParams = import("../collaboration/types.js").PeerSendParams | import("../collaboration/types.js").GroupPostParams | import("../collaboration/types.js").BlindReplyParams | import("../collaboration/types.js").RevealParams | import("../base/types.js").SendMessageParams | DirectMessageParams;
+export type SendMailParams = import("../collaboration/types.js").PeerSendParams | import("../collaboration/types.js").GroupPostParams | import("../collaboration/types.js").BlindReplyParams | import("../collaboration/types.js").RevealParams | import("../base/types.js").SendMessageParams | DirectMessageParams | ReplyMessageParams;
 
 export type SendMailResult = PeerMailRecord | import("../collaboration/types.js").BlindReplyReceipt | import("../collaboration/types.js").RevealReceipt | import("../base/types.js").SentMessage;
 

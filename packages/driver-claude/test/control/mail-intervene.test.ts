@@ -74,9 +74,21 @@ it('holds the first result while mail is queued and accounts the subsequent tool
   expect(h.output({ type: 'user', uuid: 'tool-result', message: { content: [{ type: 'tool_result', tool_use_id: 't', content: 'done' }] } }))
     .toContainEqual(expect.objectContaining({ kind: 'driver.toolResult', target, toolCallId: 't' }));
   expect(h.output(result('r2', batch.promptId, '插话答复', 0))).toEqual([expect.objectContaining({
-    kind: 'driver.terminal', target, state: 'completed', finalText: '原问题答复\n\n插话答复',
+    kind: 'driver.terminal', target, state: 'completed', finalText: '插话答复',
   })]);
   expect(h.state.active).toBeUndefined();
+});
+
+it('does not fall back to the vendor result when only the turn before insertion spoke', async () => {
+  const desk = host();
+  await desk.send();
+  expect(desk.output({ type: 'assistant', uuid: 'speech', user_message_uuid: 'original', parent_tool_use_id: null,
+    message: { id: 'api', model: 'model', content: [{ type: 'text', text: '先查一下' }] } }))
+    .toContainEqual(expect.objectContaining({ kind: 'driver.activity', body: '先查一下' }));
+  desk.output(result('first', 'original', '先查一下', 1));
+  const terminal = desk.output(result('last', batch.promptId, '厂商汇总', 0)).find(report => report.kind === 'driver.terminal');
+  expect(terminal?.state).toBe('completed');
+  expect(terminal).not.toHaveProperty('finalText');
 });
 
 it('releases synchronous Agent calls and charges a late background assistant to the current consumption', () => {

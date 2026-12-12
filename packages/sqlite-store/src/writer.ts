@@ -1,5 +1,6 @@
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
+import { settleAsks } from './ask-settlement.js';
 import { workerData, type Worker } from 'node:worker_threads';
 import type {
   ActivityEvent, BlindReplyView, ExecutionScope, Message, MessageAuthor, MessageCauseKind,
@@ -166,6 +167,23 @@ function buildWriterStatements(db: DatabaseSync) {
   const advanceStmt = db.prepare('UPDATE world_state SET commit_sequence=? WHERE singleton=1');
   return {
     read: () => readStmt,
+    organizationMembers: lazy(db, `SELECT domain, id, value_json ->> '$.organization.orgId' AS orgId,
+      CASE domain WHEN 'organization.node' THEN value_json ->> '$.organization.parentId'
+        WHEN 'organization.role' THEN value_json ->> '$.organization.nodeId' END AS parentNode,
+      value_json ->> '$.organization.archived' AS archived FROM current_rows
+      WHERE domain IN ('organization.org','organization.node','organization.role') ORDER BY domain, id`),
+    pendingAssignments: lazy(db, `WITH owned AS (
+      SELECT job.id, COALESCE(state.version, 0) AS revision,
+        CASE WHEN state.id IS NULL THEN job.value_json -> '$.offeredTo' ELSE state.value_json -> '$.assignee' END AS recipient
+      FROM current_rows job LEFT JOIN current_rows state ON state.domain='assignments.state' AND state.id=job.id
+      WHERE job.domain='assignments.assignment')
+      SELECT id FROM owned WHERE recipient ->> '$.roleId' IN (SELECT value FROM json_each(?))
+        AND recipient ->> '$.deviceId'=? AND recipient ->> '$.instanceId'=? AND recipient ->> '$.worldId'=?
+        AND (id, revision) NOT IN (SELECT value_json ->> '$.assignmentId', COALESCE(value_json ->> '$.stateVersion', 0)
+          FROM current_rows WHERE domain='assignments.delivery')`),
+    pendingQuestions: lazy(db, `SELECT id FROM current_rows WHERE domain='owner-inbox.item'
+      AND value_json ->> '$.status'='open' AND value_json ->> '$.kind' IN ('question','material','decision')
+      AND value_json ->> '$.sourceRole.roleId' IN (SELECT value FROM json_each(?))`),
     receipt: () => receiptStmt,
     putEvent: lazy(db, 'INSERT INTO events(event_id, commit_sequence, event_json) VALUES (?, ?, ?)'),
     putAction: lazy(db, `INSERT INTO outbox(action_id, command_id, kind, payload_json, commit_sequence)
@@ -307,6 +325,20 @@ export function createTransactionEngine(
       world,
       commitSequence,
       readRow: readCommitted,
+      organizationMembers() {
+        return wstmts.organizationMembers().all().map(row => ({
+          kind: row.domain === 'organization.org' ? 'org' : row.domain === 'organization.node' ? 'node' : 'role',
+          id: String(row.id), orgId: row.orgId as string | null, parentNode: row.parentNode as string | null,
+          archived: row.archived === 1,
+        }));
+      },
+      pendingRoleWork(roleIds) {
+        const ids = JSON.stringify(roleIds);
+        return {
+          assignments: wstmts.pendingAssignments().all(ids, world.deviceId, world.instanceId, world.worldId).map(row => String(row.id)),
+          questions: wstmts.pendingQuestions().all(ids).map(row => String(row.id)),
+        };
+      },
       roleRelationNodes(roleId) {
         return roleNodes().all(roleId, roleId).map(r => String(r.id));
       },
@@ -641,6 +673,8 @@ export function createTransactionEngine(
             const serializedNext = JSON.stringify(rawVal);
             let insertedNew = false;
             if (expectedVersion !== undefined) {
+              if (expectedVersion === 0 && ref.domain === 'conversations.message' && readEffective({ domain: 'owner-inbox.source', id: ref.id }))
+                throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
               if (expectedVersion === 0 && !stagedRows.has(key) && !txRowCache.get(key)) {
                 if (ref.domain === 'conversations.message') {
                   const used = stmts.findMappedMessage().get(ref.id) || stmts.findPendingMessage().get(ref.id);
@@ -766,6 +800,7 @@ export function createTransactionEngine(
     const result = run(tx);
     if (!changed) return { result, changed: false };
 
+    settleAsks(db, tx, stagedRows.values());
     const nowMs = (options.now ?? Date.now)();
     publishStagedMemory({
       db,

@@ -384,8 +384,9 @@ export class CodexAppServer implements TrustedExecutionPort {
       starts = new Map();
       this.reasoningStarts.set(turnId, starts);
     }
-    const reports = turnObservations(method, p, { ...binding, ...(drafts && { speechDrafts: drafts }),
-      ...(starts && { reasoningStarts: starts }) }, this.meter, this.host.session, evidence, frame);
+    const observed = { ...binding, ...(drafts && { speechDrafts: drafts }), ...(starts && { reasoningStarts: starts }) };
+    const reports = turnObservations(method, p, observed, this.meter, this.host.session, evidence, frame);
+    if (observed.hasSpeech) binding.hasSpeech = true;
     if (reports.some(report => report.kind === 'driver.terminal')) {
       this.interrupts.delete(turnId);
       this.speechDrafts.delete(turnId);

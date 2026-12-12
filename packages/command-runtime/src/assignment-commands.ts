@@ -11,7 +11,7 @@ import { asMember, closedRecipientHint, directConversation, memberKey, sameWorld
 import * as work from '@rawdesk/assignments/work';
 import { followUpDispatches, graphOriginRef, graphRef, todoDispatchRef, todoRef, updateTodo } from '@rawdesk/assignments/todos';
 import { queuedDelivery, recordDelivery } from '@rawdesk/conversations/delivery';
-import { membershipRef, sendMessage, withinWorkspace, type ConversationMembership } from '@rawdesk/conversations/mailbox';
+import { membershipRef, replyRoute, sendMessage, withinWorkspace, type ConversationMembership } from '@rawdesk/conversations/mailbox';
 import { seatExecutionScope } from '@rawdesk/occupancy/accounts';
 import { assignOccupant, type OccupantSettings } from '@rawdesk/occupancy/attempt';
 import { closeOccupant, dispatchRef, dispatchStatus, occupancyOf, setDispatch } from '@rawdesk/occupancy/close-worker';
@@ -206,12 +206,15 @@ function mail(tx: TransactionReader, request: WireCommandEnvelope, sender: Messa
   message: { messageId: string; conversationId: string; body: string }, recipients: RoleAddress[], mentions: RoleAddress[]) {
   const membership = tx.readRow(membershipRef(message.conversationId));
   const owner = readExecutionScope(tx.world.worldId, assignment);
+  const reply = request.method === 'assignments.deliver' && typeof request.params.replyToMessageId === 'string'
+    ? replyRoute(tx, sender, request.params.replyToMessageId, { recipient: assignment.origin.role, assignmentId: assignment.assignmentId }).reply
+    : undefined;
   const sent = sendMessage({
     protocolMajor: request.protocolMajor, commandId: request.commandId, method: 'conversation.send', target: tx.world,
     params: { ...message, ...owner, ...(request.method !== 'assignments.deliver' && groupFields(assignment)), recipients, mentions,
       ...(request.method !== 'assignments.deliver' && { workspace: assignment.workspace }), causeKind: 'assignment', causeId: assignment.assignmentId },
   }, {
-    sender,
+    sender, ...(reply && { reply }),
     workspace: assignment.workspace, hasRole: role => hasRole(tx, role), closed: role => isClosedWorker(tx, role), commitSequence: tx.commitSequence,
     ...(membership && { membership: { version: membership.version, value: membership.value as ConversationMembership } }),
   });

@@ -30,11 +30,90 @@
           "x-owner": "memory",
           "x-callers": ["owner", "role"],
           "x-result": {"$ref": "#/definitions/GraphResult"}
+        },
+        {
+          "description": "Trusted owner role page. Read committed input, rounds, speech, actions and cards in order. Pass position.nextCursor for the preceding window of up to 20 rounds. Refresh to update question states.",
+          "properties": {
+            "method": {"const": "conversation.timeline"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/TimelineParams"}
+          },
+          "x-kind": "query", "x-owner": "conversations", "x-callers": ["owner"],
+          "x-result": {"$ref": "#/definitions/TimelineSnapshot"}
         }
       ]
     }
   ],
   "definitions": {
+    "TimelineParams": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"cursor": {"type": "string", "minLength": 1}}
+    },
+    "TimelineSnapshot": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "position": {"$ref": "base.json#/definitions/SnapshotPosition"},
+        "entries": {"type": "array", "items": {"$ref": "#/definitions/TimelineEntry"}},
+        "speechDraft": {"$ref": "base.json#/definitions/SpeechDraft"}
+      }, "required": ["position", "entries"]
+    },
+    "TimelineEntry": {
+      "oneOf": [
+        {"$ref": "#/definitions/TimelineRound"}, {"$ref": "#/definitions/TimelineActivity"},
+        {"$ref": "#/definitions/TimelineMessage"}, {"$ref": "#/definitions/TimelineAction"},
+        {"$ref": "#/definitions/TimelineCard"}, {"$ref": "#/definitions/TimelineBlindReply"}
+      ]
+    },
+    "TimelineRound": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "kind": {"const": "round"}, "commitSequence": {"type": "integer", "minimum": 0},
+        "round": {"$ref": "round.json#/definitions/RoundRef"},
+        "state": {"$ref": "round.json#/definitions/RoundAttempt/properties/state"},
+        "terminalSourceId": {"type": "string"},
+        "latestProgress": {"$ref": "#/definitions/RoundActivityView/properties/latestProgress"}
+      }, "required": ["kind", "commitSequence", "round", "state"]
+    },
+    "TimelineActivity": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["speech", "activity"]}, "commitSequence": {"type": "integer", "minimum": 0},
+        "value": {"$ref": "#/definitions/RoundActivityItem"}
+      }, "required": ["kind", "commitSequence", "value"]
+    },
+    "TimelineMessage": {
+      "description": "An inserted letter is placed at its confirmed input commit. value.commitSequence remains the original send commit.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "kind": {"const": "message"}, "commitSequence": {"type": "integer", "minimum": 0},
+        "value": {"$ref": "base.json#/definitions/Message"},
+        "readRound": {"$ref": "round.json#/definitions/RoundRef"},
+        "readMode": {"type": "string", "enum": ["start", "insert"]},
+        "status": {"$ref": "base.json#/definitions/RecipientReceipt/properties/status"}
+      }, "required": ["kind", "commitSequence", "value"]
+    },
+    "TimelineAction": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "kind": {"const": "action"}, "commitSequence": {"type": "integer", "minimum": 0},
+        "action": {"type": "string", "enum": ["send", "ask", "dispatch", "deliver", "rework"]},
+        "value": {"$ref": "base.json#/definitions/Message"}
+      }, "required": ["kind", "commitSequence", "action", "value"]
+    },
+    "TimelineCard": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "kind": {"const": "card"}, "commitSequence": {"type": "integer", "minimum": 0},
+        "value": {"$ref": "base.json#/definitions/ConversationOwnerItem"}
+      }, "required": ["kind", "commitSequence", "value"]
+    },
+    "TimelineBlindReply": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "kind": {"const": "blindReply"}, "commitSequence": {"type": "integer", "minimum": 0},
+        "value": {"$ref": "base.json#/definitions/BlindReplyView"}
+      }, "required": ["kind", "commitSequence", "value"]
+    },
     "ReadRoundsParams": {
       "type": "object",
       "additionalProperties": false,

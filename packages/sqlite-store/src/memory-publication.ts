@@ -2,10 +2,12 @@ import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import type { Approval, ApprovalDecision, ManagedAction } from '@rawdesk/contracts/approval';
 import {
-  readExecutionScope, type BlindReplyView, type ExecutionScope, type Message, type MessageAuthor,
+  readExecutionScope, type BlindReplyView, type ExecutionScope, type InstanceAddress, type Message, type MessageAuthor,
   type RoleAddress, type WorldAddress,
 } from '@rawdesk/contracts/base';
 import type { Correction } from '@rawdesk/contracts/intervention';
+import type { InboxItem } from '@rawdesk/contracts/owner';
+import { cardOriginal } from '@rawdesk/command-runtime/inbox-commands';
 import type { OriginalSource, RoundAttempt, RoundRef } from '@rawdesk/contracts/round';
 import type { Assignment, Delivery } from '@rawdesk/contracts/work';
 import { sameWorld } from '@rawdesk/conversations/members';
@@ -20,7 +22,7 @@ import {
 } from './memory-publication-pending.js';
 import {
   collectBlindRoleIds, collectMessageRoleIds, collectOwnerItemRoles, compareByteOrder, holderOf, letterFields,
-  memoryStatements, writeBlindReplyRows, writeEntryWithRoles, writeMessageMapRow,
+  insertPendingSourceRow, memoryStatements, writeBlindReplyRows, writeEntryWithRoles, writeMessageMapRow,
   type EffectiveReader, type MemoryStatements, type PreparedBlind, type PreparedPublication,
 } from './memory-publication-statements.js';
 
@@ -94,7 +96,8 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
     } else if (ref.domain === 'owner-inbox.item') {
       const existed = ownerItemExistedBefore.get(ref.id) ?? false;
       const next = entry.next;
-      if (!existed && !stmts.hasEntry().get('ownerItem', world.worldId, ref.id)) {
+      if (next.value.questionState !== 'held' && (!existed || next.value.releasedSequence === commitSequence) &&
+          !stmts.hasEntry().get('ownerItem', world.worldId, ref.id)) {
         ownerItemCreates.push({ sortKey: canonTuple(world.worldId, ref.id), ref, value: next.value });
         continue;
       }
@@ -167,6 +170,17 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
   }
   for (const item of otherChanges) {
     const ord = otherOrdinals.get(item.sortKey)!;
+    if (item.domain === 'execution.roundReplyLink') {
+      const link = readEffective({ domain: item.domain, id: item.id })!.value;
+      const roleId = String(link.roleId);
+      const sourceId = String(link.sourceId);
+      writeEntryWithRoles(stmts, {
+        category: 'roundReply', worldId: world.worldId, entryKey: JSON.stringify([item.id, sourceId]),
+        recordId: originalId({ holder: link.holder as InstanceAddress, sourceId }), conversationId: 'owner/' + roleId,
+        attemptId: item.id, roleId, roleIds: [roleId], occurredAtMs: nowMs,
+        createdCommitSequence: commitSequence, createdOrdinal: ord, publishedCommitSequence: commitSequence, publishedOrdinal: ord,
+      });
+    }
     stmts.putFactOrdinal().run(item.domain, item.id, commitSequence, ord);
     if (item.itemValue !== undefined) {
       stmts.updateEntryPos().run(commitSequence, ord, world.worldId, item.id);
@@ -195,12 +209,22 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
 
   const hasRoundSourceOrApproval = [...stagedRows.values()].some(({ ref }) =>
     ref.domain === 'memory.roundSource' || ref.domain === 'approvals.approval' || ref.domain === 'approvals.decision');
-  if (!msgCreates.length && !roundReplyCreates.length && !blindCreates.length && !hasRoundSourceOrApproval) return;
+  const questions = ownerItemCreates.filter(entry => entry.value.questionState).map(entry => {
+    const item = entry.value as InboxItem;
+    return { item, fields: { category: 'roundSource' as const, pendingId: JSON.stringify(['ownerQuestion', item.sourceId]),
+      roleId: item.sourceRole.roleId, conversationId: item.conversationId, attemptId: item.round?.attemptId,
+      createdCommitSequence: commitSequence, createdOrdinal: ownerOrdinals.get(entry.ref.id)! } };
+  });
+  if (!questions.length && !msgCreates.length && !roundReplyCreates.length && !blindCreates.length && !hasRoundSourceOrApproval) return;
 
   // Step 2: Run ALL extraction, strict scope checks, record building, and DB publication inside SAVEPOINT memory_pub.
   db.exec('SAVEPOINT memory_pub');
   try {
     const publications: PreparedPublication[] = [];
+    for (const { item, fields } of questions) {
+      const source = readEffective({ domain: 'owner-inbox.source', id: item.sourceId })!.value;
+      publications.push({ ...fields, ...cardOriginal(item, source), scope: readExecutionScope(world.worldId, item), roleIds: [] });
+    }
     const callerSession = (caller as AuthenticatedCaller & { session?: {
       role?: RoleAddress; scope?: ExecutionScope['scope']; worldId?: string; scopeId?: string;
       tree?: Record<string, unknown>;
@@ -747,5 +771,10 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
       stmts, ctx, msgCreates, msgOrdinals, roundReplyCreates, replyOrdinals,
       blindCreates, blindOrdinals, otherOrdinals, errMsg,
     );
+    for (const { item, fields } of questions) {
+      const key = { holder: holderOf(world), sourceId: item.sourceId };
+      insertPendingSourceRow(stmts, { ...fields, ...key, recordId: originalId(key), worldId: world.worldId,
+        scope: item.scope, scopeId: item.scopeId, pendingPayload: { kind: 'ownerQuestion', itemId: item.itemId }, errorMessage: errMsg });
+    }
   }
 }

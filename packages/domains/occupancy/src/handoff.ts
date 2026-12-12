@@ -18,6 +18,7 @@ export type PlacementHandoff = {
   generation: number;
   operator: { principal: 'owner' | 'role'; subjectId: string; sourceGeneration: number; source: { deviceId: string; instanceId: string } };
   operation: 'start' | 'replace' | 'reset' | 'selectAgent' | 'close' | 'retireWorker';
+  archive?: true;
   sessionReason?: SessionReason;
   state: 'pendingHandoff' | 'active' | 'closed';
   outgoing?: OutgoingSeat;

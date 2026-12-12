@@ -487,7 +487,9 @@ describe('Role upfront tool sets, all-tool discovery, and handoff capacity align
       arguments: { params: {} },
     });
     expect(activityViaCall.isError).toBe(false);
-    expect((activityViaCall.payload.events as Array<{ kind: string }>)).toHaveLength(20);
+    expect(activityViaCall.payload.events).toMatchObject(Array.from({ length: 20 }, (_, index) => ({
+      kind: 'inbox.opened', data: { itemId: 'act-' + (index + 6), source: { sourceId: 'msg-act-' + (index + 6), recordId: expect.any(String) } },
+    })));
   });
 
   it('clears frozenSessionTools entries on forgetSession and automatic eviction after token revocation', async () => {

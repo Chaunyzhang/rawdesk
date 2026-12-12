@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
+import { assignmentHandlers, workReadDomains, workViews } from '@rawdesk/command-runtime/assignment-commands';
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import { groupHandlers } from '@rawdesk/command-runtime/group-commands';
 import type { HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
@@ -16,6 +16,7 @@ import type { SessionToken } from '@rawdesk/contracts/work';
 import { asMember, closedRecipientHint, membershipRef } from '@rawdesk/conversations/members';
 import { membershipVersionRef } from '@rawdesk/command-runtime/collaboration-ports';
 import { readBlindReply, readGroupDeliveryStatus, readGroupMailbox } from '@rawdesk/sqlite-store/group-read';
+import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { archiveClosesWorker, archiveWorkerHandler } from '../../src/execution/archive-worker.js';
 import { confirmTree } from '../../src/execution/dispatch.js';
@@ -28,6 +29,7 @@ import { createSessionTools } from '../../src/mcp/server.js';
 import { letterCompletion } from '../../src/runtime/final-collection.js';
 import { groups } from '../../src/runtime/readers.js';
 import { mailHandlers } from '../../src/runtime/mail-routes.js';
+import { readWorldView } from '../../src/runtime/world-views.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { account, business, ceo, editor, fixture, global as worldScope, host, office, owner, studio, world } from '../support/world.js';
 
@@ -249,6 +251,77 @@ it('replays occupancy.close idempotently, rejects stale generation or version, a
   expect(validHarness({ ...badPlacement, expectedVersion: 1 })).toBe(true);
   expect(validHarness({ protocolMajor: 1, commandId: 'ok-worker', method: 'occupancy.close', target: w2, params: {} })).toBe(true);
   expect(await s.close(badPlacement, owner)).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params' } });
+});
+
+it('retires occupied members together, withdraws pending work and retries only the failed release on org archive', async () => {
+  let retryId = '';
+  const studioWorld = studioWithWorker({ async onRelease(seat) {
+    if (seat.role.roleId === retryId) throw Error('release unavailable');
+  } });
+  const { run, mail, assignments, archive, released, chat, inbox, commit } = studioWorld;
+  const applied = result(run(mail('organization.apply'), 'organization.apply', world, { requestId: 'studio', steps: [
+    { op: 'org', key: 'studio', displayName: '工作室' },
+    { op: 'node', org: { key: 'studio' }, key: 'press', displayName: '出版', kind: 'business',
+      carriesBudget: false, carriesCredentials: false, executionScope: 'world' },
+    { op: 'role', org: { key: 'studio' }, node: { key: 'press' }, key: 'writer', displayName: '撰稿', executionScope: { id: 'a' },
+      responsibility: '撰稿', prompt: '撰稿' },
+  ] }));
+  const keys = applied.keys as { studio: string; press: string; writer: string };
+  const writer = { ...world, roleId: keys.writer };
+  const spawn = (displayName: string) => result(run(assignments['organization.spawnWorker'], 'organization.spawnWorker', editor,
+    { baseRoleId: writer.roleId, displayName })).role as RoleAddress;
+  const first = spawn('校对');
+  const second = spawn('排版');
+  result(run(chat['conversation.open'], 'conversation.open', world, { conversationId: 'group/proof',
+    members: [editor, ceo, first, second].map(asMember) }));
+  const { token, tree } = setupInFlightRound({ ...studioWorld, worker: writer });
+  const caller = sessionCaller(token);
+  const { assignmentId } = result(run(assignments['assignments.dispatch'], 'assignments.dispatch', editor, {
+    ...business('a'), offeredTo: writer, messageId: 'm-order', body: '起草', workspace: studio,
+  })).assignment as { assignmentId: string };
+  result(run(assignments['assignments.claim'], 'assignments.claim', writer, { assignmentId }, { version: 1, caller }));
+  result(run(inbox['inbox.ask'], 'inbox.ask', writer, { itemId: 'question', messageId: 'ask', conversationId: 'owner/' + writer.roleId,
+    recipient: { ...world, kind: 'owner', subjectId: 'owner' }, requestKind: 'question', body: '确认标题' }, { caller }));
+  const subject = { kind: 'org', id: keys.studio };
+  const editorCaller = seatEditor(studioWorld);
+  const command = { protocolMajor: 1, commandId: 'retire-org', method: 'organization.archive', target: world, params: { subject }, expectedVersion: 1 };
+  const summary = { domain: 'occupancy.summary', id: second.roleId };
+  commit('seed.summary', tx => put(tx, summary, { handoffId: 'waiting', phase: 'waiting' }));
+  expect(await archive({ ...command, commandId: 'busy' }, editorCaller)).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
+  expect(released).toEqual([]);
+  commit('clear.summary', tx => tx.apply({ deletes: [{ ref: summary, expectedVersion: 1 }] }));
+  retryId = second.roleId;
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  onTestFinished(() => log.mockRestore());
+  const receipt = await archive(command, editorCaller);
+  expect(log).toHaveBeenCalledExactlyOnceWith('Occupancy handoff', expect.any(String), expect.any(Error));
+  expect(result(receipt)).toMatchObject({ subject, version: 2 });
+  expect(released.map(seat => seat.role.roleId).sort()).toEqual([writer.roleId, first.roleId].sort());
+  expect(released.find(seat => seat.role.roleId === writer.roleId)?.trees).toEqual([tree]);
+  retryId = '';
+  expect(await archive(command, editorCaller)).toEqual(receipt);
+  expect(released.map(seat => seat.role.roleId).sort()).toEqual([writer.roleId, first.roleId, second.roleId].sort());
+  const read = snapshotReader(studioWorld.f.db);
+  const events = read({ eventsAfter: 0 }).events.filter(event => event.kind === 'organization.changed' && event.commandId === command.commandId);
+  expect(events.map(event => event.data.revisions)).toEqual(expect.arrayContaining(
+    [keys.studio, keys.press, keys.writer, first.roleId, second.roleId].map(id => [expect.objectContaining({
+      subject: expect.objectContaining({ id }), version: 2, changedFields: ['archived'],
+    })])));
+  const snapshot = read({ domains: [...workReadDomains['assignments.read'], ...workReadDomains['organization.listWorkers']] });
+  const views = workViews(snapshot, () => undefined);
+  const request = { protocolMajor: 1 as const, commandId: 'read', target: world };
+  const workers = views['organization.listWorkers']({ ...request, method: 'organization.listWorkers', params: {} }, 1).workers;
+  expect(workers.filter(view => view.worker.archived).map(view => view.worker.role.roleId).sort()).toEqual([first.roleId, second.roleId].sort());
+  expect(occupancyStatus(snapshot, writer)).toMatchObject({ attempt: { state: 'needsReconciliation' } });
+  expect(views['assignments.read']({ ...request, method: 'assignments.read', params: { assignmentId } })).toMatchObject({
+    state: { status: 'withdrawn', version: 3 }, actions: [{ kind: 'withdraw', fromRole: writer, receipt: { commandId: command.commandId } }],
+  });
+  const query = (method: string, params: Record<string, unknown>) => commit('test.read', tx => readWorldView(studioWorld.f.db, tx,
+    { caller: owner, trustedOwner: true, request: { ...request, method, params } as never }));
+  expect(query('inbox.list', {})).toMatchObject({ items: [
+    { itemId: 'question', status: 'resolved', questionState: 'stopped', version: 2 },
+  ] });
+  expect(query('conversation.members', { conversationId: 'group/proof' })).toMatchObject({ members: [asMember(editor), asMember(ceo)] });
 });
 
 it('rejects organization.archive atomically during stale versions, pending handoff, or summary waits', async () => {

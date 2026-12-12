@@ -37,6 +37,20 @@ export const operations = {
       "graph"
     ],
     "mcp": "memory_graph"
+  },
+  "conversation.timeline": {
+    "description": "Trusted owner role page. Read committed input, rounds, speech, actions and cards in order. Pass position.nextCursor for the preceding window of up to 20 rounds. Refresh to update question states.",
+    "kind": "query",
+    "owner": "conversations",
+    "callers": [
+      "owner"
+    ],
+    "target": "base.json#/definitions/RoleAddress",
+    "params": "#/definitions/TimelineParams",
+    "result": "#/definitions/TimelineSnapshot",
+    "error": "base.json#/definitions/CommandError",
+    "cli": null,
+    "mcp": null
   }
 } as const;
 
@@ -50,5 +64,10 @@ export interface OperationTypes {
     target: import("../base/types.js").WorldAddress;
     params: import("./types.js").GraphParams;
     result: import("./types.js").GraphResult;
+  };
+  "conversation.timeline": {
+    target: import("../base/types.js").RoleAddress;
+    params: import("./types.js").TimelineParams;
+    result: import("./types.js").TimelineSnapshot;
   };
 }

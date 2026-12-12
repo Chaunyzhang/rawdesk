@@ -289,7 +289,7 @@ it.each(['decision', 'question', 'material'] as const)('keeps an invited opinion
     expect(command('inbox.reply', decide, boss, true)).toEqual(final);
     expect(result(final)).toMatchObject({ itemId, version: 4, resolution: 'answered' });
     expect(stored('owner-inbox.item')).toHaveLength(1);
-    expect(stored('conversations.message')).toHaveLength(4);
+    expect(stored('conversations.message')).toHaveLength(kind === 'material' ? 4 : 3);
     expect(stored('conversations.message').find(row => row.id === 'chosen')?.value)
       .toMatchObject({ conversationId: chat, causeId: 'report', recipients: [editor], body: '采用 B\n可以印刷' });
     expect(stored('wakeups.mail')).toMatchObject([{ id: editor.roleId, version: 1 }, { id: reviewer.roleId, version: 1 }]);
@@ -299,6 +299,24 @@ it.each(['decision', 'question', 'material'] as const)('keeps an invited opinion
     expect(events().filter(event => event.kind.startsWith('inbox.')).map(event => event.kind))
       .toEqual(['inbox.opened', 'inbox.forward', 'inbox.opinion', 'inbox.decision']);
   }));
+
+it('skips an owner question without sending a reply and records a withdrawal reason', () =>
+  withInbox(({ command, stored, views }) => {
+    for (const itemId of ['skip', 'withdraw']) {
+      result(command('inbox.ask', wire('inbox.ask', 'open-' + itemId, {
+        itemId, conversationId: chat, messageId: itemId, recipient: boss, body: '选哪个？',
+      }, editor), editorAuthor));
+    }
+    const skip = wire('inbox.reply', 'skip', { itemId: 'skip', kind: 'skip', causeKind: 'message', causeId: 'skip' }, world, 1);
+    expect(command('inbox.reply', skip, boss)).toMatchObject({ error: { code: 'ACCESS_DENIED' } });
+    expect(result(command('inbox.reply', skip, boss, true))).toMatchObject({ status: 'resolved', questionState: 'skipped' });
+    expect(stored('conversations.message')).toEqual([]);
+    const withdraw = wire('inbox.withdraw', 'withdraw', { itemId: 'withdraw', messageId: 'withdrawal',
+      causeKind: 'message', causeId: 'withdraw', reason: '已决定' }, world, 1);
+    result(command('inbox.withdraw', withdraw, editorAuthor));
+    expect(views(boss, read => read.read('withdraw'))).toMatchObject({ questionState: 'withdrawn', withdrawalReason: '已决定' });
+    expect(stored('owner-inbox.pendingQuestion')).toEqual([]);
+  }, { inMemory: true }));
 
 it('withdraws a question addressed to a role once and keeps the original history', () =>
   withInbox(({ command, stored, views, tx }) => {
@@ -388,7 +406,7 @@ it('checks causal mail and canonical original records before writing a question,
     for (const recordId of ['missing-record', unrelated.ref.id]) {
       expect(ask('bad-record', { ...cause, recordId })).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.recordId' } });
     }
-    expect(stored('conversations.message')).toHaveLength(1);
+    expect(stored('conversations.message')).toHaveLength(0);
     expect(stored('memory.original')).toHaveLength(2);
     expect(result(ask('follow-up', { ...cause, recordId: reference.ref.id }))).toMatchObject({ recordId: reference.ref.id });
     const followUpRecId = originalId({ holder: world, sourceId: 'follow-up' });
@@ -407,7 +425,7 @@ it('checks causal mail and canonical original records before writing a question,
       ...cause, recordId: unrelated.ref.id }, world, 1);
     expect(command('inbox.withdraw', withdrawal, editorAuthor)).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.recordId' } });
     expect(views(boss, read => read.read('opening'))).toMatchObject({ status: 'open', version: 1 });
-    expect(stored('conversations.message')).toHaveLength(2);
+    expect(stored('conversations.message')).toHaveLength(0);
     expect(stored('wakeups.mail')).toEqual([]);
     expect(result(reply({ recordId: reference.ref.id }))).toMatchObject({ status: 'resolved',
       responses: [{ causeKind: 'message', causeId: 'opening', recordId: reference.ref.id }] });

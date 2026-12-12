@@ -21,6 +21,7 @@ import { canReadMailSource, readBlindReply } from '@rawdesk/sqlite-store/group-r
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { applyPendingMemoryReconciliation, worldTransactions, type ReconcileMemoryEntry } from '@rawdesk/sqlite-store/writer';
 import { business, ceo, editor, fixture, global as globalScope, host, office, owner, studio, world } from '../support/world.js';
+import { readPendingChanges, resolvePendingChange } from '../../src/memory/consume-final.js';
 
 const reviewer: RoleAddress = { ...world, roleId: 'reviewer' };
 const outsider: RoleAddress = { ...world, roleId: 'outsider' };
@@ -392,7 +393,8 @@ it('evaluates selective message and blind reveal audiences before and after clea
     expect(mailAudience(tx, targetedLive, crossWorldReviewer).delivered).toBe(false);
     expect(mailAudience(tx, revealLive, reviewer)).toMatchObject({ delivered: true });
     expect(mailAudience(tx, revealLive, outsider).delivered).toBe(false);
-    const mapped = f.db.prepare('SELECT commit_sequence FROM memory_message_map WHERE message_id=?').get('ask-msg-1') as Record<string, unknown>;
+    expect(f.db.prepare('SELECT 1 FROM memory_message_map WHERE message_id=?').get('ask-msg-1')).toBeUndefined();
+    const mapped = f.db.prepare("SELECT commit_sequence FROM current_rows WHERE domain='owner-inbox.source' AND id=?").get('ask-msg-1')!;
     const msg: Message = {
       scope: 'world', worldId: world.worldId, messageId: 'ask-msg-1', conversationId: 'group-1', body: '',
       recipients: [], sender: roleAuthor(ceo), memberVersion: 1, commandId: 'ask-1', commitSequence: Number(mapped.commit_sequence),
@@ -535,7 +537,7 @@ it('preserves wait evaluation and recheck after pending sources reconcile and li
 
   allowMemory();
   const pMsg = db.prepare("SELECT pending_id, category, created_commit_sequence, created_ordinal, conversation_id, role_id FROM memory_pending_sources WHERE message_id='pend-msg'").get() as Record<string, unknown>;
-  const pAsk = db.prepare("SELECT pending_id, category, created_commit_sequence, created_ordinal, conversation_id, role_id FROM memory_pending_sources WHERE message_id='ask-from-pend'").get() as Record<string, unknown>;
+  const pendingQuestion = readPendingChanges(db).find(change => change.source_id === 'ask-from-pend')!;
   const pBlind = db.prepare('SELECT * FROM memory_pending_blind_replies').get() as Record<string, unknown>;
   const entryMsg: ReconcileMemoryEntry = {
     pendingId: String(pMsg.pending_id), category: 'message',
@@ -555,16 +557,12 @@ it('preserves wait evaluation and recheck after pending sources reconcile and li
       author: asMember(editor), collector: roleAuthor(ceo), body: 'pending secret', sourceRefs: [], commandId: 'cmd-pend-br', occurredAtMs: 500,
     },
   };
-  const askRecId = originalId({ holder: host, sourceId: 'ask-from-pend' });
-  const entryAsk: ReconcileMemoryEntry = {
-    pendingId: String(pAsk.pending_id), category: 'message',
-    createdCommitSequence: Number(pAsk.created_commit_sequence), createdOrdinal: Number(pAsk.created_ordinal),
-    conversationId: 'chat-p', roleId: ceo.roleId, occurredAtMs: 2000,
-    record: { holder: host, sourceId: 'ask-from-pend', recordId: askRecId, kind: 'reply', scope: 'world', worldId: world.worldId,
-      role: ceo, author: roleAuthor(ceo), commandId: 'ask-pend-ref', occurredAtMs: 2000, body: 'follow up', conversationId: 'chat-p', causeId: 'pend-msg' },
-    message: { messageId: 'ask-from-pend', sender: roleAuthor(ceo), recipients: [], causeKind: 'message', causeId: 'pend-msg',
-      authorKind: 'role', authorSubjectId: ceo.roleId, scope: 'world', worldId: world.worldId, commandId: 'ask-pend-ref', memberVersion: 1, occurredAtMs: 2000 },
-  };
+  const unexpected = (): never => { throw new Error('Question must reconcile from the card alone'); };
+  const entryAsk = resolvePendingChange(db, pendingQuestion, {
+    mail: unexpected, round: unexpected, owner: unexpected, event: unexpected, approval: unexpected,
+  });
+  expect(entryAsk.record).toMatchObject({ sourceId: 'ask-from-pend', kind: 'reply', body: 'follow up', causeId: 'pend-msg' });
+  expect(entryAsk.message).toBeUndefined();
   seed(tx => {
     const res = applyPendingMemoryReconciliation(db, world, tx, [entryMsg, entryBlind, entryAsk]);
     expect(res.failed).toEqual([]);

@@ -19,7 +19,7 @@ function count(value: unknown): number {
 export type Evidence = { header: FrameHeader; sourceRef: string; sequence: number; observedAtMs: number };
 // reasoningStarts: when each reasoning item of the turn started (observedAtMs), so its completion can say how long it took.
 export type TurnBinding = { target: VendorRoundRef; consumptionId: string; model?: string; speechDrafts?: Map<string, string>;
-  reasoningStarts?: Map<string, number> };
+  hasSpeech?: boolean; reasoningStarts?: Map<string, number> };
 
 type Totals = { totalTokens: number; inputTokens: number; cachedInputTokens: number; outputTokens: number;
   cacheWriteInputTokens?: number; reasoningOutputTokens?: number };
@@ -171,7 +171,7 @@ export function turnObservations(method: string, p: Fields, binding: TurnBinding
     }
     const report: RoundTerminal = { kind: 'driver.terminal', header, sourceRef, state, target, activityVersion: 1 };
     const final = Array.isArray(turn.items) && turn.items.findLast(i => i.type === 'agentMessage' && i.phase === 'final_answer');
-    if (final && typeof final.text === 'string') report.finalText = final.text;
+    if (!binding.hasSpeech && !reports.length && final && typeof final.text === 'string') report.finalText = final.text;
     if (state === 'failed' && turn.error != null) {
       const e = fields(turn.error);
       report.error = { code: e.codexErrorInfo === 'unauthorized' ? 'ACCOUNT_LOGIN_REQUIRED'
@@ -201,7 +201,10 @@ export function turnObservations(method: string, p: Fields, binding: TurnBinding
     const completed = method === 'item/completed';
     const detail = activity(item, completed);
     if (detail.kind === 'speech' && (!completed || typeof item.text !== 'string' || !item.text)) return [];
-    if (detail.kind === 'speech') binding.speechDrafts?.delete(string(item.id));
+    if (detail.kind === 'speech') {
+      binding.hasSpeech = true;
+      binding.speechDrafts?.delete(string(item.id));
+    }
     if (completed && detail.kind === 'toolResult') {
       return [{ kind: 'driver.toolResult', target, header, sourceRef, activity: { ...detail,
         vendorResult: JSON.stringify(item), isError: item.status === 'failed' || item.status === 'declined' },

@@ -9,6 +9,7 @@ import type { FormPending, HostSession, LiveResource, SubagentRef, SubagentRepor
 import type { AccountBinding, Reconciliation, SendEvidence } from '@rawdesk/contracts/harness';
 import type { InterruptReceipt, InterruptStatusLookup } from '@rawdesk/contracts/intervention';
 import type { OriginalRecord } from '@rawdesk/contracts/original';
+import type { InboxItem } from '@rawdesk/contracts/owner';
 import type { ActivityDetail, RoundAttempt, RoundBinding, RoundRef } from '@rawdesk/contracts/round';
 import type { Assignment, AssignmentAction, AssignmentClaim, AssignmentState, Delivery, Todo, TodoGraph, Worker } from '@rawdesk/contracts/work';
 import { sameWorld } from '@rawdesk/conversations/members';
@@ -936,14 +937,14 @@ export function openRoleActivityRead(
       return message.messageId;
   }
 
-  function visibleEvent(event: ActivityEvent, messageId: string | undefined) {
+  function visibleEvent(event: ActivityEvent, item: InboxItem | undefined) {
     const { data } = event;
+    if (event.kind === 'inbox.held' || item?.questionState === 'held') return false;
     if (event.causeId && !canReadCause(event.causeId)) return false;
     if (event.recordId) {
       const record = row<RecordSourceRef>('memory.original', event.recordId)?.value;
       if (!record || !canRead({ ...record, recordId: event.recordId })) return false;
     }
-    if (messageId !== undefined && !mailIsVisible(messageId)) return false;
     if (data.originalAction && typeof data.originalAction === 'object' &&
         'holder' in data.originalAction && data.originalAction.holder &&
         typeof data.originalAction.holder === 'object' &&
@@ -958,8 +959,6 @@ export function openRoleActivityRead(
       if (!delivery || !workIsVisible(delivery)) return false;
     }
     if (typeof data.actionId === 'string' && !canReadAction(data.actionId)) return false;
-    const itemId = typeof data.itemId === 'string' ? data.itemId : undefined;
-    const item = itemId && row<{ visibility: string; sourceId: string }>('owner-inbox.item', itemId)?.value;
     if (item && ((item.visibility === 'owner' && !(viewer.author.kind === 'owner' && viewer.trustedOwner)) ||
         !canReadId(item.sourceId))) return false;
     return true;
@@ -1091,9 +1090,12 @@ export function openRoleActivityRead(
           const out: (ActivityEvent & { ordinal: number })[] = [];
           for (const item of batch) {
             const { event, ordinal, msgId } = item;
-            if (!visibleEvent(event, msgId)) continue;
+            const { itemId } = event.data;
+            const card = typeof itemId === 'string' ? row<InboxItem>('owner-inbox.item', itemId)?.value : undefined;
+            if (!visibleEvent(event, card)) continue;
             if (msgId !== undefined) {
-              const source = messageLink(msgId);
+              const source = card?.questionState && card.sourceId === msgId && event.kind.startsWith('inbox.')
+                ? originalLink(world, msgId) : messageLink(msgId);
               if (!source) continue;
               event.data = { ...event.data, source };
             }

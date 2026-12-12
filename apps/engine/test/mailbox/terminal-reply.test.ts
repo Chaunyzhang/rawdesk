@@ -6,18 +6,22 @@ import { afterAll, expect, it, onTestFinished } from 'vitest';
 import { createBudgetPort } from '@rawdesk/command-runtime/admit-round';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
+import { inboxHandlers } from '@rawdesk/command-runtime/inbox-commands';
+import { organizationHandlers } from '@rawdesk/command-runtime/organization-commands';
 import type { AuthenticatedCaller, RowRef, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import type { RoleAddress } from '@rawdesk/contracts/base';
 import type { RoundRef } from '@rawdesk/contracts/driver';
+import type { TimelineSnapshot } from '@rawdesk/contracts/original';
+import { getValidator } from '@rawdesk/contracts/original/validate';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
-import { startWorldReader } from '@rawdesk/sqlite-store/read-worker';
+import { snapshotReader, startWorldReader } from '@rawdesk/sqlite-store/read-worker';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { mailWakeupRef } from '@rawdesk/wakeups/mail';
 import { confirmTree, consumeOpenPermit, takeOpen } from '../../src/execution/dispatch.js';
 import { ingestInterventionReport, interventionMailHandler, takeInterventionMail } from '../../src/execution/intervene.js';
 import { deliveryRef, prepareMailWake, put, roleWorkspace } from '../../src/execution/wake.js';
-import { readWorldView } from '../../src/runtime/world-views.js';
+import { readWorldActivity, readWorldView } from '../../src/runtime/world-views.js';
 import { mailHandlers } from '../../src/server.js';
 import { borrowDiskWorldDb, drainDbPools } from '../support/db-pool.js';
 
@@ -40,7 +44,10 @@ const makeRound = (role: RoleAddress, id: string): RoundRef => ({
 const vendorTarget = (round: RoundRef) => ({ round, vendorSessionId: round.sessionId, vendorConnectionGeneration: 1 });
 const messageRef = (id: string) => ({ domain: 'conversations.message', id });
 
-function fixture() {
+function fixture(sourceRole = pm, otherRole = worker) {
+  const pm = sourceRole;
+  const worker = otherRole;
+  const conversationId = 'owner/' + pm.roleId;
   const { path, db, release } = borrowDiskWorldDb('terminal-reply:' + world.worldId, world, 'world.sqlite', [], false);
   const options = { world, path, testSkipSync: true as const };
   const writer = worldTransactions(db, world);
@@ -126,9 +133,9 @@ function fixture() {
     open(start);
     return start;
   }
+  const unused = (): never => { throw new Error('Unexpected assignment service'); };
+  const dispatch = assignmentHandlers({ settingsFor: unused, artifacts: { registered: unused }, sessions: { revoke: unused } });
   function workerReply() {
-    const unused = (): never => { throw new Error('Unexpected assignment service'); };
-    const dispatch = assignmentHandlers({ settingsFor: unused, artifacts: { registered: unused }, sessions: { revoke: unused } });
     expect(execute(writer, { method: 'assignments.dispatch', target: pm, protocolMajor: 1, commandId: 'assign',
       params: { messageId: 'dispatch', conversationId, workspace, body: '请执行派单。', offeredTo: worker } },
     asRole(pm), dispatch['assignments.dispatch']).status).toBe('applied');
@@ -147,8 +154,194 @@ function fixture() {
       messageIds: batch.messageIds, vendorRequestId: batch.promptId, evidenceRef: 'intervention-echo',
     }));
   }
-  return { read, messages, deliveryStatus, sendMail, startPm, workerReply, prepare, open, finish, consumeIntervention };
+  const session = (round: RoundRef) => ({ ...asRole(round.role), session: { role: round.role, sessionId: round.sessionId, tree: treeFor(round) } });
+  function card(round: RoundRef, peer?: RoleAddress) {
+    const inbox = inboxHandlers({ trustedOwner: caller => caller.principal === 'owner', canReadSource: () => true });
+    return execute(writer, { method: 'inbox.ask', target: round.role, protocolMajor: 1, commandId: peer ? 'peer-question' : 'question',
+      params: peer ? { itemId: 'legacy', messageId: 'peer-card', conversationId: 'peer', body: '何时上线？',
+        recipient: { ...world, kind: 'role', subjectId: peer.roleId } } : {
+        itemId: 'choose', messageId: 'card', conversationId, body: '是否上线？',
+        recipient: { ...world, kind: 'owner', subjectId: 'owner' } } }, session(round), inbox['inbox.ask']);
+  }
+  const questions = () => write(tx => readWorldView(db, tx, { request: { method: 'inbox.list', target: world,
+    protocolMajor: 1, commandId: 'inbox', params: {} }, caller: owner, trustedOwner: true }));
+  function interrupt(round: RoundRef) {
+    write(tx => ingestInterventionReport(db, tx, budget, link, treeFor(round), {
+      kind: 'driver.terminal', header: header('interrupt'), target: vendorTarget(round), sourceRef: 'stop', state: 'interrupted',
+    }));
+  }
+  function timeline(target = pm, trustedOwner = true, cursor?: string) {
+    const snapshot = write(tx => readWorldView(db, tx, { request: { method: 'conversation.timeline', target,
+      protocolMajor: 1, commandId: 'timeline', params: cursor ? { cursor } : {} }, caller: owner, trustedOwner })) as TimelineSnapshot;
+    const valid = getValidator('#/definitions/TimelineSnapshot');
+    expect(valid(snapshot), JSON.stringify(valid.errors)).toBe(true);
+    return snapshot;
+  }
+  function speak(round: RoundRef, sourceRef: string, body: string) {
+    write(tx => ingestInterventionReport(db, tx, budget, link, treeFor(round), {
+      kind: 'driver.activity', header: header(sourceRef), target: vendorTarget(round), sourceRef, activity: { kind: 'speech' }, body,
+    }));
+  }
+  function askLeader(round: RoundRef) {
+    const posted = execute(writer, { method: 'assignments.dispatch', target: pm, protocolMajor: 1, commandId: 'dispatch-tests',
+      params: { messageId: 'task', workspace, body: '测试发布包', offeredTo: worker } }, session(round), dispatch['assignments.dispatch']);
+    expect(posted).toMatchObject({ status: 'applied' });
+    if (!('result' in posted)) throw Error('Missing dispatch');
+    const { assignment: { assignmentId } } = posted.result as { assignment: { assignmentId: string } };
+    expect(execute(writer, { method: 'conversation.send', target: world, protocolMajor: 1, commandId: 'ask-leader',
+      params: { messageId: 'ask', body: '测试结果如何？', ask: true, recipients: [worker], causeKind: 'assignment', causeId: assignmentId } },
+    session(round), send)).toMatchObject({ status: 'received' });
+    const leaderRound = makeRound(worker, 'leader-1');
+    expect(prepare(leaderRound)?.messageIds).toEqual(['task', 'ask']);
+    open(leaderRound);
+    expect(execute(writer, { method: 'assignments.claim', target: worker, protocolMajor: 1, commandId: 'claim',
+      params: { assignmentId }, expectedVersion: 1 }, session(leaderRound), dispatch['assignments.claim'])).toMatchObject({ status: 'applied' });
+    return () => expect(execute(writer, { method: 'assignments.deliver', target: worker, protocolMajor: 1, commandId: 'deliver',
+      params: { assignmentId, messageId: 'delivery', body: '全部通过', artifacts: [], replyToMessageId: 'ask' } },
+    session(leaderRound), dispatch['assignments.deliver'])).toMatchObject({ status: 'applied' });
+  }
+  const conversation = (role: RoleAddress) => write(tx => readWorldView(db, tx, { request: { method: 'conversation.read', target: role,
+    protocolMajor: 1, commandId: 'history', params: { conversationId } }, caller: owner, trustedOwner: true }));
+  return { db, writer, write, read, messages, deliveryStatus, sendMail, startPm, workerReply, prepare, open, finish, consumeIntervention,
+    card, questions, interrupt, timeline, speak, askLeader, conversation };
 }
+
+it('places the test Leader delivery between RAW speech segments and releases one question after the final report', () => {
+  const raw = { ...world, roleId: 'raw' };
+  const leader = { ...world, roleId: 'test-leader' };
+  const engine = fixture(raw, leader);
+  const round = engine.startPm();
+  expect(() => engine.timeline(raw, false)).toThrow();
+  engine.speak(round, 'first', '正在核实');
+  expect(engine.card(round)).toMatchObject({ result: { questionState: 'held' } });
+  const deliver = engine.askLeader(round);
+  expect(engine.timeline().entries.map(entry => entry.kind)).toEqual(['message', 'round', 'speech', 'action', 'action']);
+  expect(engine.timeline().entries.at(-1)).toMatchObject({ action: 'ask', value: { round, askStatus: 'pending' } });
+  deliver();
+  engine.consumeIntervention(round, 'delivery');
+  engine.speak(round, 'last', '已通过，可以上线');
+  expect(engine.questions()).toMatchObject({ items: [] });
+  expect(engine.timeline().entries.at(-1)).toMatchObject({ kind: 'speech', value: { body: '已通过，可以上线' } });
+  engine.finish(round, '正在核实\n已通过，可以上线');
+  const { entries } = engine.timeline();
+  expect(entries).toMatchObject([
+    { kind: 'message', readRound: round, readMode: 'start', status: 'consumed', value: { messageId: 'owner-start' } },
+    { kind: 'round', round, state: 'idle' },
+    { kind: 'speech', value: { round, body: '正在核实' } },
+    { kind: 'action', action: 'dispatch', value: { round, messageId: 'task' } },
+    { kind: 'action', action: 'ask', value: { round, messageId: 'ask', askStatus: 'answered' } },
+    { kind: 'message', readRound: round, readMode: 'insert', status: 'consumed', value: {
+      messageId: 'delivery', threadId: 'ask', replyToMessageId: 'ask', causeKind: 'assignment', sender: { subjectId: leader.roleId } } },
+    { kind: 'speech', value: { round, body: '已通过，可以上线' } },
+    { kind: 'card', value: { round, itemId: 'choose', questionState: 'pending', version: 2 } },
+  ]);
+  const sequences = entries.map(entry => entry.commitSequence);
+  expect(sequences).toEqual([...sequences].sort((left, right) => left - right));
+  const segments = entries.filter(entry => entry.kind === 'speech').map(entry => entry.value!.sourceId);
+  expect(new Set(segments).size).toBe(2);
+  expect(engine.questions()).toMatchObject({ items: [{ questionState: 'pending', itemId: 'choose' }] });
+  expect(engine.conversation(raw)).toMatchObject({ entries: [
+    { kind: 'message' }, { kind: 'ownerItem' }, { kind: 'roundReply', value: { sourceId: segments[1], body: '已通过，可以上线' } },
+  ] });
+  expect(engine.timeline(leader).entries.at(-1)).toMatchObject({ action: 'deliver', value: { round: { role: leader } } });
+});
+
+it('orders inserted mail by actual consumption even if another segment finishes after sending', () => {
+  const engine = fixture();
+  const round = engine.startPm();
+  engine.sendMail('supplement', pm);
+  engine.speak(round, 'before', '插入前');
+  engine.consumeIntervention(round, 'supplement');
+  engine.speak(round, 'after', '插入后');
+  expect(engine.timeline().entries.slice(-3)).toMatchObject([
+    { kind: 'speech', value: { body: '插入前' } },
+    { kind: 'message', readMode: 'insert', value: { messageId: 'supplement' } },
+    { kind: 'speech', value: { body: '插入后' } },
+  ]);
+});
+
+it('rejects unknown and cross-role timeline cursors at params.cursor', () => {
+  const engine = fixture();
+  const round = engine.startPm();
+  const invalid = expect.objectContaining({
+    error: { code: 'INVALID_ARGUMENT', location: 'params.cursor', retry: 'correctInput', correlationId: 'timeline' },
+  });
+  expect(() => engine.timeline(pm, true, 'unknown')).toThrow(invalid);
+  expect(() => engine.timeline(worker, true, round.attemptId)).toThrow(invalid);
+});
+
+it('pages the role timeline without repeating letters or losing vendor-only replies', () => {
+  const engine = fixture();
+  for (let index = 0; index < 21; index++) {
+    engine.sendMail('in-' + index, pm);
+    const round = makeRound(pm, 'pm-' + index);
+    engine.prepare(round);
+    engine.open(round);
+    engine.finish(round, 'out-' + index);
+  }
+  const latest = engine.timeline();
+  expect(latest.position).toMatchObject({ complete: false, nextCursor: 'pm-1' });
+  const previous = engine.timeline(pm, true, latest.position.nextCursor);
+  expect(previous.position.complete).toBe(true);
+  expect([...previous.entries, ...latest.entries]).toMatchObject(Array.from({ length: 21 }, (_, index) => [
+    { kind: 'message', value: { messageId: 'in-' + index } },
+    { kind: 'round', round: { attemptId: 'pm-' + index } },
+    { kind: 'speech', value: { body: 'out-' + index } },
+  ]).flat());
+});
+
+it('keeps a question out of the inbox until the interrupted round stops without an answer', () => {
+  const engine = fixture();
+  const activity = () => readWorldActivity(engine.db, world, { caller: owner, trustedOwner: true,
+    request: { protocolMajor: 1, commandId: 'activity', method: 'activity.query', target: world,
+      params: { kinds: ['inbox.held', 'inbox.opened', 'inbox.stopped'] } } }, { connectionGeneration: 1 });
+  const round = engine.startPm();
+  expect(engine.card(round)).toMatchObject({ status: 'applied', result: { round, questionState: 'held' } });
+  expect(engine.questions()).toMatchObject({ items: [] });
+  expect(activity()).toMatchObject({ events: [] });
+  engine.interrupt(round);
+  expect(engine.questions()).toMatchObject({ items: [{ round, status: 'resolved', questionState: 'stopped' }] });
+  expect(activity()).toMatchObject({ events: [{ kind: 'inbox.stopped', data: { itemId: 'choose', source: { sourceId: 'card' } } }] });
+});
+
+it('stops held cards, withdraws legacy questions and closes assignment asks once on organization archive', () => {
+  const engine = fixture();
+  const raw = { ...world, roleId: 'raw' };
+  const orgId = 'company';
+  engine.write(tx => {
+    put(tx, { domain: 'organization.role', id: raw.roleId }, { address: raw });
+    put(tx, { domain: 'organization.org', id: orgId }, { organization: { archived: false, values: { displayName: '公司' } } });
+    for (const role of [pm, worker]) {
+      put(tx, { domain: 'organization.role', id: role.roleId }, { address: role,
+        organization: { orgId, archived: false, values: { displayName: role.roleId } } });
+    }
+  });
+  const round = engine.startPm();
+  expect(engine.card(round)).toMatchObject({ result: { round, version: 1, questionState: 'held' } });
+  expect(engine.card(round, raw)).toMatchObject({ result: { round, version: 1, status: 'open' } });
+  engine.askLeader(round);
+  const pendingCard = { domain: 'owner-inbox.pendingQuestion', id: 'choose' };
+  const pendingAsk = { domain: 'conversations.pendingAsk', id: 'ask' };
+  expect(engine.read(pendingCard)?.value).toMatchObject({ attemptId: round.attemptId });
+  const ask = engine.read(pendingAsk)?.value;
+  expect(ask).toMatchObject({ roleId: worker.roleId, assignmentId: expect.any(String) });
+
+  const receipt = execute(engine.writer, { method: 'organization.archive', protocolMajor: 1, commandId: 'archive',
+    target: world, expectedVersion: 1, params: { subject: { kind: 'org', id: orgId } } }, owner, organizationHandlers()['organization.archive']);
+  if ('error' in receipt) throw Error(JSON.stringify(receipt.error));
+  expect(engine.read({ domain: 'owner-inbox.item', id: 'choose' })).toMatchObject({ version: 2,
+    value: { version: 2, status: 'resolved', questionState: 'stopped', releasedSequence: receipt.commitSequence } });
+  expect(engine.read({ domain: 'owner-inbox.item', id: 'legacy' })).toMatchObject({ version: 2,
+    value: { version: 2, status: 'resolved', resolution: 'withdrawn', withdrawalReason: '岗位归档' } });
+  expect(engine.read(pendingCard)).toBeUndefined();
+  expect(engine.read({ domain: 'assignments.state', id: String(ask?.assignmentId) })?.value).toMatchObject({ status: 'withdrawn' });
+  expect(engine.read(pendingAsk)).toBeUndefined();
+  expect(engine.read({ domain: 'conversations.askResult', id: 'ask' })).toMatchObject({ version: 1, value: { askStatus: 'closed' } });
+  const events = snapshotReader(engine.db)({ eventsAfter: receipt.commitSequence - 1 }).events;
+  expect(events.filter(event => event.kind.startsWith('inbox.'))).toMatchObject([
+    { kind: 'inbox.stopped', data: { itemId: 'choose', version: 2 } },
+  ]);
+});
 
 // Desktop #18: final reports stay in the reporting role's owner conversation.
 it('keeps the wake cause and delivers only the explicit Worker letter', async () => {

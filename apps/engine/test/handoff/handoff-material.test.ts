@@ -253,25 +253,27 @@ it('automatically collects scoped assignments, related originals, constraints, c
   const hidden = offered(f, '不应传入的盲评派单');
   sealed(f, [source(hidden.assignmentId)]);
 
-  function turn(messageId: string, state: 'completed' | 'interrupted') {
+  function turn(messageId: string, state: 'completed' | 'interrupted', segments: string[], finalText?: string) {
     f.post(business('a'), messageId, studio, editor);
     const { round, frame } = f.open(editor, business('a'), studio);
     f.accept(frame);
     const vendor = { round, vendorSessionId: round.sessionId, vendorConnectionGeneration: 1 };
-    const speech = { ...frame.header, requestId: 'speech/' + messageId };
     const terminal = { ...frame.header, requestId: 'terminal/' + messageId };
-    f.write(tx => ingestInterventionReport(f.db, tx, f.budget, { local: host, peer: host, ...speech }, frame.tree, {
-      kind: 'driver.activity', header: speech, target: vendor, sourceRef: speech.requestId, activity: { kind: 'speech' },
-      body: state === 'interrupted' ? '这是一段可见的半截输出' : '已被最终回答替代的片段',
-    }, 5));
+    for (const [index, body] of segments.entries()) {
+      const speech = { ...frame.header, requestId: `speech/${messageId}/${index}` };
+      f.write(tx => ingestInterventionReport(f.db, tx, f.budget, { local: host, peer: host, ...speech }, frame.tree, {
+        kind: 'driver.activity', header: speech, target: vendor, sourceRef: speech.requestId, activity: { kind: 'speech' }, body,
+      }, 5 + index));
+    }
     f.write(tx => ingestInterventionReport(f.db, tx, f.budget, { local: host, peer: host, ...terminal }, frame.tree, {
       kind: 'driver.terminal', header: terminal, target: vendor, sourceRef: terminal.requestId, state,
-      ...(state === 'completed' && { finalText: '这是完整轮次的最终回答' }),
+      ...(finalText !== undefined && { finalText }),
     }, 7));
-    if (state === 'completed') {
+    if (state === 'completed' && !segments.length) {
       // #18 keeps the reply edge for handoff, independently of the mailbox.
       const replyId = JSON.stringify([round.attemptId, 'reply', terminal.requestId, null]);
-      const entry = roundReplyEntry(f.db, world, replyId)!;
+      const entry = roundReplyEntry(f.db, world, replyId);
+      if (!entry) throw Error('Missing fallback reply');
       expect(entry.relations).toMatchObject([{ kind: 'reply' }]);
       const causeId = entry.record.causeId!;
       const originalMail = f.db.prepare("SELECT commit_sequence FROM current_rows WHERE domain='conversations.message' AND id=?").get(causeId)!;
@@ -286,9 +288,11 @@ it('automatically collects scoped assignments, related originals, constraints, c
           explicitRelation(entry.record.recordId, 'supplements', jobOriginalId)]));
       });
     }
+    return round.attemptId;
   }
-  turn('first-input', 'completed');
-  turn('second-input', 'interrupted');
+  turn('first-input', 'completed', [], '这是完整轮次的最终回答');
+  const segmented = turn('segmented', 'completed', ['正在核实', '已核实完毕'], '不应重复收集的整轮文本');
+  turn('second-input', 'interrupted', ['这是一段可见的半截输出']);
   f.post(business('b'), 'OTHER_SCOPE', shop, editor);
   f.post(business('a'), 'UNRELATED_ROLE', studio, ceo);
   const cut = watermark(f.db);
@@ -309,7 +313,11 @@ it('automatically collects scoped assignments, related originals, constraints, c
     expect.objectContaining({ kind: 'interrupted', items: expect.arrayContaining([expect.objectContaining({ body: '这是一段可见的半截输出' })]) }),
     expect.objectContaining({ kind: 'file', items: expect.arrayContaining([expect.objectContaining({ commit: 'file-version' })]) }),
   ]));
-  expect(result.input.body).not.toMatch(/OTHER_SCOPE|UNRELATED_ROLE|AFTER_CUT|不应传入|隐藏答复正文|被最终回答替代的片段/);
+  expect(result.input.body).not.toMatch(/OTHER_SCOPE|UNRELATED_ROLE|AFTER_CUT|不应传入|隐藏答复正文|不应重复收集的整轮文本/);
+  const speech = result.blocks.filter(block => block.kind === 'interaction')
+    .flatMap(block => block.items.filter(item => item.source.kind === 'round' && item.source.attemptId === segmented));
+  expect(speech).toMatchObject(['正在核实', '已核实完毕'].map((body, index) => ({ body,
+    source: { sourceId: JSON.stringify([segmented, 'action', `speech/segmented/${index}`, null]) } })));
   const finalReplyBlocks = result.blocks.filter(block => block.items.some(item => 'body' in item && item.body === '这是完整轮次的最终回答'));
   expect(finalReplyBlocks.map(block => block.kind)).toEqual(['interaction']);
 });

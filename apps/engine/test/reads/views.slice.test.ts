@@ -584,6 +584,9 @@ it('ignores owner-authored inbox.ask commands while surfacing role-authored asks
       const page = await client.query(req('inbox.list', {}) as Parameters<typeof client.query>[0]) as InboxSnapshot;
       expect(page.items).toEqual([expect.objectContaining({ itemId: 'ask-pm-1', status: 'open', body: '请老板确认方案' })]);
       expect(page.items[0]!.createdAtMs).toBe(askReceipt.result!.createdAtMs);
+      expect(await client.query(req('conversation.timeline', {}, pmRole) as Parameters<typeof client.query>[0])).toMatchObject({
+        entries: [{ kind: 'card', value: { itemId: 'ask-pm-1', questionState: 'pending' } }],
+      });
     } finally {
       await inboxSub.return?.();
     }
@@ -607,6 +610,9 @@ it('manages group conversation members with optimistic version checks and reads 
 
     expect(await client.query(req('conversation.read', { conversationId: 'team-sync', includeRoundActivity: true }, pmRole) as Parameters<typeof client.query>[0])).toMatchObject({
       entries: [expect.objectContaining({ kind: 'message', value: expect.objectContaining({ messageId: 'group-1', body: '同步群消息' }) })],
+    });
+    expect(await client.query(req('conversation.timeline', {}, pmRole) as Parameters<typeof client.query>[0])).toMatchObject({
+      entries: [{ kind: 'message', value: { messageId: 'group-1', threadId: 'group-1', sender: ownerAuthor } }],
     });
     expect(await client.query(req('conversation.members', { conversationId: 'team-sync' }) as Parameters<typeof client.query>[0])).toEqual({
       conversationId: 'team-sync',

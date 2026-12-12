@@ -547,11 +547,14 @@ export type InboxItem = {
      * the owner can inspect the complete request and jump straight to the round and tool call.
      */
     permissionRequest?: PermissionRequestRef;
+    questionState?:     QuestionState;
     receipt?:           ReceiptRef;
     recipient?:         MessageAuthor;
     recordId?:          string;
+    releasedSequence?:  number;
     resolution?:        Resolution;
     responses?:         ItemResponse[];
+    round?:             RoundRef;
     scope:              ScopeKind;
     scopeId?:           string;
     /**
@@ -565,10 +568,11 @@ export type InboxItem = {
     /**
      * Unix time in milliseconds of the latest committed content or status change, when recorded.
      */
-    updatedAtMs?: number;
-    version?:     number;
-    visibility:   Visibility;
-    worldId:      string;
+    updatedAtMs?:      number;
+    version?:          number;
+    visibility:        Visibility;
+    withdrawalReason?: string;
+    worldId:           string;
 }
 
 export type MaterialRequest = {
@@ -650,6 +654,8 @@ export type RoundRef = {
     roundId:             string;
     sessionId:           string;
 }
+
+export type QuestionState = "held" | "pending" | "answered" | "withdrawn" | "skipped" | "stopped";
 
 /**
  * The original command receipt on this world writer.
