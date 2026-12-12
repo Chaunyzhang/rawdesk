@@ -203,7 +203,7 @@ export function fixture() {
     });
   }
   const balance = (s: LedgerScope) => write(tx => readLedger(tx, s).value);
-  function setLimit(limit: BudgetLimit, actor = boss, creditsCurrency = 'CREDIT') {
+  function setLimit(limit: BudgetLimit, actor = boss) {
     const commandId = 'limit/' + ++n;
     const unsigned = { ...env, commandId, method: 'budget.setLimit' as const, expectedVersion: balance(limit.scope).limitVersion, params: { limit } };
     const params = challengeRequest(unsigned, limitTarget(limit.scope).targetId);
@@ -212,14 +212,14 @@ export function fixture() {
     const challenge = issued.result;
     const proof = { challenge, signature: sign('sha256', Buffer.from(canonicalOwnerJSON(challenge)), privateKey).toString('base64') };
     return executeAccountingLimit(writer, { ...unsigned, params: { limit, proof } }, actor, actor === boss ? control : undefined, budget,
-      () => ({ worldCurrency: 'USD', creditsCurrency }));
+      () => ({ worldCurrency: 'USD' }));
   }
-  function read(params: ReadAccountingParams, unit?: string) {
+  function read(params: ReadAccountingParams) {
     const domains = accountingReadDomains(params);
     const rows = db.prepare('SELECT domain,id,version,value_json FROM current_rows WHERE domain IN (SELECT value FROM json_each(?)) ORDER BY commit_sequence,id')
       .all(JSON.stringify(domains)).map(r => ({ ref: { domain: String(r.domain), id: String(r.id) },
         row: { version: Number(r.version), value: JSON.parse(String(r.value_json)) } }));
-    const snapshot = readBudget(world, 'USD', params, { rows, watermark: watermark(db) }, unit);
+    const snapshot = readBudget(world, 'USD', params, { rows, watermark: watermark(db) });
     if (!validSnapshot(snapshot)) throw Error('Invalid accounting snapshot: ' + JSON.stringify(snapshot));
     return snapshot;
   }

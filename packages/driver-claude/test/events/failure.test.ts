@@ -35,7 +35,7 @@ it('classifies the synthetic assistant error on the original failed result', () 
 
 it('classifies billing_error from the SDK and keeps unclassified error text as evidence', () => {
   expect(translateFailure([{ ...assistant, error: 'billing_error' }, result])?.error)
-    .toMatchObject({ code: 'ACCOUNT_QUOTA_EXHAUSTED', vendorReason: login });
+    .toMatchObject({ code: 'ACCOUNT_QUOTA_EXHAUSTED', quotaConfirmed: false, vendorReason: login });
   for (const text of [login, 'usage limit reached']) {
     expect(translateFailure([{ ...result, result: text }])?.error)
       .toMatchObject({ code: 'VENDOR_ERROR', vendorReason: text });
@@ -47,7 +47,7 @@ it('distinguishes a rejected subscription window from ordinary HTTP throttling',
   const limit = { ...result, result: 'Rate limited', api_error_status: 429 };
   expect(translateFailure([throttled, limit])?.error?.code).toBe('VENDOR_ERROR');
   expect(translateFailure([{ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour' } },
-    throttled, limit])?.error).toMatchObject({ code: 'ACCOUNT_QUOTA_EXHAUSTED', vendorRequestId: 'req', vendorReason: 'Rate limited' });
+    throttled, limit])?.error).toMatchObject({ code: 'ACCOUNT_QUOTA_EXHAUSTED', quotaConfirmed: true, vendorRequestId: 'req', vendorReason: 'Rate limited' });
 });
 
 it('keeps execution error details and leaves interrupted or completed results free of a failure', () => {

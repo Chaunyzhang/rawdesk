@@ -98,7 +98,10 @@ it('reattaches to the running CLI without --model for the official default and w
         hooks: { PreToolUse: [{ hooks: [] }] }, record: async () => [], permission: async () => null, answered: async () => {}, disconnected: () => {}, io: work => work(),
       });
       void attached.initialized.catch(() => {});
-      expect(flags(await spawnArgs, '--model')).toEqual(model ? ['--model=' + model] : []);
+      const args = await spawnArgs;
+      expect(args).toContain('--setting-sources=user,project,local');
+      expect(args).not.toContain('--strict-mcp-config');
+      expect(flags(args, '--model')).toEqual(model ? ['--model=' + model] : []);
     } finally {
       while (queries.length > queriesBefore) queries.pop()!.close();
       await attached?.detach();

@@ -573,7 +573,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     writeFileSync(join(root, 'workspace-roots.json'), JSON.stringify([{ ...workspace, localPath: root }]));
     const profile = { driverId: driver, executable: join(bin, vendor),
       configDir: cfg, ...(driver === 'agy' && { sharedRoot: cfg }),
-      driverVersion: driver === 'claude' ? claudeDriverVersion : 'adapter-test', model: 'fixture-model', currency: 'USD', estimatedMicros: scenario === 'wakeups' ? 1 : 0, estimateSource: 'local-test', windows: [], ...((secretForm || scenario === 'wakeups') && { credentials: { [businessId]: { allowed: 'SOURCE_ALLOWED', ungranted: 'SOURCE_DENIED' } } }) };
+      driverVersion: driver === 'claude' ? claudeDriverVersion : 'adapter-test', model: 'fixture-model', currency: 'USD', estimatedMicros: scenario === 'accounts' ? 17 : scenario === 'wakeups' ? 1 : 0, estimateSource: 'local-test', windows: [], ...((secretForm || scenario === 'wakeups') && { credentials: { [businessId]: { allowed: 'SOURCE_ALLOWED', ungranted: 'SOURCE_DENIED' } } }) };
     writeFileSync(join(root, 'execution.json'), JSON.stringify({ accounts: { official: profile },
       ...(directSelection && { localAgents: [{ registration: { execution: local, driverId: driver, authMode: 'subscription', configRef: 'official' },
         name: driver, executable: profile.executable, configDir: cfg, state: 'available', authenticated: true }] }) }));

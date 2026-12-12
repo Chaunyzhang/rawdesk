@@ -10,18 +10,19 @@ const { createInterface } = require('node:readline');
 const { randomUUID } = require('node:crypto');
 const { appendFileSync, existsSync, mkdirSync, readFileSync, watch, writeFileSync } = require('node:fs');
 const { connect } = require('node:net');
-const { isAbsolute, join, resolve } = require('node:path');
+const { basename, isAbsolute, join, resolve } = require('node:path');
 
 const args = process.argv.slice(2);
 const option = name => {
   const at = args.indexOf(name);
   return at >= 0 ? args[at + 1] : args.find(arg => arg.startsWith(name + '='))?.slice(name.length + 1);
 };
-const driver = args[0] === 'app-server' || !!process.env.CODEX_HOME ? 'codex' : args.includes('--app-data-dir') ? 'agy' : 'claude';
+const driver = args[0] === 'app-server' || basename(process.argv[1]) === 'codex' || !!process.env.CODEX_HOME
+  ? 'codex' : args[0] === 'acp' || args.includes('--app-data-dir') ? 'agy' : 'claude';
 // Like agy 1.5.27: its data directory is named relative to $HOME/.gemini, and an absolute one is refused.
-const agyData = option('--app-data-dir');
+const agyData = option('--app-data-dir') ?? 'antigravity-cli';
 if (driver === 'agy' && isAbsolute(agyData)) { console.error('must not be absolute: ' + agyData); process.exit(1); }
-const home = driver === 'codex' ? process.env.CODEX_HOME
+const home = driver === 'codex' ? (process.env.CODEX_HOME ?? join(process.env.HOME, '.codex'))
   : driver === 'claude' ? (process.env.CLAUDE_CONFIG_DIR ?? (process.env.HOME && join(process.env.HOME, '.claude')))
   : resolve(process.env.HOME, '.gemini', agyData);
 const configuredModels = driver === 'claude' && home && existsSync(join(home, 'models.json'))

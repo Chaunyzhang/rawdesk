@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const { join } = require('node:path');
 const { createInterface } = require('node:readline');
 const log = entry => fs.appendFileSync(join(process.cwd(), 'codex-log.ndjson'), JSON.stringify(entry) + '\n');
-log({ pid: process.pid, argv: process.argv.slice(2), codexHome: process.env.CODEX_HOME ?? null });
+log({ pid: process.pid, argv: process.argv.slice(2), home: process.env.HOME, codexHome: process.env.CODEX_HOME ?? null });
 const pages = {
   '': { data: [
     { id: 'fixture-a', model: 'gpt-fixture-a', displayName: 'Fixture A', description: 'a', hidden: false, isDefault: true,

@@ -61,7 +61,7 @@ export function remoteProfile(db: DatabaseSync | undefined, tx: TransactionReade
 // Supplied by the paired channel. Every operation is addressed to this exact authenticated link.
 export type PeerRoute = AuthenticatedExecutionLink & { accountRef: string; subject: TrustSubject; trustVersion: number };
 export type PeerLink = PeerRoute & {
-  estimate: Pick<ReservationInput, 'estimatedMicros' | 'windows' | 'tokens' | 'estimatedCredits'>;
+  estimate: Pick<ReservationInput, 'estimatedMicros' | 'windows' | 'tokens'>;
   driverVersion?: string; contextCapacity?: NonNullable<ExecutionConfig['contextCapacity']>; credentialRefs?: Record<string, (string | { credentialRef: string; resourceKind?: 'credential' | 'browserIdentity' })[]>;
   credentialNames?: Record<string, Record<string, string>> };
 // resume names the vendor session this round continues and the tree that last held it.

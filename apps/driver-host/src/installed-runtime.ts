@@ -28,7 +28,6 @@ export function installedDriver(driver: string) {
     ...(driver === 'claude' && { sdkVersion: claudeSdkVersion, sharedSessionRecovery: true, sharedEngineContinuation: true,
       modelCapacities: claudeModelCapacities }),
     sharedHost: !!version, coldStartSerialization: driver === 'agy', singleDeviceSubscription: driver === 'agy',
-    boundUsageProbe: driver === 'agy',
     scriptEntryWithNode: driver === 'claude' && scriptEntryWithNode,
     environment: driver === 'claude' ? sessionEnvironment : {} };
 }

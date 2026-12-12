@@ -45,8 +45,8 @@ export type TokenRates = {
 
 /**
  * Only an explicit consumptionId requests consumption detail. With accountRef,
- * includeAccountLimits requests the money and credits balances and rule versions. Other
- * requests retain the original snapshot shape.
+ * includeAccountLimits requests the money balance and rule version. Other requests retain
+ * the original snapshot shape.
  */
 export type ReadAccountingParams = {
     accountRef?:           string;
@@ -76,9 +76,8 @@ export type DesktopBudgetAuth = {
 }
 
 export type BudgetLimitEdit = {
-    creditsEnabled?: boolean;
-    limit:           BudgetLimitValue;
-    scope:           LedgerScope;
+    limit: BudgetLimitValue;
+    scope: LedgerScope;
 }
 
 /**
@@ -90,8 +89,7 @@ export type BudgetLimitValueEnum = "unlimited";
 
 /**
  * scopeId is the node, world or verified account reference. All money uses millionths of
- * the world currency. Account credits use millionths of the official balance unit (CREDIT
- * for pure credits). Only subscription windows have a windowId and use basis points.
+ * the world currency. Only subscription windows have a windowId and use basis points.
  */
 export type LedgerScope = {
     currency?: string;
@@ -100,7 +98,7 @@ export type LedgerScope = {
     windowId?: string;
 }
 
-export type LedgerScopeKind = "node" | "world" | "accountWindow" | "accountMoney" | "accountCredits";
+export type LedgerScopeKind = "node" | "world" | "accountWindow" | "accountMoney";
 
 /**
  * Base64 signature of the complete challenge serialized as UTF-8 JSON with the same
@@ -148,9 +146,8 @@ export type ChallengeRequest = {
     settingsBytes?: string;
     /**
      * For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
-     * accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
-     * operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a
-     * credential grant use
+     * accountWindow. accountMoney uses the accountRef as scopeId. The operation digest binds
+     * the limit, unit and expectedVersion. For a credential grant use
      * privacy.grant:world:<worldId>:<deviceId>:<instanceId>:<credentialRef> or
      * privacy.grant:node:<worldId>:<scopeId>:<deviceId>:<instanceId>:<credentialRef>. For a
      * browser identity use privacy.browserIdentityGrant: followed by the compact JSON array
@@ -177,13 +174,12 @@ export type WorldAddress = {
  * its rule version come from this commit sequence.
  */
 export type AccountingSnapshot = {
-    accountCredits?: LedgerBalance;
-    accountMoney?:   LedgerBalance;
-    accountWindows:  LedgerBalance[];
-    commitSequence:  number;
-    consumption?:    ConsumptionDetail;
-    node?:           LedgerBalance;
-    world:           LedgerBalance;
+    accountMoney?:  LedgerBalance;
+    accountWindows: LedgerBalance[];
+    commitSequence: number;
+    consumption?:   ConsumptionDetail;
+    node?:          LedgerBalance;
+    world:          LedgerBalance;
 }
 
 /**
@@ -193,11 +189,7 @@ export type AccountingSnapshot = {
 export type LedgerBalance = {
     basis?:     UsageBasis;
     correction: number;
-    /**
-     * Read projection of the accountCredits limit rule at limitVersion. Absent means disabled.
-     */
-    creditsEnabled?: boolean;
-    limit?:          number;
+    limit?:     number;
     /**
      * Version of this scope's budget.limit row. Starts at zero and increments only on a
      * committed limit change. Use it for both budget.setLimit expectedVersion and the owner
@@ -307,8 +299,7 @@ export type WindowReading = {
  * previousNetMicros is the sum of all signed posting amounts for this consumption ID in
  * this ledger. The signed price correction equals recalculatedMicros minus
  * previousNetMicros. Each price version applies once to each applicable node, world or
- * accountMoney ledger. Account credits track official balance changes and subscription
- * windows track basis points.
+ * accountMoney ledger. Subscription windows track basis points.
  */
 export type Repricing = {
     previousNetMicros:  number;

@@ -1,7 +1,6 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
@@ -12,11 +11,11 @@ import { accountBindingChange, accountBindingRef, registerAccount } from '@rawde
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { mailHandlers } from '../../src/server.js';
 import { prepareRound } from '../../src/execution/prepare-round.js';
-import { accountRecheckRef } from '../../src/execution/account-recovery.js';
+
 import { agentReaders, worldAgentProfiles } from '../../src/execution/agent-commands.js';
 import { creatorAgent, assignmentSettings } from '../../src/execution/round-config.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
-import { prepareMailWake, put } from '../../src/execution/wake.js';
+import { prepareMailWake } from '../../src/execution/wake.js';
 import { business, ceo, world, editor, fixture, global, host, office, owner, studio } from '../support/world.js';
 import { openLoginItems, seat } from '../support/login-seat.js';
 
@@ -71,7 +70,7 @@ it('shows the creator’s explicit Agent on both new appointments without passin
   }
 });
 
-it('rescans the business Agent and rechecks the business-scope session after login', () => {
+it('rescans the business Agent and clears the reminder after login', () => {
   const { f, root, options } = setup(), home = business('a');
   const a = seat(f, editor, home, studio);
   a.terminal('ACCOUNT_LOGIN_REQUIRED');
@@ -79,22 +78,17 @@ it('rescans the business Agent and rechecks the business-scope session after log
   const { identity, state } = a.official(2000);
   const local = { name: 'Codex', executable: 'fixture', configDir: root, registration: identity.registration,
     authenticated: true, state: 'available', observation: state };
-  writeFileSync(join(root, 'execution.json'), JSON.stringify({ localAgents: [local], agentSubjects: { [identity.registration.configRef]: identity } }));
+  writeFileSync(join(root, 'execution.json'), JSON.stringify({ localAgents: [local] }));
   const profiles = worldAgentProfiles(options, f.db, worldCommit(f.writer, world, owner), () => true, () => {});
   try {
     profiles.rescanned();
     expect(openLoginItems(f)).toHaveLength(0);
     expect(a.state().state).toBe('available');
-    const pending = (scope: typeof global | typeof home) => accountRecheckRef(editor, a.target.round.sessionId, scope, a.accountRef);
-    f.write(tx => {
-      expect(tx.readRow(pending(home))?.value.pending).toBe(true);
-      expect(tx.readRow(pending(global))).toBeUndefined();
-    });
   } finally { profiles.close(); }
 });
 
 
-it('files the discovered login and clears the missing Agent for the queued seat scope', () => {
+it('admits the queued seat without a login gate and clears the missing Agent for the queued seat scope', () => {
   const { f, root, options } = setup(), home = business('a');
   const commit = worldCommit(f.writer, world, owner);
   const open = () => prepareRound({ options, db: f.db, world, commit, idle: new Map(), prepareWake: prepareMailWake }, editor);
@@ -119,8 +113,8 @@ it('files the discovered login and clears the missing Agent for the queued seat 
   const profiles = worldAgentProfiles(options, f.db, commit, () => true, () => {});
   try {
     profiles.rescanned();
-    expect(open()).toBeUndefined();
+    expect(open()?.config.executable).toBe('fixture');
     expect(missing.get(reminder)?.status).toBe('resolved');
-    expect(openLoginItems(f)).toEqual([expect.objectContaining({ sourceRole: editor, ...home })]);
+    expect(openLoginItems(f)).toEqual([]);
   } finally { profiles.close(); }
 });

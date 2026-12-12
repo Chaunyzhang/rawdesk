@@ -1,11 +1,18 @@
+import { accountStorage, configureAccounts } from '../../src/execution/account-settings.js';
+import { switchAfterQuota } from '../../src/execution/automatic-account-switch.js';
+import { nativeLogin } from '../../src/execution/agy-login.js';
+import { loginLock } from '@rawdesk/process-platform/login-lock';
+import { markUnconfirmed } from '../../src/execution/dispatch.js';
+import type { SystemMessagePage } from '@rawdesk/contracts/owner';
+import type { AccountSettingsChange } from '@rawdesk/contracts/harness';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ledgerId } from '@rawdesk/budget/limits';
 import { createBudgetPort, settleRound } from '@rawdesk/command-runtime/admit-round';
-import type { PeerMailServices } from '@rawdesk/command-runtime/assignment-commands';
+import { watermark } from '@rawdesk/sqlite-store/world-db';
+import { workViews, type PeerMailServices } from '@rawdesk/command-runtime/assignment-commands';
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import { checkSessionWrite, issueSessionToken, sessionDigest, type sessionCaller } from '@rawdesk/command-runtime/session-caller';
@@ -16,14 +23,14 @@ import type { DeliveryStatus } from '@rawdesk/contracts/intervention';
 import type { AssignmentView } from '@rawdesk/contracts/work';
 import { accountBindingChange, readAccountBinding, readRegisteredAccount, registerAccount } from '@rawdesk/occupancy/accounts';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
-import { accountStatusRef, readAccountStatus } from '@rawdesk/occupancy/account-status';
 import { BUILTIN_RAW_DEFAULT_RESPONSIBILITY, BUILTIN_RAW_DISPLAY_NAME, BUILTIN_RAW_ROLE_ID } from '@rawdesk/organization/world';
 import { grantRef } from '@rawdesk/privacy/grant';
-import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { refreshExecutionConfig } from '../../src/execution/account-config.js';
-import { observeDiscoveredLogin, recheckAccountWake, recordDriverAccountState, recordTerminalAccountState } from '../../src/execution/account-recovery.js';
+import { observeDiscoveredLogin, recordDriverAccountState, recordTerminalAccountState } from '../../src/execution/account-recovery.js';
 import { consumeOpenPermit, confirmTree, takeOpen } from '../../src/execution/dispatch.js';
+import { worldAgentProfiles } from '../../src/execution/agent-commands.js';
+import { scanSchedules, scheduledWakeWork } from '../../src/execution/triggers.js';
 import { ingestInterventionReport } from '../../src/execution/intervene.js';
 import { worldPlacement } from '../../src/execution/placement.js';
 import { worldPeerMail } from '../../src/execution/peer-receive.js';
@@ -141,7 +148,9 @@ function setupHarness(options?: { withPeerMailStub?: boolean }) {
 
   let executionJson: {
     accounts: Record<string, typeof ceoProfile>;
+    loginCompletedAt?: Record<string, number>;
     localAgents: LocalAgent[];
+    alternateAgents?: LocalAgent[];
     agentSubjects?: Record<string, { subjectId: string; sourceRef: string }>;
   } = {
     accounts: {
@@ -343,6 +352,19 @@ function setupHarness(options?: { withPeerMailStub?: boolean }) {
     );
   }
 
+  mcpHandlers.set('assignments.read', async request => {
+    const id = String((request.params as { assignmentId?: string }).assignmentId);
+    const snapshotRows = db.prepare('SELECT domain, id, version, value_json FROM current_rows ORDER BY commit_sequence, id').all()
+      .map(row => ({
+        ref: { domain: String(row.domain), id: String(row.id) },
+        row: { version: Number(row.version), value: JSON.parse(String(row.value_json)) },
+      }));
+    return workViews({ watermark: watermark(db), rows: snapshotRows }, () => undefined)['assignments.read']({
+      ...request,
+      params: { assignmentId: id },
+    } as Parameters<ReturnType<typeof workViews>['assignments.read']>[0]);
+  });
+
   const tools = createSessionTools(groups, mcpHandlers);
   const sessions = worldSessions(db);
   let seq = 0;
@@ -438,7 +460,7 @@ function setupHarness(options?: { withPeerMailStub?: boolean }) {
         target,
         runtime: {
           execution: host,
-          driverId: 'codex',
+          driverId: 'intent' in opened ? opened.config.account!.registration.driverId : 'codex',
           platform: process.platform,
           authMode: 'subscription',
           accountRef: opened.config.accountRef,
@@ -479,18 +501,19 @@ function setupHarness(options?: { withPeerMailStub?: boolean }) {
           refreshWake(db, tx, targetRole);
         });
       },
-      failTerminal(code: 'ACCOUNT_QUOTA_EXHAUSTED' | 'ACCOUNT_LOGIN_REQUIRED', atMs = nowMs + 1, src = 'fail/' + round.attemptId) {
+      failTerminal(code: D.TerminalFailure['code'], atMs = nowMs + 1, src = 'fail/' + round.attemptId, retryAtMs?: number,
+        evidence?: Partial<D.TerminalFailure>) {
         const data: D.RoundTerminal = {
           kind: 'driver.terminal',
           header: header('term/' + round.attemptId + '/' + src),
           target,
           state: 'failed',
           sourceRef: src,
-          error: { code, evidenceLevel: 'direct', vendorReason: 'mock ' + code },
+          error: { code, evidenceLevel: 'direct', vendorReason: code === 'VENDOR_ERROR' ? 'HTTP 429' : 'mock ' + code, ...(retryAtMs && { retryAtMs }), ...evidence },
         };
         commit('test.failTerminal', tx => {
           ingestInterventionReport(db, tx, budget, link, tree, data, atMs);
-          recordTerminalAccountState(tx, data);
+          recordTerminalAccountState(tx, data, root);
         });
       },
       driverState(obs: Omit<D.AccountState, 'accountRef'>) {
@@ -511,7 +534,7 @@ function setupHarness(options?: { withPeerMailStub?: boolean }) {
     reader,
     commit,
     budget,
-    engineOptions,
+    engineOptions, writer,
     ceoProfile,
     editorCodexProfile,
     editorAgyProfile,
@@ -523,15 +546,8 @@ function setupHarness(options?: { withPeerMailStub?: boolean }) {
     scheduleCalls: () => scheduleCalls,
     runAndCompleteRound,
     peerDispatchCalls,
-    prepare(role: RoleAddress, recheck?: (request: WakeRequest) => void) {
-      return prepareRound({ options: engineOptions, world, db, commit, idle: new Map(), prepareWake: prepareMailWake, ...(recheck && { recheck }) }, role);
-    },
-    recheck(req: WakeRequest, readOfficialStatus: Parameters<typeof recheckAccountWake>[2]['readOfficialStatus']) {
-      return recheckAccountWake(db, req, {
-        write: fn => commit('test.recheckWrite', fn),
-        budget,
-        readOfficialStatus,
-      });
+    prepare(role: RoleAddress) {
+      return prepareRound({ options: engineOptions, world, db, commit, idle: new Map(), prepareWake: prepareMailWake }, role);
     },
     row(domain: string, id: string) {
       return reader.readRow({ domain, id });
@@ -652,7 +668,83 @@ describe('role readiness at dispatch and deliveryStatus', () => {
     expect('retryAtMs' in second).toBe(false);
   });
 
-  it('agentUnavailable: reports missing/unavailable installation and suspectedIdentityChange, and auto-starts once repaired', async () => {
+  it.each([
+    ['ACCOUNT_LOGIN_REQUIRED', 'loginRequired', '这个岗位的 Agent 还没登录，老板登录后自动开工。', false, true],
+    ['ACCOUNT_LOGIN_REQUIRED', 'loginRequired', '这个岗位的 Agent 还没登录，老板登录后自动开工。', false, false],
+    ['ACCOUNT_QUOTA_EXHAUSTED', 'quotaExhausted', '这个岗位的 Agent 额度用完了，恢复后自动开工。', false],
+    ['ACCOUNT_QUOTA_EXHAUSTED', 'quotaExhausted', '这个岗位的 Agent 额度用完了，预计 13点5分恢复，恢复后自动开工。', true],
+    ['VENDOR_ERROR', 'rateLimited', '这个岗位的 Agent 暂时被限流，稍后自动重试。', true],
+    ['VENDOR_ERROR', 'rateLimited', '这个岗位的 Agent 暂时被限流，稍后自动重试。', false],
+  ] as const)('queues only the failed dispatch after %s (%s: %s, deadline=%s, app login=%s) and resumes it once', async (code, reasonCode, reason, timed, appLogin = false) => {
+    const harness = setupHarness();
+    await harness.selectAgent(editor, scopeA, 'codex');
+    const failureTime = new Date(2026, 11, 12, 13, 0).getTime();
+    const deadline = timed ? failureTime + 300000 : undefined;
+    const receipt = await harness.dispatchLocal({ ...scopeA, messageId: 'retry', offeredTo: editor, body: '整理笔记', workspace: repo });
+    const status = async () => (await harness.deliveryStatus(receipt.result.assignment.origin.conversationId)).messages[0];
+    const scan = (now: number) => harness.commit('test.scan', tx => scanSchedules(harness.db, tx, now, now, 'retry'));
+    expect(receipt.result).not.toHaveProperty('reasonCode');
+    const opened = harness.prepare(editor)!;
+    expect(harness.row('occupancy.accountStatus', opened.config.accountRef)?.value.state).toBe('available');
+    const attempt = harness.runAndCompleteRound(editor, opened, { nowMs: failureTime - 1 });
+    attempt.failTerminal(code, failureTime, 'vendor-failed', deadline);
+    const issue = { reasonCode, reason, ...(timed && reasonCode === 'quotaExhausted' && { retryAtMs: deadline }) };
+    expect(await status()).toMatchObject({ state: 'queued', ...issue });
+    const view = await harness.callMcp<AssignmentView>('assignments_read', {
+      target: ceo, params: { assignmentId: receipt.result.assignment.assignmentId },
+    });
+    expect(view).toMatchObject(issue);
+    expect(harness.prepare(editor)).toBeUndefined();
+    const retryAt = deadline ?? (reasonCode === 'rateLimited' ? failureTime + 60000 : undefined);
+    if (retryAt) {
+      expect(scheduledWakeWork(harness.db, failureTime).nextSchedule).toBe(retryAt);
+      scan(retryAt - 1);
+      expect(harness.prepare(editor)).toBeUndefined();
+      scan(retryAt);
+    } else if (appLogin) {
+      const profiles = worldAgentProfiles(harness.engineOptions, harness.db, harness.commit, () => true, () => {});
+      try {
+        harness.writeExecutionJson({ ...harness.executionJson, loginCompletedAt: { 'editor-codex': failureTime + 1000 } });
+        profiles.rescanned();
+      } finally { profiles.close(); }
+    } else {
+      scan(failureTime + 1000);
+      expect(harness.prepare(editor)).toBeUndefined();
+      const profile = harness.executionJson.localAgents.find(agent => agent.registration.configRef === 'editor-codex')!;
+      harness.writeExecutionJson({ ...harness.executionJson, localAgents: [{ ...profile, authenticated: true,
+        observation: { ...profile.observation!, state: 'available', observedAtMs: failureTime + 2000, sourceRef: 'fresh-login' } }] });
+      harness.commit('test.refresh', tx => observeDiscoveredLogin(tx, harness.root, opened.config.account!, editor, scopeA));
+      scan(failureTime + 2000);
+    }
+    expect(await status()).not.toHaveProperty('reasonCode');
+    expect(harness.prepare(editor)?.intent.messageIds).toEqual(['retry']);
+    expect(harness.prepare(editor)).toBeUndefined();
+  });
+
+  it('backs off repeated 429s for only the failed assignment and caps the delay at fifteen minutes', async () => {
+    const harness = setupHarness();
+    await harness.selectAgent(editor, scopeA, 'codex');
+    const dispatch = (messageId: string) => harness.dispatchLocal({ ...scopeA, messageId, offeredTo: editor, body: messageId, workspace: repo });
+    await dispatch('limited');
+    let now = Date.now();
+    for (const minutes of [1, 2, 4, 8, 15, 15]) {
+      const opened = harness.prepare(editor)!;
+      expect(opened.intent.messageIds).toEqual(['limited']);
+      harness.runAndCompleteRound(editor, opened, { nowMs: now }).failTerminal('VENDOR_ERROR', now + 1);
+      if (minutes === 1) {
+        await dispatch('independent');
+        const other = harness.prepare(editor)!;
+        expect(other.intent.messageIds).toEqual(['independent']);
+        harness.runAndCompleteRound(editor, other, { nowMs: now + 2 }).complete();
+      }
+      now += minutes * 60000 + 1;
+      expect(scheduledWakeWork(harness.db, now - 1).nextSchedule).toBe(now);
+      harness.commit('test.scan', tx => scanSchedules(harness.db, tx, now, now, 'scan/' + now));
+    }
+    expect(harness.prepare(editor)?.intent.messageIds).toEqual(['limited']);
+  });
+
+  it('agentUnavailable: reports missing/unavailable installation and accepts an updated login', async () => {
     const h = setupHarness();
     await h.selectAgent(editor, scopeA, 'codex');
 
@@ -719,7 +811,6 @@ describe('role readiness at dispatch and deliveryStatus', () => {
     r1.complete();
     expect(h.prepare(editor)).toBeUndefined();
 
-    // Case B: Bind reviewer (scopeB) to Codex, anchor subject during first wake, then trigger suspectedIdentityChange -> agentUnavailable.
     await h.selectAgent(reviewer, scopeB, 'codex');
     await h.dispatchLocal({ ...scopeB, messageId: 'seed-rev', offeredTo: reviewer, body: '种子审稿', workspace: shop });
     const revWake = h.prepare(reviewer)!;
@@ -740,7 +831,7 @@ describe('role readiness at dispatch and deliveryStatus', () => {
       },
     });
     h.commit('test.suspected', tx => {
-      expect(observeDiscoveredLogin(tx, h.root, codexAccount, reviewer, scopeB)).toBe('identityChanged');
+      expect(observeDiscoveredLogin(tx, h.root, codexAccount, reviewer, scopeB)).toBe('available');
     });
     const receipt2 = await h.dispatchLocal({
       ...scopeB,
@@ -749,262 +840,10 @@ describe('role readiness at dispatch and deliveryStatus', () => {
       body: '身份突变后派单',
       workspace: shop,
     });
-    expect(receipt2.result.reasonCode).toBe('agentUnavailable');
-    expect(receipt2.result.reason).toBe('这个岗位选的 Agent 现在用不了，换一个或装好后自动开工。');
-    expect((await h.deliveryStatus(receipt2.result.assignment.origin.conversationId, reviewer)).messages.find(m => m.message.messageId === 'msg-unavail-2')).toMatchObject({
-      reasonCode: 'agentUnavailable',
-      reason: '这个岗位选的 Agent 现在用不了，换一个或装好后自动开工。',
-    });
-    expect(h.prepare(reviewer)).toBeUndefined();
-  });
-
-  it('loginRequired: catches both execution.json discovery (pure read-only) and live ACCOUNT_LOGIN_REQUIRED stop, and wakes once after login', async () => {
-    const h = setupHarness();
-    await h.selectAgent(editor, scopeA, 'codex');
-
-    // Case A: execution.json reports loginRequired while occupancy.accountStatus row does not exist yet.
-    h.writeExecutionJson({
-      ...h.executionJson,
-      localAgents: h.executionJson.localAgents.map(a =>
-        a.registration.configRef === 'editor-codex'
-          ? {
-              ...a,
-              state: 'loginRequired',
-              authenticated: false,
-              observation: { accountRef: 'editor-codex', state: 'loginRequired', sourceRef: 'scan/1', observedAtMs: 100 },
-            }
-          : a,
-      ),
-    });
-
-    const bound = h.commit('read.binding', tx => readAccountBinding(tx, editor, scopeA)!);
-    const msgDisc = 'msg-login-discovery';
-    const discReceipt = await h.dispatchLocal({
-      ...scopeA,
-      messageId: msgDisc,
-      offeredTo: editor,
-      body: '未登录时派单',
-      workspace: repo,
-    });
-    const chatLogin = discReceipt.result.assignment.origin.conversationId;
-    expect(discReceipt.result.reasonCode).toBe('loginRequired');
-    expect(discReceipt.result.reason).toBe('这个岗位的 Agent 还没登录，老板登录后自动开工。');
-    expect('retryAtMs' in discReceipt.result).toBe(false);
-    expect((await h.deliveryStatus(chatLogin)).messages[0]).toMatchObject({
-      message: { messageId: msgDisc },
-      state: 'queued',
-      reasonCode: 'loginRequired',
-      reason: '这个岗位的 Agent 还没登录，老板登录后自动开工。',
-    });
-    // Pure read-only check must NOT mutate occupancy.accountStatus during dispatch/deliveryStatus.
-    expect(h.row(accountStatusRef(bound.selection.accountRef).domain, accountStatusRef(bound.selection.accountRef).id)).toBeUndefined();
-    expect(h.prepare(editor)).toBeUndefined();
-
-    // User logs in via discovery -> status clears and round starts once.
-    h.writeExecutionJson({
-      ...h.executionJson,
-      localAgents: h.executionJson.localAgents.map(a =>
-        a.registration.configRef === 'editor-codex'
-          ? {
-              ...a,
-              state: 'available',
-              authenticated: true,
-              observation: { accountRef: 'editor-codex', state: 'available', sourceRef: 'scan/2', observedAtMs: 200 },
-            }
-          : a,
-      ),
-    });
-    expect((await h.deliveryStatus(chatLogin)).messages[0]).not.toHaveProperty('reasonCode');
-    const wakeA = h.prepare(editor)!;
-    expect(wakeA.intent.messageIds).toEqual([msgDisc]);
-    const roundA = h.runAndCompleteRound(editor, wakeA);
-
-    // Case B: Live round hits ACCOUNT_LOGIN_REQUIRED -> dispatch & deliveryStatus both show loginRequired, recheck verifies identity before opening.
-    roundA.failTerminal('ACCOUNT_LOGIN_REQUIRED', 1000, 'login-stop');
-    const msgLive = 'msg-login-live';
-    const liveReceipt = await h.dispatchLocal({
-      ...scopeA,
-      messageId: msgLive,
-      offeredTo: editor,
-      body: '运行中掉登录后派单',
-      workspace: repo,
-    });
-    expect(liveReceipt.result.reasonCode).toBe('loginRequired');
-    expect(liveReceipt.result.reason).toBe('这个岗位的 Agent 还没登录，老板登录后自动开工。');
-    expect((await h.deliveryStatus(chatLogin)).messages.find(m => m.message.messageId === msgLive)).toMatchObject({
-      reasonCode: 'loginRequired',
-      reason: '这个岗位的 Agent 还没登录，老板登录后自动开工。',
-    });
-
-    let recheckReq: WakeRequest | undefined;
-    expect(h.prepare(editor, req => { recheckReq = req; })).toBeUndefined();
-    expect(recheckReq).toBeDefined();
-
-    // Wrong subject stays blocked; matching original subjectId + resumable recovers loginRequired once.
-    const registered = h.commit('read.acct', tx => readRegisteredAccount(tx, bound.selection.accountRef)!.account);
-    const wrongSubject = await h.recheck(recheckReq!, async () => ({
-      identity: { registration: registered.registration, subjectId: 'other-user', sourceRef: 'verified/wrong' },
-      state: { state: 'available', accountRef: bound.selection.accountRef, observedAtMs: 1900, sourceRef: 'relogin/wrong' },
-      session: { ...registered.registration, accountRef: bound.selection.accountRef, accountVersion: registered.version, tree: roundA.tree, vendorSessionId: roundA.round.sessionId },
-      resumable: true,
-    }));
-    expect(wrongSubject).toBeUndefined();
-    const matched = await h.recheck(recheckReq!, async () => ({
-      identity: { registration: registered.registration, subjectId: 'sub-editor', sourceRef: 'verified/relogin' },
-      state: { state: 'available', accountRef: bound.selection.accountRef, observedAtMs: 2000, sourceRef: 'relogin/2000' },
-      session: { ...registered.registration, accountRef: bound.selection.accountRef, accountVersion: registered.version, tree: roundA.tree, vendorSessionId: roundA.round.sessionId },
-      resumable: true,
-    }));
-    expect(matched?.messageIds).toEqual([msgLive]);
-    expect(h.prepare(editor)).toBeUndefined();
-  });
-
-  it('quotaExhausted: formats instance local reset time from sameWindow ACCOUNT_QUOTA_EXHAUSTED cooldown, handles exhausted without reset time, and wakes on credits/recovery', async () => {
-    const baseNow = new Date(2026, 11, 8, 9, 10, 0).getTime();
-    vi.spyOn(Date, 'now').mockReturnValue(baseNow);
-    const h = setupHarness();
-    await h.selectAgent(editor, scopeA, 'codex');
-
-    // Seed initial round to attach quota evidence against it.
-    const seedDisp = await h.dispatchLocal({ ...scopeA, messageId: 'seed-q', offeredTo: editor, body: '开局', workspace: repo });
-    const chatQuota = seedDisp.result.assignment.origin.conversationId;
-    const seedWake = h.prepare(editor)!;
-    const round = h.runAndCompleteRound(editor, seedWake, { nowMs: baseNow - 500 });
-
-    // Case 5a: rate_limit_event cooldown with retryAtMs followed by terminal ACCOUNT_QUOTA_EXHAUSTED (sameWindow).
-    const retryAtMs = new Date(2026, 11, 8, 15, 5, 0).getTime();
-    const expectedMsg = '这个岗位的 Agent 额度用完了，预计 15点5分恢复，恢复后自动开工。';
-    round.driverState({ state: 'cooldown', retryAtMs, observedAtMs: baseNow - 100, sourceRef: 'claude-limit-win' });
-    round.failTerminal('ACCOUNT_QUOTA_EXHAUSTED', baseNow - 50, 'term-quota-1');
-
-    const msgTimed = 'msg-quota-timed';
-    const rTimed = await h.dispatchLocal({ ...scopeA, messageId: msgTimed, offeredTo: editor, body: '限额等待', workspace: repo });
-    expect(rTimed.result).toMatchObject({ reasonCode: 'quotaExhausted', reason: expectedMsg, retryAtMs });
-    expect((await h.deliveryStatus(chatQuota)).messages.find(m => m.message.messageId === msgTimed)).toMatchObject({
-      state: 'queued',
-      reasonCode: 'quotaExhausted',
-      reason: expectedMsg,
-      retryAtMs,
-    });
-    expect(h.prepare(editor)).toBeUndefined();
-
-    // Advance past retryAtMs before official probe clears status: still quotaExhausted without future retryAtMs.
-    vi.spyOn(Date, 'now').mockReturnValue(retryAtMs);
-    const statusAfterExpiry = await h.deliveryStatus(chatQuota);
-    const expiredEntry = statusAfterExpiry.messages.find(m => m.message.messageId === msgTimed)!;
-    expect(expiredEntry.reasonCode).toBe('quotaExhausted');
-    expect(expiredEntry.reason).toBe('这个岗位的 Agent 额度用完了，恢复后自动开工。');
-    expect('retryAtMs' in expiredEntry).toBe(false);
-
-    // Clear cooldown via official probe -> queued timed letter opens once.
-    const accountRef = seedWake.config.accountRef;
-    const registered = h.commit('read.acct', tx => readRegisteredAccount(tx, accountRef)!.account);
-    let recheckReq: WakeRequest | undefined;
-    expect(h.prepare(editor, req => { recheckReq = req; })).toBeUndefined();
-    expect(recheckReq).toBeDefined();
-    const probed = await h.recheck(recheckReq!, async () => ({
-      identity: { registration: registered.registration, subjectId: 'sub-editor', sourceRef: 'verified/editor' },
-      state: { state: 'available', accountRef, observedAtMs: retryAtMs, sourceRef: 'reset/ok' },
-      session: { ...registered.registration, accountRef, accountVersion: registered.version, tree: round.tree, vendorSessionId: round.round.sessionId },
-      resumable: true,
-    }));
-    expect(probed?.messageIds).toEqual([msgTimed]);
-    const resumedRound = h.runAndCompleteRound(editor, { ...probed!, config: seedWake.config }, { nowMs: retryAtMs + 10 });
-    resumedRound.complete();
-
-    // Case 5b: exhausted without retryAtMs + ordinaryUsageAllowed: false -> no reset time, then enabling credits auto-wakes.
-    const nextNow = retryAtMs + 100;
-    vi.spyOn(Date, 'now').mockReturnValue(nextNow);
-    h.commit('test.exhaustedNoTime', tx => {
-      put(tx, accountStatusRef(accountRef), {
-        accountRef,
-        state: 'exhausted',
-        ordinaryUsageAllowed: false,
-        sourceRef: 'codex-no-reset-time',
-        observedAtMs: nextNow,
-      });
-    });
-    const msgNoTime = 'msg-quota-notime';
-    const rNoTime = await h.dispatchLocal({ ...scopeA, messageId: msgNoTime, offeredTo: editor, body: '无恢复时间额度耗尽', workspace: repo });
-    expect(rNoTime.result.reasonCode).toBe('quotaExhausted');
-    expect(rNoTime.result.reason).toBe('这个岗位的 Agent 额度用完了，恢复后自动开工。');
-    expect('retryAtMs' in rNoTime.result).toBe(false);
-    expect((await h.deliveryStatus(chatQuota)).messages.find(m => m.message.messageId === msgNoTime)).toMatchObject({
-      state: 'queued',
-      reasonCode: 'quotaExhausted',
-      reason: '这个岗位的 Agent 额度用完了，恢复后自动开工。',
-    });
-    expect(h.prepare(editor)).toBeUndefined();
-
-    // Enabling accountCredits unlocks ordinaryUsageAllowed: false immediately without touching accountStatus.
-    const creditScope = { kind: 'accountCredits', scopeId: accountRef } as const;
-    h.commit('test.enableCredits', tx => {
-      put(tx, { domain: 'budget.limit', id: ledgerId(creditScope) }, { scope: creditScope, limit: 1000, creditsEnabled: true });
-    });
-    expect((await h.deliveryStatus(chatQuota)).messages.find(m => m.message.messageId === msgNoTime)).not.toHaveProperty('reasonCode');
-    const creditsWake = h.prepare(editor)!;
-    expect(creditsWake.intent.messageIds).toEqual([msgNoTime]);
-  });
-
-  it('rateLimited: distinguishes plain 429 cooldown WITH retryAtMs from sameWindow quotaExhausted, keeps wait past expiry until probe clears', async () => {
-    const baseNow = 1_765_200_000_000;
-    vi.spyOn(Date, 'now').mockReturnValue(baseNow);
-    const h = setupHarness();
-    await h.selectAgent(editor, scopeA, 'codex');
-
-    // Run and finish a clean completed round first, then inject a plain 429 cooldown WITH retryAtMs.
-    const seedDisp = await h.dispatchLocal({ ...scopeA, messageId: 'seed-r', offeredTo: editor, body: '开局', workspace: repo });
-    const chatRate = seedDisp.result.assignment.origin.conversationId;
-    const seedWake = h.prepare(editor)!;
-    const r0 = h.runAndCompleteRound(editor, seedWake, { nowMs: baseNow - 200 });
-    r0.complete();
-
-    const retryAtMs = baseNow + 60_000;
-    r0.driverState({ state: 'cooldown', retryAtMs, observedAtMs: baseNow - 10, sourceRef: 'http-429-with-retry' });
-    // Sanity check: both accountStop and accountWindow exist with matching sourceRef, yet terminal is completed (not ACCOUNT_QUOTA_EXHAUSTED).
-    const accountRef = seedWake.config.accountRef;
-    expect(h.row('execution.accountStop', accountRef)?.value).toMatchObject({ sourceRef: 'http-429-with-retry', attemptId: r0.round.attemptId });
-    expect(h.row('execution.accountWindow', r0.round.attemptId)?.value).toMatchObject({ sourceRef: 'http-429-with-retry', retryAtMs });
-
-    const msgRateTimed = 'msg-rate-timed';
-    const rRate = await h.dispatchLocal({ ...scopeA, messageId: msgRateTimed, offeredTo: editor, body: '限流测试', workspace: repo });
-    expect(rRate.result.reasonCode).toBe('rateLimited');
-    expect(rRate.result.reason).toBe('这个岗位的 Agent 暂时被限流，稍后自动重试。');
-    expect('retryAtMs' in rRate.result).toBe(false);
-    const sRate = await h.deliveryStatus(chatRate);
-    expect(sRate.messages.find(m => m.message.messageId === msgRateTimed)).toMatchObject({
-      state: 'queued',
-      reasonCode: 'rateLimited',
-      reason: '这个岗位的 Agent 暂时被限流，稍后自动重试。',
-    });
-    expect('retryAtMs' in sRate.messages.find(m => m.message.messageId === msgRateTimed)!).toBe(false);
-    expect(h.prepare(editor)).toBeUndefined();
-
-    // Advance past retryAtMs: checkRoleReadiness & admitLocalRound stay rateLimited until recheck clears cooldown.
-    vi.spyOn(Date, 'now').mockReturnValue(retryAtMs + 1);
-    expect((await h.deliveryStatus(chatRate)).messages.find(m => m.message.messageId === msgRateTimed)?.reasonCode).toBe('rateLimited');
-    let recheckReq: WakeRequest | undefined;
-    expect(h.prepare(editor, req => { recheckReq = req; })).toBeUndefined();
-    expect(recheckReq).toBeDefined();
-
-    // Also confirm cooldown WITHOUT retryAtMs returns exact same rateLimited receipt while recheck stays cleared when probed.
-    const registered = h.commit('read.acct', tx => readRegisteredAccount(tx, accountRef)!.account);
-    const woken = await h.recheck(recheckReq!, async () => ({
-      identity: { registration: registered.registration, subjectId: 'sub-editor', sourceRef: 'verified/editor' },
-      state: { state: 'available', accountRef, observedAtMs: retryAtMs + 1, sourceRef: 'probe/ok' },
-      session: { ...registered.registration, accountRef, accountVersion: registered.version, tree: r0.tree, vendorSessionId: r0.round.sessionId },
-      resumable: true,
-    }));
-    expect(woken?.messageIds).toEqual([msgRateTimed]);
-    expect(h.prepare(editor)).toBeUndefined();
-
-    h.commit('test.cooldownNoTime', tx => {
-      put(tx, accountStatusRef(accountRef), { accountRef, state: 'cooldown', sourceRef: '429-no-time', observedAtMs: retryAtMs + 10 });
-    });
-    const rRateNoTime = await h.dispatchLocal({ ...scopeA, conversationId: 'chat-rate', messageId: 'msg-rate-notime', offeredTo: editor, body: '无时间限流', workspace: repo });
-    expect(rRateNoTime.result.reasonCode).toBe('rateLimited');
-    expect(rRateNoTime.result.reason).toBe('这个岗位的 Agent 暂时被限流，稍后自动重试。');
-    expect('retryAtMs' in rRateNoTime.result).toBe(false);
+    expect(receipt2.result).not.toHaveProperty('reasonCode');
+    expect((await h.deliveryStatus(receipt2.result.assignment.origin.conversationId, reviewer)).messages
+      .find(message => message.message.messageId === 'msg-unavail-2')).not.toHaveProperty('reasonCode');
+    expect(h.prepare(reviewer)).toBeDefined();
   });
 
   it('respects boundaries: leaves open offers & cross-world dispatches untouched, and evaluates multi-scope messages independently', async () => {
@@ -1039,7 +878,6 @@ describe('role readiness at dispatch and deliveryStatus', () => {
     expect('reason' in crossWorld.result).toBe(false);
 
     // Dispatching to editor with scopeA OR scopeB evaluates editor's own seat scopeA (codex, ready),
-    // while reviewer (seat scopeB, bound to unlogged agy) reports loginRequired!
     await h.selectAgent(editor, scopeA, 'codex');
     h.writeExecutionJson({
       ...h.executionJson,
@@ -1075,7 +913,6 @@ describe('role readiness at dispatch and deliveryStatus', () => {
     expect('reasonCode' in readyScopeA.result).toBe(false);
     expect('reasonCode' in readyCrossScopeB.result).toBe(false);
 
-    // Unbound reviewer in scopeB reports notConnected, then binding to unlogged agy reports loginRequired.
     const unboundReviewer = await h.dispatchLocal({
       ...scopeB,
       messageId: 'm-reviewer-unbound',
@@ -1107,8 +944,7 @@ describe('role readiness at dispatch and deliveryStatus', () => {
       body: '审稿B任务',
       workspace: shop,
     });
-    expect(unreadyReviewer.result.reasonCode).toBe('loginRequired');
-    expect(unreadyReviewer.result.reason).toBe('这个岗位的 Agent 还没登录，老板登录后自动开工。');
+    expect(unreadyReviewer.result).not.toHaveProperty('reasonCode');
 
     const status = await h.deliveryStatus(readyScopeA.result.assignment.origin.conversationId);
     const revStatus = await h.deliveryStatus(unreadyReviewer.result.assignment.origin.conversationId, reviewer);
@@ -1119,10 +955,155 @@ describe('role readiness at dispatch and deliveryStatus', () => {
     expect('reasonCode' in msgA).toBe(false);
     expect(msgCross.state).toBe('queued');
     expect('reasonCode' in msgCross).toBe(false);
-    expect(msgRev).toMatchObject({
-      state: 'queued',
-      reasonCode: 'loginRequired',
-      reason: '这个岗位的 Agent 还没登录，老板登录后自动开工。',
-    });
+    expect(msgRev.state).toBe('queued');
+    expect(msgRev).not.toHaveProperty('reasonCode');
   });
+});
+
+function switching(driver: 'codex' | 'claude' | 'agy') {
+  const h = setupHarness();
+  const { root, engineOptions, commit, writer, db } = h;
+  let raw: string | undefined;
+  const native = nativeLogin(root, {}, 'darwin', {
+    async read() { return raw; }, async write(value) { raw = value; },
+  });
+  const store = accountStorage(engineOptions, native, root);
+  store.probe = async () => ({ authenticated: true, state: { state: 'available', accountRef: 'agy', sourceRef: randomUUID(), observedAtMs: Date.now() } });
+  const change = configureAccounts(engineOptions, writer, commit, () => {}, store);
+  const configure = async (params: AccountSettingsChange) => {
+    const receipt = await change({ commandId: randomUUID(), protocolMajor: 1, target: world, method: 'agents.configureAccounts', params }, owner);
+    if ('error' in receipt) throw receipt.error;
+    return receipt.result;
+  };
+  const profile = driver === 'codex' ? h.editorCodexProfile : driver === 'claude' ? h.ceoProfile : h.editorAgyProfile;
+  const primary: LocalAgent = { name: driver, configDir: profile.configDir, executable: profile.executable, authenticated: true,
+    registration: { execution: host, driverId: driver, configRef: 'first', authMode: 'subscription' }, state: 'available' };
+  const accounts = { ...h.executionJson.accounts, first: profile } as typeof h.executionJson.accounts;
+  const alternateAgents = (driver === 'agy' ? [] : ['second', 'paused', 'logout', 'spent', 'last']).map((id): LocalAgent => {
+    const configDir = join(root, id);
+    accounts[id] = { ...profile, configDir };
+    return { ...primary, registration: { ...primary.registration, configRef: id }, configDir,
+      authenticated: id !== 'logout', state: id === 'logout' ? 'loginRequired' : id === 'spent' ? 'exhausted' : 'available' };
+  });
+  h.writeExecutionJson({ accounts, localAgents: [primary], alternateAgents });
+  async function start() {
+    await h.selectAgent(editor, scopeA, driver);
+    const mail = await h.dispatchLocal({ ...scopeA, messageId: 'retry', offeredTo: editor, body: '整理笔记', workspace: repo });
+    const opened = h.prepare(editor)!;
+    const round = h.runAndCompleteRound(editor, opened);
+    const status = async () => (await h.deliveryStatus(mail.result.assignment.origin.conversationId)).messages[0];
+    return { opened, round, status };
+  }
+  const messages = () => commit('test.system', tx => (readWorldView(db, tx, {
+    request: { protocolMajor: 1, commandId: 'sys', target: world, method: 'system.messages', params: {} },
+    caller: owner, trustedOwner: true,
+  }) as SystemMessagePage).messages.filter(m => m.kind === 'execution.accountSwitched'));
+  return { ...h, configure, start, messages, native, save: (name: string) => {
+    raw = JSON.stringify({ access_token: name });
+    return configure({ action: 'saveAgy' });
+  }, drain: () => switchAfterQuota(engineOptions, db, commit, () => true, Date.now(), store) };
+}
+
+it.each(['codex', 'claude'] as const)('retries the original assignment on the next eligible %s login and reports the switch once', async driver => {
+  const h = switching(driver);
+  const { accounts } = await h.configure({ action: 'automatic', enabled: true });
+  const ids = accounts.map(a => a.id);
+  await h.configure({ action: 'order', driverId: driver, ids: [ids[1]!, ids[0]!, ...ids.slice(2)] });
+  await h.configure({ action: 'pause', driverId: driver, id: ids[2]!, paused: true });
+  const { opened, round, status } = await h.start();
+  round.driverState({ state: 'exhausted', observedAtMs: Date.now(), sourceRef: 'estimate',
+    windows: [{ accountRef: opened.config.accountRef, windowId: 'w', usedBps: 10000, basis: { kind: 'estimated', observedAtMs: Date.now(), sourceRef: 'estimate',
+      reason: 'estimate', confidence: 'low' } }] });
+  await h.drain();
+  expect(h.messages()).toEqual([]);
+  round.failTerminal('ACCOUNT_QUOTA_EXHAUSTED', undefined, undefined, undefined, { quotaConfirmed: true });
+  await h.drain();
+  await h.drain();
+  expect(h.messages()).toMatchObject([{ sourceRole: editor, category: 'notification',
+    details: { from: ids[0], to: ids[5], driverId: driver, reason: 'quotaExhausted' } }]);
+  expect(await status()).not.toHaveProperty('reasonCode');
+  const retry = h.prepare(editor)!;
+  expect(retry.config.configDir).toBe(join(h.root, 'last'));
+  expect(retry.intent.resume?.vendorSessionId).toBe(opened.intent.round.sessionId);
+  expect(retry.intent.messageIds).toEqual(['retry']);
+  const { round: { attemptId }, tree } = retry.intent;
+  h.commit('test.resume', tx => {
+    takeOpen(tx, attemptId, link, { kind: 'tree.challenge', tree, challenge: 'nonce', header: header(attemptId) }, 'build');
+    markUnconfirmed(tx, { attemptId, reason: 'missingSession', resumeRefused: {
+      location: 'execution.resume.sessionMissing', code: 'NOT_FOUND', retry: 'none', correlationId: attemptId } });
+  });
+  const fresh = h.prepare(editor)!;
+  expect(fresh.intent.resume).toBeUndefined();
+  expect(fresh.intent.round.sessionId).not.toBe(opened.intent.round.sessionId);
+  expect(h.messages()).toMatchObject([{ details: { newSession: true } }]);
+});
+
+it.each(['off', 'throttled', '429', 'billing', 'none'] as const)('keeps the dispatch receipt without switching when %s', async reason => {
+  const driver = reason === 'billing' ? 'claude' : 'codex';
+  const h = switching(driver);
+  if (reason !== 'off') {
+    const { accounts } = await h.configure({ action: 'automatic', enabled: true });
+    if (reason === 'none') for (const { id } of accounts.slice(1)) await h.configure({ action: 'pause', driverId: 'codex', id, paused: true });
+  }
+  const { round, status } = await h.start();
+  round.failTerminal(reason === 'throttled' ? 'VENDOR_ERROR' : 'ACCOUNT_QUOTA_EXHAUSTED', undefined, undefined, undefined,
+    reason === '429' ? { vendorReason: 'HTTP 429 quota exceeded' } : reason === 'billing' ? { quotaConfirmed: false } : {});
+  await h.drain();
+  expect(await status()).toMatchObject({ state: 'queued', reasonCode: reason === 'throttled' ? 'rateLimited' : 'quotaExhausted' });
+  expect(h.messages()).toEqual([]);
+  expect(h.prepare(editor)).toBeUndefined();
+});
+
+it('waits for every agy turn before moving the shared login and retrying', async () => {
+  const h = switching('agy');
+  await h.save('B');
+  await h.save('A');
+  const { accounts } = await h.configure({ action: 'automatic', enabled: true });
+  const { round, status } = await h.start();
+  const a = loginLock('round', h.root)!, b = loginLock('round', h.root)!;
+  round.failTerminal('ACCOUNT_QUOTA_EXHAUSTED');
+  try { expect(await h.drain()).toBe(true); } finally { a(); }
+  try {
+    expect(await h.drain()).toBe(true);
+    expect((await h.native.snapshot()).contents).toContain('"A"');
+    expect(await status()).toMatchObject({ reasonCode: 'quotaExhausted' });
+  } finally { b(); }
+  expect(await h.drain()).toBe(false);
+  expect((await h.native.snapshot()).contents).toContain('"B"');
+  expect(h.messages()).toMatchObject([{ details: { from: accounts[1]!.id, to: accounts[0]!.id } }]);
+  expect(h.prepare(editor)?.intent.messageIds).toEqual(['retry']);
+});
+
+it('keeps a new manual agy selection when an old process reports exhaustion', async () => {
+  const h = switching('agy');
+  await h.save('B');
+  await h.save('A');
+  const { accounts } = await h.configure({ action: 'automatic', enabled: true });
+  const { round } = await h.start();
+  await h.configure({ action: 'selectAgy', id: accounts[0]!.id });
+  round.failTerminal('ACCOUNT_QUOTA_EXHAUSTED', Date.now() + 1);
+  await h.drain();
+  expect((await h.native.snapshot()).contents).toContain('"B"');
+  expect(h.messages()).toEqual([]);
+});
+
+it('restarts both failed agy roles on the same replacement without rotating twice', async () => {
+  const h = switching('agy');
+  await h.save('A');
+  await h.save('B');
+  await h.save('C');
+  const { accounts } = await h.configure({ action: 'automatic', enabled: true });
+  const { round } = await h.start();
+  await h.selectAgent(reviewer, scopeB, 'agy');
+  await h.dispatchLocal({ ...scopeB, messageId: 'review', offeredTo: reviewer, body: '审稿', workspace: shop });
+  const other = h.runAndCompleteRound(reviewer, h.prepare(reviewer)!);
+  round.failTerminal('ACCOUNT_QUOTA_EXHAUSTED');
+  other.failTerminal('ACCOUNT_QUOTA_EXHAUSTED');
+  await h.drain();
+  expect((await h.native.snapshot()).contents).toContain('"A"');
+  expect(h.messages().map(item => item.details)).toMatchObject([editor, reviewer].map(() => ({
+    from: accounts[2]!.id, to: accounts[0]!.id,
+  })));
+  expect(h.prepare(editor)?.intent.messageIds).toEqual(['retry']);
+  expect(h.prepare(reviewer)?.intent.messageIds).toEqual(['review']);
 });

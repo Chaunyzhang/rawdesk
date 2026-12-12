@@ -1,4 +1,5 @@
 import { fork, spawn, type SpawnOptions } from 'node:child_process';
+import { homedir } from 'node:os';
 import type { ProcessIdentity } from '@rawdesk/contracts/tree';
 import { sameProcess } from '@rawdesk/process-platform/process-identity';
 import { basename, dirname } from 'node:path';
@@ -10,6 +11,8 @@ export function hostSystemEnvironment(platform: NodeJS.Platform = process.platfo
     ? ['SystemRoot', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'TEMP', 'TMP', 'ComSpec', 'PATHEXT']
     : platform === 'linux' ? ['XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'] : [];
   const environment: NodeJS.ProcessEnv = {};
+  if (['SSH_TTY', 'SSH_CLIENT', 'SSH_CONNECTION', 'WSL_DISTRO_NAME', 'WSL_INTEROP'].some(key => inherited[key]) ||
+      /^(1|true)$/i.test(inherited.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? '')) environment.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1';
   for (const name of names) {
     const value = inherited[name];
     if (value !== undefined) environment[name] = value;
@@ -22,7 +25,7 @@ export function forkDriverHost(file: string, args: string[], environment: NodeJS
   // supervisor collects its exit if it dies without being asked to.
   const diagnostics = processDiagnostics();
   const build = basename(cwd ?? dirname(dirname(file)));
-  const options: SpawnOptions = { cwd, env: { ...hostSystemEnvironment(), ...environment,
+  const options: SpawnOptions = { cwd, env: { ...hostSystemEnvironment(), HOME: homedir(), ...environment,
     ...(diagnostics && { RAWDESK_DIAGNOSTICS_ROOT: diagnostics.root, RAWDESK_BUILD: build }) }, detached: true,
     stdio: ['ignore', 'inherit', 'inherit', 'ipc'] };
   const child = process.platform === 'win32' ? spawn(process.execPath, [file, ...args], { ...options, windowsHide: true })

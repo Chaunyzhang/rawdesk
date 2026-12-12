@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { startAgentInventory } from '../../src/agent-inventory.js';
 
+vi.mock('../../src/login-shell.js', () => ({ refreshLoginShell: async () => {} }));
 vi.mock('../../src/start.js', () => ({ startSupervisor: async () => ({
   config: { mode: 'executor' }, exited: Promise.resolve(),
 }) }));

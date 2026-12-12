@@ -1084,6 +1084,16 @@ pub struct TerminalFailure {
 
     pub evidence_level: EvidenceLevel,
 
+    /// Whether a billing failure includes an explicit subscription limit rejection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quota_confirmed: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rate_limited: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_at_ms: Option<i64>,
+
     pub vendor_reason: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]

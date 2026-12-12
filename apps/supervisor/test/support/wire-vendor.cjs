@@ -51,8 +51,9 @@ if (agyProbe) {
   const dataIdx = args.indexOf('--app-data-dir');
   const appDataDir = dataIdx >= 0 ? args[dataIdx + 1] : undefined;
   log('agy-log.ndjson', { pid: process.pid, argv: args, home: process.env.HOME ?? null, appDataDir: appDataDir ?? null, cwd: process.cwd() });
-  const expectedPrefix = ['acp', '--stdio', '--disable-telemetry', '--include-default-customizations=false', '--app-data-dir'];
-  if (args.length !== 6 || JSON.stringify(args.slice(0, 5)) !== JSON.stringify(expectedPrefix) || !appDataDir || !process.env.HOME) {
+  const expected = ['acp', '--stdio', '--disable-telemetry', '--include-default-customizations=false'];
+  if (appDataDir) expected.push('--app-data-dir', appDataDir);
+  if (JSON.stringify(args) !== JSON.stringify(expected) || !process.env.HOME) {
     log('agy-log.ndjson', { violation: 'badArgs', args });
     process.exit(2);
   }

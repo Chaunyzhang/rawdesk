@@ -1,13 +1,11 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { expect, it, vi } from 'vitest';
 import type { ApprovalPending, FormPending, RoundInput, VendorRoundRef } from '@rawdesk/contracts/driver';
 import { getValidator } from '@rawdesk/contracts/driver/validate';
 import { executionDigest, type ExecutionFrame, type ExecutionIntent,
   type LiveExecution, type SessionObservation } from '@rawdesk/contracts/harness';
 import { CodexAppServer, initializeCodex, openCodexThread, type CodexHost, type CodexStdio } from '../../src/app-server.js';
-import { codexCapabilities, codexLaunchArgs, globalMcpNames } from '../../src/capabilities.js';
+import { codexCapabilities } from '../../src/capabilities.js';
 import { CodexMeter, fields, observedModel, observedSkillRead, turnObservations, windowReadings, type Fields, type TurnBinding } from '../../src/events.js';
 
 function stream(name: string): Fields[] {
@@ -217,15 +215,7 @@ it('keeps a secret form field name until the trusted reply and rejects non-secre
   expect(io.finishRequest).toHaveBeenCalledWith('non-secret', { error: { code: -32601, message: 'Unsupported Codex request: item/tool/requestUserInput' } });
 });
 
-it('uses only global MCP names for disable overrides and reports unmeasured child capabilities as unknown', async () => {
-  const names = globalMcpNames('doc = """\n[mcp_servers.fake]\n"""\n[mcp_servers."extra"]\ncommand = "secret"\n[mcp_servers.kept.env]\nX="Y"');
-  expect(names).toEqual(['extra', 'kept']);
-  expect(globalMcpNames('mcp_servers = { extra = { command = "s" }, kept.command = "v" }')).toEqual(names);
-  const dir = mkdtempSync(join(tmpdir(), 'rawdesk-codex-mcp-'));
-  try {
-    writeFileSync(join(dir, 'config.toml'), '[mcp_servers."extra.name"]\ncommand="global"\n[mcp_servers.kept]\ncommand="keep"');
-    expect(await codexLaunchArgs(dir, ['kept'])).toEqual(['app-server', '--stdio', '-c', 'mcp_servers={"extra.name"={enabled=false}}']);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+it('reports unmeasured child capabilities as unknown', () => {
   const cap = codexCapabilities({ accountConfigVersion: '1', accountRef: 'account', driverId: 'codex', authMode: 'subscription',
     execution: device, platform: 'darwin-arm64', configurationDigest: 'config' }, 'init');
   expect(Object.values(cap.subagents).every(c => c.state === 'unknown')).toBe(true);
@@ -403,6 +393,23 @@ it('publishes contract window readings for queries and sparse notifications with
   expect(getValidator()(update)).toBe(true);
   expect(update.account.windows).toEqual([...windowReadings(snapshot), { accountRef: 'account', windowId: 'codex.secondary',
     usedBps: 4213, basis: { kind: 'reported', sourceRef: 'raw:2', observedAtMs: 2 } }]);
+});
+
+it('attaches the exhausted window reset only to Codex quota failures and keeps explicit rate-limit deadlines', () => {
+  const { driver, host } = rig('t');
+  const binding = { target: target('t', 'one'), consumptionId: 'c' };
+  host.activeTurn = () => binding;
+  host.lookupTurn = () => binding;
+  driver.observe({ method: 'account/rateLimits/updated', params: { rateLimits: { limitId: 'codex',
+    primary: { usedPercent: 100, resetsAt: 450 }, secondary: { usedPercent: 25, resetsAt: 900 } } } }, evidence);
+  const failure = (error: Fields) => driver.observe({ method: 'turn/completed', params: { threadId: 't',
+    turn: { id: 'one', status: 'failed', error } } }, evidence);
+  expect(failure({ codexErrorInfo: 'usageLimitExceeded', message: 'quota' })).toMatchObject([
+    { kind: 'driver.terminal', error: { code: 'ACCOUNT_QUOTA_EXHAUSTED', retryAtMs: 450000 } },
+  ]);
+  expect(failure({ httpStatusCode: 429, message: 'busy', retryAtMs: 10000 })).toMatchObject([
+    { kind: 'driver.terminal', error: { code: 'VENDOR_ERROR', rateLimited: true, retryAtMs: 10000 } },
+  ]);
 });
 
 it('preserves retry, reroute and unknown notifications and prices subsequent readings on the reported model', () => {

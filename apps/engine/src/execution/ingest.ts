@@ -302,6 +302,11 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
           report.runtime.accountConfigVersion !== permit.binding.accountConfigVersion)
         throw new InvalidDriverReport('Wrong original open or account');
       confirmWorkspaceIdentity(tx, intent.workspace, report.workspaceIdentity);
+      {
+        const ref = { domain: 'execution.switchResume', id: intent.round.role.roleId };
+        const switched = tx.readRow(ref);
+        if (switched?.value.opening === id) tx.apply({ deletes: [{ ref, expectedVersion: switched.version }] });
+      }
       if (report.settings?.mcpServers) recordMcpServers(tx, intent.round, report.settings.mcpServers);
       // An adopted turn has no input to wait for: the vendor already took it, as the turn's ID shows.
       if (intent.vendorTurn) inputState = 'consumed';

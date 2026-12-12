@@ -28,7 +28,7 @@ const tables = () => Object.fromEntries(Object.entries(JSON.parse(readFileSync(a
 // Each inventory instance stands for one supervisor start. The scan list and probe answers are set per step.
 function inventory(scan: () => Scan[] | Promise<Scan[]>, probe: ProbeModels, signal = stop.signal) {
   return startAgentInventory(root, root, execution, signal, async () => (await scan()).map(({ agent, subject }) =>
-    ({ agent: structuredClone(agent), subject, loginObservation: undefined, balance: undefined, windowIds: undefined })), probe, { testSkipSync: true });
+    ({ agent: structuredClone(agent), subject, balance: undefined, windowIds: undefined })), probe, { testSkipSync: true });
 }
 const answer = (sourceRef: string) => ({ models: [sonnet], observedAtMs: 1, sourceRef });
 
@@ -40,6 +40,28 @@ beforeEach(() => {
     agy: 'official-default' }, currency: 'USD', estimatedMicros: 1, estimateSource: 'test', reservedBps: 1 }));
 });
 afterEach(() => { stop.abort(); rmSync(root, { recursive: true, force: true }); });
+
+it('retries logged-out Agents after 30 seconds, slows down after login and stops on shutdown', async () => {
+  vi.useFakeTimers();
+  try {
+    const scan = vi.fn(() => [{ agent: agent('codex', { state: 'available' }) }]);
+    scan.mockReturnValueOnce([{ agent: agent('codex', { state: 'loginRequired' }) }]);
+    const local = inventory(scan, async () => answer('models'));
+    await local.list();
+    await vi.advanceTimersByTimeAsync(29999);
+    expect(scan).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await local.list()).agents[0]?.state).toBe('available');
+    await vi.advanceTimersByTimeAsync(299999);
+    expect(scan).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await local.list();
+    expect(scan).toHaveBeenCalledTimes(3);
+    stop.abort();
+    await vi.advanceTimersByTimeAsync(300000);
+    expect(scan).toHaveBeenCalledTimes(3);
+  } finally { vi.useRealTimers(); }
+});
 
 it('asks all installed Agents once per login and version, reuses lists at the next start, and skips agy on an explicit rescan', async () => {
   const subject = { subjectId: 'owner-a', sourceRef: 'auth' };

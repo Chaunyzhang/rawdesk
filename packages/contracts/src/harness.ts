@@ -19,7 +19,7 @@ import { operations as interventionOperations } from '../generated/intervention/
 
 export type * from '../generated/harness/types.js';
 export { agentEnvironment, agyDataArguments, prepareAgentEnvironment, localAgentNames, officialEnvironment, officialLogin, runWithTestProfileEnv } from './agent-profile.js';
-export { loginObservationFor, resolveProfileCapacity, validCapacitySpec, type AccountProbeResult, type LoginObservationCapabilities, type ProfileCapacity, type ProfileCapacitySpec } from './agent-profile.js';
+export { resolveProfileCapacity, validCapacitySpec, type AccountProbeResult, type ProfileCapacity, type ProfileCapacitySpec } from './agent-profile.js';
 export { schemaFile } from '../generated/harness/operations.js';
 export type { HarnessCapabilities, RuntimeIdentity, RoundOpenedV2, HostSession, HandoffStatus } from '../generated/driver/types.js';
 export type { MCPConnection } from '../generated/driver/types.js';

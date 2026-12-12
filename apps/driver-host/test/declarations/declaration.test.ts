@@ -20,21 +20,18 @@ it('prints each driver launch policy, script runner flag, and isolated Claude en
     sharedHost: true,
     coldStartSerialization: true,
     singleDeviceSubscription: true,
-    boundUsageProbe: true,
     scriptEntryWithNode: false,
   });
   expect(readDeclaration('--session-declaration', 'claude')).toMatchObject({
     sharedHost: true,
     coldStartSerialization: false,
     singleDeviceSubscription: false,
-    boundUsageProbe: false,
     scriptEntryWithNode: true,
   });
   expect(readDeclaration('--session-declaration', 'codex')).toMatchObject({
     sharedHost: true,
     coldStartSerialization: false,
     singleDeviceSubscription: false,
-    boundUsageProbe: false,
     scriptEntryWithNode: false,
   });
   expect(readDeclaration('--session-declaration', 'fixture')).toMatchObject({

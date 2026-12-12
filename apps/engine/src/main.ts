@@ -1,3 +1,4 @@
+import { configureAccounts } from './execution/account-settings.js';
 import { worldBinding, firstWorldThreads } from './runtime/world-threads.js';
 import { watchExecutionConfig } from './execution/account-config.js';
 import { worldAgentProfiles, rescanAgents } from './execution/agent-commands.js';
@@ -164,6 +165,7 @@ async function worldWriter(options: Start, world: WorldAddress) {
   const writeHandlers = new Map([...work.handlers, ...placement.handlers, ...Object.entries(worldSkillCommands(options, writer, committed)),
     ...workspaceCommands(options, world, writer, work.pending)]);
   writeHandlers.set('actions.reconcile', peerReconciliation(options, db, commit, mutations.get('actions.reconcile')!, work.handlers.get('actions.reconcile')!));
+  writeHandlers.set('agents.configureAccounts', configureAccounts(options, writer, commit, profiles.rescanned));
   writeHandlers.set('agents.rescan', rescanAgents(options, writer, commit, profiles.rescanned));
   writeHandlers.set('devices.attachVm', devices.attach);
   writeHandlers.set('artifacts.upload', uploadAttachmentCommand(messageAttachments(dirname(binding.path)), writer));

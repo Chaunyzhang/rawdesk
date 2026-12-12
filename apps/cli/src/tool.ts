@@ -34,6 +34,8 @@ export const catalog = { ...base, ...accounting, ...round, ...owner, ...work, ..
   'artifacts.register': devices['artifacts.register'],
   'artifacts.upload': devices['artifacts.upload'],
   'assignments.read': devices['assignments.read'],
+  'agents.accountSettings': harness['agents.accountSettings'],
+  'agents.configureAccounts': harness['agents.configureAccounts'],
   'agents.login': harness['agents.login'],
   'occupancy.selectAgent': harness['occupancy.selectAgent'],
   'agents.rescan': harness['agents.rescan'],

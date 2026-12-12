@@ -3,7 +3,6 @@ import { controlClockMs } from '@rawdesk/diagnostics/control-timing';
 import { deliveryTiming } from '@rawdesk/diagnostics/delivery-timing';
 import { drivePeerRound } from './prepare-round.js';
 import type { PeerExecutionPort } from './peer-placement.js';
-import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { unwatchFile, watchFile } from 'node:fs';
@@ -84,7 +83,6 @@ export async function wake(deps: {
   const pending = deps.probes.pending(role.roleId);
   if (pending) await pending;
   if (!state.active || state.closing || state.relinquished) return;
-  let probe: Parameters<typeof deps.probes.recover> | undefined;
   function prepare(input?: MailIntent) {
     return commit('execution.prepare', tx => {
       const withinWriter: Commit = (_method, decide) => decide(tx);
@@ -93,7 +91,7 @@ export async function wake(deps: {
       // The scheduler sends the decline the step recorded. The role's own input still opens as usual.
       if (adoption === 'declined') setImmediate(schedule);
       const plan = typeof adoption === 'object' ? adoption : input?.vendorTurn ? undefined
-        : prepareRound({ ...deps, commit: withinWriter, recheck: (...args) => { probe = args; } }, role, input, occurrence);
+        : prepareRound({ ...deps, commit: withinWriter }, role, input, occurrence);
       if (!plan) return;
       const link = { local: options.instance, peer: options.instance, engineLaunchId: options.launch,
         connectionGeneration: (plan.reuse?.generation ?? 0) + 1 };
@@ -101,14 +99,10 @@ export async function wake(deps: {
       return dispatch && { ...plan, link, dispatch };
     });
   }
-  let prepared = prepare(unsent);
-  if (!prepared && probe) {
-    const resumed = await deps.probes.recover(...probe);
-    if (resumed && state.active && !state.closing && !state.relinquished) prepared = prepare(resumed);
-  }
+  const prepared = prepare(unsent);
   if (!prepared) return;
   const committedAt = controlClockMs();
-  const { intent, request, credentials, configuration, reuse, systemPrompt, skills, mcp, config, budget, link, dispatch } = prepared;
+  const { intent, credentials, configuration, reuse, systemPrompt, skills, mcp, config, budget, link, dispatch } = prepared;
   const { previous } = prepared;
   const id = intent.round.attemptId;
   const mark = (stage: string, at?: number) => timing(world.worldId, intent.messageIds, stage, at, id);
@@ -414,6 +408,8 @@ export async function wake(deps: {
       if (state.closing || state.relinquished) return;
       const outcome = commit('execution.unconfirmed', tx => {
         markUnconfirmed(tx, attempt);
+        const switched = attempt.resumeRefused && tx.readRow({ domain: 'execution.switchResume', id: role.roleId })?.value;
+        if (switched && switched.opening === id && switched.refused) return 'settled' as const;
         const settled = attempt.resumeRefused && tx.readRow({ domain: 'occupancy.summary', id: role.roleId })?.value;
         const reason = settled && (settled.outcome as { reason?: unknown } | undefined)?.reason;
         if (settled && settled.attemptId === id && typeof reason === 'string') return 'settled' as const;

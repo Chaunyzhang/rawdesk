@@ -6,7 +6,9 @@ import type { InstanceAddress } from '@rawdesk/contracts/base';
 import type { AgentModel, AgentModelTable, AgentPermissionMode, LocalAgentList, ProfileCapacity, ProfileCapacitySpec } from '@rawdesk/contracts/harness';
 import { resolveProfileCapacity } from '@rawdesk/contracts/harness';
 import { getValidator } from '@rawdesk/contracts/harness/validate';
-import { installedModels } from './account-probe.js';
+import { agentLogin } from './agent-login.js';
+import { refreshLoginShell } from './login-shell.js';
+import { installedAccountStatus, installedModels } from './account-probe.js';
 import { discoverAgents } from './agent-discovery.js';
 import type { DeclaredModelCapacity } from './driver-declaration.js';
 import type { DispatchHandler } from './host-dispatch.js';
@@ -17,7 +19,7 @@ type FoundItem = Omit<Awaited<ReturnType<typeof discoverAgents>>[number], 'model
   modelCapacities?: Record<string, DeclaredModelCapacity>;
 };
 type Found = FoundItem[];
-type Inventory = Omit<LocalAgentList, 'registered'>;
+type Inventory = Omit<LocalAgentList, 'registered'> & { alternateAgents: LocalAgentList['agents']; details: Record<string, FoundItem['details']> };
 type Profile = Record<string, unknown>;
 
 type Defaults = { models: Record<string, string>; currency: string; estimatedMicros: number; estimateSource: string; reservedBps: number };
@@ -58,10 +60,10 @@ function buildModelCapacities(declared: Record<string, DeclaredModelCapacity>, t
   return map;
 }
 
-async function publishProfiles(root: string, versionRoot: string, found: Found, skipSync = false) {
+async function publishProfiles(root: string, versionRoot: string, found: Found, loginCompletedAt: Record<string, number>, skipSync = false) {
   const path = join(root, 'execution.json');
   const [prior, defaults, modelRecord] = await Promise.all([
-    readRecord<{ accounts?: Record<string, Profile>; localAgents?: Inventory['agents']; agentLoginObservations?: unknown; agentSubjects?: unknown; agentBalances?: unknown }>(path),
+    readRecord<{ accounts?: Record<string, Profile>; localAgents?: Inventory['agents']; alternateAgents?: Inventory['agents']; agentBalances?: unknown; loginCompletedAt?: Record<string, number> }>(path),
     readRecord<Defaults>(join(versionRoot, 'apps/supervisor/config/agent-profiles.json')),
     readModels(root).catch(() => ({ entries: {} as ModelRecord['entries'] })),
   ]);
@@ -133,15 +135,13 @@ async function publishProfiles(root: string, versionRoot: string, found: Found, 
     };
   }
   const localAgents = found.map(({ agent }) => agent);
-  const agentLoginObservations = Object.fromEntries(found.flatMap(({ agent, loginObservation }) =>
-    loginObservation && agent.observation ? [[agent.registration.configRef, { sourceRef: agent.observation.sourceRef,
-      observedAtMs: agent.observation.observedAtMs, capabilities: loginObservation }]] : []));
-  const agentSubjects = Object.fromEntries(found.flatMap(({ agent, subject }) => subject ? [[agent.registration.configRef, subject]] : []));
-  const agentBalances = Object.fromEntries(found.flatMap(({ agent, balance }) => balance ? [[agent.registration.configRef, balance]] : []));
-  if (!isDeepStrictEqual(accounts, prior?.accounts) || !isDeepStrictEqual(localAgents, prior?.localAgents) ||
-      !isDeepStrictEqual(agentLoginObservations, prior?.agentLoginObservations) ||
-      !isDeepStrictEqual(agentSubjects, prior?.agentSubjects) || !isDeepStrictEqual(agentBalances, prior?.agentBalances))
-    await publishRecord(path, { ...prior, accounts, localAgents, agentSubjects, agentBalances, agentLoginObservations }, false, skipSync);
+  const alternates = found.flatMap(entry => entry.alternates ?? []);
+  const alternateAgents = alternates.map(({ agent }) => agent);
+  const agentBalances = Object.fromEntries([...found, ...alternates].flatMap(({ agent, balance }) => balance ? [[agent.registration.configRef, balance]] : []));
+  if (!isDeepStrictEqual(loginCompletedAt, prior?.loginCompletedAt ?? {}) ||
+      !isDeepStrictEqual(accounts, prior?.accounts) || !isDeepStrictEqual(localAgents, prior?.localAgents) ||
+      !isDeepStrictEqual(alternateAgents, prior?.alternateAgents) || !isDeepStrictEqual(agentBalances, prior?.agentBalances))
+    await publishRecord(path, { ...prior, accounts, localAgents, alternateAgents, agentBalances, loginCompletedAt }, false, skipSync);
 }
 
 // The model list each discovered Agent reported, keyed by the installation's configRef.
@@ -285,17 +285,23 @@ export function recordObservedModels(root: string, installation: { configRef: st
 }
 
 export function startAgentInventory(root: string, versionRoot: string, instance: InstanceAddress,
-  signal: AbortSignal, discover = () => discoverAgents(root, versionRoot, instance, signal),
+  signal: AbortSignal, discover = async (force = false) => {
+    if (force) await refreshLoginShell(signal);
+    return discoverAgents(root, versionRoot, instance, signal);
+  },
   probeModels: ProbeModels = agent => installedModels(root, versionRoot,
     { driverId: agent.registration.driverId, executable: agent.executable, configDir: agent.configDir }, signal, undefined, { execution: instance }),
   options?: { testSkipSync?: boolean }) {
   const skipSync = Boolean(options?.testSkipSync);
+  let timer: NodeJS.Timeout | undefined;
+  signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
   let current: Inventory | undefined;
   let pending: Promise<Inventory> | undefined;
   // The scan in flight. An explicit rescan joins it while its model lists are not yet being refreshed.
   type Scan = { force: boolean; refreshing: boolean };
   let scan: Scan | undefined;
   let forcedAfter: Promise<Inventory> | undefined;
+  const loginCompletedAt: Record<string, number> = {};
   function rescan(force = false): Promise<Inventory> {
     if (signal.aborted) return Promise.reject(signal.reason);
     if (pending && scan) {
@@ -308,9 +314,11 @@ export function startAgentInventory(root: string, versionRoot: string, instance:
     }
     const own: Scan = { force, refreshing: false };
     scan = own;
-    pending = discover().then(async found => {
+    clearTimeout(timer);
+    let delay = 30000;
+    pending = discover(force).then(async found => {
       signal.throwIfAborted();
-      await publishProfiles(root, versionRoot, found, skipSync);
+      await publishProfiles(root, versionRoot, found, loginCompletedAt, skipSync);
       own.refreshing = true;
       // The lists are written before a rescan returns, so the next agents.list reads them.
       await refreshModels(root, found, own.force, probeModels, signal, skipSync).catch(error => {
@@ -318,22 +326,49 @@ export function startAgentInventory(root: string, versionRoot: string, instance:
         fault(error, { segment: 'agent-model-lists', category: 'vendor' });
       });
       signal.throwIfAborted();
-      await publishProfiles(root, versionRoot, found, skipSync);
-      current = { scannedAtMs: Date.now(), agents: found.map(({ agent }) => agent) };
+      await publishProfiles(root, versionRoot, found, loginCompletedAt, skipSync);
+      const alternates = found.flatMap(entry => entry.alternates ?? []);
+      const samples = [...found, ...alternates];
+      const alternateAgents = alternates.map(({ agent }) => agent);
+      const details = Object.fromEntries(samples.map(({ agent, details }) => [agent.registration.configRef, details]));
+      current = { scannedAtMs: Date.now(), agents: found.map(({ agent }) => agent), alternateAgents, details };
+      if (samples.every(({ agent }) => agent.state === 'available')) delay = 300000;
       return current;
     }).catch(error => {
       if (!signal.aborted) fault(error, { segment: 'agent-inventory', category: 'vendor' });
       throw error;
-    }).finally(() => { pending = undefined; scan = undefined; });
+    }).finally(() => {
+      pending = undefined;
+      scan = undefined;
+      if (!signal.aborted) timer = setTimeout(() => void rescan(true).catch(() => {}), delay).unref();
+    });
     return pending;
   }
   // Keep startup responsive. The first list joins this scan and sees its outcome.
   void rescan().catch(() => {});
   const list = () => pending ?? (current ? Promise.resolve(current) : rescan());
+  const login = agentLogin(root, versionRoot, signal, configRef => {
+    loginCompletedAt[configRef] = Date.now();
+    return rescan(true);
+  });
   const dispatch: DispatchHandler = async (request, socket) => {
     try {
+      if (request === 'verifyAgy') {
+        // Never join an inventory scan started before a credential write.
+        const agy = (await list()).agents.find(agent => agent.registration.driverId === 'agy');
+        if (!agy?.version) throw localFailure('NOT_FOUND');
+        const value = await installedAccountStatus(root, versionRoot, { driverId: 'agy', version: agy.version,
+          configDir: agy.configDir, executable: agy.executable, accountRef: agy.registration.configRef }, signal);
+        socket.end(JSON.stringify({ value }) + '\n');
+        return;
+      }
+      if (request?.login) {
+        const value = await login(request, (await list()).agents);
+        socket.end(JSON.stringify({ value }) + '\n');
+        return;
+      }
       if (request !== 'list' && request !== 'status' && request !== 'rescan') throw localFailure('INVALID_ARGUMENT');
-      const inventory = await (request === 'rescan' ? rescan(true) : list());
+      const inventory = await (request === 'list' ? list() : rescan(true));
       const { agents, scannedAtMs } = inventory;
       // 'list' drops internal probe observations so non-view callers receive a plain inventory.
       const value = request === 'list' ? { scannedAtMs, agents: agents.map(({ observation, ...plain }) => plain) } :

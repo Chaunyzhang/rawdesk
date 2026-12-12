@@ -458,7 +458,7 @@ it('returns deliveries on the original assignment through replacement, pause, ac
   onTestFinished(() => f.db.close());
   const p = proof(f.db);
   const parentAccount = p.registered('office', 'manager');
-  const manager = result(p.command('occupancy.start', ceo, { occupancyGeneration: 0, selection: { accountRef: parentAccount } }));
+  result(p.command('occupancy.start', ceo, { occupancyGeneration: 0, selection: { accountRef: parentAccount } }));
   const editorAccount = p.registered('fixture', 'editor-slot');
   result(p.command('occupancy.start', editor, { occupancyGeneration: 0, selection: { accountRef: editorAccount } }));
   const offered = result(f.offer(scope, 'offer', repo)) as { assignment: { assignmentId: string } };
@@ -472,10 +472,6 @@ it('returns deliveries on the original assignment through replacement, pause, ac
   f.write(tx => {
     put(tx, { domain: 'occupancy.accountStatus', id: parentAccount }, { accountRef: parentAccount, state: 'exhausted',
       observedAtMs: 1000, sourceRef: 'office/window' });
-    const blocked = admitRound(tx, f.budget, { role: ceo, occupancyGeneration: 1, sessionId: String(manager.sessionId),
-      roundId: 'parent-wake', attemptId: 'parent-wake' }, { intentId: 'parent-wake', currency: 'USD', estimatedMicros: 10,
-      windows: [{ windowId: 'w', reservedBps: 1 }], basis: { kind: 'estimated', sourceRef: 'estimate', observedAtMs: 1000 } });
-    expect(blocked).toMatchObject({ admitted: false, accountState: { accountRef: parentAccount, state: 'exhausted' } });
   });
   const parent = p.command('occupancy.replace', ceo, { occupancyGeneration: 1, selection: { accountRef: parentAccount }, carryContext: true });
   expect(p.read('occupancy.dispatch', ceo.roleId)).toMatchObject({ paused: true, version: 1 });

@@ -154,6 +154,28 @@
           "x-result": {"$ref": "#/definitions/LocalAgentList"}
         },
         {
+          "description": "Read automatic switching, saved agy logins and provider order.",
+          "not": {"required": ["expectedVersion"]},
+          "properties": {
+            "method": {"const": "agents.accountSettings"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
+            "params": {"$ref": "#/definitions/CapacityParams"}
+          },
+          "x-kind": "query", "x-owner": "occupancy", "x-callers": ["owner"],
+          "x-result": {"$ref": "#/definitions/AccountSettings"}
+        },
+        {
+          "description": "Manage local subscription accounts and automatic switching.",
+          "not": {"required": ["expectedVersion"]},
+          "properties": {
+            "method": {"const": "agents.configureAccounts"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
+            "params": {"$ref": "#/definitions/AccountSettingsChange"}
+          },
+          "x-kind": "command", "x-owner": "occupancy", "x-callers": ["owner"],
+          "x-result": {"$ref": "#/definitions/AccountSettings"}
+        },
+        {
           "description": "Refresh the local Agent inventory.",
           "not": {"required": ["expectedVersion"]},
           "properties": {
@@ -178,14 +200,14 @@
           "x-result": {"$ref": "#/definitions/AgentSelectionReceipt"}
         },
         {
-          "description": "Get the official interactive login invocation for an installed local Agent.",
+          "description": "Start official login for a local Agent, or check the returned flowId. Only agy launches in a terminal.",
           "properties": {
             "method": {"const": "agents.login"},
             "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/AgentLoginParams"}
           },
           "x-kind": "query", "x-owner": "occupancy", "x-callers": ["owner"],
-          "x-result": {"$ref": "#/definitions/AgentLoginLaunch"}
+          "x-result": {"$ref": "#/definitions/AgentLoginResult"}
         },
         {
           "description": "Read effective Agent selections for each role.",
@@ -631,8 +653,29 @@
     },
     "AgentLoginParams": {
       "type": "object", "additionalProperties": false,
-      "properties": {"agent": {"$ref": "#/definitions/AgentRef"}, "loginRef": {"type": "string", "minLength": 1}},
+      "properties": {"agent": {"$ref": "#/definitions/AgentRef"}, "loginRef": {"type": "string", "minLength": 1},
+        "flowId": {"type": "string", "minLength": 1}, "deviceCode": {"type": "boolean"}},
       "required": ["agent"]
+    },
+    "AgentLoginResult": {
+      "oneOf": [{"$ref": "#/definitions/AgentLoginLaunch"}, {"$ref": "#/definitions/AgentLoginFlow"}]
+    },
+    "AgentLoginFlow": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "flowId": {"type": "string"}, "status": {"type": "string", "enum": ["pending", "completed", "failed"]},
+        "url": {"type": "string"}, "userCode": {"type": "string"}
+      }, "required": ["flowId", "status"]
+    },
+    "AgentResetCredits": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "availableCount": {"type": "integer", "minimum": 0}, "nextExpiresAt": {"type": "string"}, "nextCreditId": {"type": "string"},
+        "options": {"type": "array", "items": {"type": "object", "additionalProperties": false,
+          "properties": {"kind": {"type": "string", "enum": ["session", "weekly", "fable", "full"]},
+            "creditId": {"type": "string"}, "availableCount": {"type": "integer", "minimum": 0}, "expiresAt": {"type": "string"}},
+          "required": ["kind", "creditId", "availableCount"]}}
+      }, "required": ["availableCount"]
     },
     "AgentLoginLaunch": {
       "description": "Run directly in the owner's interactive terminal on this execution instance. No login output passes through the engine.",
@@ -647,6 +690,8 @@
       "properties": {
         "loginRef": {"type": "string"}, "authMode": {"$ref": "#/definitions/AccountRegistration/properties/authMode"},
         "state": {"$ref": "driver.json#/definitions/AccountState"}, "authenticated": {"type": "boolean"},
+        "email": {"type": "string"}, "resetCredits": {"$ref": "#/definitions/AgentResetCredits"},
+        "resetsAt": {"type": "object", "additionalProperties": {"type": "string"}},
         "placements": {"type": "array", "items": {"type": "object", "additionalProperties": false,
           "properties": {"role": {"$ref": "base.json#/definitions/RoleAddress"}, "scope": {"$ref": "base.json#/definitions/ExecutionScope"}},
           "required": ["role", "scope"]}}
@@ -747,6 +792,39 @@
     "AgentBindings": {
       "type": "object", "additionalProperties": false,
       "properties": {"roles": {"type": "array", "items": {"$ref": "#/definitions/RoleAgentBinding"}}}, "required": ["roles"]
+    },
+    "AccountSettingsChange": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "action": {"type": "string", "enum": ["automatic", "order", "pause", "saveAgy", "selectAgy", "deleteAgy"]},
+        "driverId": {"type": "string", "enum": ["codex", "claude", "agy"]},
+        "enabled": {"type": "boolean"}, "paused": {"type": "boolean"},
+        "id": {"type": "string", "minLength": 1},
+        "ids": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
+      }, "required": ["action"],
+      "oneOf": [
+        {"properties": {"action": {"const": "automatic"}}, "required": ["enabled"]},
+        {"properties": {"action": {"const": "order"}}, "required": ["driverId", "ids"]},
+        {"properties": {"action": {"const": "pause"}}, "required": ["driverId", "id", "paused"]},
+        {"properties": {"action": {"const": "saveAgy"}}},
+        {"properties": {"action": {"enum": ["selectAgy", "deleteAgy"]}}, "required": ["id"]}
+      ]
+    },
+    "SwitchAccount": {
+      "description": "For Claude and Codex id is agents.list loginRef. Saved agy ids select one shared login. Usage carries its own observation time.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string"}, "driverId": {"type": "string", "enum": ["codex", "claude", "agy"]},
+        "paused": {"type": "boolean"}, "configRef": {"type": "string"}, "email": {"type": "string"}, "current": {"type": "boolean"},
+        "usage": {"$ref": "driver.json#/definitions/AccountState"}
+      }, "required": ["id", "driverId", "paused"]
+    },
+    "AccountSettings": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "automaticAccountSwitching": {"type": "boolean"},
+        "accounts": {"type": "array", "items": {"$ref": "#/definitions/SwitchAccount"}}
+      }, "required": ["automaticAccountSwitching", "accounts"]
     }
   }
 }

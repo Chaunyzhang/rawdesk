@@ -209,6 +209,17 @@ export function recordResumeRefusal(tx: WriteTransaction, intent: MailIntent, er
     return;
   }
   if (sourceUnproven) return;
+  const change = { domain: 'execution.switchResume', id: round.role.roleId };
+  const switched = tx.readRow(change)?.value;
+  if (switched?.opening === round.attemptId && intent.resume && isResumeRefusal(error)) {
+    put(tx, change, { ...switched, refused: true });
+    const item = { domain: 'owner-inbox.item', id: String(switched.itemId) };
+    const notice = tx.readRow(item)!.value;
+    put(tx, item, { ...notice, body: notice.body + ' · 原会话无法接续，改用新会话' });
+    const details = detailsRef(item.id);
+    put(tx, details, { ...tx.readRow(details)!.value, newSession: true, refusal: error.location });
+    return;
+  }
   const reason = refusalReasons[error.location]!;
   const roleName = organizationName(tx, 'role', round.role.roleId) ?? '这个岗位';
   const body = roleName + ' 的尝试 ' + round.attemptId + ' 没能接上原会话：' + reason + '。这一轮没有发出，来信已放回队列。';

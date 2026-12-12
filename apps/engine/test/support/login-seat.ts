@@ -5,7 +5,7 @@ import type { AccountState, RoundTerminal } from '@rawdesk/contracts/driver';
 import { accountBindingChange, registerAccount } from '@rawdesk/occupancy/accounts';
 import { readAccountStatus } from '@rawdesk/occupancy/account-status';
 import { mailWakeupRef } from '@rawdesk/wakeups/mail';
-import { readAccountRecovery, recheckAccountWake, recordDriverAccountState, recordTerminalAccountState } from '../../src/execution/account-recovery.js';
+import { readAccountRecovery, recordDriverAccountState, recordTerminalAccountState } from '../../src/execution/account-recovery.js';
 import { consumeOpenPermit, takeOpen } from '../../src/execution/dispatch.js';
 import { ingestInterventionReport } from '../../src/execution/intervene.js';
 import { prepareRoleSession, settingsFor } from '../../src/execution/role-input.js';
@@ -72,9 +72,6 @@ export function seat(f: Fixture, role: RoleAddress, scope: ExecutionScope, works
     return { identity, state: { state: 'available' as const, accountRef, observedAtMs, sourceRef: 'reset/' + observedAtMs },
       session: { ...registration, accountRef, accountVersion: registered.version, tree, vendorSessionId: target.vendorSessionId } };
   }
-  function recheck(next: WakeRequest, readOfficialStatus: Parameters<typeof recheckAccountWake>[2]['readOfficialStatus']) {
-    return recheckAccountWake(f.db, next, { write: f.write, budget: f.budget, readOfficialStatus });
-  }
   function driverState(observation: Omit<AccountState, 'accountRef'>) {
     return f.write(tx => recordDriverAccountState(tx, link, tree, { kind: 'driver.accountState',
       header: header(observation.sourceRef!), account: { ...observation, accountRef }, session, target }));
@@ -84,7 +81,7 @@ export function seat(f: Fixture, role: RoleAddress, scope: ExecutionScope, works
     expect(f.write(tx => tx.readRow(deliveryRef(id, role.roleId)))?.value.status).toBe('pending');
     expect(f.write(tx => tx.readRow(mailWakeupRef(role)))?.value).toMatchObject({ status: 'pending', messageId: id });
   }
-  return { target, session, frame, accountRef, terminal, state, recovery, request, recheck, official, mail, driverState };
+  return { target, session, frame, accountRef, terminal, state, recovery, request, official, mail, driverState };
 }
 
 export function openLoginItems(f: Fixture) {

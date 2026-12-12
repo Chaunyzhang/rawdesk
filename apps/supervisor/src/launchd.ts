@@ -95,7 +95,8 @@ export async function registerLaunchAgent(instanceId: string, templatePath: stri
   const temp = agent.plist + '.' + randomUUID();
   try {
     await writeFile(temp, xml, { flag: 'wx', mode: 0o600 });
-    const env = { HOME: home, PATH: directories.join(delimiter), RAWDESK_INSTANCE_ID: instanceId, RAWDESK_INSTANCE_ROOT: root };
+    const env = { HOME: home,
+      RAWDESK_INSTANCE_ID: instanceId, RAWDESK_INSTANCE_ROOT: root };
     await execute('/usr/bin/plutil', ['-insert', 'EnvironmentVariables', '-json', JSON.stringify(env), temp]);
     await execute('/usr/bin/plutil', ['-insert', 'StandardOutPath', '-string', join(logs, 'supervisor.stdout.log'), temp]);
     await execute('/usr/bin/plutil', ['-insert', 'StandardErrorPath', '-string', join(logs, 'supervisor.stderr.log'), temp]);
@@ -128,7 +129,6 @@ if (import.meta.main) {
   const staged = launcher + '.' + randomUUID();
   try {
     await copyFile(join(root, 'current/bin/rawdesk-launcher'), staged, constants.COPYFILE_EXCL);
-    // Keep the fixed launcher when re-registering a stopped instance's PATH.
     await link(staged, launcher).catch(error => { if (error.code !== 'EEXIST') throw error; });
   } finally { await rm(staged, { force: true }); }
   await registerLaunchAgent(instanceId, template, root);

@@ -129,7 +129,7 @@ export function observationError(error: unknown, commandId: string): CommandErro
 
 type ReportArgs = Parameters<typeof ingestInterventionReport>;
 export function reportWithApprovals(db: ReportArgs[0], tx: ReportArgs[1], budget: Parameters<typeof ingestSubagentReport>[2],
-  link: ReportArgs[3], tree: ReportArgs[4], report: AccountReport | ReportArgs[5]) {
+  link: ReportArgs[3], tree: ReportArgs[4], report: AccountReport | ReportArgs[5], root?: string) {
   if (report.kind === 'driver.accountState') {
     const ref = { domain: 'execution.report', id: JSON.stringify([report.target.round.attemptId, report.header.requestId]) };
     const { header, ...fact } = report;
@@ -150,7 +150,7 @@ export function reportWithApprovals(db: ReportArgs[0], tx: ReportArgs[1], budget
     meterSession && report.kind === 'driver.meterReading' ? { ...report, session: meterSession } : report);
   if (report.kind === 'driver.toolResult') recordRemoteToolReport(db, tx, report);
   if (report.kind === 'driver.vendorReply') closeChildPermission(tx, report);
-  if (report.kind === 'driver.terminal') recordTerminalAccountState(tx, report);
+  if (report.kind === 'driver.terminal') recordTerminalAccountState(tx, report, root);
   if ((report.kind === 'driver.activity' && report.activity.kind === 'backgroundTask') ||
       (report.kind === 'driver.toolResult' && report.activity?.taskId && report.activity.toolName !== 'Agent' && report.activity.toolName !== 'Task')) {
     const taskId = report.activity?.taskId;

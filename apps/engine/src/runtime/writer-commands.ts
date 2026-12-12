@@ -81,10 +81,7 @@ export function serveWriterCommands(commands: ReadonlyMap<string, WorldCommand>,
     const live = new Set(pending);
     for (const id of firstSeen.keys()) if (!live.has(id)) firstSeen.delete(id);
     for (const id of pending) if (!firstSeen.has(id)) firstSeen.set(id, now);
-    const cooldown = Number(lifetime.db.prepare(`SELECT max(value_json ->> '$.retryAtMs') AS at FROM current_rows
-      WHERE domain='occupancy.accountStatus' AND value_json ->> '$.state'='cooldown'`).get()?.at ?? 0);
-    return { pendingMail: pending.length, oldestMailAgeMs: pending.length ? now - Math.min(...firstSeen.values()) : 0,
-      accountCooldownMs: Math.max(0, cooldown - now) };
+    return { pendingMail: pending.length, oldestMailAgeMs: pending.length ? now - Math.min(...firstSeen.values()) : 0 };
   });
   const metrics = diagnostics && startMetrics(diagnostics, { process: false, gauges: {
     wal: () => lifetime.walMaintenance.readings?.() as Record<string, number> | undefined,

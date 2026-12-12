@@ -155,7 +155,7 @@
         "operationDigest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
         "settingsBytes": {"description": "Only for owner.applySettings. The entire canonical unsigned operation, shown by the signer.", "type": "string", "minLength": 1},
         "targetId": {
-          "description": "For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a credential grant use privacy.grant:world:<worldId>:<deviceId>:<instanceId>:<credentialRef> or privacy.grant:node:<worldId>:<scopeId>:<deviceId>:<instanceId>:<credentialRef>. For a browser identity use privacy.browserIdentityGrant: followed by the compact JSON array [scope,worldId,scopeIdOrNull,deviceId,instanceId,credentialRef]. Pairing and revocation use devices.trust: followed by the compact JSON array [peerDeviceId,peerInstanceId].",
+          "description": "For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for accountWindow. accountMoney uses the accountRef as scopeId. The operation digest binds the limit, unit and expectedVersion. For a credential grant use privacy.grant:world:<worldId>:<deviceId>:<instanceId>:<credentialRef> or privacy.grant:node:<worldId>:<scopeId>:<deviceId>:<instanceId>:<credentialRef>. For a browser identity use privacy.browserIdentityGrant: followed by the compact JSON array [scope,worldId,scopeIdOrNull,deviceId,instanceId,credentialRef]. Pairing and revocation use devices.trust: followed by the compact JSON array [peerDeviceId,peerInstanceId].",
           "type": "string", "minLength": 1
         },
         "targetVersion": {
@@ -318,15 +318,13 @@
       "type": "object", "additionalProperties": false,
       "properties": {
         "scope": {"$ref": "round.json#/definitions/LedgerScope"},
-        "limit": {"$ref": "#/definitions/BudgetLimitValue"},
-        "creditsEnabled": {"type": "boolean"}
+        "limit": {"$ref": "#/definitions/BudgetLimitValue"}
       },
       "required": ["scope", "limit"],
       "allOf": [
         {"if": {"properties": {"limit": {"type": "integer"}}}, "then": {"$ref": "round.json#/definitions/BudgetLimit"}},
         {"if": {"properties": {"limit": {"not": {"type": "integer"}}}}, "then": {
-          "properties": {"scope": {"properties": {"kind": {"enum": ["world", "node", "accountWindow"]}}}},
-          "not": {"required": ["creditsEnabled"]}
+          "properties": {"scope": {"properties": {"kind": {"enum": ["world", "node", "accountWindow"]}}}}
         }}
       ]
     },
@@ -356,8 +354,7 @@
         "type": "object", "additionalProperties": false,
         "properties": {
           "scope": {"$ref": "round.json#/definitions/LedgerScope"},
-          "limit": {"$ref": "#/definitions/BudgetLimitValue"},
-          "creditsEnabled": {"type": "boolean"}
+          "limit": {"$ref": "#/definitions/BudgetLimitValue"}
         }, "required": ["scope", "limit"]
       }}, "required": ["limit"]
     },
@@ -434,7 +431,7 @@
       }, "required": ["versions"]
     },
     "SetLimitParams": {
-      "description": "Original handler for node, world and subscription window rules. The accounting handler also checks the established unit of account money and credits.",
+      "description": "Original handler for node, world and subscription window rules. The accounting handler also checks the established unit of account money.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -442,7 +439,7 @@
         "proof": {"$ref": "#/definitions/SignedProof"}
       },
       "required": ["limit", "proof"],
-      "not": {"properties": {"limit": {"properties": {"scope": {"properties": {"kind": {"enum": ["accountMoney", "accountCredits"]}}}}}}}
+      "not": {"properties": {"limit": {"properties": {"scope": {"properties": {"kind": {"enum": ["accountMoney"]}}}}}}}
     },
     "SetGrantParams": {
       "description": "The installed credential writer only accepts absent or credential resourceKind. Register the resource-aware operation with its writer.",
@@ -566,7 +563,7 @@
           "minLength": 1,
           "examples": [
             "approval", "budget.alert", "decision", "execution.ACCOUNT_LOGIN_REQUIRED",
-            "execution.ACCOUNT_QUOTA_EXHAUSTED", "execution.VENDOR_ERROR", "execution.accountMissing",
+            "execution.ACCOUNT_QUOTA_EXHAUSTED", "execution.accountSwitched", "execution.VENDOR_ERROR", "execution.accountMissing",
             "execution.formPending", "execution.invalidReport", "execution.permissionPending", "execution.processStopFailed", "execution.unsent", "material", "organization.changed",
             "question", "runtime.failed"
           ]
@@ -686,7 +683,7 @@
     },
     "SystemMessageKind": {
       "type": "string", "enum": ["runtime.failed", "runtime.buildFailed", "execution.VENDOR_ERROR", "execution.invalidReport",
-        "execution.processStopFailed", "execution.unsent", "execution.accountMissing", "execution.ACCOUNT_LOGIN_REQUIRED", "execution.ACCOUNT_QUOTA_EXHAUSTED", "budget.alert", "organization.changed"]
+        "execution.processStopFailed", "execution.unsent", "execution.accountMissing", "execution.ACCOUNT_LOGIN_REQUIRED", "execution.ACCOUNT_QUOTA_EXHAUSTED", "execution.accountSwitched", "budget.alert", "organization.changed"]
     },
     "SystemMessage": {
       "type": "object", "additionalProperties": false,

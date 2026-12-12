@@ -36,7 +36,7 @@
         "x-result": {"$ref": "#/definitions/UsageHistory"}
       },
       {
-        "description": "Set a budget rule through the registered owner control, including the account unit and independent credits limit.",
+        "description": "Set a budget rule through the registered owner control, including the account currency.",
         "properties": {
           "method": {"const": "budget.setLimit"},
           "target": {"$ref": "base.json#/definitions/WorldAddress"},
@@ -98,7 +98,7 @@
       "required": ["table"]
     },
     "ReadAccountingParams": {
-      "description": "Only an explicit consumptionId requests consumption detail. With accountRef, includeAccountLimits requests the money and credits balances and rule versions. Other requests retain the original snapshot shape.",
+      "description": "Only an explicit consumptionId requests consumption detail. With accountRef, includeAccountLimits requests the money balance and rule version. Other requests retain the original snapshot shape.",
       "type": "object", "additionalProperties": false,
       "properties": {
         "scope": {"$ref": "base.json#/definitions/ScopeKind"},
@@ -129,7 +129,6 @@
         "accountWindows": {"$ref": "round.json#/definitions/BudgetSnapshot/properties/accountWindows"},
         "commitSequence": {"$ref": "round.json#/definitions/BudgetSnapshot/properties/commitSequence"},
         "accountMoney": {"$ref": "round.json#/definitions/LedgerBalance"},
-        "accountCredits": {"$ref": "round.json#/definitions/LedgerBalance"},
         "consumption": {"$ref": "#/definitions/ConsumptionDetail"}
       },
       "required": ["world", "accountWindows", "commitSequence"],
@@ -137,8 +136,7 @@
         "node": {"properties": {"node": {"properties": {"scope": {"properties": {"kind": {"const": "node"}}}}}}},
         "world": {"properties": {"world": {"properties": {"scope": {"properties": {"kind": {"const": "world"}}}}}}},
         "accountWindows": {"properties": {"accountWindows": {"items": {"properties": {"scope": {"properties": {"kind": {"const": "accountWindow"}}}}}}}},
-        "accountMoney": {"properties": {"accountMoney": {"properties": {"scope": {"properties": {"kind": {"const": "accountMoney"}}}}}}},
-        "accountCredits": {"properties": {"accountCredits": {"properties": {"scope": {"properties": {"kind": {"const": "accountCredits"}}}}}}}
+        "accountMoney": {"properties": {"accountMoney": {"properties": {"scope": {"properties": {"kind": {"const": "accountMoney"}}}}}}}
       }
     },
     "UsageQuote": {

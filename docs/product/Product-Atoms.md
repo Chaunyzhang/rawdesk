@@ -674,7 +674,7 @@ Status: Confirmed
 Horizon: Current
 Related: Atom-2, Atom-12, Atom-31, Atom-61
 Rationale: 架构塑形：活跃任务会话必须支持跨模型/跨 Harness 任务中途热切换与两种方式交接，且不由引擎程序化规定何时必须换新。
-Revision: 2026-12-10 老板定「原会话里直接换」：同一个 Agent、同一个账号、同一台执行机上只换模型、思考力度或权限模式，不走交接，在原会话里直接换，聊过的都还在；换 Harness、换 Agent、换账号仍走上面的交接。2026-12-10 老板把 12-07 的三种交接（原文、摘要、清空）改成一个选项：「就是是否携带上下文，就这么简单」「不带上下文就是默认有摘要这个，到时候上下文那个清空的话，我们单独做那个上下文的管理里面」。
+Revision: 2026-12-10 老板定「原会话里直接换」：同一个 Agent、同一个账号、同一台执行机上只换模型、思考力度或权限模式，不走交接，在原会话里直接换，聊过的都还在；换 Harness、换 Agent、手动换岗位账号仍走上面的交接。额度用完自动换账号见 Atom-86。2026-12-10 老板把 12-07 的三种交接（原文、摘要、清空）改成一个选项：「就是是否携带上下文，就这么简单」「不带上下文就是默认有摘要这个，到时候上下文那个清空的话，我们单独做那个上下文的管理里面」。
 
 ## Requirement-5 — 玻璃工位（续）
 
@@ -715,11 +715,12 @@ Rationale: 架构塑形：底层存储不能做成完全不可清除的单一不
 
 ### Atom-74
 
-Statement: Agent 干到一半，厂商的订阅额度用完了，这个 Agent 就停止。
+Statement: Agent 干到一半厂商额度用完，由 Agent 自己按厂商规则停下或报错；引擎不另加拦截。按 Atom-86 换号成功就继续，否则单子按派单回执排队，恢复后自动开工。
 Kind: State
 Belongs To: Requirement-1
 Status: Confirmed
 Related: Atom-3, Atom-63
+Rationale: 2026-12-12 老板原话：「权限分两层，一层是agent自带的完全访问等。一层是引擎的，引擎能做到的例如预算就是给agent发消息之前就掐断。不要把这两层混了，我们没有改任何agent本来的规则」。
 
 ## Requirement-7 — 内置浏览器与 Cookie 复用（续）
 
@@ -839,13 +840,14 @@ Rationale: 架构塑形：统一的 Agent 适配层不能只面向外部云厂�
 
 ### Atom-86
 
-Statement: 支持在同一台电脑上为同一家厂商配置并绑定多个订阅账号（多账号池），可按不同账号分别设置预算刹车（Atom-3），分给不同业务/岗位使用，或在某账号额度打满时切换账号继续运行。
+Statement: 默认选本机 Agent，无需先登记账号。多账号可选。Claude Code、Codex 可另加账号目录，分别记账和设预算。agy 切换共享登录，见 Atom-118。「额度用完自动换账号」是三家共用的开关，默认关。开启后，只有 Agent 明确报告额度用完才在本轮结束后换号。百分比估算、用量快照和普通 429 限流都不触发。按老板排的顺序在同一家里轮换，跳过已用完、未登录和已暂停的账号。下一轮优先接回原会话，接不上就开新会话。老板能看到岗位、原账号、新账号、原因和另开会话的情况。无号可换时按 Atom-74 排队。
+Revision: 2026-12-12 老板原话「1开关」。
 Kind: Behavior
 Belongs To: Requirement-1
 Status: Confirmed
 Horizon: Current
 Related: Atom-2, Atom-3, Atom-65, Atom-74
-Rationale: 架构塑形：不能假设「每台电脑每家厂商只有 1 个全局默认登录态」；适配器必须支持账号级凭证/配置隔离与绑定。
+Rationale: 由老板决定是否轮换同一家 Agent 的账号，平台不自行更换厂商。
 
 ### Atom-87
 
@@ -1041,12 +1043,12 @@ Related: Atom-5, Atom-43, Atom-64
 
 ### Atom-105
 
-Statement: RawDesk 不做 Harness，不自己直接调模型。它通过官方程序接口启动厂商自己的 Harness：Claude Code 走 Agent SDK，Codex 走 `codex app-server`，Antigravity 走 `agy acp`。订阅账号的登录和额度都留在厂商自己的命令行里，用户不是用订阅账号登录 RawDesk，RawDesk 也不经手账号登录。
+Statement: RawDesk 不做 Harness，不自己直接调模型。Claude Code 走 Agent SDK，Codex 走 `codex app-server`，Antigravity 走 `agy acp`。默认用本机 Agent 现有的登录；没登录时可以在 RawDesk 里点登录，走 Agent 官方的登录流程。Claude Code 和 Codex 可走浏览器登录，Codex 也可用设备码，agy 保留终端登录。非 macOS 上只为查询 Claude 额度重置券，驱动临时读取所选目录的 OAuth 令牌并请求官方用量接口，不保存、不转发令牌。
 Kind: Rule
 Belongs To: Product Core
 Status: Confirmed
 Related: Atom-2, Atom-86
-Rationale: 2026-12-01 老板纠正：评审把「第三方产品向用户提供 claude.ai 登录」套到 RawDesk 上，我也跟着混了。RawDesk 是在本机启动用户已登录的官方工具，不是另做一个用订阅账号登录的产品。
+Rationale: 2026-12-12 老板确认对照 T3 Code 和 Orca 的六项做法：「6点感觉他们做的没问题啊」。关于重置券的读取，老板原话：「啥玩意原则，有借口不用不傻逼吗」。
 
 ## Current Minimum Complete Outcome — 验收方式
 
@@ -1072,7 +1074,7 @@ Related: Atom-5, Atom-104
 
 ### Atom-108
 
-Statement: 用量、额度和预算的计量方法，学现有成熟实现（旧 RawDesk 的统计页、开源的额度统计项目），由我们自己重写，不再拿来问老板。
+Statement: 用量、额度和预算的计量方法，学现有成熟实现（旧 RawDesk 的统计页、开源的额度统计项目），由我们自己重写，不再拿来问老板。 空闲时也查额度：Claude 用 SDK `get_usage`，Codex 用 `account/rateLimits/read`，agy 用 `usage --json`。额度快照与实际消费、预算预留分开。
 Kind: Rule
 Belongs To: Requirement-8
 Status: Confirmed
@@ -1112,7 +1114,7 @@ Related: Atom-4, Atom-46, Atom-61
 
 ### Atom-112
 
-Statement: 厂商命令行的登录失效时（Paperclip 社区反映 Claude 订阅登录长跑约 8 小时会失效），这个 Agent 停下，引擎发一条系统提醒，说明哪个 Agent 需要重新登录；这条提醒不进「找老板的事」，重新登录后自动消失（2026-12-06 老板定「找老板的事」只放 Agent 发的卡）。老板在厂商命令行里重新登录后接着做。API key 本来就支持（Atom-65），可以作为备选。
+Statement: 每次直接问本机 Agent，展示本次登录和额度状态、来源和时间；查不到显示未知。自动定期刷新，异常或未登录时缩短到 30 秒，也能手动重新查找。Agent 实际报登录失效时发系统提醒，不进「找老板的事」。下一次探测显示已登录就解除提醒，不要求原账号身份证据、原会话或手动「继续」。
 Kind: State
 Belongs To: Requirement-1
 Status: Confirmed
@@ -1172,7 +1174,9 @@ Related: Atom-38, Atom-92, Atom-109
 
 ### Atom-118
 
-Statement: macOS 上 agy 的登录信息只存在钥匙串的一个条目里，后登的账号会覆盖前一个。RawDesk 不碰登录凭据，一台 Mac 上 agy 只绑一个订阅账号；要用别的账号，用另一台配对的电脑或改用 API key。由 RawDesk 替换钥匙串条目的做法以后再做。老板原话：「先按A定，B以后再做也行。」
+Statement: 照 Orca 保存多个 agy 订阅账号。老板在 agy 登录后点「保存当前账号」。添加下一个时先在 agy 登出，再登录、保存。切换时写入 agy 当前使用的钥匙串条目或凭据文件，并重新查询、核对登录。保存的登录放在实例数据目录，仅本用户可读写，删除账号时一并删除，不能删除当前账号。
+一台机器同一时间只有一份 agy 登录。新会话用选中的账号，运行中的会话保持原账号直到重启。不能让两个新会话各自绑定不同账号，额度不合并。按 Atom-86 自动切换须等本机所有 agy 轮次都结束。
+Revision: 2026-12-12 老板原话「2跟orca」，推翻 2026-12-01「先按A定，B以后再做也行」的决定。
 Kind: Rule
 Belongs To: Requirement-8
 Status: Confirmed
@@ -1245,7 +1249,7 @@ Kind: Capability
 Belongs To: Capability — 多机统一调度
 Status: Confirmed
 Related: Atom-18, Atom-24, Atom-40, Atom-91, Atom-118, Atom-124
-Rationale: 2026-12-02 定；2026-12-03 老板改定云服务器部分：「就只有云服务器那边，我觉得可以后面做。」模型推理在厂商云端，执行机贡献的是官方程序常驻、工具执行（编译、测试、浏览器）和工作目录。官方程序在执行机上由老板自己登录，RawDesk 不搬登录凭据（Atom-118）；开轮先在主机预留预算，审批仍回主机由老板决定，连接断开时按既有规则不执行。哪两台机器配对仍只由老板定（Atom-91）。
+Rationale: 2026-12-02 定；2026-12-03 老板改定云服务器部分：「就只有云服务器那边，我觉得可以后面做。」模型推理在厂商云端，执行机贡献的是官方程序常驻、工具执行（编译、测试、浏览器）和工作目录。官方程序在执行机上由老板自己登录，保存的 agy 登录留在执行机本地（Atom-118）；开轮先在主机预留预算，审批仍回主机由老板决定，连接断开时按既有规则不执行。哪两台机器配对仍只由老板定（Atom-91）。
 
 ### Atom-126
 
@@ -1269,12 +1273,12 @@ Rationale: 2026-12-06 定。界面、给 Agent 看的说明、系统消息和文
 
 ### Atom-128
 
-Statement: 岗位干活的 Agent 不加载老板个人的规则、记忆、插件和全局 MCP 工具。Claude Code 和 agy 沿用老板现有的登录，不用再登。Codex 的个人配置和登录在官方程序的同一个目录里，没法只关个人配置、保留登录，所以单独给它一个目录：老板在 RawDesk 里点登录，走 Codex 官方页面登一次，额度和老板自己用的是同一份。老板原话：「单独目录登一次」。
+Statement: 岗位干活的 Agent 直接用这台电脑上它自己的登录和配置，跟老板在终端里用的是同一份。Claude Code 用 `~/.claude`，Codex 用 `~/.codex`（宿主已设 `CODEX_HOME` 时沿用它），agy 用它自己的默认目录。老板已经登过的 Agent 在 RawDesk 里不用再登。Claude Code 和 Codex 可另选账号目录，agy 按 Atom-118 切换本机共享登录。启动和重新查找时读取登录 shell 的 PATH，发现和工作会话共用，失败沿用原环境。做法照 T3 Code 和 Orca。老板原话：「这不合理，完全删掉以前的方案，学习 t3 和 orca」。
 Kind: Rule
 Belongs To: Product Core
 Status: Confirmed
 Related: Atom-105, Atom-118
-Rationale: 2026-12-06 定。起因是桌面端 issue #17：主体是 Agent，岗位选了 Agent 就用它自己的登录，不要先登记账号，配置目录由引擎定。研发查证（依据官方文档和帮助说明，尚未真登录验证）：Claude Code 用空设置来源、只带岗位 MCP、关自动记忆即可隔开个人配置；agy 沿用这台电脑的订阅目录，另给私有主目录并关默认自定义；Codex 的 app-server 不接受忽略用户配置的参数，`-c` 只能逐项覆盖，个人规则文件关不掉。老板在「单独目录登一次」和「沿用现有登录、带上个人规则和设置」之间选了前者。登录只经官方程序，RawDesk 仍不读、不复制、不存登录凭据（Atom-105）。
+Rationale: 2026-12-12 定。新实例把本机已登录的 Codex 显示成未登录，老板推翻了 2026-12-06「单独目录登一次」和岗位不加载老板个人规则、记忆、插件和全局 MCP 的隔离方案。T3 Code 和 Orca 默认沿用本机登录和配置，另选账号才指定目录，Claude 正式会话加载用户、项目和本地设置。老板自己的 MCP 照常加载，RawDesk 在上面叠加 `rawdesk` 工具服务和岗位选用的 MCP，同名由 Agent 自己合并。权限分两层。Agent 自带的权限模式按官方参数透传，参数与个人设置的优先级由 Agent 决定，RawDesk 不改它的规则。引擎在给 Agent 发消息前独立检查预算等约束，超限就停止派送。
 
 ## Requirement-3 — 链接关系和 RAW（续）
 

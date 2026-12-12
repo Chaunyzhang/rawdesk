@@ -42,7 +42,7 @@ export function checkHarnessCaller(
   request: HarnessRequest, caller: AuthenticatedCaller & { session?: SessionToken },
 ): ErrorCode | undefined {
   const { target } = request;
-  if (request.method === 'agents.login' && caller.principal !== 'owner') return 'ACCESS_DENIED';
+  if (['agents.login', 'agents.configureAccounts', 'agents.accountSettings'].includes(request.method) && caller.principal !== 'owner') return 'ACCESS_DENIED';
   if (caller.principal === 'owner') {
     if (!sameInstance(caller.source, target)) return 'INSTANCE_MISMATCH';
   } else {

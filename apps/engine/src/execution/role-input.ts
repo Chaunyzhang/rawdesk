@@ -71,7 +71,7 @@ export type RoleInput = ReturnType<typeof settingsFor>;
 // connection after commit, before handing the new session its first input.
 export function prepareRoleSession(db: DatabaseSync, tx: WriteTransaction, role: RoleAddress, input: RoleInput,
   account: Omit<OccupantSettings, 'sessionId' | 'scope' | 'worldId' | 'scopeId' | 'relationVersion' | 'settingsVersion'>,
-  options: { hotReload?: boolean; reopen?: boolean; resumeRefused?: boolean; explicitSelection?: boolean; selectedModel?: string } = {}) {
+  options: { hotReload?: boolean; automaticAccountChange?: boolean; reopen?: boolean; resumeRefused?: boolean; explicitSelection?: boolean; selectedModel?: string } = {}) {
   const seat = organizationObject(tx, { kind: 'role', id: role.roleId });
   if (!seat || seat.archived) return;
   const seatScope = seatExecutionScope(tx, role);

@@ -1581,7 +1581,37 @@ pub struct AgentLoginParams {
     pub agent: AgentRef,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_code: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flow_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub login_ref: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentLoginFlow {
+    pub flow_id: String,
+
+    pub status: Status,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Completed,
+
+    Failed,
+
+    Pending,
 }
 
 /// Run directly in the owner's interactive terminal on this execution instance. No login
@@ -1725,10 +1755,19 @@ pub struct AgentLoginStatus {
 
     pub auth_mode: AuthMode,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+
     pub login_ref: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placements: Option<Vec<Placement>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reset_credits: Option<AgentResetCredits>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<HashMap<String, String>>,
 
     pub state: AccountState,
 }
@@ -1738,6 +1777,46 @@ pub struct Placement {
     pub role: RoleAddress,
 
     pub scope: ExecutionScope,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentResetCredits {
+    pub available_count: i64,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_credit_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_expires_at: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<OptionElement>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OptionElement {
+    pub available_count: i64,
+
+    pub credit_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+
+    pub kind: OptionKind,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OptionKind {
+    Fable,
+
+    Full,
+
+    Session,
+
+    Weekly,
 }
 
 /// The Agent's model list for the default login on this device. unavailable carries no
@@ -1943,4 +2022,93 @@ pub enum Source {
     SuspectedIdentityChange,
 
     Unavailable,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSettingsChange {
+    pub action: Action,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub driver_id: Option<DriverId>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ids: Option<Vec<String>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paused: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Action {
+    Automatic,
+
+    #[serde(rename = "deleteAgy")]
+    DeleteAgy,
+
+    Order,
+
+    Pause,
+
+    #[serde(rename = "saveAgy")]
+    SaveAgy,
+
+    #[serde(rename = "selectAgy")]
+    SelectAgy,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DriverId {
+    Agy,
+
+    Claude,
+
+    Codex,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSettings {
+    pub accounts: Vec<SwitchAccount>,
+
+    pub automatic_account_switching: bool,
+}
+
+/// For Claude and Codex id is agents.list loginRef. Saved agy ids select one shared login.
+/// Usage carries its own observation time.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwitchAccount {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config_ref: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current: Option<bool>,
+
+    pub driver_id: DriverId,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+
+    pub id: String,
+
+    pub paused: bool,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<AccountState>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AgentLoginResult {
+    AgentLoginLaunch(AgentLoginLaunch),
+    AgentLoginFlow(AgentLoginFlow),
 }

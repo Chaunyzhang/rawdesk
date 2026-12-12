@@ -13,7 +13,6 @@ interface Declaration {
   sharedHost?: boolean;
   coldStartSerialization?: boolean;
   singleDeviceSubscription?: boolean;
-  boundUsageProbe?: boolean;
   scriptEntryWithNode?: boolean;
   sharedSessionRecovery?: boolean;
   sharedEngineContinuation?: boolean;

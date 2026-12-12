@@ -1,18 +1,18 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync } from 'node:fs';
 import { dirname, extname, join } from 'node:path';
 // @ts-expect-error The build script is plain ESM.
 import { testFixture } from '../../../../scripts/build.mjs';
 
-const vendor = readFileSync(new URL('discovery-vendor.cjs', import.meta.url), 'utf8');
+const vendor = new URL('discovery-vendor.cjs', import.meta.url);
 export function fakeAgent(file: string, _root: string) {
   mkdirSync(dirname(file), { recursive: true });
   if (process.platform !== 'win32') {
-    writeFileSync(file, '#!' + process.execPath + '\n' + vendor, { mode: 0o700 });
+    symlinkSync(vendor, file);
     return;
   }
   const ext = extname(file);
   copyFileSync(testFixture('vendor.exe'), file);
-  writeFileSync((ext ? file.slice(0, -ext.length) : file) + '.cjs', vendor);
+  copyFileSync(vendor, (ext ? file.slice(0, -ext.length) : file) + '.cjs');
 }
 
 // Each fake vendor and its status host writes its own PID before serving a request.

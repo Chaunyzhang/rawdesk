@@ -69,7 +69,7 @@ async function publish(servers?: readonly RoleMcpServer[]) {
   }
 }
 
-it('hands Claude rawdesk and exactly the chosen servers in one setMcpServers, with no settings or other MCP config read', async () => {
+it('adds rawdesk and the chosen servers in one setMcpServers alongside Claude settings', async () => {
   const { asked, args } = await publish([
     { name: 'notes', transport: 'stdio', command: '/fixture/notes-mcp', args: ['--serve'], env: { NOTES_TOKEN: 'test-value-1' } },
     { name: 'tracker', transport: 'http', url: 'https://tracker.invalid/mcp', headers: { Authorization: 'test-value-2' } },
@@ -79,8 +79,8 @@ it('hands Claude rawdesk and exactly the chosen servers in one setMcpServers, wi
     tracker: { type: 'http', url: 'https://tracker.invalid/mcp', headers: { Authorization: 'test-value-2' } },
     rawdesk: { type: 'http', url: 'http://127.0.0.1:1234/mcp' },
   } }]);
-  expect(args).toContain('--strict-mcp-config');
-  expect(args).toContain('--setting-sources=');
+  expect(args).not.toContain('--strict-mcp-config');
+  expect(args).toContain('--setting-sources=user,project,local');
   // The values go to the CLI on its input, never on its command line or in the launch record.
   expect(JSON.stringify(args)).not.toContain('test-value');
 });

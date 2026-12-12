@@ -191,9 +191,9 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
     permissionMode,
     ...(permissionMode === 'bypassPermissions' && { allowDangerouslySkipPermissions: true }),
     systemPrompt: { type: 'preset', preset: 'claude_code', append: config.systemPrompt },
-    tools: { type: 'preset', preset: 'claude_code' }, disallowedTools: ['AskUserQuestion'], mcpServers: {}, strictMcpConfig: true, settingSources: [],
+    tools: { type: 'preset', preset: 'claude_code' }, disallowedTools: ['AskUserQuestion'], settingSources: ['user', 'project', 'local'],
     ...(config.plugins?.length && { plugins: [...config.plugins] }),
-    settings: { autoMemoryEnabled: false }, includePartialMessages: true,
+    includePartialMessages: true,
     ...(maxBudgetUsd !== undefined && { maxBudgetUsd }),
     extraArgs: { 'system-prompt-snapshot': 'off', 'replay-user-messages': null },
     canUseTool: (tool, args, ctx) => callbacks.permission({
@@ -248,8 +248,7 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
     },
     stopTask: (id: string) => sdk.stopTask(id),
     async interrupt() { await sdk.interrupt(); },
-    // The role's chosen servers go in the same call, next to rawdesk. strictMcpConfig and settingSources: [] keep every
-    // other server out. A chosen server that fails to connect does not stop the round; the init message reports it.
+    // Claude merges these session servers with its own configured servers.
     async publishRawdeskMcp(url: string, servers: readonly RoleMcpServer[] = []): Promise<void> {
       await sdk.initializationResult();
       const chosen = Object.fromEntries(servers.map((server): [string, McpServerConfig] => [server.name, server.transport === 'stdio'

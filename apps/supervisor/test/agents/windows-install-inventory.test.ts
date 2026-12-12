@@ -25,7 +25,7 @@ it.each([true, false])('keeps one Windows installation and its original login re
       const agent: LocalAgent = { executable: alternate ? executable.toUpperCase() : executable,
         configDir: alternate ? configDir.toLowerCase() + '\\' : configDir, state: 'unknown', name: 'Claude Code',
         version: '1', driverVersion: 'driver', registration: { driverId: 'claude', authMode: 'subscription', execution, configRef: 'scan-' + scans } };
-      return [{ agent, subject: undefined, loginObservation: undefined, balance: undefined, windowIds: undefined }];
+      return [{ agent, subject: undefined, balance: undefined, windowIds: undefined }];
     });
     const key = manual ? 'OriginalKey' : 'scan-1';
     expect((await inventory.list()).agents[0]!.registration.configRef).toBe(key);
@@ -56,7 +56,7 @@ it('reuses the Windows discovery key after an intervening empty scan', async () 
     const alternate = { ...agent, configDir: agent.configDir.toUpperCase() + '\\', registration: { ...registration, configRef: 'variant' } };
     const scans = [[agent], [], [alternate]];
     const inventory = startAgentInventory(root, root, execution, stop.signal, async () => scans.shift()!.map(agent =>
-      ({ agent, subject: undefined, loginObservation: undefined, balance: undefined, windowIds: undefined })));
+      ({ agent, subject: undefined, balance: undefined, windowIds: undefined })));
     expect((await inventory.list()).agents[0]?.registration.configRef).toBe('first');
     expect((await inventory.rescan()).agents).toEqual([]);
     expect((await inventory.rescan()).agents[0]?.registration.configRef).toBe('first');

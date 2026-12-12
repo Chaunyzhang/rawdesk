@@ -18,6 +18,7 @@ import { currentRef } from '@rawdesk/occupancy/attempt';
 import { occupancyStatus } from '../execution/wake.js';
 import { mcpServersRef } from '../execution/role-mcp.js';
 import { publicAccountRecovery } from '../execution/account-recovery.js';
+import { roundDeliveryRef } from '@rawdesk/conversations/delivery';
 import { workViews } from '@rawdesk/command-runtime/assignment-commands';
 import { readApprovalCard } from '@rawdesk/command-runtime/managed-action';
 import type { AuthenticatedCaller, TransactionReader } from '@rawdesk/command-runtime/ports';
@@ -549,6 +550,10 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string; in
             }
             const grants = access(query.caller, query.trustedOwner);
             const local = { ...query.request, params: { assignmentId: id } } as WorkRequest<'assignments.read'>;
+            if (assignment?.offeredTo) {
+              const ref = roundDeliveryRef(assignment.origin.messageId, assignment.offeredTo);
+              append(page, byKey.get(ref.domain, ref.id));
+            }
             const view = workViews(page, source => workRecordId(db, source, grants))['assignments.read'](local);
             return original ? { ...view, remoteOriginal: original, ...assignmentAttachments(db, world, query.caller, original) } :
               { ...view, ...executionAttachments(db, world, query.caller, id) };

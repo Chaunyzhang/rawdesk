@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect } from 'vitest';
+import { expect, onTestFinished, vi } from 'vitest';
 import type { WorldAddress, InstanceAddress, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { Host } from '../../src/host-session.js';
 
@@ -201,7 +201,7 @@ export async function proveAccountAdmission(f: Fixture, release: (host: Host) =>
   unlinkSync(join(dir, 'hold-rates'));
   await until(async () => {
     const ledger = await f.query('budget.read', f.world, { ...f.scope, accountRef: f.accountRef, includeAccountLimits: true });
-    expect(ledger.accountCredits?.scope.currency).toBe('CREDIT');
+    expect(ledger).not.toHaveProperty('accountCredits');
     expect((await status(a)).account.state).toBe('exhausted');
   });
   await registerAgain();
@@ -210,70 +210,43 @@ export async function proveAccountAdmission(f: Fixture, release: (host: Host) =>
   await until(async () => expect((await status(a)).account.state).toBe('exhausted'));
   expect((await status(b)).account.accountRef).toBe(other);
   await mail(a, 'credit-mail');
-  await until(async () => expect((await status(a)).pendingWakeId).toBe('credit-mail'));
-  await assertQueuedWithoutAttempt('credit-mail');
-  const limit = { scope: { kind: 'accountCredits', scopeId: f.accountRef, currency: 'CREDIT' }, limit: 1000000, creditsEnabled: true };
-  await f.authorise('budget.setLimit', 'budget.limit:accountCredits:' + f.accountRef, { limit }, 0);
   const credited = await done(a, 'credit-mail');
   const after = (await status(a)).session;
   expect(after.vendorSessionId).toBe(before.vendorSessionId);
   expect(f.roundRuntime(credited.round.attemptId)?.accountConfigVersion).toBe('1');
   const ledger = await f.query('budget.read', f.world, { ...f.scope, accountRef: f.accountRef, includeAccountLimits: true,
     consumptionId: 'round/' + credited.round.attemptId });
-  expect(ledger.accountCredits).toMatchObject({ creditsEnabled: true, limit: 1000000 });
+  expect(ledger).not.toHaveProperty('accountCredits');
+  expect(ledger.consumption.postings).toContainEqual(expect.objectContaining({
+    scope: { kind: 'accountMoney', scopeId: f.accountRef, currency: 'USD' }, amount: 17, kind: 'used' }));
   expect(ledger.consumption.accountRef).toBe(f.accountRef);
-  // An official login failure arrives on this account's bound app-server.
-  writeFileSync(join(dir, 'fixture-login'), '');
   await mail(b, 'other-still-works'); await done(b, 'other-still-works');
-  await mail(a, 'after-login');
-  await until(async () => expect((await status(a)).state).toBe('needsOfficialLogin'));
-  await assertQueuedWithoutAttempt('after-login');
-  const loginNotice = (await f.query('system.messages', f.world, {})).messages
-    .find((m: any) => m.kind === 'execution.ACCOUNT_LOGIN_REQUIRED');
-  expect(loginNotice).toMatchObject({ state: 'active', sourceRole: a,
-    body: '事项协调 用的 Codex 需要重新登录，登录后自动恢复。', details: { accountRef: f.accountRef } });
   const businessBudget = (amount: number, version: number) => f.authorise('budget.setLimit', `budget.limit:node:${f.scope.scopeId}`,
     { limit: { scope: { kind: 'node', scopeId: f.scope.scopeId, currency: 'USD' }, limit: amount } }, version);
   await businessBudget(0, 0);
-  unlinkSync(join(dir, 'fixture-login'));
-  writeFileSync(join(dir, 'fixture-status'), JSON.stringify({ rateLimits: {} }));
-  expect(await f.cmd('occupancy.resume', a, {}, 0)).toMatchObject({ status: 'applied' });
-  await until(async () => expect(await status(a)).toMatchObject({ state: 'rechecking',
-    account: { state: 'available' }, pendingWakeId: 'after-login' }));
-  await assertQueuedWithoutAttempt('after-login');
+  await mail(a, 'budget-held');
+  await until(() => assertQueuedWithoutAttempt('budget-held'));
   await businessBudget(1000, 1);
-  const recovered = await done(a, 'after-login');
+  const recovered = await done(a, 'budget-held');
   const recoveredLedger = await f.query('budget.read', f.world, { ...f.scope, accountRef: f.accountRef,
     consumptionId: 'round/' + recovered.round.attemptId });
   expect(recoveredLedger.consumption.accountRef).toBe(f.accountRef);
   expect((await status(a)).pendingWakeId).toBeUndefined();
-  const clearedNotice = (await f.query('system.messages', f.world, {})).messages
-    .find((m: any) => m.kind === 'execution.ACCOUNT_LOGIN_REQUIRED');
-  expect(clearedNotice?.state).toBe('cleared');
-  await f.authorise('budget.setLimit', 'budget.limit:accountCredits:' + f.accountRef,
-    { limit: { ...limit, creditsEnabled: false } }, 1);
   writeFileSync(join(dir, 'fixture-next-status'), JSON.stringify(sample));
   await mail(a, 'sample-new-quota'); await done(a, 'sample-new-quota');
   await until(async () => expect((await status(a)).account.state).toBe('exhausted'));
-  await mail(a, 'after-quota');
-  await until(async () => expect((await status(a)).pendingWakeId).toBe('after-quota'));
-  await assertQueuedWithoutAttempt('after-quota');
   const deadSession = (await status(a)).session;
   const oldHost = [...f.hosts.values()].find(host => host.seat.role.roleId === a.roleId)!;
   await release(oldHost);
   unlinkSync(join(dir, 'fixture-status'));
-  expect(await f.cmd('occupancy.resume', a, {}, 1)).toMatchObject({ status: 'applied' });
+  await mail(a, 'after-quota');
   const normal = await done(a, 'after-quota');
   expect((await status(a)).session).toMatchObject({ vendorSessionId: deadSession.vendorSessionId,
     vendorConnectionGeneration: deadSession.vendorConnectionGeneration + 1 });
-  const frames = publicFixture(f).lines('account/codex-protocol');
-  const coldRead = frames.find(r => r.method === 'account/read' && !r.attached);
-  expect(coldRead).toBeDefined();
-  expect(frames.filter(r => r.pid === coldRead.pid).map(r => r.method)).toEqual(['initialize','initialized','account/read','account/rateLimits/read']);
   const normalLedger = await f.query('budget.read', f.world, { ...f.scope, accountRef: f.accountRef, includeAccountLimits: true,
     consumptionId: 'round/' + normal.round.attemptId });
   expect(normalLedger.consumption.accountRef).toBe(f.accountRef);
-  expect(normalLedger.accountCredits).toMatchObject({ creditsEnabled: false, reserved: 0 });
+  expect(normalLedger).not.toHaveProperty('accountCredits');
   const activeSession = (await status(a)).session;
   const activeToken = publicFixture(f).token(a);
   await mail(a, 'same-binding');
@@ -317,8 +290,11 @@ export async function proveVendorRecovery(f: Fixture, driver: string, release: (
   const status = () => f.query('occupancy.recoveryStatus', target, {});
   const set = (key: string, contents: string) => writeFileSync(join(dir, key), contents);
   const agy = driver === 'agy';
-  const agyHome = join(f.root, 'agent-homes', 'agy');
+  const agyHome = join(f.root, 'owner');
   if (agy) {
+    vi.stubEnv('HOME', agyHome);
+    vi.stubEnv('USERPROFILE', agyHome);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     mkdirSync(agyHome, { recursive: true });
     writeFileSync(join(agyHome, 'usage.json'), readFileSync(new URL('../../../../fixtures/provider-streams/agy/quota.json', import.meta.url), 'utf8'));
   }
