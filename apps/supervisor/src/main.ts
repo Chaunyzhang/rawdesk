@@ -1,4 +1,5 @@
 import { startAgentInventory } from './agent-inventory.js';
+import { refreshLoginShell } from './login-shell.js';
 import { randomBytes } from 'node:crypto';
 import { existsSync, realpathSync, unwatchFile, watchFile } from 'node:fs';
 import { homedir } from 'node:os';
@@ -43,6 +44,7 @@ if ([process.env.RAWDESK_INSTANCE_ID, process.env.RAWDESK_INSTANCE].some(id => i
   throw localFailure('INSTANCE_MISMATCH');
 }
 const endpoint = { instanceId, instanceRoot };
+await refreshLoginShell();
 const versionRoot = process.cwd();
 const key = randomBytes(32).toString('hex');
 const runtimeReady = Promise.withResolvers<Pick<RuntimeSupervisor, 'handle' | 'status' | 'restartDesktop'>>();

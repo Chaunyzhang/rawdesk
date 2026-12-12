@@ -27,7 +27,6 @@ import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { BrokerNotConnected, broker, failure, holder, type deliveryStore } from './broker.js';
 import type { LiveControl } from './round-control.js';
-import { resumeAccountCommand } from './account-recovery.js';
 import { put } from './wake.js';
 import { fault } from '@rawdesk/diagnostics/log';
 
@@ -197,8 +196,7 @@ export function workCommands(deps: {
   }
   const handlers = new Map<string, (command: WireCommandEnvelope, caller: AuthenticatedCaller) => Promise<Receipt>>();
   for (const [method, handler] of mutations) {
-    const run = method === 'occupancy.resume' ? resumeAccountCommand(handler) : handler;
-    const performCommand = (command: WireCommandEnvelope, caller: AuthenticatedCaller) => perform(run, command, caller);
+    const performCommand = (command: WireCommandEnvelope, caller: AuthenticatedCaller) => perform(handler, command, caller);
     handlers.set(method, method === 'assignments.deliver' ? track(performCommand) : performCommand);
   }
   handlers.set('occupancy.stopSubagent', track(async (command, caller) => {

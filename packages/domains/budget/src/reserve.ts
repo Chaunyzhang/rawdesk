@@ -204,10 +204,6 @@ export function reserve(tx: BudgetReader, input: ReservationInput, account: Admi
   const status = account.status;
   if (status && status.accountRef !== binding.accountRef) throw budgetConflict('budget.accountRef');
   const useCredits = !running && account.authMode !== 'apiKey' && status?.ordinaryUsageAllowed === false;
-  if (!running && (status?.state === 'loginRequired' || (status?.state === 'exhausted' && !useCredits) ||
-      (status?.state === 'cooldown' && (status.retryAtMs === undefined || status.retryAtMs > Date.now())))) {
-    return { admitted: false as const, exhausted: [], accountState: status, changes };
-  }
   const ids = new Set(windows.map(w => w.windowId));
   if (ids.size !== windows.length || !isDeepStrictEqual([...ids].sort(), [...binding.accountWindowIds].sort())) {
     throw budgetConflict('budget.reservation.accountWindows');

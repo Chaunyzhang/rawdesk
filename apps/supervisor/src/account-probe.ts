@@ -1,4 +1,4 @@
-import { hostSystemEnvironment, vendorDescendants } from './host-platform.js';
+import { hostSystemEnvironment } from './host-platform.js';
 import * as driverDeclarationMod from './driver-declaration.js';
 import * as probeProcess from './probe-process.js';
 import { join } from 'node:path';
@@ -7,7 +7,7 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { sameWorld, sameInstance } from '@rawdesk/contracts/devices';
 import type { InstanceAddress, WorldAddress } from '@rawdesk/contracts/base';
-import { loginObservationFor, type AccountProbeResult, type AgentModel, type AgentPermissionMode, type RegisteredAccount } from '@rawdesk/contracts/harness';
+import { type AccountProbeResult, type AgentModel, type AgentPermissionMode, type RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { TreeRef, VendorRoundRef } from '@rawdesk/contracts/driver';
 import * as processIdentity from '@rawdesk/process-platform/process-identity';
 import * as control from './control.js';
@@ -16,11 +16,11 @@ import { ColdStarts, directoryIdentity, subscriptionDirectory } from './cold-sta
 import { readRecord, readLaunch, recordedIdentity } from './inventory.js';
 
 export async function installedAccountStatus(instanceRoot: string, versionRoot: string, config: {
-  driverId: string; accountRef: string; executable: string; configDir: string;
+  driverId: string; accountRef: string; version?: string; executable: string; configDir: string;
 }, signal?: AbortSignal, home = homedir()) {
   const stdout = await probeProcess.probeOutput(process.execPath,
     [join(versionRoot, 'bin/driver-host.js'), '--account-status', JSON.stringify(config)],
-    { cwd: instanceRoot, env: { ...hostSystemEnvironment(), PATH: process.env.PATH, HOME: home, USERPROFILE: home }, signal, timeout: 7500 });
+    { cwd: instanceRoot, env: { ...hostSystemEnvironment(), PATH: process.env.PATH, HOME: home, USERPROFILE: home }, signal, timeout: config.driverId === 'claude' ? 17500 : 7500 });
   return JSON.parse(stdout) as AccountProbeResult | null;
 }
 
@@ -43,7 +43,7 @@ export async function installedModels(instanceRoot: string, versionRoot: string,
   return gate.withProbe(config.configDir, config.driverId, run, signal);
 }
 
-type Probe = { account: RegisteredAccount; tree: TreeRef; session: VendorRoundRef; recovery?: boolean; liveProbe?: boolean };
+type Probe = { account: RegisteredAccount; tree: TreeRef; session: VendorRoundRef };
 export async function probeHostAccount(instanceRoot: string, versionRoot: string, hosts: Map<string, Host>, probe: Probe, signal: AbortSignal, remote?: WorldAddress) {
   const { account, tree, session } = probe;
   const host = hosts.get(tree.launchId);
@@ -53,8 +53,6 @@ export async function probeHostAccount(instanceRoot: string, versionRoot: string
   const entry = await readLaunch(instanceRoot, tree.launchId);
   if (!entry?.proxy || !entry.agent || !equal(entry.tree, tree) || !equal(entry.execution, execution) || (remote && !sameInstance(entry.controller, remote))) return;
   const processes = await processIdentity.readProcessSnapshot(versionRoot);
-  const alive = (p: NonNullable<typeof entry.agent>) => processes.has(p.pid) && processIdentity.sameProcess(processes.get(p.pid)!, p);
-  const treeExited = !alive(entry.agent) && !alive(entry.proxy);
   const current = () => host && hosts.get(tree.launchId) === host && !host.closing && host.verified && !signal.aborted;
   let sample: (AccountProbeResult & Record<string, unknown>) | undefined;
   const installed = await readRecord<{ accounts?: Record<string, { executable: string; configDir: string; driverId: string; authMode?: string }> }>(
@@ -71,63 +69,40 @@ export async function probeHostAccount(instanceRoot: string, versionRoot: string
   }
   let vendorConnectionGeneration: number | undefined;
   const checkpointPath = join(instanceRoot, 'trees', tree.launchId, 'driver.json');
-  if (treeExited && probe.recovery) {
-    const checkpoint = await readRecord<{ tree: TreeRef; vendorSessionId: string; vendorConnectionGeneration: number;
-      resumableSession?: string; admission?: { permit: { binding: Host['open']['permit']['binding'] } } }>(
-      checkpointPath);
-    const binding = checkpoint?.admission?.permit.binding;
-    if (!checkpoint || !equal(checkpoint.tree, tree) || !equal(binding?.round, session.round) ||
-        binding?.accountRef !== account.accountRef || binding.accountConfigVersion !== configVersion ||
-        !equal(binding.execution, execution) || checkpoint.vendorSessionId !== session.vendorSessionId ||
-        checkpoint.vendorConnectionGeneration !== session.vendorConnectionGeneration ||
-        vendorDescendants(processes, entry.proxy, entry.agent).length) return;
-    const cfg = { driverId, accountRef: account.accountRef, executable: profile.executable, configDir: profile.configDir };
-    const reading = await installedAccountStatus(instanceRoot, versionRoot, cfg, signal);
-    if (!reading) return;
-    vendorConnectionGeneration = checkpoint.vendorConnectionGeneration;
-    sample = { ...reading, resumable: checkpoint.resumableSession === session.vendorSessionId };
-  } else {
-    if (!probe.liveProbe || !host || !current() || !equal(host.tree, tree) || !equal(host.open.permit.binding.round, session.round) ||
-        host.open.permit.binding.accountRef !== account.accountRef || host.open.permit.binding.accountConfigVersion !== configVersion ||
-        !equal(host.open.permit.binding.execution, execution)) return;
-    const challenge = { kind: 'tree.challenge' as const, tree, challenge: randomUUID(), header: { ...host.header, requestId: randomUUID() } };
-    const reply = await control.challengeTree(entry.controlSocket, challenge);
-    const verified = processIdentity.verifyTreeIdentity(processes, recordedIdentity(entry), challenge, reply);
-    if (!verified?.agent || !equal(verified.activeRound, session.round) || !current()) return;
-    const id = randomUUID();
-    sample = await new Promise<Record<string, unknown> | undefined>(resolve => {
-      function finish(result?: Record<string, unknown>) {
-        clearTimeout(timer);
-        host!.child.off('message', receive).off('exit', closed).off('carrierChanged', closed).off('disconnect', closed);
-        signal.removeEventListener('abort', closed);
-        resolve(result);
-      }
-      function closed() { finish(); }
-      function receive(message: { id: string; method: string; result?: Record<string, unknown> }) {
-        if (message.id === id && message.method === 'accountProbed') finish(message.result);
-      }
-      const timer = setTimeout(closed, 6000).unref();
-      host.child.on('message', receive).once('exit', closed).once('carrierChanged', closed).once('disconnect', closed);
-      signal.addEventListener('abort', closed, { once: true });
-      host.child.send({ id, method: 'accountProbe' }, error => { if (error) closed(); });
-    });
-    if (!current() || !sample || !equal(account, sample.account) || !equal(sample.tree, tree) || sample.vendorSessionId !== session.vendorSessionId) return;
-    const checkpoint = await readRecord<{ tree: TreeRef; vendorSessionId?: string; vendorConnectionGeneration?: number }>(checkpointPath);
-    if (checkpoint?.vendorConnectionGeneration !== undefined) {
-      if (!equal(checkpoint.tree, tree) || checkpoint.vendorSessionId !== session.vendorSessionId ||
-          checkpoint.vendorConnectionGeneration !== session.vendorConnectionGeneration) return;
-      vendorConnectionGeneration = checkpoint.vendorConnectionGeneration;
+  if (!host || !current() || !equal(host.tree, tree) || !equal(host.open.permit.binding.round, session.round) ||
+      host.open.permit.binding.accountRef !== account.accountRef || host.open.permit.binding.accountConfigVersion !== configVersion ||
+      !equal(host.open.permit.binding.execution, execution)) return;
+  const challenge = { kind: 'tree.challenge' as const, tree, challenge: randomUUID(), header: { ...host.header, requestId: randomUUID() } };
+  const reply = await control.challengeTree(entry.controlSocket, challenge);
+  const verified = processIdentity.verifyTreeIdentity(processes, recordedIdentity(entry), challenge, reply);
+  if (!verified?.agent || !equal(verified.activeRound, session.round) || !current()) return;
+  const id = randomUUID();
+  sample = await new Promise<Record<string, unknown> | undefined>(resolve => {
+    function finish(result?: Record<string, unknown>) {
+      clearTimeout(timer);
+      host!.child.off('message', receive).off('exit', closed).off('carrierChanged', closed).off('disconnect', closed);
+      signal.removeEventListener('abort', closed);
+      resolve(result);
     }
-    if (!current()) return;
+    function closed() { finish(); }
+    function receive(message: { id: string; method: string; result?: Record<string, unknown> }) {
+      if (message.id === id && message.method === 'accountProbed') finish(message.result);
+    }
+    const timer = setTimeout(closed, 6000).unref();
+    host.child.on('message', receive).once('exit', closed).once('carrierChanged', closed).once('disconnect', closed);
+    signal.addEventListener('abort', closed, { once: true });
+    host.child.send({ id, method: 'accountProbe' }, error => { if (error) closed(); });
+  });
+  if (!current() || !sample || !equal(account, sample.account) || !equal(sample.tree, tree) || sample.vendorSessionId !== session.vendorSessionId) return;
+  const checkpoint = await readRecord<{ tree: TreeRef; vendorSessionId?: string; vendorConnectionGeneration?: number }>(checkpointPath);
+  if (checkpoint?.vendorConnectionGeneration !== undefined) {
+    if (!equal(checkpoint.tree, tree) || checkpoint.vendorSessionId !== session.vendorSessionId ||
+        checkpoint.vendorConnectionGeneration !== session.vendorConnectionGeneration) return;
+    vendorConnectionGeneration = checkpoint.vendorConnectionGeneration;
   }
-  const { identityEvidenceRef: _prior, ...registration } = account.registration;
-  const loginObservation = loginObservationFor(sample);
-  return { state: sample.state, treeExited, resumable: sample.resumable === true,
-    ...(loginObservation && { loginObservation }),
-    ...(loginObservation?.boundUsageProbe && { boundUsage: true }),
-    ordinaryUsageAllowed: sample.ordinaryUsageAllowed, credits: sample.credits, authenticated: sample.authenticated,
-    ...(typeof sample.subjectId === 'string' && typeof sample.identitySource === 'string' && {
-      identity: { registration, subjectId: sample.subjectId, sourceRef: sample.identitySource } }),
+  if (!current()) return;
+  const registration = account.registration;
+  return { state: sample.state, ordinaryUsageAllowed: sample.ordinaryUsageAllowed, credits: sample.credits, authenticated: sample.authenticated,
     session: { ...registration, tree, vendorSessionId: session.vendorSessionId, accountRef: account.accountRef, accountVersion: account.version,
       ...(vendorConnectionGeneration !== undefined && { vendorConnectionGeneration }) } };
 }

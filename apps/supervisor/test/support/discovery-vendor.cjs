@@ -14,17 +14,29 @@ const config = join(process.cwd(), { claude: '.claude', codex: '.codex', agy: '.
 const marker = join(config, 'fixture-signed-in');
 if (process.env.HOME !== process.cwd()) throw Error('Unexpected user home');
 if (process.env.CODEX_HOME || process.env.CLAUDE_CONFIG_DIR) throw Error('Expected the default Agent directory');
-if (loginTest && (driver === 'claude' && matches('auth', 'login') || driver === 'codex' && matches('login') ||
-    driver === 'agy' && matches('acp', '--login'))) {
+if (loginTest && driver === 'agy' && matches('acp', '--login')) {
   mkdirSync(config, { recursive: true });
   writeFileSync(marker, 'interactive fixture');
 } else if (matches('--version')) {
   if (driver === 'agy' && existsSync('version-unavailable')) process.exit(1);
   console.log({ claude: '2.1.316 (Claude Code)', codex: 'codex-cli 0.171.0', agy: 'agy 1.5.27' }[driver]);
-} else if (driver === 'claude' && matches('auth', 'status', '--json')) {
-  const loggedIn = existsSync(loginTest ? marker : 'signed-in');
-  send({ loggedIn, ...(loggedIn && { email: 'fixture@example.invalid' }) });
-  process.exitCode = loggedIn ? 0 : 1;
+} else if (driver === 'claude' && args.includes('stream-json')) {
+  const account = () => ({ apiProvider: 'firstParty', ...(existsSync(loginTest ? marker : 'signed-in') && { email: 'fixture@example.invalid' }) });
+  createInterface({ input: process.stdin }).on('line', line => {
+    const { request, request_id } = JSON.parse(line);
+    const reply = response => send({ type: 'control_response', response: { subtype: 'success', request_id, response } });
+    switch (request?.subtype) {
+      case 'initialize': return reply({ account: account(), models: [], commands: [], agents: [] });
+      case 'get_usage':
+        if (!request.skip_behaviors) throw Error('Expected read-only usage');
+        return reply({ rate_limits: { five_hour: { utilization: 32.5, resets_at: '2027-01-01T00:00:00Z' } } });
+      case 'claude_authenticate': return reply({ automaticUrl: 'https://example.invalid/claude' });
+      case 'claude_oauth_wait_for_completion':
+        mkdirSync(config, { recursive: true });
+        writeFileSync(marker, 'signed in');
+        return reply({ account: account() });
+    }
+  });
 } else if (driver === 'agy' && args[0] === 'usage') {
   if (args.includes('--app-data-dir')) { console.error('Error: flags provided but not defined: -app-data-dir'); process.exit(2); }
   if (!matches('usage', '--json')) throw Error('Unexpected Agent invocation');
@@ -36,6 +48,15 @@ if (loginTest && (driver === 'claude' && matches('auth', 'login') || driver === 
   const methods = ['initialize', 'initialized', 'account/read', 'account/rateLimits/read'];
   createInterface({ input: process.stdin }).on('line', line => {
     const { method, params, id } = JSON.parse(line);
+    if (method === 'account/login/start') {
+      const type = params.type;
+      send({ id, result: { type, loginId: 'fixture', ...(type === 'chatgptDeviceCode'
+        ? { verificationUrl: 'https://example.invalid/device', userCode: 'ABCD' } : { authUrl: 'https://example.invalid/codex' }) } });
+      send({ method: 'account/login/completed', params: { loginId: 'other', success: false } });
+      mkdirSync(config, { recursive: true });
+      writeFileSync(marker, 'signed in');
+      return send({ method: 'account/login/completed', params: { loginId: 'fixture', success: true } });
+    }
     if (methods.shift() !== method) throw Error('Unexpected account query');
     switch (method) {
       case 'initialize': return send({ id, result: { userAgent: 'fixture' } });
@@ -50,7 +71,7 @@ if (loginTest && (driver === 'claude' && matches('auth', 'login') || driver === 
           return;
         }
         return send({ id, result: { ordinaryUsageAllowed: true,
-          rateLimits: { primary: existsSync('empty-windows') ? null : { usedPercent: 33 }, secondary: null } } });
+          rateLimits: { primary: existsSync('empty-windows') ? null : { usedPercent: 33, resetsAt: 1798761600 }, secondary: null } } });
     }
   });
 } else throw Error('Unexpected Agent invocation');

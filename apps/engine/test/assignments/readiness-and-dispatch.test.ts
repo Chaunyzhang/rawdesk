@@ -3,7 +3,6 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ledgerId } from '@rawdesk/budget/limits';
 import { createBudgetPort, settleRound } from '@rawdesk/command-runtime/admit-round';
 import type { PeerMailServices } from '@rawdesk/command-runtime/assignment-commands';
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
@@ -16,13 +15,11 @@ import type { DeliveryStatus } from '@rawdesk/contracts/intervention';
 import type { AssignmentView } from '@rawdesk/contracts/work';
 import { accountBindingChange, readAccountBinding, readRegisteredAccount, registerAccount } from '@rawdesk/occupancy/accounts';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
-import { accountStatusRef, readAccountStatus } from '@rawdesk/occupancy/account-status';
 import { BUILTIN_RAW_DEFAULT_RESPONSIBILITY, BUILTIN_RAW_DISPLAY_NAME, BUILTIN_RAW_ROLE_ID } from '@rawdesk/organization/world';
 import { grantRef } from '@rawdesk/privacy/grant';
-import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { refreshExecutionConfig } from '../../src/execution/account-config.js';
-import { observeDiscoveredLogin, recheckAccountWake, recordDriverAccountState, recordTerminalAccountState } from '../../src/execution/account-recovery.js';
+import { observeDiscoveredLogin, recordDriverAccountState, recordTerminalAccountState } from '../../src/execution/account-recovery.js';
 import { consumeOpenPermit, confirmTree, takeOpen } from '../../src/execution/dispatch.js';
 import { ingestInterventionReport } from '../../src/execution/intervene.js';
 import { worldPlacement } from '../../src/execution/placement.js';
@@ -523,15 +520,8 @@ function setupHarness(options?: { withPeerMailStub?: boolean }) {
     scheduleCalls: () => scheduleCalls,
     runAndCompleteRound,
     peerDispatchCalls,
-    prepare(role: RoleAddress, recheck?: (request: WakeRequest) => void) {
-      return prepareRound({ options: engineOptions, world, db, commit, idle: new Map(), prepareWake: prepareMailWake, ...(recheck && { recheck }) }, role);
-    },
-    recheck(req: WakeRequest, readOfficialStatus: Parameters<typeof recheckAccountWake>[2]['readOfficialStatus']) {
-      return recheckAccountWake(db, req, {
-        write: fn => commit('test.recheckWrite', fn),
-        budget,
-        readOfficialStatus,
-      });
+    prepare(role: RoleAddress) {
+      return prepareRound({ options: engineOptions, world, db, commit, idle: new Map(), prepareWake: prepareMailWake }, role);
     },
     row(domain: string, id: string) {
       return reader.readRow({ domain, id });
@@ -652,7 +642,7 @@ describe('role readiness at dispatch and deliveryStatus', () => {
     expect('retryAtMs' in second).toBe(false);
   });
 
-  it('agentUnavailable: reports missing/unavailable installation and suspectedIdentityChange, and auto-starts once repaired', async () => {
+  it('agentUnavailable: reports missing/unavailable installation and accepts an updated login', async () => {
     const h = setupHarness();
     await h.selectAgent(editor, scopeA, 'codex');
 
@@ -719,7 +709,6 @@ describe('role readiness at dispatch and deliveryStatus', () => {
     r1.complete();
     expect(h.prepare(editor)).toBeUndefined();
 
-    // Case B: Bind reviewer (scopeB) to Codex, anchor subject during first wake, then trigger suspectedIdentityChange -> agentUnavailable.
     await h.selectAgent(reviewer, scopeB, 'codex');
     await h.dispatchLocal({ ...scopeB, messageId: 'seed-rev', offeredTo: reviewer, body: '种子审稿', workspace: shop });
     const revWake = h.prepare(reviewer)!;
@@ -740,7 +729,7 @@ describe('role readiness at dispatch and deliveryStatus', () => {
       },
     });
     h.commit('test.suspected', tx => {
-      expect(observeDiscoveredLogin(tx, h.root, codexAccount, reviewer, scopeB)).toBe('identityChanged');
+      expect(observeDiscoveredLogin(tx, h.root, codexAccount, reviewer, scopeB)).toBe('available');
     });
     const receipt2 = await h.dispatchLocal({
       ...scopeB,
@@ -749,262 +738,10 @@ describe('role readiness at dispatch and deliveryStatus', () => {
       body: '身份突变后派单',
       workspace: shop,
     });
-    expect(receipt2.result.reasonCode).toBe('agentUnavailable');
-    expect(receipt2.result.reason).toBe('这个岗位选的 Agent 现在用不了，换一个或装好后自动开工。');
-    expect((await h.deliveryStatus(receipt2.result.assignment.origin.conversationId, reviewer)).messages.find(m => m.message.messageId === 'msg-unavail-2')).toMatchObject({
-      reasonCode: 'agentUnavailable',
-      reason: '这个岗位选的 Agent 现在用不了，换一个或装好后自动开工。',
-    });
-    expect(h.prepare(reviewer)).toBeUndefined();
-  });
-
-  it('loginRequired: catches both execution.json discovery (pure read-only) and live ACCOUNT_LOGIN_REQUIRED stop, and wakes once after login', async () => {
-    const h = setupHarness();
-    await h.selectAgent(editor, scopeA, 'codex');
-
-    // Case A: execution.json reports loginRequired while occupancy.accountStatus row does not exist yet.
-    h.writeExecutionJson({
-      ...h.executionJson,
-      localAgents: h.executionJson.localAgents.map(a =>
-        a.registration.configRef === 'editor-codex'
-          ? {
-              ...a,
-              state: 'loginRequired',
-              authenticated: false,
-              observation: { accountRef: 'editor-codex', state: 'loginRequired', sourceRef: 'scan/1', observedAtMs: 100 },
-            }
-          : a,
-      ),
-    });
-
-    const bound = h.commit('read.binding', tx => readAccountBinding(tx, editor, scopeA)!);
-    const msgDisc = 'msg-login-discovery';
-    const discReceipt = await h.dispatchLocal({
-      ...scopeA,
-      messageId: msgDisc,
-      offeredTo: editor,
-      body: '未登录时派单',
-      workspace: repo,
-    });
-    const chatLogin = discReceipt.result.assignment.origin.conversationId;
-    expect(discReceipt.result.reasonCode).toBe('loginRequired');
-    expect(discReceipt.result.reason).toBe('这个岗位的 Agent 还没登录，老板登录后自动开工。');
-    expect('retryAtMs' in discReceipt.result).toBe(false);
-    expect((await h.deliveryStatus(chatLogin)).messages[0]).toMatchObject({
-      message: { messageId: msgDisc },
-      state: 'queued',
-      reasonCode: 'loginRequired',
-      reason: '这个岗位的 Agent 还没登录，老板登录后自动开工。',
-    });
-    // Pure read-only check must NOT mutate occupancy.accountStatus during dispatch/deliveryStatus.
-    expect(h.row(accountStatusRef(bound.selection.accountRef).domain, accountStatusRef(bound.selection.accountRef).id)).toBeUndefined();
-    expect(h.prepare(editor)).toBeUndefined();
-
-    // User logs in via discovery -> status clears and round starts once.
-    h.writeExecutionJson({
-      ...h.executionJson,
-      localAgents: h.executionJson.localAgents.map(a =>
-        a.registration.configRef === 'editor-codex'
-          ? {
-              ...a,
-              state: 'available',
-              authenticated: true,
-              observation: { accountRef: 'editor-codex', state: 'available', sourceRef: 'scan/2', observedAtMs: 200 },
-            }
-          : a,
-      ),
-    });
-    expect((await h.deliveryStatus(chatLogin)).messages[0]).not.toHaveProperty('reasonCode');
-    const wakeA = h.prepare(editor)!;
-    expect(wakeA.intent.messageIds).toEqual([msgDisc]);
-    const roundA = h.runAndCompleteRound(editor, wakeA);
-
-    // Case B: Live round hits ACCOUNT_LOGIN_REQUIRED -> dispatch & deliveryStatus both show loginRequired, recheck verifies identity before opening.
-    roundA.failTerminal('ACCOUNT_LOGIN_REQUIRED', 1000, 'login-stop');
-    const msgLive = 'msg-login-live';
-    const liveReceipt = await h.dispatchLocal({
-      ...scopeA,
-      messageId: msgLive,
-      offeredTo: editor,
-      body: '运行中掉登录后派单',
-      workspace: repo,
-    });
-    expect(liveReceipt.result.reasonCode).toBe('loginRequired');
-    expect(liveReceipt.result.reason).toBe('这个岗位的 Agent 还没登录，老板登录后自动开工。');
-    expect((await h.deliveryStatus(chatLogin)).messages.find(m => m.message.messageId === msgLive)).toMatchObject({
-      reasonCode: 'loginRequired',
-      reason: '这个岗位的 Agent 还没登录，老板登录后自动开工。',
-    });
-
-    let recheckReq: WakeRequest | undefined;
-    expect(h.prepare(editor, req => { recheckReq = req; })).toBeUndefined();
-    expect(recheckReq).toBeDefined();
-
-    // Wrong subject stays blocked; matching original subjectId + resumable recovers loginRequired once.
-    const registered = h.commit('read.acct', tx => readRegisteredAccount(tx, bound.selection.accountRef)!.account);
-    const wrongSubject = await h.recheck(recheckReq!, async () => ({
-      identity: { registration: registered.registration, subjectId: 'other-user', sourceRef: 'verified/wrong' },
-      state: { state: 'available', accountRef: bound.selection.accountRef, observedAtMs: 1900, sourceRef: 'relogin/wrong' },
-      session: { ...registered.registration, accountRef: bound.selection.accountRef, accountVersion: registered.version, tree: roundA.tree, vendorSessionId: roundA.round.sessionId },
-      resumable: true,
-    }));
-    expect(wrongSubject).toBeUndefined();
-    const matched = await h.recheck(recheckReq!, async () => ({
-      identity: { registration: registered.registration, subjectId: 'sub-editor', sourceRef: 'verified/relogin' },
-      state: { state: 'available', accountRef: bound.selection.accountRef, observedAtMs: 2000, sourceRef: 'relogin/2000' },
-      session: { ...registered.registration, accountRef: bound.selection.accountRef, accountVersion: registered.version, tree: roundA.tree, vendorSessionId: roundA.round.sessionId },
-      resumable: true,
-    }));
-    expect(matched?.messageIds).toEqual([msgLive]);
-    expect(h.prepare(editor)).toBeUndefined();
-  });
-
-  it('quotaExhausted: formats instance local reset time from sameWindow ACCOUNT_QUOTA_EXHAUSTED cooldown, handles exhausted without reset time, and wakes on credits/recovery', async () => {
-    const baseNow = new Date(2026, 11, 8, 9, 10, 0).getTime();
-    vi.spyOn(Date, 'now').mockReturnValue(baseNow);
-    const h = setupHarness();
-    await h.selectAgent(editor, scopeA, 'codex');
-
-    // Seed initial round to attach quota evidence against it.
-    const seedDisp = await h.dispatchLocal({ ...scopeA, messageId: 'seed-q', offeredTo: editor, body: '开局', workspace: repo });
-    const chatQuota = seedDisp.result.assignment.origin.conversationId;
-    const seedWake = h.prepare(editor)!;
-    const round = h.runAndCompleteRound(editor, seedWake, { nowMs: baseNow - 500 });
-
-    // Case 5a: rate_limit_event cooldown with retryAtMs followed by terminal ACCOUNT_QUOTA_EXHAUSTED (sameWindow).
-    const retryAtMs = new Date(2026, 11, 8, 15, 5, 0).getTime();
-    const expectedMsg = '这个岗位的 Agent 额度用完了，预计 15点5分恢复，恢复后自动开工。';
-    round.driverState({ state: 'cooldown', retryAtMs, observedAtMs: baseNow - 100, sourceRef: 'claude-limit-win' });
-    round.failTerminal('ACCOUNT_QUOTA_EXHAUSTED', baseNow - 50, 'term-quota-1');
-
-    const msgTimed = 'msg-quota-timed';
-    const rTimed = await h.dispatchLocal({ ...scopeA, messageId: msgTimed, offeredTo: editor, body: '限额等待', workspace: repo });
-    expect(rTimed.result).toMatchObject({ reasonCode: 'quotaExhausted', reason: expectedMsg, retryAtMs });
-    expect((await h.deliveryStatus(chatQuota)).messages.find(m => m.message.messageId === msgTimed)).toMatchObject({
-      state: 'queued',
-      reasonCode: 'quotaExhausted',
-      reason: expectedMsg,
-      retryAtMs,
-    });
-    expect(h.prepare(editor)).toBeUndefined();
-
-    // Advance past retryAtMs before official probe clears status: still quotaExhausted without future retryAtMs.
-    vi.spyOn(Date, 'now').mockReturnValue(retryAtMs);
-    const statusAfterExpiry = await h.deliveryStatus(chatQuota);
-    const expiredEntry = statusAfterExpiry.messages.find(m => m.message.messageId === msgTimed)!;
-    expect(expiredEntry.reasonCode).toBe('quotaExhausted');
-    expect(expiredEntry.reason).toBe('这个岗位的 Agent 额度用完了，恢复后自动开工。');
-    expect('retryAtMs' in expiredEntry).toBe(false);
-
-    // Clear cooldown via official probe -> queued timed letter opens once.
-    const accountRef = seedWake.config.accountRef;
-    const registered = h.commit('read.acct', tx => readRegisteredAccount(tx, accountRef)!.account);
-    let recheckReq: WakeRequest | undefined;
-    expect(h.prepare(editor, req => { recheckReq = req; })).toBeUndefined();
-    expect(recheckReq).toBeDefined();
-    const probed = await h.recheck(recheckReq!, async () => ({
-      identity: { registration: registered.registration, subjectId: 'sub-editor', sourceRef: 'verified/editor' },
-      state: { state: 'available', accountRef, observedAtMs: retryAtMs, sourceRef: 'reset/ok' },
-      session: { ...registered.registration, accountRef, accountVersion: registered.version, tree: round.tree, vendorSessionId: round.round.sessionId },
-      resumable: true,
-    }));
-    expect(probed?.messageIds).toEqual([msgTimed]);
-    const resumedRound = h.runAndCompleteRound(editor, { ...probed!, config: seedWake.config }, { nowMs: retryAtMs + 10 });
-    resumedRound.complete();
-
-    // Case 5b: exhausted without retryAtMs + ordinaryUsageAllowed: false -> no reset time, then enabling credits auto-wakes.
-    const nextNow = retryAtMs + 100;
-    vi.spyOn(Date, 'now').mockReturnValue(nextNow);
-    h.commit('test.exhaustedNoTime', tx => {
-      put(tx, accountStatusRef(accountRef), {
-        accountRef,
-        state: 'exhausted',
-        ordinaryUsageAllowed: false,
-        sourceRef: 'codex-no-reset-time',
-        observedAtMs: nextNow,
-      });
-    });
-    const msgNoTime = 'msg-quota-notime';
-    const rNoTime = await h.dispatchLocal({ ...scopeA, messageId: msgNoTime, offeredTo: editor, body: '无恢复时间额度耗尽', workspace: repo });
-    expect(rNoTime.result.reasonCode).toBe('quotaExhausted');
-    expect(rNoTime.result.reason).toBe('这个岗位的 Agent 额度用完了，恢复后自动开工。');
-    expect('retryAtMs' in rNoTime.result).toBe(false);
-    expect((await h.deliveryStatus(chatQuota)).messages.find(m => m.message.messageId === msgNoTime)).toMatchObject({
-      state: 'queued',
-      reasonCode: 'quotaExhausted',
-      reason: '这个岗位的 Agent 额度用完了，恢复后自动开工。',
-    });
-    expect(h.prepare(editor)).toBeUndefined();
-
-    // Enabling accountCredits unlocks ordinaryUsageAllowed: false immediately without touching accountStatus.
-    const creditScope = { kind: 'accountCredits', scopeId: accountRef } as const;
-    h.commit('test.enableCredits', tx => {
-      put(tx, { domain: 'budget.limit', id: ledgerId(creditScope) }, { scope: creditScope, limit: 1000, creditsEnabled: true });
-    });
-    expect((await h.deliveryStatus(chatQuota)).messages.find(m => m.message.messageId === msgNoTime)).not.toHaveProperty('reasonCode');
-    const creditsWake = h.prepare(editor)!;
-    expect(creditsWake.intent.messageIds).toEqual([msgNoTime]);
-  });
-
-  it('rateLimited: distinguishes plain 429 cooldown WITH retryAtMs from sameWindow quotaExhausted, keeps wait past expiry until probe clears', async () => {
-    const baseNow = 1_765_200_000_000;
-    vi.spyOn(Date, 'now').mockReturnValue(baseNow);
-    const h = setupHarness();
-    await h.selectAgent(editor, scopeA, 'codex');
-
-    // Run and finish a clean completed round first, then inject a plain 429 cooldown WITH retryAtMs.
-    const seedDisp = await h.dispatchLocal({ ...scopeA, messageId: 'seed-r', offeredTo: editor, body: '开局', workspace: repo });
-    const chatRate = seedDisp.result.assignment.origin.conversationId;
-    const seedWake = h.prepare(editor)!;
-    const r0 = h.runAndCompleteRound(editor, seedWake, { nowMs: baseNow - 200 });
-    r0.complete();
-
-    const retryAtMs = baseNow + 60_000;
-    r0.driverState({ state: 'cooldown', retryAtMs, observedAtMs: baseNow - 10, sourceRef: 'http-429-with-retry' });
-    // Sanity check: both accountStop and accountWindow exist with matching sourceRef, yet terminal is completed (not ACCOUNT_QUOTA_EXHAUSTED).
-    const accountRef = seedWake.config.accountRef;
-    expect(h.row('execution.accountStop', accountRef)?.value).toMatchObject({ sourceRef: 'http-429-with-retry', attemptId: r0.round.attemptId });
-    expect(h.row('execution.accountWindow', r0.round.attemptId)?.value).toMatchObject({ sourceRef: 'http-429-with-retry', retryAtMs });
-
-    const msgRateTimed = 'msg-rate-timed';
-    const rRate = await h.dispatchLocal({ ...scopeA, messageId: msgRateTimed, offeredTo: editor, body: '限流测试', workspace: repo });
-    expect(rRate.result.reasonCode).toBe('rateLimited');
-    expect(rRate.result.reason).toBe('这个岗位的 Agent 暂时被限流，稍后自动重试。');
-    expect('retryAtMs' in rRate.result).toBe(false);
-    const sRate = await h.deliveryStatus(chatRate);
-    expect(sRate.messages.find(m => m.message.messageId === msgRateTimed)).toMatchObject({
-      state: 'queued',
-      reasonCode: 'rateLimited',
-      reason: '这个岗位的 Agent 暂时被限流，稍后自动重试。',
-    });
-    expect('retryAtMs' in sRate.messages.find(m => m.message.messageId === msgRateTimed)!).toBe(false);
-    expect(h.prepare(editor)).toBeUndefined();
-
-    // Advance past retryAtMs: checkRoleReadiness & admitLocalRound stay rateLimited until recheck clears cooldown.
-    vi.spyOn(Date, 'now').mockReturnValue(retryAtMs + 1);
-    expect((await h.deliveryStatus(chatRate)).messages.find(m => m.message.messageId === msgRateTimed)?.reasonCode).toBe('rateLimited');
-    let recheckReq: WakeRequest | undefined;
-    expect(h.prepare(editor, req => { recheckReq = req; })).toBeUndefined();
-    expect(recheckReq).toBeDefined();
-
-    // Also confirm cooldown WITHOUT retryAtMs returns exact same rateLimited receipt while recheck stays cleared when probed.
-    const registered = h.commit('read.acct', tx => readRegisteredAccount(tx, accountRef)!.account);
-    const woken = await h.recheck(recheckReq!, async () => ({
-      identity: { registration: registered.registration, subjectId: 'sub-editor', sourceRef: 'verified/editor' },
-      state: { state: 'available', accountRef, observedAtMs: retryAtMs + 1, sourceRef: 'probe/ok' },
-      session: { ...registered.registration, accountRef, accountVersion: registered.version, tree: r0.tree, vendorSessionId: r0.round.sessionId },
-      resumable: true,
-    }));
-    expect(woken?.messageIds).toEqual([msgRateTimed]);
-    expect(h.prepare(editor)).toBeUndefined();
-
-    h.commit('test.cooldownNoTime', tx => {
-      put(tx, accountStatusRef(accountRef), { accountRef, state: 'cooldown', sourceRef: '429-no-time', observedAtMs: retryAtMs + 10 });
-    });
-    const rRateNoTime = await h.dispatchLocal({ ...scopeA, conversationId: 'chat-rate', messageId: 'msg-rate-notime', offeredTo: editor, body: '无时间限流', workspace: repo });
-    expect(rRateNoTime.result.reasonCode).toBe('rateLimited');
-    expect(rRateNoTime.result.reason).toBe('这个岗位的 Agent 暂时被限流，稍后自动重试。');
-    expect('retryAtMs' in rRateNoTime.result).toBe(false);
+    expect(receipt2.result).not.toHaveProperty('reasonCode');
+    expect((await h.deliveryStatus(receipt2.result.assignment.origin.conversationId, reviewer)).messages
+      .find(message => message.message.messageId === 'msg-unavail-2')).not.toHaveProperty('reasonCode');
+    expect(h.prepare(reviewer)).toBeDefined();
   });
 
   it('respects boundaries: leaves open offers & cross-world dispatches untouched, and evaluates multi-scope messages independently', async () => {
@@ -1039,7 +776,6 @@ describe('role readiness at dispatch and deliveryStatus', () => {
     expect('reason' in crossWorld.result).toBe(false);
 
     // Dispatching to editor with scopeA OR scopeB evaluates editor's own seat scopeA (codex, ready),
-    // while reviewer (seat scopeB, bound to unlogged agy) reports loginRequired!
     await h.selectAgent(editor, scopeA, 'codex');
     h.writeExecutionJson({
       ...h.executionJson,
@@ -1075,7 +811,6 @@ describe('role readiness at dispatch and deliveryStatus', () => {
     expect('reasonCode' in readyScopeA.result).toBe(false);
     expect('reasonCode' in readyCrossScopeB.result).toBe(false);
 
-    // Unbound reviewer in scopeB reports notConnected, then binding to unlogged agy reports loginRequired.
     const unboundReviewer = await h.dispatchLocal({
       ...scopeB,
       messageId: 'm-reviewer-unbound',
@@ -1107,8 +842,7 @@ describe('role readiness at dispatch and deliveryStatus', () => {
       body: '审稿B任务',
       workspace: shop,
     });
-    expect(unreadyReviewer.result.reasonCode).toBe('loginRequired');
-    expect(unreadyReviewer.result.reason).toBe('这个岗位的 Agent 还没登录，老板登录后自动开工。');
+    expect(unreadyReviewer.result).not.toHaveProperty('reasonCode');
 
     const status = await h.deliveryStatus(readyScopeA.result.assignment.origin.conversationId);
     const revStatus = await h.deliveryStatus(unreadyReviewer.result.assignment.origin.conversationId, reviewer);
@@ -1119,10 +853,7 @@ describe('role readiness at dispatch and deliveryStatus', () => {
     expect('reasonCode' in msgA).toBe(false);
     expect(msgCross.state).toBe('queued');
     expect('reasonCode' in msgCross).toBe(false);
-    expect(msgRev).toMatchObject({
-      state: 'queued',
-      reasonCode: 'loginRequired',
-      reason: '这个岗位的 Agent 还没登录，老板登录后自动开工。',
-    });
+    expect(msgRev.state).toBe('queued');
+    expect(msgRev).not.toHaveProperty('reasonCode');
   });
 });

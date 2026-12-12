@@ -52,9 +52,9 @@ it('writes permissionModes into agent-models.json from probes and from observed 
     ? { models: [sonnet], permissionModes: claudeModes, observedAtMs: 100, sourceRef: 'claude/probe' }
     : { models: [gpt], permissionModes: codexModes, observedAtMs: 100, sourceRef: 'codex/probe' });
   const live = startAgentInventory(root, root, execution, stop.signal, async () => [
-    { agent: agent('claude'), subject, loginObservation: undefined, balance: undefined, windowIds: undefined },
-    { agent: agent('codex'), subject, loginObservation: undefined, balance: undefined, windowIds: undefined },
-    { agent: agent('agy', { version: '1.5.27' }), subject: undefined, loginObservation: undefined, balance: undefined, windowIds: undefined },
+    { agent: agent('claude'), subject, balance: undefined, windowIds: undefined },
+    { agent: agent('codex'), subject, balance: undefined, windowIds: undefined },
+    { agent: agent('agy', { version: '1.5.27' }), subject: undefined, balance: undefined, windowIds: undefined },
   ], probe);
   await live.list();
   const listed = tables();

@@ -29,7 +29,7 @@ it.skipIf(process.platform === 'win32')('reads 1.5.27 quota with usage --json al
     const probes = () => readFileSync(join(root, 'probe.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
 
     const status = await agyAccountStatus(config, root, '1.5.27', root);
-    expect(status).toMatchObject({ boundUsage: true, authenticated: true, state: { accountRef: 'account', state: 'available',
+    expect(status).toMatchObject({ authenticated: true, state: { accountRef: 'account', state: 'available',
       windows: [{ accountRef: 'account', windowId: JSON.stringify(['Gemini Models', 'gemini-weekly', 'weekly']), usedBps: 125,
         basis: { kind: 'reported' } }] } });
     expect(probes()).toEqual([{ args: ['usage', '--json'], home: homedir() }]);

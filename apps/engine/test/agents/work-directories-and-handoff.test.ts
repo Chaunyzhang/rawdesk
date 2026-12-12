@@ -7,22 +7,21 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os, { tmpdir } from 'node:os';
 import { join, resolve, win32, posix } from 'node:path';
 import { afterAll, expect, it, vi } from 'vitest';
-
-afterAll(() => { drainPlacementPool(); });
 import { accountHandlers } from '@rawdesk/command-runtime/account-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
-import { agentEnvironment, agyDataArguments, officialEnvironment, officialLogin, runWithTestProfileEnv, type LocalAgent, type LocalAgentList } from '@rawdesk/contracts/harness';
+import { agentEnvironment, agyDataArguments, officialEnvironment, officialLogin, runWithTestProfileEnv, type LocalAgentList } from '@rawdesk/contracts/harness';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
 import { accountBindingChange, registerAccount, readRegisteredAccount, readAgentBinding, readAccountBinding } from '@rawdesk/occupancy/accounts';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
-import { observeDiscoveredLogin } from '../../src/execution/account-recovery.js';
 import { agentReaders, worldAgentProfiles, rescanAgents } from '../../src/execution/agent-commands.js';
 import { refreshExecutionConfig, explicitProfile, selectLocalLogin } from '../../src/execution/account-config.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { prepareRound } from '../../src/execution/prepare-round.js';
-import { nextMailSelection, prepareMailWake, put } from '../../src/execution/wake.js';
+import { nextMailSelection, prepareMailWake } from '../../src/execution/wake.js';
 import { placementExecution } from '../../src/execution/handoff-worker.js';
 import { account, business, ceo, world, editor, fixture, global, host, owner, repo } from '../support/world.js';
+
+afterAll(() => { drainPlacementPool(); });
 
 it.each(['win32', 'darwin', 'linux'] as const)('uses the owner home and only overrides non-default account directories on %s', platform => {
   const path = platform === 'win32' ? win32 : posix;
@@ -149,9 +148,10 @@ it('opens the specified default or alternate login on a cold cache and refuses k
       writeFileSync(join(root, 'execution.json'), JSON.stringify(doc));
       const login = (loginRef: string) => read('agents.login', { agent, loginRef });
       const defaultAlias = known(reg);
-      expect(await login(defaultAlias)).toMatchObject({ executable: profile.executable, env: { CLAUDE_CONFIG_DIR: profile.configDir } });
-      expect(await login(alt)).toMatchObject({ env: { CLAUDE_CONFIG_DIR: doc.accounts.alternate.configDir } });
-      await expect(login(key)).rejects.toMatchObject({ error: { code: 'PROTOCOL_UNSUPPORTED' } });
+      scan.mockImplementation((_options, call) => call.localAgents.login ? { flowId: call.localAgents.login.configRef, status: 'pending' } : { scannedAtMs: 1, agents: [installed] });
+      expect(await login(defaultAlias)).toMatchObject({ flowId: 'default' });
+      expect(await login(alt)).toMatchObject({ flowId: 'alternate' });
+      await expect(login(key)).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
       for (const ref of [foreign, 'absent']) await expect(login(ref)).rejects.toMatchObject({ error: { code: 'NOT_FOUND' } });
       const list = await read('agents.list', { view: 'agents' }) as LocalAgentList;
       expect(list.catalog![0]!.logins.filter(l => l.loginRef === defaultAlias)).toHaveLength(1);
@@ -177,74 +177,6 @@ it('opens the specified default or alternate login on a cold cache and refuses k
   } finally { f.db.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
-it('projects a verified Claude login before writer refresh and blocks a changed official subject before reservation', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'rawdesk-i17-identity-')), f = fixture();
-  try {
-    const { options, read } = publicReaders(root, f);
-    const configRef = 'claude', reg = { execution: host, driverId: 'claude', configRef, authMode: 'subscription' as const };
-    const account = f.write(tx => {
-      const a = registerAccount(tx, reg);
-      tx.apply(a.changes);
-      tx.apply(accountBindingChange({ role: ceo, scope: global, occupancyGeneration: 0, version: 1, selection: { accountRef: a.result.accountRef } }));
-      put(tx, { domain: 'occupancy.accountStatus', id: a.result.accountRef }, { accountRef: a.result.accountRef, state: 'loginRequired', observedAtMs: 1, sourceRef: 'failed' });
-      return a.result;
-    });
-    const profile = { driverId: 'claude', configDir: root, executable: join(root, 'claude'), model: 'manual', windows: [],
-      driverVersion: '1', currency: 'USD', estimatedMicros: 1, estimateSource: 'fixture' };
-    function sample(subjectId: string, time: number) {
-      const sourceRef = 'scan/' + time;
-      const agent: LocalAgent = { ...profile, name: 'Claude Code', state: 'available', registration: reg, authenticated: true,
-        observation: { accountRef: configRef, state: 'unknown', observedAtMs: time, sourceRef } };
-      writeFileSync(join(root, 'execution.json'), JSON.stringify({ localAgents: [agent], accounts: { claude: profile },
-        agentSubjects: { claude: { subjectId, sourceRef } },
-        agentLoginObservations: { claude: { sourceRef, observedAtMs: time, capabilities: { loginOnlyRecovery: true } } } }));
-      scan.mockResolvedValue({ scannedAtMs: time, agents: [agent] });
-    }
-    const status = async () => ((await read('agents.list', { view: 'agents' })) as LocalAgentList).catalog![0];
-    sample('first', 2);
-    expect(await status()).toMatchObject({ state: 'available', authenticated: true });
-    expect(f.write(tx => observeDiscoveredLogin(tx, root, account, ceo, global))).toBe('available');
-    sample('other', 3);
-    expect(await status()).toMatchObject({ state: 'unknown' });
-    f.post(global, 'pending');
-    const commit = worldCommit(f.writer, world, owner);
-    expect(prepareRound({ options, world, db: f.db, commit, idle: new Map(), prepareWake: prepareMailWake }, ceo)).toBeUndefined();
-    expect(f.write(tx => readRegisteredAccount(tx, account.accountRef)?.suspectedIdentitySourceRef)).toBe('scan/3');
-    expect(f.db.prepare("SELECT COUNT(*) AS n FROM current_rows WHERE domain='budget.reservation'").get()!.n).toBe(0);
-  } finally { f.db.close(); rmSync(root, { recursive: true, force: true }); }
-});
-
-it('keeps a Claude quota reminder through sign-in until an official quota recovery', () => {
-  const root = mkdtempSync(join(tmpdir(), 'rawdesk-i17-reminders-')), f = fixture();
-  try {
-    const registration = { execution: host, driverId: 'claude', authMode: 'subscription' as const, configRef: 'claude' };
-    const account = f.write(tx => {
-      const saved = registerAccount(tx, registration);
-      tx.apply(saved.changes);
-      return saved.result;
-    });
-    const status = (suffix: string) => f.write(tx => tx.readRow({ domain: 'owner-inbox.item',
-      id: JSON.stringify(['execution.ACCOUNT_' + suffix, 'account', account.accountRef]) })?.value.status);
-    function sample(state: 'available' | 'exhausted' | 'loginRequired' | 'unknown', time: number) {
-      const sourceRef = 'scan/' + time;
-      const authenticated = state !== 'loginRequired';
-      const agent: LocalAgent = { name: 'Claude Code', executable: 'fixture', configDir: root, registration,
-        state, authenticated, observation: { accountRef: 'claude', state, sourceRef, observedAtMs: time } };
-      writeFileSync(join(root, 'execution.json'), JSON.stringify({ localAgents: [agent],
-        agentSubjects: authenticated ? { claude: { subjectId: 'original', sourceRef } } : {} }));
-      refreshExecutionConfig(root);
-      f.write(tx => observeDiscoveredLogin(tx, root, account, ceo, global));
-    }
-    sample('exhausted', 1);
-    sample('loginRequired', 2);
-    expect([status('LOGIN_REQUIRED'), status('QUOTA_EXHAUSTED')]).toEqual(['open', 'open']);
-    sample('unknown', 3);
-    expect([status('LOGIN_REQUIRED'), status('QUOTA_EXHAUSTED')]).toEqual(['resolved', 'open']);
-    sample('available', 4);
-    expect([status('LOGIN_REQUIRED'), status('QUOTA_EXHAUSTED')]).toEqual(['resolved', 'resolved']);
-  } finally { f.db.close(); rmSync(root, { recursive: true, force: true }); }
-});
-
 it.each(['claude', 'codex', 'agy'])('uses the same host environment for %s work, probes and official login', async driver => {
   const root = mkdtempSync(join(tmpdir(), 'rawdesk-login-'));
   const home = join(root, 'owner');
@@ -257,7 +189,7 @@ it.each(['claude', 'codex', 'agy'])('uses the same host environment for %s work,
         driverId: driver, configRef: 'vendor', authMode: 'subscription' } }, root);
       const launch = await login(dir);
       const work = await officialEnvironment(driver, dir, root);
-      for (const env of [launch!.env, work]) {
+      for (const env of launch ? [launch.env, work] : [work]) {
         expect(env).toMatchObject(hostEnv);
         expect(env).not.toHaveProperty('CODEX_HOME');
         expect(env).not.toHaveProperty('CLAUDE_CONFIG_DIR');
@@ -268,8 +200,8 @@ it.each(['claude', 'codex', 'agy'])('uses the same host environment for %s work,
       } else {
         const alternate = join(root, 'alternate');
         const key = driver === 'codex' ? 'CODEX_HOME' : 'CLAUDE_CONFIG_DIR';
-        for (const env of [(await login(alternate))!.env, await officialEnvironment(driver, alternate, root)])
-          expect(env).toMatchObject({ ...hostEnv, [key]: alternate });
+        expect(await login(alternate)).toBeUndefined();
+        expect(await officialEnvironment(driver, alternate, root)).toMatchObject({ ...hostEnv, [key]: alternate });
       }
       expect(existsSync(join(root, 'agent-homes'))).toBe(false);
     });
@@ -348,7 +280,7 @@ it.each([
     const expectedState = quotaUnknown ? 'unknown' : 'available';
     const localAgents = [{ name: 'Codex', executable: 'codex', configDir: root, registration: identity.registration,
       authenticated: true, state: expectedState, observation: { ...state, state: expectedState } }];
-    writeFileSync(join(root, 'execution.json'), JSON.stringify({ localAgents, agentSubjects: { [identity.registration.configRef]: identity } }));
+    writeFileSync(join(root, 'execution.json'), JSON.stringify({ localAgents }));
     broker.mockResolvedValue({ scannedAtMs: 2000, agents: localAgents });
     const rescan = rescanAgents(options, f.writer, worldCommit(f.writer, world, owner), profiles.publish);
     const receipt = await rescan({ protocolMajor: 1, target: world, commandId: 'rescan', method: 'agents.rescan', params: {} }, owner);
@@ -365,7 +297,7 @@ it.each([
     const agent = (value as LocalAgentList).catalog!.find(entry => entry.agent.driverId === 'codex');
     expect(agent).toMatchObject({ state: expectedState, authenticated: true, defaultLoginRef: a.accountRef });
     if (reassigned) expect(agent!.logins[0]!.placements).toBeUndefined();
-    else expect(a.recovery().state).toBe('rechecking');
+    else expect(a.recovery().state).toBe(expectedState);
     changed.mockClear();
     profiles.publish();
     expect(changed).not.toHaveBeenCalled();

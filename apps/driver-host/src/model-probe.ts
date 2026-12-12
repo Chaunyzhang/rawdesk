@@ -26,7 +26,7 @@ function killVendorProcess(child: ChildProcess) {
   }
 }
 
-async function withJsonRpcStdio<T>(
+export async function withJsonRpcStdio<T>(
   executable: string,
   args: readonly string[],
   cwd: string,
@@ -35,6 +35,7 @@ async function withJsonRpcStdio<T>(
   label: string,
   run: (rpc: {
     send(frame: object): void;
+    notification(method: string, loginId: string): Promise<Record<string, unknown>>;
     request(frame: { id: string | number; method: string; params?: unknown; jsonrpc?: '2.0' }): Promise<Record<string, unknown>>;
   }) => Promise<T>,
 ): Promise<T> {
@@ -45,6 +46,15 @@ async function withJsonRpcStdio<T>(
   child.stdin.on('error', () => lines.close());
   const timer = setTimeout(() => killVendorProcess(child), timeoutMs).unref();
   const send = (frame: object) => { child.stdin.write(JSON.stringify(frame) + '\n'); };
+  async function notification(method: string, loginId: string) {
+    for (;;) {
+      const line = await frames.next();
+      if (line.done) throw Error(`${label} closed`);
+      if (!line.value.trim().startsWith('{')) continue;
+      const reply = JSON.parse(line.value);
+      if (reply.method === method && reply.params?.loginId === loginId) return reply.params;
+    }
+  }
   async function request(frame: { id: string | number; method: string; params?: unknown; jsonrpc?: '2.0' }) {
     send(frame);
     for (;;) {
@@ -61,7 +71,7 @@ async function withJsonRpcStdio<T>(
     }
   }
   try {
-    return await run({ send, request });
+    return await run({ send, request, notification });
   } finally {
     clearTimeout(timer);
     lines.close();

@@ -12,7 +12,7 @@ Codex、agy 的 Stage-2 实测日期为 **2026-12-02**，主机为 macOS 26.5.1 
 | Codex | 本机 `codex --version` 为 0.171.0。`codex app-server --help` 标注 experimental，默认标准输入输出，可生成类型和协议描述。官方协议列出 thread、turn、item，分别表示会话、轮次和轮内条目 | 初始化后开或恢复 thread，用 `turn/start` 开轮。按服务端请求类型区分审批和普通提问。仅同设备、同业务、同账号且逐会话身份隔离经验证时共用服务，并发隔离仍待实测。[官方 App Server 协议](https://learn.chatgpt.com/docs/app-server) |
 | Antigravity | 实验 01 使用 1.5.21。`agy acp --help` 显示 ACP stdio、按会话进程、`--agent`、`--app-data-dir`、`--dangerously-skip-permissions` 自动放行选项。官方更新记录描述运行中 prompt 可介入、resume 可无历史重放，并记录自定义系统指令扩展 | 初始化协商后按实际返回的能力开会话、prompt、收 update、处理 request_permission。原样开放 `availableModes` 全部档位并按需以 `--dangerously-skip-permissions` 开启 `full-access`（完全访问）档。区分普通提问、权限和回放帧，恢复路径见[设定、回放与费用的证据](#设定回放与费用的证据)。压缩后岗位设定、下一步前插话、多账号真实隔离均待实验。[Google 更新记录](https://antigravity.google/docs/changelog) · [ACP 轮次协议](https://agentclientprotocol.com/protocol/v1/prompt-turn) |
 
-SDK 的订阅认证与公开分发分别取证。Anthropic 官方说明限制第三方产品提供 claude.ai 登录或额度，另有获批情形。RawDesk 的设计只调用用户已经登录的官方程序，不能据此断言该用法已获分发许可。发布前按确切 SDK、登录方式、使用和分发场景核实适用条件；保留产品规定的订阅路径及用户显式选择的 API 密钥路径，禁止静默改走计费 API。[Anthropic 官方说明](https://code.claude.com/docs/en/agent-sdk/overview)
+SDK 的订阅认证与公开分发分别取证。Anthropic 官方说明限制第三方产品提供 claude.ai 登录或额度，另有获批情形。RawDesk 的设计通过官方程序启动登录和工作会话，并单独查询重置券，不能据此断言该用法已获分发许可。发布前按确切 SDK、登录方式、使用和分发场景核实适用条件；保留产品规定的订阅路径及用户显式选择的 API 密钥路径，禁止静默改走计费 API。[Anthropic 官方说明](https://code.claude.com/docs/en/agent-sdk/overview)
 
 ### Claude 首轮的报文证据
 
@@ -107,28 +107,28 @@ Codex 的 `thread/resume` 响应在 `thread.turns` 返回历史轮。首个新�
 
 ## 账号与故障
 
-岗位按执行设备、实例和驱动选择 Agent，可另选模型。守护启动时查找本机的 Claude Code、Codex 和 agy，老板也能点「重新查找」。`agents.list` 的 Agent 视图列出安装情况、程序版本以及该 Agent 下各个登录的状态和额度窗口。窗口带厂商来源和观测时间，缺测显示未知。岗位用 `occupancy.selectAgent` 一次选好。在岗换 Agent 通过 `carryContext` 开关决定携带原文或仅带摘要，清空上下文单独走 `occupancy.reset`。
+岗位按执行设备、实例和驱动选择 Agent，可另选模型。守护启动和重新查找时用 `$SHELL -ilc` 读取 PATH、CODEX_HOME 等环境，发现和启动会话共用；超时（4 秒）、失败或 Windows 沿用宿主环境，不在 launchd 安装时固化 PATH。`agents.list` 的 Agent 视图列出安装情况、程序版本以及该 Agent 下各个登录的状态和额度窗口。窗口带厂商来源和观测时间，缺测显示未知。岗位用 `occupancy.selectAgent` 一次选好。在岗换 Agent 通过 `carryContext` 开关决定携带原文或仅带摘要，清空上下文单独走 `occupancy.reset`。
 
 岗位工作会话、探测和交互登录都用执行机上老板真实的 `HOME`。已登录的 Agent 直接沿用本机登录，正式会话按 Agent 自己的规则加载个人规则、记忆、插件和 MCP。RawDesk 叠加 `rawdesk` 工具服务和岗位从世界清单选用的 MCP，同名冲突由 Agent 处理。另选账号时，按登记的 `configRef` 使用对应的 `configDir`。已有目录不迁移、不删除。[Atom-128](../product/Product-Atoms.md#atom-128)
 
 岗位选的完全访问、需审批等模式由驱动通过官方参数传给 Agent，参数和用户设置的优先级由 Agent 决定。引擎在发消息前独立检查预算，超限就停止派送，无需修改 Agent 设置。
 
-每个登录由官方程序维护。额度上限、预留和已用量沿用原登录的账本标识。升级时保留已有岗位的模型、登录源和手写执行档案。需要登录时，老板从 `agents.login` 取得当前执行机的程序、参数、工作目录和环境，在交互终端完成官方登录，再重新查找。密码、令牌和 Cookie 始终由官方程序或浏览器处理。
+`occupancy.selectAgent` 省略 `loginRef` 就选官方目录，不要求先登记。执行设备、实例、驱动和配置引用确定稳定的记账键；保留原安装的键、模型、预留和账目。另加账号目录才需显式选择。
 
-重新查找和活轮探测分别记录登录、额度窗口和余额的来源与时间。Claude 的官方状态确认原主体已登录后可以解除失登提醒，仍然耗尽的额度保留自己的提醒。Codex 的身份回包可以确认登录，额度取对应窗口的读数。agy 的用量回包可以确认原设备绑定的订阅槽，厂商未给账号主体时保留未知。工作台恢复等待中的来信时还要核对原任命、会话和执行目录。
+老板调用 `agents.login`，Codex 经 app-server `account/login/start` 发起 `chatgpt` 或 `chatgptDeviceCode`，只接受匹配登录号的 `account/login/completed`。Claude 经 SDK 0.3.316 的 `claudeAuthenticate(true)` 取得 `automaticUrl`，用 `claudeOAuthWaitForCompletion()` 等官方本机回调。桌面端打开 `url`，有 `userCode` 时显示设备码，带原 Agent、所选登录和 `flowId` 查询结果。回调由官方程序接收，授权网址和设备码不落盘。agy 仍返回官方交互终端的启动参数。
 
 - **Claude Code** 默认用 `~/.claude`，仅另选目录时传 `CLAUDE_CONFIG_DIR`。正式会话启动和接回均用 `settingSources: ['user', 'project', 'local']`，保留自动记忆设置，允许 Claude 加载 `~/.claude.json` 等来源的 MCP。SDK 经 `setMcpServers` 添加会话服务。模型探测仅做初始化，使用空设置来源、严格 MCP 配置并关闭自动记忆。[Claude Agent SDK 参数](https://code.claude.com/docs/en/agent-sdk/typescript)
-- **Codex** 发现时沿用宿主已有的 `CODEX_HOME`，否则用 `~/.codex`。工作会话、探测和 `codex login` 只在所选目录不同于 `~/.codex` 时设置 `CODEX_HOME`。由 app-server 自己读取 `config.toml`，驱动在 `thread/start` 或 `thread/resume` 追加本轮服务，不用 `-c` 禁用全局 MCP。[Codex 配置位置](https://developers.openai.com/codex/config-advanced) · [Codex 官方登录](https://developers.openai.com/codex/auth)
+- **Codex** 发现时沿用宿主已有的 `CODEX_HOME`，否则用 `~/.codex`。工作会话、探测和 app-server 登录只在所选目录不同于 `~/.codex` 时设置 `CODEX_HOME`。由 app-server 自己读取 `config.toml`，驱动在 `thread/start` 或 `thread/resume` 追加本轮服务，不用 `-c` 禁用全局 MCP。[Codex 配置位置](https://developers.openai.com/codex/config-advanced) · [Codex 官方登录](https://developers.openai.com/codex/auth)
 - **agy** 默认用 `~/.gemini/antigravity-cli`，无需 `--app-data-dir`。正式 ACP 会话加载默认自定义项。仅模型探测用 `--include-default-customizations=false`，该参数不能保证屏蔽所有全局 MCP。另选目录时，ACP 启动、模型探测与 `agy acp --login` 都传相对于真实主目录下 `.gemini` 的路径。状态探测只用已验证零轮次的版本与命令，ACP 握手无法证明订阅身份。[Antigravity 自定义配置查找](https://antigravity.google/docs/customization-discovery/) · [Antigravity CLI 参数](https://antigravity.google/docs/cli/reference/)。以下为 **agy 1.5.27 在 macOS 上的实测结论，Windows 与 Linux 未测**：
   - `--app-data-dir` 只接受相对 `$HOME/.gemini` 的路径，传绝对路径会报 `must not be absolute` 后退出。干活路径不按版本放行，旧版本若不认相对路径只能升级 agy；Windows 上若数据目录与启动主目录不在同一个盘，`agyDataArguments` 直接报错拒绝启动。
   - 官方程序通过 `$HOME/Library/Keychains` 访问 macOS 登录钥匙串。交互登录须沿用返回的 `HOME`，保证和工作会话使用同一份登录、解析到同一目录。
   - `usage` 不接受 `--app-data-dir`（参数放子命令前后都会报 `flags provided but not defined: -app-data-dir` 后退出），固定按启动 `HOME` 经钥匙串找到的那份登录查额度；当前零轮查额度白名单只放行 1.5.27。macOS 上 agy 一台机器只绑一个订阅，所以这份额度就是岗位在用的那个号（`boundUsage: true`）；以后放开 macOS 上 agy 多账号时须重新评估 `boundUsage`。1.5.22、1.5.23 的旧证据是在传绝对路径时测得的，改传相对路径后没有实测证据。
 
 - **短时断网或超时。** 记录最后确认位置，重连后先查原会话、回调、输入和动作状态。安全的读取可以退避重试，结果未知的写入走动作核对。
-- **429、额度耗尽、登录失效。** 429 表示限流，使用同一登录的岗位共享厂商给出的冷却时间。确认额度耗尽时，在该 Agent 下显示窗口耗尽。[收信与重新准入](ARCHITECTURE.md#预算的三本账) 确认登录失效时，给老板显示该 Agent 的登录提醒，保留原岗位的派单和信箱。老板在官方程序重登，核实同一登录和会话后继续。
+- **429、额度耗尽、登录失效。** 定时、手动和会话内读数携带来源与观测时间，新读数直接替换旧状态，未知也不继承旧结论。不据此拦截派送或另设冷却。厂商决定重试，实际错误通过系统消息和提醒反馈，探测恢复即更新。派送仍检查[预算](ARCHITECTURE.md#预算的三本账)、执行位置和会话安全。
 - **协议漂移。** 未识别通知保存经保护的原始证据；影响审批、轮次终态、动作确认的变化令对应操作待核对，记录受影响的版本与能力。一个账号或驱动的异常不影响无关账号。恢复和补送只认已验证的回执。
 
-后台健康和模型目录探测仅读已验证无副作用的状态接口、缓存元数据和已有连接报告。需要新会话、MCP、hook 或登录的刷新只能由显式操作发起并说明影响。模型目录以厂商实例、账号和程序版本为键；会话自报的能力只影响本会话。完整刷新成功才能移除旧条目，失败保留上次结果并标过期。换账号先交出原生会话写权，跨登录根恢复缺证时按已选交接模式建新会话。账号别名无证据不合并。配置损坏按[自有文件修复规则](ENGINEERING_STANDARDS.md#事务写入顺序与并发)处理。
+后台探测可以启动短时官方程序，不发工作消息，不自行发起登录。模型目录以厂商实例、账号和程序版本为键；会话自报的能力只影响本会话。完整刷新成功才能移除旧条目，失败保留上次结果并标过期。换账号先交出原生会话写权，跨登录根恢复缺证时按已选交接模式建新会话。账号别名无证据不合并。配置损坏按[自有文件修复规则](ENGINEERING_STANDARDS.md#事务写入顺序与并发)处理。
 
 **agy 冷启动。** 守护程序按设备、厂商、实际共享状态根的规范身份串行协调受管冷启动。同一启动号只创建一次。互斥覆盖创建进程、initialize、session/new 和经验证的缓存初始化完成点；就绪的 Worker 可并行工作。守护重启先接回锁持有者。只有确认初始化结束或持有进程已退出才能释放失败启动的锁。外部 CLI 不在协调范围内。独立缓存目录须验证缓存隔离与恢复，不能作为账号隔离证据。按协议区分进程已建、已初始化、会话就绪、输入已提交。400 schema 错误返回工具字段路径，保留原模型与参数供修正。
 
@@ -144,17 +144,19 @@ Codex 的 `thread/resume` 响应在 `thread.turns` 返回历史轮。首个新�
 
 ### 额度与用量从哪读
 
-沿用旧 RawDesk 统计页已跑通的来源，但只经官方程序读取，不读登录令牌、不另起请求（Atom-118）。额度百分比和 token 折算金额是两本账，不互相换算；每条读数记来源、采集时间和是否为估算，读不到用 Atom-116 的估算。
+额度是 Agent 当次返回的快照，用量是按轮结算的消费。快照带来源和时间，缺测显示未知；预算缺测按 Atom-116 估算，不用百分比换算金额。
 
 | 驱动 | 用量（token） | 额度窗口 |
 |---|---|---|
-| Claude | 驱动事件里每轮的 `usage`：`input_tokens`、`output_tokens`、`cache_read_input_tokens`、`cache_creation_input_tokens`（含 1 小时缓存写），模型取 `model`。以「消息号:请求号」去重，同一轮取各项最大值 | SDK 0.3.316 实测在 `rate_limit_event.rate_limit_info.unifiedWindows` 的 `five_hour`、`seven_day` 中均有 `utilization` 和 `resetsAt`。`utilization` 的单位待 Stage-1 Slice-2 用结构化 `/usage` 对照核清。取同一账号、同一窗口可区分 0～1 和 0～100 的读数对照已用百分比。两窗口结构相同时任一窗口即可，结构不同则分别核对。同版本 SDK 模式下不会调用会话设置里的状态栏脚本，状态栏的 `rate_limits` 只作交互式 CLI 的来源。旧版直接拿令牌请求 OAuth 用量接口，新版不这样做 |
-| Codex | `thread/tokenUsage/updated` 带 threadId、turnId 及 `tokenUsage.total`、`last`。按同一 thread 保存累计水位，跨轮、跨恢复取 `total` 各项增量。一轮可多次更新，恢复后相同累计值可带另一个 turnId，相等计零增量，倒退的旧值丢弃。早停而没有读数的轮记缺测；恢复时相等的累计值也不能证明中断轮消耗为零。CLI 记录另有 `token_count.last_token_usage`。`cached_input_tokens` 已含在输入里，计价时先减出 | 仅经已绑定的 app-server 读 `account/rateLimits/read` 及 `account/rateLimits/updated`。按同一窗口更新 `usedPercent`、`windowDurationMins`、`resetsAt`，重复快照不累加；`secondary` 可为空。查询与通知字段不完全相同。`ordinaryUsageAllowed` 表示普通用量状态，普通窗口用满后可能改扣 credits，余额变化单独记账并显示。窗口不分摊到单轮 |
+| Claude | 驱动事件里每轮的 `usage`：`input_tokens`、`output_tokens`、`cache_read_input_tokens`、`cache_creation_input_tokens`（含 1 小时缓存写），模型取 `model`。以「消息号:请求号」去重，同一轮取各项最大值 | SDK 初始化取 `account`，空闲也可发 `usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true })`（`get_usage`）。读 `rate_limits` 的 `utilization`（百分数转基点）、`resets_at`，分列 5 小时、每周和模型窗口；活轮另收 `rate_limit_event` |
+| Codex | `thread/tokenUsage/updated` 带 threadId、turnId 及 `tokenUsage.total`、`last`。按同一 thread 保存累计水位，跨轮、跨恢复取 `total` 各项增量。一轮可多次更新，恢复后相同累计值可带另一个 turnId，相等计零增量，倒退的旧值丢弃。早停而没有读数的轮记缺测；恢复时相等的累计值也不能证明中断轮消耗为零。CLI 记录另有 `token_count.last_token_usage`。`cached_input_tokens` 已含在输入里，计价时先减出 | 起 app-server 读 `account/read`、`model/list` 和 `account/rateLimits/read` 及 `account/rateLimits/updated`。按同一窗口更新 `usedPercent`、`windowDurationMins`、`resetsAt`，重复快照不累加；`secondary` 可为空。查询与通知字段不完全相同。`ordinaryUsageAllowed` 表示普通用量状态，普通窗口用满后可能改扣 credits，余额变化单独记账并显示。窗口不分摊到单轮 |
 | agy | 按原连接及 `session/prompt` 请求号从匹配终态只取一次 `result.usage`，含输入、输出、缓存读写、思考和总 token。已取消但响应无 usage，与断线缺整个终态分别记缺测。`usage_update` 是上下文占用，load 响应后也可重复旧值，不计入轮消耗。本机 `transcript_full.jsonl` 的模型步骤可补证，按所属转录及 `step_index` 去重 | 本版 `agy usage --json` 三次查询均为 `num_turns=0`。读取 `command.data.groups[].buckets[]`，按模型组、窗口和重置时间更新 5 小时及每周的 `remaining_fraction`。快照无法证明服务端刷新周期或单轮耗额。旧入口 `agy -p /usage --output-format json` 限 1.1.11 及以上，早期版本会把它当提示词开轮 |
 
 实验 01 的 Claude 终态同时给出 `usage` 和逐模型的 `modelUsage`。Stage-1 Slice-2 核对单模型首轮的 `assistant.message.usage` 与 `result.usage` 哪些读数重叠。Claude Task 或多个模型参与时，各来源的覆盖关系随 Stage-2 的[子代理实测](#分叉与子代理的接口证据)核对。
 
-额度默认 15 分钟读一次，回到前台且距上次超过 5 分钟补读；失败退避 30 秒到 15 分钟；30 分钟未更新标为过期，遇 429 保留旧读数。这些是工程默认值，不是对 Agent 的限制。价格表、缺价估算和入账见[预算的三本账](ARCHITECTURE.md#预算的三本账)。
+Claude 重置券单独读取（Atom-105）。macOS 跳过，不访问钥匙串。其他系统只在驱动内取所选 Claude 目录 `.credentials.json` 的 `claudeAiOauth.accessToken`，GET `https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1`，带 Bearer 授权、`anthropic-beta: oauth-2025-04-20` 和 `user-agent: claude-cli/<版本> (external, cli)`。10 秒超时，不跟随重定向。仅统计当前可用、未暂停且未过期的券。失败省略券数据，不影响 SDK 读数。
+
+守护按实例合并在途查找，健康时每 5 分钟刷新，未登录、异常或无法确认时 30 秒后再试。`agents.list` 的 Agent 视图和手动 `agents.rescan` 可立即刷新。价格表、缺价估算和入账见[预算的三本账](ARCHITECTURE.md#预算的三本账)。
 
 ## 交接预算标定
 

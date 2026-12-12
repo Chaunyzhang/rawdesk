@@ -1344,9 +1344,9 @@ pub struct KeepAwakeStatusParams {
 }
 
 /// roles are working now: a round is starting or open, or an unpaused wake waits to start
-/// one without backoff. nextWakeAtMs is the earliest pending wake, wait deadline, account
-/// cooldown reset, or backoff retry due within the lead time. holding is true when keepAwake
-/// is on, the platform is supported and roles or nextWakeAtMs are present.
+/// one without backoff. nextWakeAtMs is the earliest pending wake, wait deadline, or backoff
+/// retry due within the lead time. holding is true when keepAwake is on, the platform is
+/// supported and roles or nextWakeAtMs are present.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KeepAwakeStatus {

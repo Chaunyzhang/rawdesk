@@ -45,7 +45,7 @@ it('retries an unsuccessful initial scan on the next list and logs its original 
   } finally { stderr.mockRestore(); }
 });
 
-it('discovers host directories independently of old agy registrations and updates subject and balance', async () => {
+it('discovers host directories independently of old agy registrations and refreshes extra subscription directories and balances separately', async () => {
   vi.spyOn(probeProcess, 'probeOutput').mockResolvedValue('1.5.22');
   vi.spyOn(driverDeclarationMod, 'driverDeclaration').mockResolvedValue({ actualDriverVersion: '1' } as never);
   const installedAccountStatus = vi.spyOn(accountProbe, 'installedAccountStatus');
@@ -78,10 +78,15 @@ it('discovers host directories independently of old agy registrations and update
     const ref = agy.registration.configRef;
     installedAccountStatus.mockResolvedValue({ authenticated: true, subjectId: 'second', identitySource: 'two', ordinaryUsageAllowed: true });
     await inventory.rescan();
-    expect(record().agentSubjects[ref].subjectId).toBe('second');
+    const profiles = record();
+    profiles.accounts.extra = { ...profiles.accounts[agents[0]!.registration.configRef], discovered: false, configDir: original };
+    writeFileSync(join(root, 'execution.json'), JSON.stringify(profiles));
     installedAccountStatus.mockResolvedValue({ authenticated: true, subjectId: 'second', identitySource: 'two', ordinaryUsageAllowed: false });
     await inventory.rescan();
     expect(record().agentBalances[ref].ordinaryUsageAllowed).toBe(false);
+    expect(record().alternateAgents).toMatchObject([{ configDir: original, registration: { driverId: 'claude', configRef: 'extra' } }]);
+    expect(record().agentBalances.extra.ordinaryUsageAllowed).toBe(false);
+    expect(record().localAgents).toHaveLength(3);
     expect(record().accounts.manual.configDir).toBe(original);
     expect(record().accounts[ref].configDir).toBe(agy.configDir);
   } finally { rmSync(dir, { recursive: true, force: true }); }

@@ -8,6 +8,7 @@ export const runExecFile = promisify(execFile);
 // Status helpers may start a vendor CLI themselves. A probe owns that whole tree.
 export async function probeOutput(program: string, args: string[], options: {
   cwd: string; env: NodeJS.ProcessEnv; timeout: number; signal?: AbortSignal | undefined;
+  firstLine?: (line: string) => void;
 }) {
   const deadline = AbortSignal.timeout(options.timeout);
   const signal = options.signal ? AbortSignal.any([deadline, options.signal]) : deadline;
@@ -29,12 +30,17 @@ export async function probeOutput(program: string, args: string[], options: {
   };
   signal.addEventListener('abort', stop, { once: true });
   const chunks: Buffer[] = [];
+  let firstLine = options.firstLine;
   let bytes = 0;
   child.stdout.on('data', (chunk: Buffer) => {
     const prior = bytes;
     bytes += chunk.length;
     if (bytes <= 1024 * 1024) chunks.push(chunk);
     else if (prior <= 1024 * 1024) stop();
+    if (firstLine && chunk.includes(10)) {
+      firstLine(Buffer.concat(chunks).toString('utf8').split('\n')[0]!);
+      firstLine = undefined;
+    }
   });
   try {
     const [code] = await once(child, 'close');

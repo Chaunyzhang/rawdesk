@@ -1,12 +1,10 @@
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import { issueSessionToken, sessionCaller, sessionDigest } from '@rawdesk/command-runtime/session-caller';
-import type { ExecutionScope, RoleAddress, WireCommandEnvelope, WorkspaceRef } from '@rawdesk/contracts/base';
+import type { ExecutionScope, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { LocalAgent } from '@rawdesk/contracts/harness';
 import type { DeliveryStatus } from '@rawdesk/contracts/intervention';
 import type { AssignmentView, SessionToken } from '@rawdesk/contracts/work';
@@ -16,7 +14,6 @@ import { accountStatusRef } from '@rawdesk/occupancy/account-status';
 import { BUILTIN_RAW_DEFAULT_RESPONSIBILITY, BUILTIN_RAW_DISPLAY_NAME, BUILTIN_RAW_ROLE_ID } from '@rawdesk/organization/world';
 import { trustRef } from '@rawdesk/privacy/device-trust';
 import { grantRef } from '@rawdesk/privacy/grant';
-import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { explicitProfile, refreshExecutionConfig } from '../../src/execution/account-config.js';
 import { checkRoleReadiness } from '../../src/execution/role-readiness.js';
@@ -333,11 +330,9 @@ describe('finalReader worker wiring, freshConfig separation, and remote roles', 
 
     expect(status1.messages).toHaveLength(3);
     for (const id of ['q-1', 'q-2']) {
-      expect(status1.messages.find(m => m.message.messageId === id)).toMatchObject({
-        state: 'queued',
-        reasonCode: 'loginRequired',
-        reason: '这个岗位的 Agent 还没登录，老板登录后自动开工。',
-      });
+      const queued = status1.messages.find(message => message.message.messageId === id);
+      expect(queued?.state).toBe('queued');
+      expect(queued).not.toHaveProperty('reasonCode');
     }
     const deliveredEntry = status1.messages.find(m => m.message.messageId === 'delivered-1')!;
     expect(deliveredEntry.state).toBe('consumed');
@@ -384,7 +379,7 @@ describe('finalReader worker wiring, freshConfig separation, and remote roles', 
       .toBe('disk-reloaded-model');
   });
 
-  it('evaluates remote paired executor roles without consulting local execution.json, catching trust and account status failures', async () => {
+  it('evaluates remote paired executor roles without consulting local execution.json, enforcing trust but not login state', async () => {
     const w = createDiskWorld();
 
     // Remove all local accounts from execution.json -> remote worker MUST stay ready (skips local explicitProfile).
@@ -430,7 +425,6 @@ describe('finalReader worker wiring, freshConfig separation, and remote roles', 
       reason: '这个岗位选的 Agent 现在用不了，换一个或装好后自动开工。',
     });
 
-    // Restore trust, inject remote accountStatus loginRequired -> loginRequired.
     w.writer.commit({ protocolMajor: 1, commandId: 'repair-login', method: 'test.remoteLogin', target: world, params: {} }, owner, tx => {
       put(tx, trustRef(remote), {
         peer: { address: remote, fingerprint: 'b'.repeat(64), mode: 'executor', allowedWorlds: [world] },
@@ -448,11 +442,7 @@ describe('finalReader worker wiring, freshConfig separation, and remote roles', 
     });
 
     const remoteLoginDispatch = w.dispatch('rem-3', worker, 'chat-remote');
-    expect(remoteLoginDispatch.reasonCode).toBe('loginRequired');
-    expect(remoteLoginDispatch.reason).toBe('这个岗位的 Agent 还没登录，老板登录后自动开工。');
-    expect((await readStatus()).messages.find(m => m.message.messageId === 'rem-3')).toMatchObject({
-      reasonCode: 'loginRequired',
-      reason: '这个岗位的 Agent 还没登录，老板登录后自动开工。',
-    });
+    expect(remoteLoginDispatch).not.toHaveProperty('reasonCode');
+    expect((await readStatus()).messages.find(message => message.message.messageId === 'rem-3')).not.toHaveProperty('reasonCode');
   });
 });

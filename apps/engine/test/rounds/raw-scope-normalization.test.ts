@@ -225,7 +225,7 @@ describe('built-in raw scope normalization', () => {
     });
   });
 
-  it('attributes discovered login failures for raw with queued node-scoped mail onto world scope', async () => {
+  it('does not report discovery as an actual login failure for queued node-scoped mail', async () => {
     const f = createRawScopeEnv('loginRequired');
     const select = f.placement.handlers.get('occupancy.selectAgent')!;
     expect(await select({
@@ -274,11 +274,6 @@ describe('built-in raw scope normalization', () => {
       trustedOwner: true,
     }) as SystemMessagePage;
     const loginNotice = sys.messages.find(m => m.kind === 'execution.ACCOUNT_LOGIN_REQUIRED' && m.sourceRole?.roleId === BUILTIN_RAW_ROLE_ID);
-    expect(loginNotice).toMatchObject({
-      kind: 'execution.ACCOUNT_LOGIN_REQUIRED',
-      scope: 'world',
-      state: 'active',
-    });
-    expect(loginNotice?.scopeId).toBeUndefined();
+    expect(loginNotice).toBeUndefined();
   });
 });

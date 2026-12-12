@@ -150,7 +150,7 @@ it('ignores stale occurrences left behind when a schedule is removed', () => {
   expect(status(f, now)).toEqual({ settings: { keepAwake: true }, version: 1, supported: true, holding: false, roles: [] });
 });
 
-it('holds within five minutes of a wait deadline or account cooldown reset, not earlier', () => {
+it('holds within five minutes of a wait deadline but not for account cooldowns', () => {
   const waitWorld = running();
   expect(configure(waitWorld, true).status).toBe('applied');
   const deadlineAt = now + 10 * 60_000;
@@ -176,7 +176,7 @@ it('holds within five minutes of a wait deadline or account cooldown reset, not 
   }));
   cooldownWorld.report({ kind: 'driver.terminal', header: header('cooldown-end'), target: cooldownWorld.target, state: 'completed', sourceRef: 'end/cooldown' });
   expect(status(cooldownWorld, resetAt - 6 * 60_000)).toEqual({ settings: { keepAwake: true }, version: 1, supported: true, holding: false, roles: [] });
-  expect(status(cooldownWorld, resetAt - 5 * 60_000)).toMatchObject({ holding: true, roles: [], nextWakeAtMs: resetAt });
+  expect(status(cooldownWorld, resetAt - 5 * 60_000)).toMatchObject({ holding: false, roles: [] });
   expect(status(cooldownWorld, resetAt)).toEqual({ settings: { keepAwake: true }, version: 1, supported: true, holding: false, roles: [] });
 });
 

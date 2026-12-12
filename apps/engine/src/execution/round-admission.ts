@@ -6,7 +6,7 @@ import { atLimit, readLedger, ledgerId } from '@rawdesk/budget/limits';
 import { rejectRound } from '@rawdesk/command-runtime/admit-round';
 import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { checkInboundHeader, orderedUuid } from '@rawdesk/command-runtime/round-ports';
-import { readExecutionScope, type CommandError, type ExecutionScope, type WorldAddress, type RoleAddress } from '@rawdesk/contracts/base';
+import { type ExecutionScope, type WorldAddress, type RoleAddress } from '@rawdesk/contracts/base';
 import { sameInstance } from '@rawdesk/contracts/devices';
 import { checkRemoteOpenRound, type RemoteOpenRound } from '@rawdesk/contracts/devices/execution';
 import { getValidator as driverValidator } from '@rawdesk/contracts/driver/validate';
@@ -22,7 +22,7 @@ import { watermark } from '@rawdesk/sqlite-store/world-db';
 import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { windowsForAccount, windowsForIds } from './account-config.js';
-import { accountRecheckRef, latestVendorRound, ownerRequestedRecheck, readOriginalAccountSnapshot } from './account-recovery.js';
+import { latestVendorRound, readOriginalAccountSnapshot } from './account-recovery.js';
 import { takeOpen, markUnconfirmed, resumeRefusedRef, isResumeRefusal, sourcePendingRef, recordResumeRefusal } from './dispatch.js';
 import { handoffPrompt } from './handoff-material.js';
 import { resolveInvalidReport } from './ingest.js';
@@ -41,7 +41,6 @@ import { attemptRef, intentRef, requeueUnsentMail, pendingOccurrenceSelection, o
 
 export interface LocalRoundDeps {
   options: Start; world: WorldAddress; db: DatabaseSync; commit: Commit;
-  recheck?(request: WakeRequest, budget: ReturnType<typeof budgetFor>): void;
   idle: Map<string, IdleRound>; prepareWake: typeof prepareMailWake;
   // The scheduler's clock. A summary round's writing deadline counts from it.
   now?(): number;
@@ -102,7 +101,7 @@ export function reconcileInterruptedOpens(db: DatabaseSync, commit: Commit, writ
 }
 
 export function admitLocalRound(deps: LocalRoundDeps, tx: WriteTransaction, { currentId, wait }: LocalMail,
-  { request, budget, accountRef }: { request: WakeRequest; budget: ReturnType<typeof budgetFor>; accountRef: string }, unsent?: MailIntent) {
+  { request, budget }: { request: WakeRequest; budget: ReturnType<typeof budgetFor> }, unsent?: MailIntent) {
   const { db, prepareWake } = deps;
   const { round } = request;
   const { role } = round;
@@ -112,26 +111,10 @@ export function admitLocalRound(deps: LocalRoundDeps, tx: WriteTransaction, { cu
       instance: deps.options.instance,
       instanceRoot: deps.options.endpoint.instanceRoot,
     });
-    const status = tx.readRow({ domain: 'occupancy.accountStatus', id: accountRef })?.value;
-    const ref = accountRecheckRef(role, round.sessionId, seatScope, accountRef);
-    const pending = tx.readRow(ref)?.value.pending;
-    if (pending || !readiness.ready) {
-      // Another role may restore this account first, or budget may still hold this wake.
-      // Keep the original session check attached to this seat until its own admission commits.
-      if (!pending && (status?.state !== 'exhausted' || status?.ordinaryUsageAllowed !== false)) {
-        put(tx, ref, { pending: true });
-      }
-      if (status?.state !== 'cooldown' || typeof status.retryAtMs !== 'number' || Date.now() >= status.retryAtMs ||
-          ownerRequestedRecheck(tx, role, { accountRef, sourceRef: String(status.sourceRef) })) deps.recheck?.(request, budget);
-      return;
-    }
+    if (!readiness.ready) return;
   }
   const intent = prepareWake(db, tx, budget, request);
-  if (!intent) {
-    if (!unsent && tx.readRow({ domain: 'occupancy.accountStatus', id: accountRef })?.value.ordinaryUsageAllowed === false)
-      deps.recheck?.(request, budget);
-    return;
-  }
+  if (!intent) return;
   if (typeof currentId === 'string' && currentId !== intent.round.attemptId && wait && !wait.disposition)
     put(tx, { domain: 'wakeups.finishRound', id: currentId }, { ...wait, disposition: 'retained' });
   return intent;
@@ -141,7 +124,7 @@ const validRejection = driverValidator('#/definitions/OpenRoundRejected');
 
 type PeerWake = {
   world: WorldAddress; db: DatabaseSync; commit: Commit; peer?: PeerExecutionPort;
-  probes?: Pick<ReturnType<typeof import('./account-probes.js').worldAccountProbes>, 'recover' | 'pending'>;
+  probes?: Pick<ReturnType<typeof import('./account-probes.js').worldAccountProbes>, 'pending'>;
   options: Pick<Start, 'buildId'>; committed?: { postMessage(watermark: number): void }; schedule?(): void;
   state: { active: boolean; closing: boolean; relinquished: boolean }; prepareWake: typeof prepareMailWake; now?(): number;
 };
@@ -250,9 +233,6 @@ function knownPeerBrake(tx: TransactionReader, db: DatabaseSync, seat: Occupant,
   const apiKey = registered.account.registration.authMode === 'apiKey';
   const status = tx.readRow({ domain: 'occupancy.accountStatus', id: seat.accountRef })?.value as AccountBudgetState | undefined;
   const credits = !apiKey && status?.ordinaryUsageAllowed === false;
-  if (status?.state === 'loginRequired' || (status?.state === 'exhausted' && !credits) ||
-      (status?.state === 'cooldown' && (status.retryAtMs === undefined || status.retryAtMs > Date.now()))) return true;
-
   const { scopes, currency } = moneyLedgers(tx, scope, seat.accountRef, apiKey);
   const stopped = (scope: LedgerScope, observedAt?: number) => {
     const balance = readLedger(tx, scope).value;
@@ -537,15 +517,6 @@ export async function drivePeerRound(deps: PeerWake, role: RoleAddress, unsent?:
       if (latestVendorRound(deps.db, role, seat.sessionId, seat.occupancyGeneration)) {
         const pending = deps.probes.pending(role.roleId);
         if (pending) await pending;
-        if (!activeWriter(deps)) return 'handled';
-      }
-      const status = tx.readRow({ domain: 'occupancy.accountStatus', id: seat.accountRef })?.value;
-      if (status && (status.state === 'loginRequired' || status.state === 'exhausted' || status.state === 'cooldown' &&
-          (typeof status.retryAtMs !== 'number' || Date.now() >= status.retryAtMs ||
-           ownerRequestedRecheck(tx, role, { accountRef: seat.accountRef, sourceRef: String(status.sourceRef) })))) {
-        await deps.probes.recover({ round: { role, sessionId: seat.sessionId, occupancyGeneration: seat.occupancyGeneration,
-          roundId: orderedUuid(), attemptId: orderedUuid() }, tree: { treeId: orderedUuid(), launchId: orderedUuid(), treeGeneration: 1 },
-          ...(occurrence && { occurrence: { ...occurrence, boundary: round => safeWakeBoundary(deps.db, tx, round) } }) }, budgetFor());
         if (!activeWriter(deps)) return 'handled';
       }
     }

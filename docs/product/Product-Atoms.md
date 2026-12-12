@@ -715,11 +715,12 @@ Rationale: 架构塑形：底层存储不能做成完全不可清除的单一不
 
 ### Atom-74
 
-Statement: Agent 干到一半，厂商的订阅额度用完了，这个 Agent 就停止。
+Statement: 厂商额度耗尽或限流时，Agent 按自己的规则停止或重试，RawDesk 显示实际错误，不自动换号，也不按登录、额度或 429 冷却状态拦截下一轮。引擎仍在发消息前检查预算。
 Kind: State
 Belongs To: Requirement-1
 Status: Confirmed
 Related: Atom-3, Atom-63
+Rationale: 2026-12-12 老板原话：「权限分两层，一层是agent自带的完全访问等。一层是引擎的，引擎能做到的例如预算就是给agent发消息之前就掐断。不要把这两层混了，我们没有改任何agent本来的规则」。
 
 ## Requirement-7 — 内置浏览器与 Cookie 复用（续）
 
@@ -839,7 +840,7 @@ Rationale: 架构塑形：统一的 Agent 适配层不能只面向外部云厂�
 
 ### Atom-86
 
-Statement: 支持在同一台电脑上为同一家厂商配置并绑定多个订阅账号（多账号池），可按不同账号分别设置预算刹车（Atom-3），分给不同业务/岗位使用，或在某账号额度打满时切换账号继续运行。
+Statement: 默认选本机 Agent，无需先登记账号。需要多号时另加配置目录，按目录选择、分别记账和设预算；只有显式选择才切换账号。macOS 上 agy 的限制见 Atom-118。
 Kind: Behavior
 Belongs To: Requirement-1
 Status: Confirmed
@@ -1041,12 +1042,12 @@ Related: Atom-5, Atom-43, Atom-64
 
 ### Atom-105
 
-Statement: RawDesk 不做 Harness，不自己直接调模型。它通过官方程序接口启动厂商自己的 Harness：Claude Code 走 Agent SDK，Codex 走 `codex app-server`，Antigravity 走 `agy acp`。订阅账号的登录和额度都留在厂商自己的命令行里，用户不是用订阅账号登录 RawDesk，RawDesk 也不经手账号登录。
+Statement: RawDesk 不做 Harness，不自己直接调模型。Claude Code 走 Agent SDK，Codex 走 `codex app-server`，Antigravity 走 `agy acp`。工作台可发起前两家的官方浏览器登录，Codex 也可用设备码，agy 保留终端登录。用户登录的是 Agent，不是 RawDesk。非 macOS 上只为查询 Claude 额度重置券，驱动临时读取所选目录的 OAuth 令牌并请求官方用量接口，不保存、不转发令牌。
 Kind: Rule
 Belongs To: Product Core
 Status: Confirmed
 Related: Atom-2, Atom-86
-Rationale: 2026-12-01 老板纠正：评审把「第三方产品向用户提供 claude.ai 登录」套到 RawDesk 上，我也跟着混了。RawDesk 是在本机启动用户已登录的官方工具，不是另做一个用订阅账号登录的产品。
+Rationale: 2026-12-12 老板确认对照 T3 Code 和 Orca 的六项做法：「6点感觉他们做的没问题啊」。关于重置券的读取，老板原话：「啥玩意原则，有借口不用不傻逼吗」。
 
 ## Current Minimum Complete Outcome — 验收方式
 
@@ -1072,7 +1073,7 @@ Related: Atom-5, Atom-104
 
 ### Atom-108
 
-Statement: 用量、额度和预算的计量方法，学现有成熟实现（旧 RawDesk 的统计页、开源的额度统计项目），由我们自己重写，不再拿来问老板。
+Statement: 用量、额度和预算的计量方法，学现有成熟实现（旧 RawDesk 的统计页、开源的额度统计项目），由我们自己重写，不再拿来问老板。 空闲时也查额度：Claude 用 SDK `get_usage`，Codex 用 `account/rateLimits/read`，agy 用 `usage --json`。额度快照与实际消费、预算预留分开。
 Kind: Rule
 Belongs To: Requirement-8
 Status: Confirmed
@@ -1112,7 +1113,7 @@ Related: Atom-4, Atom-46, Atom-61
 
 ### Atom-112
 
-Statement: 厂商命令行的登录失效时（Paperclip 社区反映 Claude 订阅登录长跑约 8 小时会失效），这个 Agent 停下，引擎发一条系统提醒，说明哪个 Agent 需要重新登录；这条提醒不进「找老板的事」，重新登录后自动消失（2026-12-06 老板定「找老板的事」只放 Agent 发的卡）。老板在厂商命令行里重新登录后接着做。API key 本来就支持（Atom-65），可以作为备选。
+Statement: 每次直接问本机 Agent，展示本次登录和额度状态、来源和时间；查不到显示未知。自动定期刷新，异常或未登录时缩短到 30 秒，也能手动重新查找。Agent 实际报登录失效时发系统提醒，不进「找老板的事」。下一次探测显示已登录就解除提醒，不要求原账号身份证据、原会话或手动「继续」。
 Kind: State
 Belongs To: Requirement-1
 Status: Confirmed
@@ -1172,7 +1173,7 @@ Related: Atom-38, Atom-92, Atom-109
 
 ### Atom-118
 
-Statement: macOS 上 agy 的登录信息只存在钥匙串的一个条目里，后登的账号会覆盖前一个。RawDesk 不碰登录凭据，一台 Mac 上 agy 只绑一个订阅账号；要用别的账号，用另一台配对的电脑或改用 API key。由 RawDesk 替换钥匙串条目的做法以后再做。老板原话：「先按A定，B以后再做也行。」
+Statement: macOS 上 agy 的登录信息只存在钥匙串的一个条目里，后登的账号会覆盖前一个。RawDesk 不读 agy 的钥匙串，一台 Mac 上 agy 只绑一个订阅账号；要用别的账号，用另一台配对的电脑或改用 API key。由 RawDesk 替换钥匙串条目的做法以后再做。老板原话：「先按A定，B以后再做也行。」
 Kind: Rule
 Belongs To: Requirement-8
 Status: Confirmed
@@ -1269,7 +1270,7 @@ Rationale: 2026-12-06 定。界面、给 Agent 看的说明、系统消息和文
 
 ### Atom-128
 
-Statement: 岗位干活的 Agent 直接用这台电脑上它自己的登录和配置，跟老板在终端里用的是同一份。Claude Code 用 `~/.claude`，Codex 用 `~/.codex`（宿主已设 `CODEX_HOME` 时沿用它），agy 用它自己的默认目录。老板已经登过的 Agent 在 RawDesk 里不用再登。要用别的账号时，另选一个账号目录。做法照 T3 Code 和 Orca。老板原话：「这不合理，完全删掉以前的方案，学习 t3 和 orca」。
+Statement: 岗位干活的 Agent 直接用这台电脑上它自己的登录和配置，跟老板在终端里用的是同一份。Claude Code 用 `~/.claude`，Codex 用 `~/.codex`（宿主已设 `CODEX_HOME` 时沿用它），agy 用它自己的默认目录。老板已经登过的 Agent 在 RawDesk 里不用再登。要用别的账号时，另选一个账号目录。启动和重新查找时读取登录 shell 的 PATH，发现和工作会话共用，失败沿用原环境。做法照 T3 Code 和 Orca。老板原话：「这不合理，完全删掉以前的方案，学习 t3 和 orca」。
 Kind: Rule
 Belongs To: Product Core
 Status: Confirmed

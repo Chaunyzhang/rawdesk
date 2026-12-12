@@ -6,7 +6,7 @@ import type { RoundRef } from '@rawdesk/contracts/driver';
 import type { Launch } from './peer-placement.js';
 import type { AuthenticatedRoundLink, SendEvidence } from '@rawdesk/contracts/harness';
 import { takeNativePermissions, recordProviderReply } from './provider-requests.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { BroadcastChannel } from 'node:worker_threads';
 import type { WorldAddress, RoleAddress } from '@rawdesk/contracts/base';
@@ -431,8 +431,6 @@ export function mailSchedule(deps: {
     childPermissions(attemptId);
     const configured = db.prepare(`SELECT 1 FROM current_rows WHERE domain IN
       ('wakeups.schedule','wakeups.wait','wakeups.loop','wakeups.source','wakeups.occurrence')
-      OR domain='execution.pendingAccountRecheck' AND value_json->>'$.pending'=1
-      OR domain='occupancy.accountStatus' AND value_json->>'$.state' IN ('loginRequired','exhausted','cooldown')
       OR domain='execution.unsentStreak' AND json_extract(value_json, '$.nextRetryAtMs') IS NOT NULL LIMIT 1`).get();
     if (configured) {
       if (!polling) polling = start();

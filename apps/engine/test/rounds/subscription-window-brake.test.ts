@@ -14,10 +14,9 @@ import { trustRef } from '@rawdesk/privacy/device-trust';
 import { BUILTIN_RAW_ROLE_ID, worldAddressFor } from '@rawdesk/organization/world';
 import { companyLikeApplySteps, companyLikeIds } from '@rawdesk/organization/fixtures/company-like';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
-import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { refreshExecutionConfig, windowsForAccount, type ExecutionConfig } from '../../src/execution/account-config.js';
-import { accountProfileSnapshotRef, recheckAccountWake } from '../../src/execution/account-recovery.js';
+import { accountProfileSnapshotRef } from '../../src/execution/account-recovery.js';
 import { reportWithApprovals } from '../../src/execution/approval-commands.js';
 import { confirmTree, consumeOpenPermit, prepareDispatch } from '../../src/execution/dispatch.js';
 import { ingestReport } from '../../src/execution/ingest.js';
@@ -305,7 +304,6 @@ it('blocks concurrent and next rounds strictly by budget limit while available, 
   e.post(e.raw, 'blocked-on-a');
   expect(e.openAndDispatch(e.raw)).toBeUndefined();
 
-  // Subsequent 429 cooldown with no windows keeps both occupancy.accountStatus.windows and budget.ledger at 9200.
   e.commit('r1.cooldown429', tx => {
     reportWithApprovals(e.db, tx, r1.budget, e.link, r1.dispatch.frame.tree, {
       kind: 'driver.accountState', header: header('acct-429'), target: r1.target, session,
@@ -316,7 +314,6 @@ it('blocks concurrent and next rounds strictly by budget limit while available, 
     expect.objectContaining({ scope: { kind: 'accountWindow', scopeId: e.accountA, windowId: 'five_hour' }, used: 9200, reserved: 0 }),
   ]);
 
-  // Switching raw to account B bypasses A's brake and cooldown cleanly on a new session.
   e.selectAccount(e.raw, e.accountB, 2);
   const r2 = e.openAndDispatch(e.raw)!;
   expect(r2).toBeDefined();
@@ -417,7 +414,7 @@ it('handles remote peers, remote summary brakes, empty-windowId rejection, and k
   expect(attemptedPeerConnect).toBe(false);
 });
 
-it('enforces brake on summary handoffs discovered after round 1, syncs recheckAccountWake windows, preserves vendor adoption windows, and isolates apiKey', async () => {
+it('enforces brake on summary handoffs discovered after round 1, preserves vendor adoption windows, and isolates apiKey', async () => {
   const e = claudeEnv();
   const ids = companyLikeIds(e.worldAddr.worldId, 'org-handoff');
   expect(execute(e.writer, {
@@ -484,11 +481,11 @@ it('enforces brake on summary handoffs discovered after round 1, syncs recheckAc
     consumeOpenPermit(tx, createBudgetPort(), dispatch.frame.permit);
   });
 
-  // recheckAccountWake picks up a newly added accountWindow limit while awaiting official status, blocking admission without throwing mismatch.
   e.selectAccount(coord, e.accountB, 1, { scope: 'node', worldId: e.worldAddr.worldId, scopeId: ids.nodeId });
+  e.setWindowLimit(e.accountB, 'five_hour', 10000, 'coord-limit');
   e.post(coord, 'coord-r1');
   const rc = e.openAndDispatch(coord)!;
-  expect(rc.dispatch.frame.permit.binding.accountWindowIds).toEqual([]);
+  expect(rc.dispatch.frame.permit.binding.accountWindowIds).toEqual(['five_hour']);
   e.commit('rc.cooldownAndFinish', tx => {
     reportWithApprovals(e.db, tx, rc.budget, e.link, rc.dispatch.frame.tree, {
       kind: 'driver.accountState', header: { ...rc.dispatch.frame.header, requestId: 'rc-cd' }, target: rc.target,
@@ -503,64 +500,6 @@ it('enforces brake on summary handoffs discovered after round 1, syncs recheckAc
   });
   e.idle.set(coord.roleId, { tree: rc.dispatch.frame.tree, generation: 1, proxyHeader: rc.dispatch.challenge.header,
     configuration: rc.wake.configuration, systemPrompt: rc.wake.systemPrompt, through: 0, cliSecret: 'sec', occupancyGeneration: 1 } as IdleRound);
-
-  // Recheck request had stale windows: [] while awaiting official status, yet merges five_hour limit and blocks or admits cleanly.
-  e.post(coord, 'coord-recheck');
-  const bReg = { execution: host, driverId: 'claude', authMode: 'subscription' as const, configRef: 'b' };
-  const verifiedSession = {
-    tree: rc.dispatch.frame.tree, vendorSessionId: rc.target.vendorSessionId, vendorConnectionGeneration: 1,
-    accountRef: e.accountB, accountVersion: 1, execution: host, configRef: 'b', driverId: 'claude', authMode: 'subscription' as const,
-  };
-  e.commit('b.anchor', tx => {
-    put(tx, { domain: 'execution.accountAnchor', id: e.accountB }, { registration: bReg, subjectId: 'sub-b', sourceRef: 'anchor-b' });
-  });
-  const recheckReq = {
-    round: { role: coord, attemptId: 'recheck-att', roundId: 'recheck-rnd', sessionId: rc.round.sessionId, occupancyGeneration: 1 },
-    tree: rc.dispatch.frame.tree, workspace: office, credentialRefs: [],
-    estimate: { intentId: 'recheck-int', currency: 'USD', estimatedMicros: 1, windows: [],
-      basis: { kind: 'estimated' as const, observedAtMs: 1, sourceRef: 'est' } },
-  };
-  e.setWindowLimit(e.accountB, 'five_hour', 5000, 'recheck-limit');
-  const blockedRecheck = await recheckAccountWake(e.db, recheckReq, {
-    budget: createBudgetPort(),
-    write: run => e.commit('recheck.commit', run),
-    readOfficialStatus: async () => ({
-      state: { accountRef: e.accountB, state: 'available', observedAtMs: 2000, sourceRef: 'probe-b',
-        windows: [{ accountRef: e.accountB, windowId: 'five_hour', usedBps: 9000, basis: { kind: 'reported', sourceRef: 'probe-b', observedAtMs: 2000 } }] },
-      identity: { registration: bReg, subjectId: 'sub-b', sourceRef: 'id-b' },
-      session: verifiedSession, authenticated: true, resumable: true,
-    }),
-  });
-  expect(blockedRecheck).toBeUndefined();
-
-  // Raising limit lets recheckAccountWake align occupancy.current + admit the wake cleanly.
-  e.setWindowLimit(e.accountB, 'five_hour', 10000, 'recheck-limit-up', 1);
-  const admittedRecheck = await recheckAccountWake(e.db, recheckReq, {
-    budget: createBudgetPort(),
-    write: run => e.commit('recheck.admit', run),
-    readOfficialStatus: async () => ({
-      state: { accountRef: e.accountB, state: 'available', observedAtMs: 2100, sourceRef: 'probe-b2',
-        windows: [{ accountRef: e.accountB, windowId: 'five_hour', usedBps: 9000, basis: { kind: 'reported', sourceRef: 'probe-b2', observedAtMs: 2100 } }] },
-      identity: { registration: bReg, subjectId: 'sub-b', sourceRef: 'id-b2' },
-      session: verifiedSession, authenticated: true, resumable: true,
-    }),
-  });
-  expect(admittedRecheck?.intentId).toBe('recheck-int');
-  expect(JSON.parse(String(e.db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.current' AND id=?").get(coord.roleId)!.value_json))
-    .accountWindowIds).toEqual(['five_hour']);
-
-  // Consume and settle the recheck attempt (proving checkHolder agrees with occupancy.current), then adopt a vendorTurn.
-  e.commit('recheck.settle', tx => {
-    const dispatch = prepareDispatch(tx, admittedRecheck!, e.link, e.options.buildId)!;
-    expect(dispatch.frame.permit.binding.accountWindowIds).toEqual(['five_hour']);
-    consumeOpenPermit(tx, createBudgetPort(), dispatch.frame.permit);
-    tx.apply(settleRound(tx, createBudgetPort(), dispatch.frame.permit.consumptionId, {
-      kind: 'driver.terminal', header: { ...dispatch.frame.header, requestId: 'fin-recheck' },
-      target: { round: recheckReq.round, vendorSessionId: rc.target.vendorSessionId, vendorConnectionGeneration: 1 },
-      state: 'completed', sourceRef: 'fin-recheck',
-    }));
-    refreshWake(e.db, tx, coord);
-  });
 
   // prepareAdoption preserves seat windows when seat already holds ['five_hour'].
   e.commit('adopt.turn', tx => {
