@@ -469,11 +469,11 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
     if (cursor !== undefined) throw localFailure('INVALID_ARGUMENT', request.commandId);
     attempts = stmts.attemptById().all(role, attemptId);
   } else {
-    const before = cursor && stmts.cursorBoundary().get(cursor, role);
-    if (cursor && !before) throw localFailure('INVALID_ARGUMENT', request.commandId);
+    const before = cursor === undefined ? undefined : stmts.cursorBoundary().get(cursor, role)?.boundary;
+    if (cursor !== undefined && before === undefined) throw localFailure('INVALID_ARGUMENT', request.commandId, 'params.cursor');
     const pageSize = 20;
-    attempts = before
-      ? stmts.attemptsPageBefore().all(role, before.boundary!, pageSize + 1)
+    attempts = before !== undefined
+      ? stmts.attemptsPageBefore().all(role, before, pageSize + 1)
       : stmts.attemptsPage().all(role, pageSize + 1);
     if (attempts.length > pageSize) {
       attempts.pop();
@@ -615,6 +615,8 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
     group.sequence = Math.max(group.sequence, Number(r.commit_sequence));
     // Work and inbox commands can emit letters too. A reply edge in the memory graph
     // describes its cause, while the committed letter identifies its recipients.
+    if (r.domain === 'memory.original' && (source.kind === 'message' || source.kind === 'reply') &&
+        originalCommit.get('owner-inbox.source', source.sourceId)) continue;
     const letter = r.domain === 'memory.original' ? outgoingLetter(source) : undefined;
     const activity: ActivityDetail = letter ? { kind: 'speech', speechSource: 'message' } : detail(source);
     if (!letter && activity.kind === 'speech') {

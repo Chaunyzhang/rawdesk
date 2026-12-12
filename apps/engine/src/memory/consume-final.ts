@@ -7,7 +7,8 @@ import { sameWorld } from '@rawdesk/contracts/devices';
 import type { Approval, ApprovalDecision, ManagedAction } from '@rawdesk/contracts/approval';
 import type { Correction } from '@rawdesk/contracts/intervention';
 import type { OriginalRecord, OriginalRelation } from '@rawdesk/contracts/original';
-import type { OwnerDecision } from '@rawdesk/contracts/owner';
+import type { InboxItem, OwnerDecision } from '@rawdesk/contracts/owner';
+import { cardOriginal } from '@rawdesk/command-runtime/inbox-commands';
 import type { OriginalSource } from '@rawdesk/contracts/round';
 import type { Assignment, Delivery, MailboxRef } from '@rawdesk/contracts/work';
 import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
@@ -427,6 +428,12 @@ export function resolvePendingChange(db: DatabaseSync, pending: PendingSourceRow
     }
 
     if (pending.category === 'roundSource') {
+      const payload = JSON.parse(pending.payload_json) as { kind: string; itemId: string };
+      if (payload.kind === 'ownerQuestion') {
+        const item = required<InboxItem>('owner-inbox.item', payload.itemId);
+        const entry = cardOriginal(item, required<Record<string, unknown>>('owner-inbox.source', pending.source_id));
+        return { ...base, ...entry, occurredAtMs: entry.record.occurredAtMs };
+      }
       const source = required<OriginalSource>('memory.roundSource', pending.source_id);
       const { kind, context, replyTo, approvalAction } = evidence.round(source);
       const entryOut = finalRoundSource(kind, source, context, replyTo, approvalAction);

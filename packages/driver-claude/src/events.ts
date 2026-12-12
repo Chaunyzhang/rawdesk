@@ -28,6 +28,7 @@ export function usageEpoch(sessionId: string, generation: number) {
 }
 
 export interface ClaudeRound {
+  hasSpeech?: boolean;
   streamMessageId?: string;
   streamDrafts?: Record<string, string>;
   // When the main loop's current thinking block started streaming; set by content_block_start, cleared when the block is finished.
@@ -253,6 +254,8 @@ export function translateMessage(round: ClaudeRound, config: AppliedConfig, msg:
     delete round.streamMessageId;
   }
   reports.push(...observeActivity(msg, sequence, target, owners, msg.type === 'assistant' && !msg.parent_tool_use_id ? round : undefined));
+  if (reports.some(report => report.kind === 'driver.activity' && report.activity?.kind === 'speech' &&
+      !report.activity.parentToolCallId && report.body && report.target.round.attemptId === target.round.attemptId)) round.hasSpeech = true;
   if (msg.type === 'assistant') {
     if (msg.parent_tool_use_id == null) {
       if (msg.error) round.assistantFailure = { reason: msg.error, ...(msg.request_id && { requestId: msg.request_id }) };
@@ -295,6 +298,7 @@ export function translateMessage(round: ClaudeRound, config: AppliedConfig, msg:
     }
     if (round.streamDrafts) {
       for (const [segmentId, body] of Object.entries(round.streamDrafts)) {
+        if (body) round.hasSpeech = true;
         if (body) reports.push({ kind: 'driver.activity', target, sourceRef: sourceRef + '/speech/' + segmentId,
           activity: { kind: 'speech' }, body });
       }
@@ -303,7 +307,7 @@ export function translateMessage(round: ClaudeRound, config: AppliedConfig, msg:
     delete round.streamMessageId;
     reports.push({ kind: 'driver.terminal', target, sourceRef, state, activityVersion: 1,
       ...(state === 'failed' && { error: terminalFailure(round, msg) }),
-      ...(msg.subtype === 'success' && { finalText: msg.result }),
+      ...(msg.subtype === 'success' && !round.hasSpeech && { finalText: msg.result }),
       ...(!snapshot && msg.usage && round.terminalUsageModel ? {
         reading: { ...reading(sourceRef, tokens(msg.usage)), model: round.terminalUsageModel },
       } : {}) });

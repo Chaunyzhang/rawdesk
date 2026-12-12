@@ -192,12 +192,27 @@
       {"$ref": "collaboration.json#/definitions/BlindReplyParams"},
       {"$ref": "collaboration.json#/definitions/RevealParams"},
       {"$ref": "base.json#/definitions/SendMessageParams"},
-      {"$ref": "#/definitions/DirectMessageParams"}
+      {"$ref": "#/definitions/DirectMessageParams"},
+      {"$ref": "#/definitions/ReplyMessageParams"}
     ]},
+    "ReplyMessageParams": {
+      "description": "Reply to a local role letter by ID. Routing, sender, thread and cause arguments are ignored.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "messageId": {"$ref": "#/definitions/Id"}, "body": {"type": "string"},
+        "replyToMessageId": {"$ref": "#/definitions/Id"},
+        "sender": {"$ref": "base.json#/definitions/MessageAuthor"},
+        "conversationId": {"$ref": "#/definitions/Id"}, "threadId": {"$ref": "#/definitions/Id"},
+        "recipients": {"$ref": "base.json#/definitions/SendMessageParams/properties/recipients"},
+        "mentions": {"$ref": "base.json#/definitions/SendMessageParams/properties/mentions"},
+        "causeKind": {"$ref": "base.json#/definitions/MessageCauseKind"}, "causeId": {"$ref": "#/definitions/Id"}
+      }, "required": ["messageId", "body", "replyToMessageId"]
+    },
     "DirectMessageParams": {
       "description": "Local direct mail. The engine selects a dialogue from the participating roles.",
       "type": "object", "additionalProperties": false,
       "properties": {
+        "ask": {"type": "boolean"},
         "conversationId": {"$ref": "#/definitions/Id"},
         "recipients": {"type": "array", "uniqueItems": true, "items": {"$ref": "base.json#/definitions/RoleAddress"}},
         "messageId": {"$ref": "#/definitions/Id"}, "body": {"type": "string"},

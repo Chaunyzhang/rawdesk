@@ -50,10 +50,98 @@ pub enum Source {
     System,
 }
 
+/// Reply to a local role letter by ID. Routing, sender, thread and cause arguments are
+/// ignored.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplyMessageParams {
+    pub body: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_kind: Option<MessageCauseKind>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mentions: Option<Vec<RoleAddress>>,
+
+    pub message_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipients: Option<Vec<RoleAddress>>,
+
+    pub reply_to_message_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sender: Option<MessageAuthor>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+}
+
+/// Meaning of causeId: a replied-to message, a related assignment, the original source being
+/// corrected, or an action referenced by approval mail.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageCauseKind {
+    Action,
+
+    Assignment,
+
+    Correction,
+
+    Message,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleAddress {
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    pub role_id: String,
+
+    pub world_id: String,
+}
+
+/// The owner, role or system that sent the message. For a role, subjectId is its stable
+/// roleId.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageAuthor {
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    pub kind: SenderKind,
+
+    pub subject_id: String,
+
+    pub world_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SenderKind {
+    Owner,
+
+    Role,
+
+    System,
+}
+
 /// Local direct mail. The engine selects a dialogue from the participating roles.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DirectMessageParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ask: Option<bool>,
+
     pub body: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -89,32 +177,6 @@ pub struct DirectMessageParams {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub world_id: Option<String>,
-}
-
-/// Meaning of causeId: a replied-to message, a related assignment, the original source being
-/// corrected, or an action referenced by approval mail.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MessageCauseKind {
-    Action,
-
-    Assignment,
-
-    Correction,
-
-    Message,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RoleAddress {
-    pub device_id: String,
-
-    pub instance_id: String,
-
-    pub role_id: String,
-
-    pub world_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -777,32 +839,6 @@ pub struct Delivery {
     pub state_version: Option<i64>,
 }
 
-/// The owner, role or system that sent the message. For a role, subjectId is its stable
-/// roleId.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MessageAuthor {
-    pub device_id: String,
-
-    pub instance_id: String,
-
-    pub kind: SenderKind,
-
-    pub subject_id: String,
-
-    pub world_id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SenderKind {
-    Owner,
-
-    Role,
-
-    System,
-}
-
 /// References supplied by the delivery author. Holder-verified artifact versions are
 /// returned in artifacts.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -880,6 +916,9 @@ pub enum PeerMailContentKind {
 #[serde(rename_all = "camelCase")]
 pub struct Message {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub ask_status: Option<AskStatus>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<MessageAttachment>>,
 
     pub body: String,
@@ -916,6 +955,12 @@ pub struct Message {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relation_id: Option<String>,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to_message_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round: Option<RoundRef>,
+
     pub scope: ScopeKind,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -924,9 +969,22 @@ pub struct Message {
     pub sender: MessageAuthor,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceRef>,
 
     pub world_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AskStatus {
+    Answered,
+
+    Closed,
+
+    Pending,
 }
 
 /// A file the owner attached to a message. Read it with artifacts.read under the message's
@@ -1118,9 +1176,23 @@ pub struct RecipientReceipt {
 
     pub message_id: String,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_mode: Option<ReadMode>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_round: Option<RoundRef>,
+
     pub recipient: RoleAddress,
 
     pub status: Status,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadMode {
+    Insert,
+
+    Start,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1686,6 +1758,7 @@ pub enum SendMailParams {
     RevealParams(super::collaboration::RevealParams),
     SendMessageParams(super::base::SendMessageParams),
     DirectMessageParams(DirectMessageParams),
+    ReplyMessageParams(ReplyMessageParams),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

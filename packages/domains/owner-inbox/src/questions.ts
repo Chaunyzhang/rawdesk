@@ -36,6 +36,8 @@ export function appendResponse(item: Question, response: ItemResponse): Question
   return {
     ...item, version: item.version + 1, responses: [...item.responses ?? [], response],
     ...(resolution && { status: 'resolved', resolution }),
+    ...(resolution && item.questionState && { questionState: resolution }),
+    ...(response.kind === 'withdraw' && response.body && { withdrawalReason: response.body }),
   };
 }
 

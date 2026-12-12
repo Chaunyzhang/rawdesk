@@ -246,10 +246,14 @@ function createEntryProjector(
        FROM all_pend_msgs ids
        CROSS JOIN memory_pending_sources p
        ON p.message_id = ids.id AND p.category IN ('message','assignment','delivery','correction')) AS pend_json,
-      (SELECT json_group_array(json_object('mid', mm.message_id, 'rid', mm.record_id, 'val', omem.value_json))
+      (SELECT json_group_array(json_object('mid', mm.message_id, 'val', omem.value_json,
+         'thread', thread.value_json, 'ask', COALESCE(answer.value_json ->> '$.askStatus', CASE WHEN pending.id IS NOT NULL THEN 'pending' END)))
        FROM json_each($msgIds) j
        CROSS JOIN memory_message_map mm ON mm.message_id = j.value
-       CROSS JOIN current_rows omem ON omem.domain = 'memory.original' AND omem.id = mm.record_id) AS msg_orig_json,
+       CROSS JOIN current_rows omem ON omem.domain = 'memory.original' AND omem.id = mm.record_id
+       LEFT JOIN current_rows thread ON thread.domain='conversations.thread' AND thread.id=j.value
+       LEFT JOIN current_rows answer ON answer.domain='conversations.askResult' AND answer.id=j.value
+       LEFT JOIN current_rows pending ON pending.domain='conversations.pendingAsk' AND pending.id=j.value) AS msg_orig_json,
       (SELECT json_group_array(mc.message_id)
        FROM json_each($msgIds) j
        CROSS JOIN memory_message_completions mc ON mc.world_id = $world AND mc.message_id = j.value) AS comp_json,
@@ -400,11 +404,9 @@ function createEntryProjector(
     }) as Record<string, unknown>;
 
     const pendingMsgs = new Set<string>(typeof batchRow.pend_json === 'string' ? (JSON.parse(batchRow.pend_json) as string[]) : []);
-    const msgOrigMap = new Map<string, string>();
-    for (const o of (typeof batchRow.msg_orig_json === 'string'
-      ? (JSON.parse(batchRow.msg_orig_json) as { mid: string; val: string }[]) : [])) {
-      msgOrigMap.set(o.mid, o.val);
-    }
+    type MailSource = { mid: string; val: string; thread: string | null; ask: Message['askStatus'] | null };
+    const sources: MailSource[] = typeof batchRow.msg_orig_json === 'string' ? JSON.parse(batchRow.msg_orig_json) : [];
+    const msgOrigMap = new Map(sources.map(source => [source.mid, source]));
     const completedMsgs = new Set<string>(typeof batchRow.comp_json === 'string' ? (JSON.parse(batchRow.comp_json) as string[]) : []);
 
     const msgDelivMap = new Map<string, DelivItem[]>();
@@ -573,9 +575,12 @@ function createEntryProjector(
         if (suppressedMsgs.has(messageId)) return undefined;
         const origRaw = msgOrigMap.get(messageId);
         if (!origRaw) return undefined;
-        const orig = JSON.parse(origRaw) as OriginalRecord;
-
+        const orig = JSON.parse(origRaw.val) as OriginalRecord;
+        const thread = origRaw.thread && JSON.parse(origRaw.thread);
         const value: Message = {
+          threadId: messageId, ...thread,
+          ...(origRaw.ask && { askStatus: origRaw.ask }),
+          ...(orig.round && { round: orig.round }),
           messageId: String(mapped.message_id),
           conversationId: String(mapped.conversation_id),
           body: orig.body,
@@ -722,6 +727,29 @@ export function mailWakesRole(db: DatabaseSync, role: RoleAddress, mail: Message
   const ref = membershipVersionRef(mail.conversationId, mail.memberVersion);
   const snapshot = stored<MembershipSnapshot>(db, ref.domain, ref.id);
   return requestsWake(mail, role, snapshot);
+}
+
+export function readTimelineMailbox(db: DatabaseSync, viewer: ConversationViewer, role: RoleAddress, from: number, before?: number) {
+  const { world, watermark, connectionGeneration } = readWorldHeader(db, role);
+  if (!sameWorld(world, role) || !sameWorld(world, viewer.author) || !isTrustedOwner(viewer)) throw new Error('ACCESS_DENIED');
+  const projector = createEntryProjector(db, world, viewer, watermark, watermark, role.roleId);
+  const rows = db.prepare(`SELECT entries.*, input.value_json AS reading,
+      CASE WHEN input.value_json ->> '$.readMode'='insert' THEN input.commit_sequence ELSE created_commit_sequence END AS shown
+    FROM memory_entry_roles entries LEFT JOIN current_rows input ON category='message'
+      AND input.domain='conversations.readInput' AND input.id=json_array(entry_key,role_id)
+    WHERE world_id=? AND role_id=? AND category IN ('message','ownerItem','blindReply')
+      AND published_commit_sequence<=? AND shown>=? AND shown<?
+    ORDER BY shown,created_ordinal,category,entry_key`)
+    .all(world.worldId, role.roleId, watermark, from, before ?? watermark + 1) as unknown as (RoleEntryRow & { reading: string | null })[];
+  const inputs = new Map<string, Pick<RecipientReceipt, 'readMode' | 'readRound' | 'commitSequence'>>();
+  for (const row of rows) if (row.reading) inputs.set(row.entry_key, JSON.parse(row.reading));
+  const entries: (ConversationMessageEntry | ConversationOwnerItemEntry | ConversationBlindReplyEntry)[] = [];
+  for (let offset = 0; offset < rows.length; offset += SCAN_BATCH) {
+    for (const entry of projector.projectBatch(rows.slice(offset, offset + SCAN_BATCH))) {
+      if (entry) entries.push(entry as typeof entries[number]);
+    }
+  }
+  return { entries, connectionGeneration, inputs };
 }
 
 /**

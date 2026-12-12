@@ -325,13 +325,13 @@ const descriptions: Record<string, string> = {
     '接着给同一个临时岗派活，to 填上次返回结果里的岗位 roleId；交给已有岗位，to 填它的 roleId。' +
     'baseRoleId 为可选填的底板岗位 ID；不填时使用发起岗位的 defaultHelperRoleId。不用填 target。' +
     '定向派给本世界岗位时，若对方暂时不能开工，单子仍会收下，回执会当场附带 reasonCode、reason（额度用完且知道时间时另带 retryAtMs）。',
-  'assignments.deliver': '交货回原单。assignmentId 是叫醒你的那封派单信的 causeId；没有登记的成果 artifacts 填 []。不用填 target。',
+  'assignments.deliver': '交货回原单。assignmentId 是叫醒你的那封派单信的 causeId；若同时回复派单人的来信，把那封信的 messageId 填入 replyToMessageId。没有登记的成果 artifacts 填 []。不用填 target。',
   'assignments.dispatch': '只是把一件事交给人做，用 assignments_delegate 更省事。target 可不填。给当前世界岗位派活的 params 示例 ' +
     '{"offeredTo":{"deviceId":"设备ID","instanceId":"实例ID","worldId":"世界ID","roleId":"目标岗位ID"},' +
     '"workspace":{"ownerDeviceId":"设备ID","rootId":"已登记的根","relativePath":"."},"messageId":"新消息号","body":"核对需求"}。' +
     '本世界定向派单可省略 conversationId，引擎按岗位确定专属会话。给其他岗位（含叫醒你的岗位）传结果用 conversation_send，群里发言用 kind="post"。本轮回复只进你和老板的对话。回执的 result.assignment.assignmentId 用于领单和交货，交货回到原单。公开招领和跨世界派单仍须指定会话。' +
     '定向派给本世界岗位时，若对方暂时不能开工，单子仍会收下，回执会当场附带 reasonCode、reason（额度用完且知道时间时另带 retryAtMs）。',
-  'conversation.send': 'target 可不填。给单个岗位发信的 params 示例 ' +
+  'conversation.send': 'target 可不填。问一个本地岗位并等回复加 ask:true。回复岗位来信只填 messageId、body 和 replyToMessageId（原信的 messageId），收件人和因果由引擎确定。给单个岗位发信的 params 示例 ' +
     '{"recipients":[{"deviceId":"设备ID","instanceId":"实例ID","worldId":"世界ID","roleId":"目标岗位ID"}],"messageId":"新消息号","body":"已接手"}。' +
     '本世界岗位间传话可省略 conversationId，引擎按发件人和收件人定会话，实际号在 result.conversationId。给老板的话直接写在这一轮的回复里，不要用这个工具。给其他岗位（含叫醒你的岗位）传结果也用这个工具。本轮回复只进你和老板的对话。群聊发言用 kind="post"、conversationId、messageId、body，可用 mentions 点名。其他形式见跨世界发信、盲评回复和揭示的参数分支。',
   'organization.spawnWorker': '只是要人做一件事，用 assignments_delegate 一步建人加派单。target 可不填。临时岗按创建时的任命、执行机、目录和范围开工，之后独立运行，同世界任何岗位都能管它。params 示例 {"baseRoleId":"底板岗位ID","displayName":"验收员"}。' +
@@ -357,7 +357,7 @@ const descriptions: Record<string, string> = {
   'organization.archive': '归档节点或岗位，历史保留。target 用当前世界的地址，params 示例 {"subject":{"kind":"role","id":"岗位ID"}}，' +
     'expectedVersion 填 subject 当前版本。归档还没收回的临时岗就是收回它，和 occupancy_close 一样。',
   'inbox.ask': '需要老板拿主意、做选择或拍板的唯一提问方式（用提问卡，不用厂商自带提问框）。target 可不填（默认填当前岗位自己的地址 {deviceId,instanceId,worldId,roleId}）。' +
-    'params 必填：itemId（卡片唯一ID）、messageId（附带消息唯一ID）、conversationId（问老板填 "owner/<你的roleId>"，如 "owner/raw"，或填你已加入的群聊会话ID）、' +
+    'params 必填：itemId（卡片唯一ID）、messageId（卡片来源唯一ID，问老板不另发信，本轮结束后放出）、conversationId（问老板填 "owner/<你的roleId>"，如 "owner/raw"，或填你已加入的群聊会话ID）、' +
     'body（写清背景和问题）、recipient（问老板填同世界的 {"deviceId","instanceId","worldId","kind":"owner","subjectId":"owner"}）。' +
     '可选填 options（字符串数组，每项不能为空，把清晰选项列出来；老板也可自定义回复）和 requestKind（默认 "question" 普通提问；"decision" 为老板拍板，此时 recipient.kind 必须为 "owner"）。' +
     '老板通过 inbox.reply 答复后，回信会回到原 conversationId（causeKind="message"、causeId 为原 messageId）并自动叫醒提问岗位。',

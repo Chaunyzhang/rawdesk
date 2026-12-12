@@ -342,7 +342,7 @@ export function worldReaders(options: Start, control: ReturnType<typeof controls
           rows.find(item => item.ref.domain === ref.domain && item.ref.id === ref.id)?.row }, command);
       });
     },
-    'occupancy.status': view, 'conversation.read': view, 'conversation.deliveryStatus': view,
+    'occupancy.status': view, 'conversation.read': view, 'conversation.timeline': view, 'conversation.deliveryStatus': view,
     'system.messages': view, 'system.subscribe': subscribe, 'inbox.subscribe': subscribe,
     'inbox.list': view, 'inbox.read': view, 'notifications.status': view, 'power.status': view, 'mcp.list': view,
     'revisions.read': view, 'revisions.list': view, 'organization.readAvatar': view,

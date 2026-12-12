@@ -51,7 +51,7 @@
       "additionalProperties": false,
       "properties": {
         "kind": {"type": "string", "enum": ["speech", "thinking", "toolCall", "command", "toolResult", "fileChange", "subagent", "backgroundTask", "approval", "intervention", "interrupt", "message", "terminal", "vendorEvent"]},
-        "speechSource": {"type": "string", "enum": ["action", "reply", "message"], "description": "In the round view, message identifies an explicit outgoing letter. A reply is the final text of the round, shown in the reporting role’s owner conversation without mail delivery or wakeup."},
+        "speechSource": {"type": "string", "enum": ["action", "reply", "message"], "description": "action identifies a speech segment; reply is a whole-turn fallback or historical summary; message identifies an outgoing letter."},
         "toolCallId": {"type": "string"},
         "parentToolCallId": {"type": "string"},
         "toolName": {"type": "string"},
