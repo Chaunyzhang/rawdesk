@@ -169,8 +169,7 @@ function combinedTerminal(results: Terminal[]): Terminal {
   if (results.length === 1) return last;
   const outcome = results.find(r => r.state === 'failed') ?? results.find(r => r.state === 'interrupted') ?? last;
   const { reading: subtotal, finalText, ...terminal } = outcome;
-  const texts = results.flatMap(r => r.finalText === undefined ? [] : [r.finalText]);
-  const combined: Terminal = { ...terminal, ...(texts.length && { finalText: texts.join('\n\n') }) };
+  const combined: Terminal = { ...terminal, ...(last.finalText !== undefined && { finalText: last.finalText }) };
   // A per-turn fallback subtotal can settle the whole attempt only when
   // all turns measured the same model.
   if (subtotal && results.every(r => r.reading?.model === subtotal.model)) {

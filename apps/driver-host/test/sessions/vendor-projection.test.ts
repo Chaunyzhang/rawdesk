@@ -239,6 +239,10 @@ it('publishes only Codex message deltas and completed nonempty speech', async ()
   h.receive({ method: 'item/completed', params: { ...params, item: { ...item, text: 'heard' } } });
   expect(h.reports.slice(count)).toMatchObject([{ kind: 'driver.speechDraft', segmentId: 'answer', delta: 'heard' },
     { kind: 'driver.activity', activity: { kind: 'speech' }, body: 'heard' }]);
+  h.receive({ method: 'turn/completed', params: { threadId: params.threadId, turn: { id: params.turnId, status: 'completed',
+    items: [{ ...item, phase: 'final_answer', text: 'heard' }] } } });
+  expect(h.reports.at(-1)?.kind).toBe('driver.terminal');
+  expect(h.reports.at(-1)).not.toHaveProperty('finalText');
 });
 
 it('records Codex reasoning as one thinking record with its summary and how long it took', async () => {
@@ -316,11 +320,8 @@ it.each(['end_turn', 'cancelled', 'error'])('records every spoken ACP paragraph 
     { activity: { kind: 'speech' }, body: 'last words' },
   ]);
   const terminal = h.reports.at(-1);
-  if (reason === 'end_turn') expect(terminal).toMatchObject({ kind: 'driver.terminal', state: 'completed', finalText: 'before permissionbefore nextlast words' });
-  else {
-    expect(terminal).toMatchObject({ kind: 'driver.terminal', state: reason === 'error' ? 'failed' : 'interrupted' });
-    expect(terminal).not.toHaveProperty('finalText');
-  }
+  expect(terminal).toMatchObject({ kind: 'driver.terminal', state: reason === 'end_turn' ? 'completed' : reason === 'error' ? 'failed' : 'interrupted' });
+  expect(terminal).not.toHaveProperty('finalText');
 });
 
 it('relays multi-option replies for both Codex child thread and agy childSession requests and closes on serverRequest/resolved', async () => {

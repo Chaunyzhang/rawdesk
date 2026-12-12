@@ -187,14 +187,16 @@ function original(tx: WriteTransaction, intent: MailIntent, attempt: RoundAttemp
     holder: attempt.binding.execution, round: intent.round, settingsVersion: attempt.binding.settingsVersion };
   // A final reply has a round source and an owner-chat projection, with no mail delivery.
   const ref = { domain: 'execution.finalEvidence', id: sourceId };
+  const speech = activity?.kind === 'speech' && !activity.parentToolCallId && !activity.taskId && body.length > 0;
   const record = { ...source, kind, body, ...(activity && { activity }), ...owner,
-    ...(replyTo && { replyTo }), conversationId: kind === 'reply' ? 'owner/' + intent.round.role.roleId : intent.conversationId, occurredAtMs };
+    ...(replyTo && { replyTo }), conversationId: kind === 'reply' || speech ? 'owner/' + intent.round.role.roleId : intent.conversationId, occurredAtMs };
   const previous = tx.readRow(ref);
   if (previous) {
     if (!isDeepStrictEqual(previous.value, { ...record, occurredAtMs: previous.value.occurredAtMs }))
       throw new InvalidDriverReport('Conflicting final source');
   } else {
     put(tx, ref, record);
+    if (speech && !attempt.terminalSourceId) put(tx, { domain: 'execution.lastSpeech', id: intent.round.attemptId }, { sourceId });
     if (kind !== 'reply') {
       tx.apply({ rows: [{ ref: { domain: 'memory.roundSource', id: sourceId }, expectedVersion: 0, next: { version: 1, value: source } }] });
     }
@@ -224,7 +226,9 @@ function summaryReport(tx: WriteTransaction, intent: MailIntent, attempt: RoundA
   if (!summary || summary.attemptId !== intent.round.attemptId || summary.outcome) return;
   if (report.kind === 'driver.terminal') {
     if (attempt.terminalSourceId) return;
-    const outcome = report.state === 'completed' ? (report.finalText?.trim() ? { reply: report.finalText } : { reason: 'emptyReply' as const }) :
+    const last = tx.readRow({ domain: 'execution.lastSpeech', id: intent.round.attemptId })?.value.sourceId;
+    const reply = typeof last === 'string' ? tx.readRow({ domain: 'execution.finalEvidence', id: last })?.value.body as string : report.finalText;
+    const outcome = report.state === 'completed' ? (reply?.trim() ? { reply } : { reason: 'emptyReply' as const }) :
       report.state === 'interrupted' ? { reason: 'interrupted' as const } :
       { reason: report.error?.code === 'ACCOUNT_LOGIN_REQUIRED' ? 'accountOffline' as const : 'roundFailed' as const };
     put(tx, summaryRef(intent.round.role), { ...summary, outcome });
@@ -371,7 +375,10 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
         original(tx, intent, attempt, report, report.sourceRef, 'result', JSON.stringify(fact), occurredAtMs);
         tx.apply({ rows: closeProviderRequests(db, tx, intent.round.attemptId, occurredAtMs) });
         if (report.error) notifyFailure(tx, intent, permit, report.error, report.sourceRef);
-        if (report.finalText !== undefined) {
+        const last = tx.readRow({ domain: 'execution.lastSpeech', id })?.value.sourceId;
+        if (typeof last === 'string') {
+          put(tx, { domain: 'execution.roundReplyLink', id }, { sourceId: last, roleId: intent.round.role.roleId });
+        } else if (report.finalText !== undefined) {
           const replyTo = intent.occurrence || intent.summary || intent.vendorTurn ? undefined : messageSource(db, tx.world, intent.causeId);
           original(tx, intent, attempt, report, report.sourceRef, 'reply', report.finalText, occurredAtMs, undefined, replyTo);
         }

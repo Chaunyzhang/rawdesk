@@ -167,6 +167,17 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
   }
   for (const item of otherChanges) {
     const ord = otherOrdinals.get(item.sortKey)!;
+    if (item.domain === 'execution.roundReplyLink') {
+      const link = readEffective({ domain: item.domain, id: item.id })!.value;
+      const roleId = String(link.roleId);
+      const sourceId = String(link.sourceId);
+      writeEntryWithRoles(stmts, {
+        category: 'roundReply', worldId: world.worldId, entryKey: JSON.stringify([item.id, sourceId]),
+        recordId: originalId({ holder: holderOf(world), sourceId }), conversationId: 'owner/' + roleId,
+        attemptId: item.id, roleId, roleIds: [roleId], occurredAtMs: nowMs,
+        createdCommitSequence: commitSequence, createdOrdinal: ord, publishedCommitSequence: commitSequence, publishedOrdinal: ord,
+      });
+    }
     stmts.putFactOrdinal().run(item.domain, item.id, commitSequence, ord);
     if (item.itemValue !== undefined) {
       stmts.updateEntryPos().run(commitSequence, ord, world.worldId, item.id);

@@ -181,7 +181,8 @@ it('makes the adopted round live, replays the held turn on it and ends it with t
   expect(h.seen()).toContainEqual(expect.objectContaining({ kind: 'driver.roundOpenedV2', openRequestId: 'open-2', target: target2 }));
   expect(h.seen()).toContainEqual(expect.objectContaining({ kind: 'driver.cancelReady', target: target2, evidenceRef: vendorTurnId }));
   await h.output({ type: 'result', subtype: 'success', result: '总结' });
-  expect(h.seen()).toContainEqual(expect.objectContaining({ kind: 'driver.terminal', target: target2, state: 'completed', finalText: '总结' }));
+  expect(h.seen()).toContainEqual(expect.objectContaining({ kind: 'driver.activity', target: target2, body: '总结' }));
+  expect(h.seen()).toContainEqual(expect.objectContaining({ kind: 'driver.terminal', target: target2, state: 'completed' }));
 });
 
 it('runs a held turn on a round that opens before the engine adopts it, and reports the join', async () => {
