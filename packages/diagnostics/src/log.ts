@@ -37,7 +37,7 @@ export interface FaultContext {
 
 export interface SpanIds { commandId?: string | undefined; correlationId?: string | undefined; callId?: string | undefined; attemptId?: string | undefined }
 
-export interface Span { readonly spanId: string; end(result?: string, extra?: { code?: string }): number }
+export interface Span { readonly spanId: string; end(result?: string, extra?: { code?: string; at?: number }): number }
 
 export interface MethodStats { count: number; failed: number; durations: number[] }
 
@@ -131,7 +131,7 @@ export function createDiagnostics(options: DiagnosticsOptions): Diagnostics {
       return {
         spanId,
         end(result = 'ok', extra = {}) {
-          const endAt = now();
+          const endAt = extra.at ?? now();
           if (ended) return endAt - startedAt;
           ended = true;
           line(trace, { kind: 'span', segment, ...ids, result, code: extra.code, spanId,
