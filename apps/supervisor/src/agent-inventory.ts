@@ -11,6 +11,7 @@ import { discoverAgents } from './agent-discovery.js';
 import type { DeclaredModelCapacity } from './driver-declaration.js';
 import type { DispatchHandler } from './host-dispatch.js';
 import { publishRecord, readRecord } from './inventory.js';
+import { fault } from '@rawdesk/diagnostics/log';
 
 type FoundItem = Omit<Awaited<ReturnType<typeof discoverAgents>>[number], 'modelCapacities'> & {
   modelCapacities?: Record<string, DeclaredModelCapacity>;
@@ -218,7 +219,7 @@ export async function refreshModels(root: string, found: Found, force: boolean, 
     if ((!force || driverId === 'agy') && prior?.table.state === 'listed' && !prior.table.stale &&
         sameInstallation(prior, installationOf(agent, subject))) continue;
     asked.set(configRef, probe(agent).catch(error => {
-      if (!signal?.aborted) console.error('Agent model list', driverId, String(error));
+      if (!signal?.aborted) fault(error, { segment: 'agent-model-list', callId: driverId, category: 'vendor' });
       return undefined;
     }));
   }
@@ -314,14 +315,14 @@ export function startAgentInventory(root: string, versionRoot: string, instance:
       // The lists are written before a rescan returns, so the next agents.list reads them.
       await refreshModels(root, found, own.force, probeModels, signal, skipSync).catch(error => {
         if (signal.aborted) throw signal.reason;
-        console.error('Agent model lists', error);
+        fault(error, { segment: 'agent-model-lists', category: 'vendor' });
       });
       signal.throwIfAborted();
       await publishProfiles(root, versionRoot, found, skipSync);
       current = { scannedAtMs: Date.now(), agents: found.map(({ agent }) => agent) };
       return current;
     }).catch(error => {
-      if (!signal.aborted) console.error('Local agent inventory', error);
+      if (!signal.aborted) fault(error, { segment: 'agent-inventory', category: 'vendor' });
       throw error;
     }).finally(() => { pending = undefined; scan = undefined; });
     return pending;

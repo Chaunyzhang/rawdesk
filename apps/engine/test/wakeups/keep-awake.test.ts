@@ -210,8 +210,10 @@ it('runs one caffeinate tied to the engine process while held and stops it on re
 });
 
 it('clears the child when caffeinate fails to launch so the next hold retries', () => {
-  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
-  onTestFinished(() => errors.mockRestore());
+  // With no log installed, a fault comes out as one allowlisted JSON line on stderr.
+  const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+  const faults = () => stderr.mock.calls.flatMap(([chunk]) => { try { return [JSON.parse(String(chunk))]; } catch { return []; } });
+  onTestFinished(() => stderr.mockRestore());
   const children: (EventEmitter & { unref(): void; kill(): boolean })[] = [];
   const killed: number[] = [];
   const fake = (() => {
@@ -224,7 +226,7 @@ it('clears the child when caffeinate fails to launch so the next hold retries', 
   assertion.hold();
   expect(children).toHaveLength(1);
   children[0]!.emit('error', new Error('spawn ENOENT'));
-  expect(errors).toHaveBeenCalledTimes(1);
+  expect(faults()).toEqual([expect.objectContaining({ kind: 'fault', segment: 'keep-awake' })]);
   assertion.hold();
   expect(children).toHaveLength(2);
   assertion.release();

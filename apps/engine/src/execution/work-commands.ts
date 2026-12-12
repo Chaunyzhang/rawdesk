@@ -29,6 +29,7 @@ import { BrokerNotConnected, broker, failure, holder, type deliveryStore } from 
 import type { LiveControl } from './round-control.js';
 import { resumeAccountCommand } from './account-recovery.js';
 import { put } from './wake.js';
+import { fault } from '@rawdesk/diagnostics/log';
 
 export function workCommands(deps: {
   options: Start; world: WorldAddress; db: DatabaseSync; writer: TransactionPort; commit: Commit;
@@ -177,7 +178,7 @@ export function workCommands(deps: {
             const execution = actionExecution(db, actionId);
             if (execution && !sameInstance(execution, options.instance)) deps.decisionsChanged(actionId, execution);
             else void broker(options, { approval: { world, actionId, changed: true } })
-              .catch(error => console.error('Interrupted approval', actionId, error));
+              .catch(error => fault(error, { segment: 'interrupted-approval', callId: actionId }));
           }
         }
         if (controls?.attemptId === round.attemptId) controls.permissions?.();

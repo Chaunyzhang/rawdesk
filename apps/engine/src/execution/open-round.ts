@@ -38,6 +38,7 @@ import type { LiveControl, roundControls } from './round-control.js';
 import { requireRoundHandshake, type RoundMessageContext, type RoundMessageHandler } from './round-messages.js';
 import { attemptRef, put, type prepareMailWake, type MailIntent, type WakeRequest } from './wake.js';
 import { releaseExitedResources } from './subagent-reports.js';
+import { fault } from '@rawdesk/diagnostics/log';
 
 export function forgetWaitTree(idle: Map<string, IdleRound>, roleId: string, launchId: string) {
   if (idle.get(roleId)?.tree.launchId === launchId) idle.delete(roleId);
@@ -77,7 +78,7 @@ export async function wake(deps: {
   const root = options.endpoint.instanceRoot;
   if (!state.active || state.closing || state.relinquished) return;
   const timing = deliveryTiming(root);
-  const startedAt = timing && controlClockMs();
+  const startedAt = controlClockMs();
   const remote = await drivePeerRound(deps, role, unsent, occurrence);
   if (remote !== 'local') return remote === 'retry' ? remote : undefined;
   const pending = deps.probes.pending(role.roleId);
@@ -106,11 +107,11 @@ export async function wake(deps: {
     if (resumed && state.active && !state.closing && !state.relinquished) prepared = prepare(resumed);
   }
   if (!prepared) return;
-  const committedAt = timing && controlClockMs();
+  const committedAt = controlClockMs();
   const { intent, request, credentials, configuration, reuse, systemPrompt, skills, mcp, config, budget, link, dispatch } = prepared;
   const { previous } = prepared;
   const id = intent.round.attemptId;
-  const mark = (stage: string, at?: number) => timing?.(world.worldId, intent.messageIds, stage, at, id);
+  const mark = (stage: string, at?: number) => timing(world.worldId, intent.messageIds, stage, at, id);
   mark('openStarted', startedAt);
   mark('budgetReserved', committedAt);
   mark('dispatchCommitted', committedAt);
@@ -237,7 +238,7 @@ export async function wake(deps: {
       // Terminal settlement joins the sealed archive. Ordinary control and
       // protocol reports can continue while a durable reader is behind.
       void archiving.catch(error => {
-        if (!archiveFailed && !state.closing) console.error('Raw archive', intent.tree.launchId, 'after', through, error);
+        if (!archiveFailed && !state.closing) fault(error, { segment: 'raw-archive', callId: intent.tree.launchId, category: 'disk' });
         archiveFailed = true; socket.destroy();
       });
       return archiving;
@@ -296,7 +297,7 @@ export async function wake(deps: {
         engine.peer.destroy();
         archive.peer.destroy();
         if (!state.closing) {
-          console.error('Tree MCP channel', intent.tree.launchId, error.message);
+          fault(error, { segment: 'tree-mcp-channel', callId: intent.tree.launchId });
           socket.destroy();
         }
       });
@@ -328,7 +329,7 @@ export async function wake(deps: {
       const lines = createInterface({ input: socket });
       socket.once('close', () => lines.close());
       await once(socket, 'connect');
-      const connectedAt = timing && controlClockMs();
+      const connectedAt = controlClockMs();
       const packet = JSON.stringify({
         token: process.env.RAWDESK_EXECUTION_LINK, ...(intent.resume && { resume: intent.resume }),
         ...(occurrence?.generation && { wakeGeneration: occurrence.generation }), open: frame, challenge, enginePid: process.pid, credentialNames: credentials,
@@ -343,7 +344,7 @@ export async function wake(deps: {
           ...(skills?.length && { skills }), ...(mcp && { mcpServers: mcp.servers, mcpWithheld: mcp.withheld })
         }
       }) + '\n';
-      const sentAt = timing && controlClockMs();
+      const sentAt = controlClockMs();
       socket.write(packet);
       mark('socketConnected', connectedAt);
       mark('dispatched', sentAt);
@@ -374,9 +375,9 @@ export async function wake(deps: {
         const pending = handle(context, message);
         const reply = pending instanceof Promise ? await pending : pending;
         if (reply) {
-          const replyAt = timing && controlClockMs();
+          const replyAt = controlClockMs();
           socket.write(JSON.stringify(reply) + '\n');
-          if (timing && !context.terminalHandled) {
+          if (!context.terminalHandled) {
             const stage = message.method === 'report' ? message.params?.kind : message.method;
             if (['driver.checkpoint', 'credentials', 'consume', 'confirm'].includes(stage)) mark(stage, replyAt);
           }

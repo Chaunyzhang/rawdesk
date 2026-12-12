@@ -49,6 +49,7 @@
     "@rawdesk/command-runtime": "workspace:*",
     "@rawdesk/contracts": "workspace:*",
     "@rawdesk/conversations": "workspace:*",
+    "@rawdesk/diagnostics": "workspace:*",
     "@rawdesk/process-platform": "workspace:*"
   }
 }

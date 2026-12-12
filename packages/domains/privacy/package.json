@@ -26,6 +26,7 @@
     }
   },
   "dependencies": {
-    "@rawdesk/contracts": "workspace:*"
+    "@rawdesk/contracts": "workspace:*",
+    "@rawdesk/diagnostics": "workspace:*"
   }
 }

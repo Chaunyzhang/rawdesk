@@ -28,6 +28,7 @@ import type { LiveControl } from './round-control.js';
 import { pollSource, recoverWakeWork, registeredSources, scanSchedules, scheduledWakeWork, startTriggerPolling } from './triggers.js';
 import { finishWaitRounds, releaseWaitRounds } from './wait-boundary.js';
 import type { MailIntent, WakeRequest } from './wake.js';
+import { fault } from '@rawdesk/diagnostics/log';
 
 type Occurrence = Omit<NonNullable<WakeRequest['occurrence']>, 'boundary'>;
 type Observation = { ready: boolean; generation: string };
@@ -44,7 +45,7 @@ export function mailSchedule(deps: {
   const { db, state, options, world, liveControls, wake, commit, now = Date.now } = deps;
   const active = () => state.active && !state.closing && !state.relinquished;
   const report = (error: unknown, source?: string) => {
-    if (active()) console.error('Wake scheduler', source ?? world.worldId, error);
+    if (active()) fault(error, { segment: 'wake-scheduler', ...(source && { callId: source }) });
   };
   const pendingWaits = db.prepare("SELECT id FROM current_rows WHERE domain='wakeups.wait' AND value_json->>'$.status'='pending'");
   const change: Commit = (method, run, caller) => {

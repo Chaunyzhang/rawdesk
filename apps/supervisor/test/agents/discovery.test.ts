@@ -34,13 +34,15 @@ it.each(['darwin', 'linux'] as const)('uses POSIX paths for %s', platform => {
 it('retries an unsuccessful initial scan on the next list and logs its original cause', async () => {
   const error = Error('test discovery failure');
   const discover = vi.fn().mockRejectedValueOnce(error).mockResolvedValueOnce([]);
-  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  // With no log installed, a fault comes out as one allowlisted JSON line on stderr.
+  const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+  const faults = () => stderr.mock.calls.flatMap(([chunk]) => { try { return [JSON.parse(String(chunk))]; } catch { return []; } });
   try {
     const inventory = startAgentInventory('', '', { deviceId: 'd', instanceId: 'i' }, new AbortController().signal, discover);
     await expect(inventory.list()).rejects.toBe(error);
     await expect(inventory.list()).resolves.toMatchObject({ agents: [] });
-    expect(log).toHaveBeenCalledWith('Local agent inventory', error);
-  } finally { log.mockRestore(); }
+    expect(faults()).toEqual([expect.objectContaining({ segment: 'agent-inventory', category: 'vendor' })]);
+  } finally { stderr.mockRestore(); }
 });
 
 it('retains the pinned agy directory, publishes subject and balance changes, and reports a lost pin', async () => {

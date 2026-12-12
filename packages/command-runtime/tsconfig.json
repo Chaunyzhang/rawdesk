@@ -11,6 +11,12 @@
   ],
   "references": [
     {
+      "path": "../contracts"
+    },
+    {
+      "path": "../diagnostics"
+    },
+    {
       "path": "../domains/approvals"
     },
     {
@@ -18,9 +24,6 @@
     },
     {
       "path": "../domains/budget"
-    },
-    {
-      "path": "../contracts"
     },
     {
       "path": "../domains/conversations"

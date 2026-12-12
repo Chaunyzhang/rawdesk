@@ -2,15 +2,17 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, w
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { deliveryTiming } from '../../src/delivery-timing.js';
-import { localLog } from '../../src/local-log.js';
+import { deliveryTiming, messageCorrelation } from '../../src/delivery-timing.js';
+import { diagnosticsFor } from '../../src/log.js';
+import { traceOf } from '../../src/query.js';
 
-it('batches marks after the caller yields and turns tracing off for resident writers', async () => {
+it('always traces message marks by command and keeps the batched experiment file opt-in', async () => {
   const root = mkdtempSync(join(tmpdir(), 'rd-delivery-'));
   try {
     mkdirSync(join(root, 'logs'));
     const file = join(root, 'logs', 'delivery-timing.jsonl');
-    expect(deliveryTiming(root)).toBeUndefined();
+    await deliveryTiming(root)('world', ['first'], 'received', undefined, undefined, 'send-1');
+    expect(existsSync(file)).toBe(false);
     writeFileSync(file, '');
     const mark = deliveryTiming(root)!;
     const ids = ['first', 'second'];
@@ -27,17 +29,9 @@ it('batches marks after the caller yields and turns tracing off for resident wri
     unlinkSync(file);
     await mark('world', ['first'], 'stdinWritten', 4, 'attempt');
     expect(existsSync(file)).toBe(false);
-  } finally { rmSync(root, { recursive: true, force: true }); }
-});
-
-it('samples successful engine reads while retaining command receipts and failed reads', () => {
-  const root = mkdtempSync(join(tmpdir(), 'rd-read-log-'));
-  try {
-    const log = localLog(root, 'build', 'engine', 'launch');
-    for (let i = 0; i < 129; i++) log({ commandId: 'read-' + i, result: 'read', durationMs: 1 });
-    log({ commandId: 'failed-read', result: 'ACCESS_DENIED', durationMs: 1 });
-    log({ commandId: 'send', result: 'received', durationMs: 2 });
-    const rows = readFileSync(join(root, 'logs', 'engine.jsonl'), 'utf8').trim().split('\n');
-    expect(rows.map(line => JSON.parse(line).commandId)).toEqual(['read-0', 'read-128', 'failed-read', 'send']);
+    await diagnosticsFor(root).flush();
+    const trace = await traceOf(root, 'send-1', { since: 0 });
+    expect(trace.marks.filter(m => m.correlationId === messageCorrelation('world', 'first')).map(m => m.segment))
+      .toEqual(expect.arrayContaining(['received', 'hostReceived', 'stdinWritten']));
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

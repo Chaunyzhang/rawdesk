@@ -24,6 +24,7 @@ import { roleAgent } from './role-agent.js';
 import { agentModelTables } from './agent-models.js';
 import { nextMailSelection } from './wake.js';
 import { broker, BrokerNotConnected } from './broker.js';
+import { fault } from '@rawdesk/diagnostics/log';
 
 export function worldAgentProfiles(options: Start, db: DatabaseSync, commit: Commit,
   active: () => boolean, changed: () => void) {
@@ -66,7 +67,7 @@ export function worldAgentProfiles(options: Start, db: DatabaseSync, commit: Com
       });
       return configChanged || watermark(db) !== before;
     } catch (error) {
-      if ((error as { code?: string })?.code !== 'WRITE_CONFLICT') console.error('Agent login refresh', error);
+      if ((error as { code?: string })?.code !== 'WRITE_CONFLICT') fault(error, { segment: 'agent-login-refresh', category: 'login' });
       return false;
     }
   }

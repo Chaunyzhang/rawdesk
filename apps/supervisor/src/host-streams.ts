@@ -14,6 +14,7 @@ import type { ProxyWatermark } from '@rawdesk/contracts/update';
 import { localIpcPath, localFailure } from '@rawdesk/device-transport/local';
 import type { Host } from './host-session.js';
 import { transient } from './runtime/engine-control.js';
+import { fault } from '@rawdesk/diagnostics/log';
 
 export function hostStreams(deps: {
   current: Host; hosts: Map<string, Host>; instanceRoot: string; dir: string; local: InstanceAddress;
@@ -182,7 +183,7 @@ export function hostStreams(deps: {
     try { await rawBoundary(true); }
     catch (error) {
       if (!['ENOENT', 'ECONNREFUSED'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
-      console.error('Retained proxy offline; preserving spool', launchId);
+      fault(undefined, { code: 'PROXY_OFFLINE', segment: 'retained-proxy', callId: launchId, category: 'vendor' });
       return;
     }
     captured = true;

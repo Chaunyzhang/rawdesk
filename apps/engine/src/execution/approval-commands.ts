@@ -39,6 +39,7 @@ import { endedRoundMeterSession, liveChildRequest, nativePermission } from './pr
 import type { LiveControl } from './round-control.js';
 import { managedToolAdmission } from './managed-tool-admission.js';
 import { attemptRef, intentRef, put, type MailIntent } from './wake.js';
+import { fault } from '@rawdesk/diagnostics/log';
 
 export type ApprovalReader = Parameters<LookupManagedAction>[0];
 function originalTool(tx: ApprovalReader, source: ManagedToolSource, id: string): OriginalToolRequest | undefined {
@@ -207,7 +208,7 @@ export function notifyDecisions(options: Start, world: WorldAddress, controls: R
     }
     // A wake carries no authority. The original waiters re-read the writer's decision.
     void broker(options, { approval: { world, changed: true, actionId, pinBase } })
-      .catch(error => console.error('Approval notification', world.worldId, error));
+      .catch(error => fault(error, { segment: 'approval-notification' }));
   };
 }
 

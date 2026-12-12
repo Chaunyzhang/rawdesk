@@ -3,6 +3,8 @@ import { isDeepStrictEqual } from 'node:util';
 import type { ExecutionScope, InstanceAddress } from '@rawdesk/contracts/base';
 import type { RoundAttempt, RoundRef } from '@rawdesk/contracts/round';
 import { grantRef, isCredentialKind, type CredentialScope, type PrivacyReader } from './grant.js';
+import { recordAudit } from '@rawdesk/diagnostics/audit';
+import { fault } from '@rawdesk/diagnostics/log';
 
 // The host builds this port from the authenticated, live session. Its sink belongs
 // to that process, including when several scopes share a device and driver-host.
@@ -98,6 +100,9 @@ function authorizeInjection(tx: PrivacyReader, attempt: Pick<RoundAttempt, 'stat
     changes.rows.push({
       ref: { domain: 'privacy.injectionAudit', id: audit.auditId }, expectedVersion: 0, next: { version: 1, value: audit },
     });
+    recordAudit({ auditId: audit.auditId, atMs: Date.now(), kind: 'credentialInjection', actorKind: 'role', actorRef: role.roleId,
+      targetRef: credentialRef, operation: 'privacy.inject', authorization: audit.decisionId, result,
+      ruleVersion: audit.authorizationVersion }, error => fault(error, { segment: 'injection-audit', attemptId: round.attemptId, category: 'disk' }));
     outcomes.push({ credentialRef, result });
   }
   return { outcomes, changes };

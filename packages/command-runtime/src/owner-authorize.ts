@@ -20,6 +20,8 @@ import { grantDomains, grantRef, grantTargetId, listGrants, setGrant, type Grant
 import { execute } from './execute.js';
 import type { AuthenticatedCaller, DomainChanges, RowRef, TransactionPort, TransactionReader, WriteTransaction } from './ports.js';
 import type { AuthenticatedOwnerControl, OwnerAuthorizationPort } from './round-ports.js';
+import { recordAudit } from '@rawdesk/diagnostics/audit';
+import { fault } from '@rawdesk/diagnostics/log';
 
 // Supplied by the authenticated desktop connection and its installation registration.
 // The command body never selects the verification key.
@@ -87,11 +89,17 @@ function auditRow(
   command: WireCommandEnvelope, caller: AuthenticatedCaller, control: RegisteredOwnerControl | undefined,
   targetRef: string, authorizationVersion: number, decision?: Pick<OwnerDecision, 'decisionId'>,
 ) {
+  const ruleVersion = Number.isSafeInteger(command.expectedVersion) ? command.expectedVersion : undefined;
   const audit: OwnerAudit = {
     auditId: randomUUID(), commandId: command.commandId, identityKind: caller.principal, subjectId: caller.subjectId,
-    operation: command.method, targetRef, authorizationVersion, result: decision ? 'applied' : 'denied',
+    operation: command.method, targetRef, authorizationVersion, result: decision ? 'applied' : 'denied', atMs: Date.now(),
+    ...(ruleVersion !== undefined && { ruleVersion }),
     ...(control && { controlId: control.controlId }), ...(decision && { decisionId: decision.decisionId }),
   };
+  // The protected local record keeps the same decision outside the world database.
+  recordAudit({ auditId: audit.auditId, atMs: audit.atMs!, kind: 'owner', actorKind: caller.principal, actorRef: caller.subjectId,
+    targetRef, operation: command.method, authorization: control?.controlId, result: audit.result, ruleVersion,
+    commandId: command.commandId }, error => fault(error, { segment: 'owner-audit', commandId: command.commandId, category: 'disk' }));
   return insert('owner.audit', audit.auditId, audit);
 }
 

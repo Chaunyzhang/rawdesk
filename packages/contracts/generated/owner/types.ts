@@ -478,6 +478,11 @@ export type OwnerChangeReceipt = {
  * signatures.
  */
 export type OwnerAudit = {
+    /**
+     * When the audit was written, in Unix milliseconds. Rows written before this field read as
+     * unknown time.
+     */
+    atMs?:                number;
     auditId:              string;
     authorizationVersion: number;
     commandId:            string;
@@ -486,8 +491,13 @@ export type OwnerAudit = {
     identityKind:         IdentityKind;
     operation:            string;
     result:               Result;
-    subjectId:            string;
-    targetRef:            string;
+    /**
+     * The version of the target or rule set the command was checked against, when the command
+     * named one.
+     */
+    ruleVersion?: number;
+    subjectId:    string;
+    targetRef:    string;
 }
 
 export type IdentityKind = "owner" | "role";

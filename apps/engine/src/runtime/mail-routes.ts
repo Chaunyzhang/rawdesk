@@ -134,7 +134,8 @@ export function mailHandlers(world: WorldAddress, worldDirectory?: string,
 export function markMailReceived(root: string, request: WireCommandEnvelope) {
   if (request.method === 'conversation.send' && typeof request.params?.messageId === 'string' && typeof request.target?.worldId === 'string') {
     const at = controlClockMs();
-    deliveryTiming(root)?.(request.target.worldId, [request.params.messageId], 'received', at);
+    deliveryTiming(root)(request.target.worldId, [request.params.messageId], 'received', at, undefined,
+      typeof request.commandId === 'string' ? request.commandId : undefined);
   }
 }
 

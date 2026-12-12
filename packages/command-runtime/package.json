@@ -123,6 +123,7 @@
     "@rawdesk/budget": "workspace:*",
     "@rawdesk/contracts": "workspace:*",
     "@rawdesk/conversations": "workspace:*",
+    "@rawdesk/diagnostics": "workspace:*",
     "@rawdesk/extensions": "workspace:*",
     "@rawdesk/memory": "workspace:*",
     "@rawdesk/occupancy": "workspace:*",

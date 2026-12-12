@@ -3,6 +3,8 @@ import { join } from 'node:path';
 import type { InstanceAddress } from '@rawdesk/contracts/base';
 import type { TrustSubject } from '@rawdesk/contracts/devices';
 import type { DeviceOwnerChallenge, OwnerAudit, OwnerDecision } from '@rawdesk/contracts/owner';
+import { recordAudit } from '@rawdesk/diagnostics/audit';
+import { fault } from '@rawdesk/diagnostics/log';
 
 type AuditEntry = { kind: 'denied'; audit: OwnerAudit };
 type ConnectionEntry = { kind: 'connection'; peer: InstanceAddress; connectionGeneration: number };
@@ -77,6 +79,12 @@ export function deviceTrustLog(root: string, instance: InstanceAddress, options?
         if (!skipSync) fsyncSync(fd);
         offset += bytes.length;
         index(entry);
+        if ('audit' in entry) {
+          const { audit } = entry;
+          recordAudit({ auditId: audit.auditId, atMs: audit.atMs ?? Date.now(), kind: 'deviceTrust', actorKind: audit.identityKind,
+            actorRef: audit.subjectId, targetRef: audit.targetRef, operation: audit.operation, authorization: audit.controlId,
+            result: audit.result, commandId: audit.commandId }, error => fault(error, { segment: 'device-trust-audit', category: 'disk' }));
+        }
         return sequence;
       } catch (error) {
         // Reopen from durable evidence before accepting another decision.

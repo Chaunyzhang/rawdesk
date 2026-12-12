@@ -1,4 +1,5 @@
 import { sameInstance } from '@rawdesk/contracts/devices';
+import { fault, note, processDiagnostics, span } from '@rawdesk/diagnostics/log';
 import { rootCredentialReader } from './session.js';
 import { localIpcPath } from '@rawdesk/device-transport/local';
 import { managedCliPathFromSearchPath } from '@rawdesk/process-platform/managed-cli';
@@ -110,12 +111,24 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     else if (channel.connected()) channel.send(message, done);
     else done?.(new Error('Execution link closed'));
   }
+  const attemptOf = (next: ClaudeBootstrap) => next.open?.permit?.binding?.round?.attemptId;
+  // Every request to the supervisor is one operation line, joined to the round by its attempt id.
   async function call<T>(method: string, params?: unknown): Promise<T> {
     const id = randomUUID();
     const request = Promise.withResolvers<unknown>();
     pending.set(id, { ...request, method });
+    const started = performance.now();
+    let result = 'ok';
     send({ id, method, params }, error => { if (error) request.reject(error); });
-    try { return await request.promise as T; } finally { pending.delete(id); }
+    try { return await request.promise as T; }
+    catch (error) {
+      result = (error as { code?: string })?.code ?? 'EFFECT_UNKNOWN';
+      throw error;
+    } finally {
+      pending.delete(id);
+      processDiagnostics()?.op({ method: 'host.' + method, kind: 'internal', callId: id, attemptId: attemptOf(boot), result,
+        durationMs: performance.now() - started });
+    }
   }
 
   const header = (requestId: string) => ({
@@ -152,7 +165,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
   }
   function checkRetirement(owner: EngineConnection) {
     void retireIfDrained(owner).catch(error => {
-      console.error('Retiring driver', error.message);
+      fault(error, { segment: 'driver-retire', category: 'vendor' });
       close(1);
     });
   }
@@ -189,6 +202,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
       const events = new EventEmitter();
       const managedCli = managedCliPathFromSearchPath(boot.wrapperPath);
       launchEnvironment = { ...env, PATH: boot.wrapperPath, ...(managedCli && { RAWDESK_CLI: managedCli }) };
+      const vendor = span('vendor.process', { attemptId: attemptOf(boot) });
       verified = call<string>('launch', { command, args, cwd, env }).then(async url => {
         pipe = await openAttachedPipe(boot.sockets, open.tree, header);
         mcpReady.resolve(url);
@@ -212,6 +226,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
         }
         finally {
           rejectIfRefused();
+          vendor.end('eof');
           vendorEOF.resolve(); events.emit('exit', null, null);
         }
       }
@@ -354,6 +369,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     } finally { executions.delete(id); }
   }
   function receive(message: HostMessage) {
+    note({ kind: 'op', method: 'host.receive.' + message.method, type: 'internal', attemptId: attemptOf(boot), result: 'received' }, 'low');
     if (message.method === 'releaseSession') { close(0); return; }
     if (message.method === 'releaseAtSafePoint') {
       transferring = true;
@@ -493,6 +509,16 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
   }
 
   async function openRound(next: ClaudeBootstrap) {
+    const opening = span('driver-host.open', { attemptId: attemptOf(next) });
+    try {
+      const result = await openRoundOnce(next);
+      opening.end(result ?? 'opened');
+    } catch (error) {
+      opening.end('failed', { code: (error as { code?: string })?.code ?? 'EFFECT_UNKNOWN' });
+      throw error;
+    }
+  }
+  async function openRoundOnce(next: ClaudeBootstrap): Promise<string | undefined> {
     if (released) throw Error('Claude session released');
     if (next !== initial) {
       checkOpen(next);
@@ -506,13 +532,14 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     });
     const active = checkpoint.snapshot().active?.live;
     if (next !== initial && active?.consumptionId === next.open.permit.consumptionId &&
-        isDeepStrictEqual(active.target.round, next.open.permit.binding.round)) return;
+        isDeepStrictEqual(active.target.round, next.open.permit.binding.round)) return 'alreadyOpen';
     const negotiatedOpen = negotiated.get(connection);
     if (!negotiatedOpen) throw new Error('Claude requires negotiated driver open');
     const receipt = await endpoint.open(connection, negotiatedOpen.open);
     publishing = false;
     send({ method: receipt.state === 'notSent' ? 'openRejected' : 'opened' });
     if (receipt.state === 'notSent') close(0);
+    return receipt.state === 'notSent' ? 'openRejected' : 'opened';
   }
 
   async function failed(error: unknown, openFailed: boolean) {
@@ -522,6 +549,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     const refused = openFailed && error instanceof Error && error.message === 'Resume refused: missingSession';
     const method = !refused && (publishing || error instanceof SyntaxError) ? 'invalidDriverReport' : 'unconfirmed';
     const reason = error instanceof Error ? error.message : String(error);
+    fault(error, { segment: openFailed ? 'driver-host.open' : 'driver-host.round', attemptId: attemptOf(boot), category: 'vendor' });
     await new Promise<void>(done => send({ method, params: { reason, openFailed } }, () => done()));
     close(1);
   }

@@ -19,6 +19,7 @@ import type { hostTrees } from './host-trees.js';
 import type { WriterCall } from './runtime/engine-control.js';
 import * as startTreeMod from './start-tree.js';
 import type { startSupervisor } from './start.js';
+import { fault } from '@rawdesk/diagnostics/log';
 
 export type DispatchHandler = (request: any, socket: Socket, engineLaunchId: string) => void | Promise<void>;
 
@@ -189,7 +190,7 @@ export function hostDispatch(deps: {
       if (!resolvingSeats.has(seat) || cancelled()) throw new Error('Worker closed before host launch');
     } catch (error) {
       if (!previous && vendor) {
-        try { await vendor.release(); } catch (reason) { console.error('Vendor allocation release', launchId, reason); }
+        try { await vendor.release(); } catch (reason) { fault(reason, { segment: 'vendor-allocation-release', callId: launchId, category: 'vendor' }); }
         finally { vendor.peer.kill(); }
       }
       if (previous && isDeepStrictEqual(previous.seat, seat) && isDeepStrictEqual(previous.tree, open.tree))

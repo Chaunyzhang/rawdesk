@@ -140,8 +140,11 @@ it('keeps its caller thread alive and returns normally from close() when the mai
     const { MessageChannel, parentPort, workerData } = require('node:worker_threads');
     let failed = () => {};
     const errorLogged = new Promise(resolve => { failed = resolve; });
-    console.error = (...args) => {
-      if (args[0] === 'WAL maintenance stopped') failed();
+    // With no log installed in this thread, the fault comes out as one whitelisted line on stderr.
+    const write = process.stderr.write.bind(process.stderr);
+    process.stderr.write = (chunk, ...rest) => {
+      if (String(chunk).includes('"segment":"wal-maintenance"')) { failed(); return true; }
+      return write(chunk, ...rest);
     };
     const keepAlive = new MessageChannel();
     keepAlive.port1.on('message', () => {});

@@ -63,6 +63,7 @@ import { type Start, privateMethod, privateWriterGroup } from './runtime/writer-
 import { PLUGIN_RELOAD_METHOD } from './runtime/world-runtime.js';
 import { worldPluginRuntime } from './runtime/plugins.js';
 import { defaultPreinstalledPluginsDir, startEngine, type EngineAssembly } from './server.js';
+import { fault } from '@rawdesk/diagnostics/log';
 
 const entry = new URL(import.meta.url);
 const binding = workerData?.worldBinding ? await worldBinding(workerData.worldBinding) : workerData;
@@ -135,7 +136,7 @@ async function worldWriter(options: Start, world: WorldAddress) {
   const settled = committedRows(db, world);
   const stopKeepAwake = startKeepAwake({ assertion: caffeinate(),
     check: () => state.active && !state.closing && !state.relinquished && keepAwakeStatus(db, settled, Date.now(), keepAwakeSupported).holding,
-    report: error => console.error('Keep awake', world.worldId, error) });
+    report: error => fault(error, { segment: 'keep-awake' }) });
   const recover = peerMail.recover(mailWork.recover);
   const decisionsChanged = notifyDecisions(options, world, liveControls, db);
   const controlForRound = roundControls({ options, db, commit, state, committed, liveControls, schedule });

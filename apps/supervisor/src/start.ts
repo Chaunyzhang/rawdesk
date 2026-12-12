@@ -14,13 +14,17 @@ import { operations } from '@rawdesk/contracts/update/operations';
 import { getValidator } from '@rawdesk/contracts/update/validate';
 import type { RuntimeSupervisor } from './runtime/rollback.js';
 import { versionDirectory } from './runtime/launcher.js';
-import { localLog } from '@rawdesk/diagnostics/local-log';
+import { collectChildExit, installCrashCapture } from '@rawdesk/diagnostics/crash';
+import { createDiagnostics, installDiagnostics, processDiagnostics } from '@rawdesk/diagnostics/log';
+import { startMetrics } from '@rawdesk/diagnostics/metrics';
 
 import { instanceConfiguration, startPairing, type PairOptions } from './pairing.js';
 import * as portPreviewMod from '@rawdesk/device-transport/port-preview';
 import { combinePreviewOperations } from '@rawdesk/device-transport/port-preview';
 import * as listeners from '@rawdesk/system-integrations/ports/listeners';
 import * as nativeOwnerService from '@rawdesk/system-integrations/native-owner/service';
+import { fault } from '@rawdesk/diagnostics/log';
+import { setAuditRoot } from '@rawdesk/diagnostics/audit';
 
 const testSupervisorEnv = new AsyncLocalStorage<Record<string, string | undefined>>();
 
@@ -80,12 +84,15 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
   const envStore = testSupervisorEnv.getStore();
   const effectiveEnv = envStore ? { ...process.env, ...envStore } : process.env;
   const exited = Promise.withResolvers<void>();
-  const log = localLog(endpoint.instanceRoot, basename(versionRoot), 'supervisor', randomUUID());
+  const build = basename(versionRoot);
+  const diagnostics = processDiagnostics()?.root === endpoint.instanceRoot && processDiagnostics()!.identity.component === 'supervisor'
+    ? processDiagnostics()! : installDiagnostics(createDiagnostics({ root: endpoint.instanceRoot, component: 'supervisor', build, launchId: randomUUID() }));
+  const crashes = new Map<string, string>();
+  setAuditRoot(endpoint.instanceRoot);
   const actualNofile = Number(process.platform === 'win32' ? effectiveEnv.RAWDESK_HANDLE_CAPACITY : effectiveEnv.RAWDESK_NOFILE);
   if (!Number.isSafeInteger(actualNofile) || actualNofile < 1) throw new Error('Missing launcher descriptor limit');
   if (process.platform !== 'win32' && actualNofile < 65536) {
-    log({ commandId: randomUUID(), result: 'nofile-limited', durationMs: 0 });
-    process.stderr.write(`RawDesk: descriptor limit ${actualNofile}/65536; local start slots reduced proportionally.\n`);
+    diagnostics.note({ kind: 'process', segment: 'descriptor-limit', result: 'nofile-limited', readings: { nofile: actualNofile, wanted: 65536 } });
   }
   const lockFd = effectiveEnv.RAWDESK_SUPERVISOR_LOCK_FD;
   if (process.platform !== 'win32' && lockFd !== undefined) {
@@ -104,7 +111,36 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
   const pairing = await startPairing(endpoint, config, {
     ...basePairing, ...(identity && { identity }), remote: combinePreviewOperations(basePairing?.remote, preview.remote),
   }, preview);
-  const listener = await localTransport.listenLocal(endpoint, 'supervisor', async function* ({ kind, worldId, mailWriter, request }, source, signal) {
+  const listener = await localTransport.listenLocal(endpoint, 'supervisor', (frame, source, signal) => logged(frame, signal, serve(frame, source, signal)), pairing.preview)
+    .catch(async error => { await pairing.close(); throw error; });
+  // Every request through the supervisor gets one operation line and one trace segment.
+  async function* logged(frame: { kind: string; request?: { method?: unknown; commandId?: unknown } }, signal: AbortSignal, inner: AsyncGenerator<unknown>) {
+    const started = performance.now();
+    const method = typeof frame.request?.method === 'string' ? frame.request.method : frame.kind;
+    const commandId = typeof frame.request?.commandId === 'string' ? frame.request.commandId : undefined;
+    const kind = frame.kind === 'command' || frame.kind === 'subscription' ? frame.kind : 'query';
+    const segment = diagnostics.span('supervisor.' + kind, { commandId });
+    let result = 'ok';
+    try {
+      let first = true;
+      for await (const value of inner) {
+        if (first && kind !== 'subscription') diagnostics.op({ method, commandId, kind, result: 'read', durationMs: performance.now() - started });
+        first = false;
+        yield value;
+      }
+    } catch (error) {
+      const code = (error as { error?: { code?: string } })?.error?.code;
+      result = code ?? 'EFFECT_UNKNOWN';
+      if (!code) diagnostics.fault(error, { commandId, method, segment: 'supervisor.' + kind });
+      diagnostics.op({ method, commandId, kind, result, durationMs: performance.now() - started });
+      throw error;
+    } finally {
+      if (kind === 'subscription' && result === 'ok') diagnostics.op({ method, commandId, kind, result: signal.aborted ? 'closed' : 'ended', durationMs: performance.now() - started });
+      segment.end(result);
+    }
+  }
+  async function* serve({ kind, worldId, mailWriter, request }: Parameters<Parameters<typeof localTransport.listenLocal>[2]>[0],
+    source: Parameters<Parameters<typeof localTransport.listenLocal>[2]>[1], signal: AbortSignal) {
     if (kind === 'executorSession' && config.mode === 'executor' && basePairing?.sessionRpc) {
       yield await basePairing.sessionRpc(request, source, signal);
       return;
@@ -160,12 +196,12 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
             ['activated', 'observing', 'healthy', 'rolledBack'].includes(status.stage) &&
             basename(versionDirectory(selected.build)) !== desktopBuild && restarting !== selected.writerEpoch) {
           restarting = selected.writerEpoch;
-          void runtime.restartDesktop(status.updateId, selected, closed).catch(error => console.error('Desktop restart', error));
+          void runtime.restartDesktop(status.updateId, selected, closed).catch(error => fault(error, { segment: 'desktop-restart' }));
         }
         yield status;
       }
     } finally { changes.delete(deliver); }
-  }, pairing.preview).catch(async error => { await pairing.close(); throw error; });
+  }
 
   const env: NodeJS.ProcessEnv = { ...effectiveEnv, RAWDESK_EXECUTION_LINK: key };
   delete env.RAWDESK_SUPERVISOR_LOCK_FD;
@@ -180,7 +216,13 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
     children.set(launchId, child);
     const ready = Promise.withResolvers<void>();
     child.once('error', ready.reject);
-    child.once('exit', () => {
+    child.once('exit', (code, signal) => {
+      const crashId = collectChildExit(endpoint.instanceRoot, { component: 'engine', pid: child.pid, launchId, build: basename(directory),
+        exitCode: code, signal, collectedBy: 'supervisor', expected: stopping || child.killed });
+      if (crashId) {
+        crashes.set(launchId, crashId);
+        diagnostics.note({ kind: 'crash', callId: launchId, code: signal ?? 'exit-' + code, segment: 'engine-exit', reason: crashId });
+      }
       if (children.get(launchId) === child) children.delete(launchId);
       if (published?.engineLaunchId === launchId) published = undefined;
       ready.reject(localFailure('HOST_OFFLINE'));
@@ -200,7 +242,7 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
       child.kill();
       throw error;
     }
-    log({ commandId: launchId, result: 'ready', durationMs: performance.now() - started });
+    diagnostics.op({ method: 'engine.launch', commandId: launchId, kind: 'internal', result: 'ready', durationMs: performance.now() - started });
     return child;
   }
   function register(launch: string) {
@@ -232,6 +274,7 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
   process.once('SIGTERM', stop);
   process.once('SIGINT', stop);
   return { instance, config, pairing, shutdown: shutdown.signal as AbortSignal, launch, register, registerWorld, endpointFor, children, get writer() { return published; }, close, exited: exited.promise,
+    diagnostics, crashOf: (launchId: string) => crashes.get(launchId),
     finishStartup: firstWriter.resolve,
     publish(status: UpdateStatus) { for (const deliver of changes) deliver(status); } };
 }

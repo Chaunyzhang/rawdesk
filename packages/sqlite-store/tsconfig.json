@@ -17,6 +17,9 @@
       "path": "../contracts"
     },
     {
+      "path": "../diagnostics"
+    },
+    {
       "path": "../domains/conversations"
     },
     {

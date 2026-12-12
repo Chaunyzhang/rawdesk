@@ -8,10 +8,6 @@
       "types": "./target/src/delivery-timing.d.ts",
       "default": "./target/src/delivery-timing.js"
     },
-    "./local-log": {
-      "types": "./target/src/local-log.d.ts",
-      "default": "./target/src/local-log.js"
-    },
     "./control-timing": {
       "types": "./target/src/control-timing.d.ts",
       "default": "./target/src/control-timing.js"
@@ -19,6 +15,42 @@
     "./host-capacity": {
       "types": "./target/src/host-capacity.d.ts",
       "default": "./target/src/host-capacity.js"
+    },
+    "./fields": {
+      "types": "./target/src/fields.d.ts",
+      "default": "./target/src/fields.js"
+    },
+    "./sink": {
+      "types": "./target/src/sink.d.ts",
+      "default": "./target/src/sink.js"
+    },
+    "./retention": {
+      "types": "./target/src/retention.d.ts",
+      "default": "./target/src/retention.js"
+    },
+    "./log": {
+      "types": "./target/src/log.d.ts",
+      "default": "./target/src/log.js"
+    },
+    "./crash": {
+      "types": "./target/src/crash.d.ts",
+      "default": "./target/src/crash.js"
+    },
+    "./metrics": {
+      "types": "./target/src/metrics.d.ts",
+      "default": "./target/src/metrics.js"
+    },
+    "./query": {
+      "types": "./target/src/query.d.ts",
+      "default": "./target/src/query.js"
+    },
+    "./bundle": {
+      "types": "./target/src/bundle.d.ts",
+      "default": "./target/src/bundle.js"
+    },
+    "./audit": {
+      "types": "./target/src/audit.d.ts",
+      "default": "./target/src/audit.js"
     }
   },
   "dependencies": {

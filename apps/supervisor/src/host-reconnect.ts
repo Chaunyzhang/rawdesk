@@ -20,6 +20,7 @@ import type { hostTrees } from './host-trees.js';
 import { recordedIdentity } from './inventory.js';
 import { reconnectInventory, registerTreeController } from './reconnect.js';
 import type { WriterCall } from './runtime/engine-control.js';
+import { fault } from '@rawdesk/diagnostics/log';
 
 export async function attachDriver(local: InstanceAddress, host: Host) {
   const { challenge, writer } = host.handoff!;
@@ -184,7 +185,7 @@ export function hostReconnect(deps: {
         await writerCall(writer, 'markUnconfirmed', { observation: registered,
           reason: result?.reason ?? 'Original tree missing from inventory' });
       } catch (error) {
-        console.error('Could not mark original round unconfirmed', id, error);
+        fault(error, { segment: 'mark-round-unconfirmed', callId: id });
       }
     }));
   }
