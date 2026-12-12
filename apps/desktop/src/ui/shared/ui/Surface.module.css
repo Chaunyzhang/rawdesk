@@ -43,6 +43,13 @@
   isolation: isolate; /* 材质槽的画布垫在内容下面、宿主背景上面 */
 }
 
+/* 贴在窗口左边的侧栏（老板 2026-12-11：侧栏不要单独浮起，照 Codex 嵌进窗口）：亮一档的平涂、右边一道细线，没有圆角和落影 */
+.pane {
+  background: var(--color-surface-sidebar);
+  border-right: var(--border-hairline) solid var(--color-border-separator);
+  isolation: isolate;
+}
+
 .scrim {
   background: var(--color-scrim);
 }

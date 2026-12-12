@@ -1,11 +1,11 @@
 /*
- * 位置和 CSS 版的 Shell 一致：主区从侧栏右边 + 两道边距开始（248 + 16），页头 56、左右 24，细栏 56、按钮从顶上 12 开始隔 8，停靠栏 320；
+ * 位置和 CSS 版的 Shell 一致：主区从贴边侧栏的右边开始（248），页头 56、左右 24，细栏 56、按钮从顶上 12 开始隔 8，停靠栏 320；
  * 页头、停靠栏、细栏边上都不画分隔线（老板 2026-12-04：分隔线全部去掉，只靠留白和底色）。
- * Pro 的骨架：主区铺满窗口，侧栏是浮在它上面的玻璃（只有侧栏和输入框两层浮起）。壁纸和侧栏整个 Pro 只挂一份（ProApp），页面换来换去它们不动。
+ * Pro 的骨架：主区铺满窗口，侧栏是贴在左边的一块玻璃（老板 2026-12-11 改贴边；浮起的只剩输入框）。壁纸和侧栏整个 Pro 只挂一份（ProApp），页面换来换去它们不动。
  * 页面内容用 --p-inset 让开侧栏；侧栏收起时内容用弹簧滑回来（只动 transform 以外的 padding 会重排，这里只在收起 / 展开那一下动）。
  */
 .app {
-  --p-inset: calc(var(--p-sb-width) + var(--p-sb-gap) * 2);
+  --p-inset: var(--p-sb-width);
 
   position: absolute;
   inset: 0;
@@ -60,8 +60,10 @@
   gap: 16px;
   height: var(--p-head);
   flex-shrink: 0;
-  padding: 0 24px 0 calc(var(--p-inset) + 24px);
-  transition: padding var(--p-slide) var(--p-ease-sheet);
+  /* 整块从侧栏右边开始（margin 不用 padding）：拖动区不铺到侧栏和展开钮底下，不然按钮点不动（老板 2026-12-11） */
+  margin-left: var(--p-inset);
+  padding: 0 24px;
+  transition: margin-left var(--p-slide) var(--p-ease-sheet);
 }
 
 .title {
@@ -99,11 +101,26 @@
   transition: padding var(--p-slide) var(--p-ease-sheet);
 }
 
+/* 侧栏收起后的展开钮：在红绿灯右边、和收起钮同一个位置（老板 2026-12-11） */
 .unfold {
   position: absolute;
-  top: 12px;
-  left: 13px;
+  top: calc((var(--p-titlebar) - var(--p-ctl-m)) / 2);
+  left: var(--p-lights);
   z-index: 20;
+}
+
+/* 没有页头的页：顶上一条拖动窗口用的空，和红绿灯那一行同高；和页头一样从侧栏右边开始 */
+.band {
+  flex-shrink: 0;
+  height: var(--p-titlebar);
+  margin-left: var(--p-inset);
+  transition: margin-left var(--p-slide) var(--p-ease-sheet);
+}
+
+/* 收起时页头、顶条从展开钮右边开始（标题落在 红绿灯 + 56 处，和原来一样） */
+.app[data-folded='true'] .head,
+.app[data-folded='true'] .band {
+  margin-left: calc(var(--p-lights) + var(--p-inset) - 24px);
 }
 
 /* 右边停靠栏：和页面同一块底布；细栏 56px 常驻（对话页） */

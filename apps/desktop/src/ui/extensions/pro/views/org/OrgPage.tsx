@@ -182,9 +182,9 @@ function RoleDetail({ node, graph, templates, onClose, onChat }: { node: GNode; 
   );
 }
 
-/** 侧栏让开的宽度（和外壳的 --p-inset 一样算：侧栏宽 + 两道边距；收起时 56）、页头高，读 Pro 的变量 */
+/** 侧栏让开的宽度（和外壳的 --p-inset 一样算：侧栏贴边，就是侧栏宽；收起时 56）、页头高，读 Pro 的变量 */
 const px = (name: string) => Number.parseFloat(getComputedStyle(proRoot()).getPropertyValue(name)) || 0;
-const insetOf = (folded: boolean) => (folded ? 56 : px('--p-sb-width') + px('--p-sb-gap') * 2);
+const insetOf = (folded: boolean) => (folded ? 56 : px('--p-sb-width'));
 const headOf = () => px('--p-head');
 
 /**

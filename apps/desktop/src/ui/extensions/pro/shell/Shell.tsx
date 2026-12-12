@@ -55,13 +55,16 @@ export function Shell({ sidebar, page, title, actions, dock, panel, children }: 
   return (
     <div className={styles['app']} data-folded={!!sidebar.collapsed}>
       <main className={styles['main']}>
-        {title !== undefined && (
-          <header className={styles['head']}>
+        {title !== undefined ? (
+          <header className={styles['head']} data-drag="">
             <div className={styles['title']}>
               <h1>{title}</h1>
             </div>
             <div className={styles['actions']}>{actions}</div>
           </header>
+        ) : (
+          // 没有页头的页（对话页）：顶上留一条和红绿灯那一行同高的空，拖得动窗口（老板 2026-12-11）
+          <div className={styles['band']} data-drag="" />
         )}
         <div className={styles['body']}>{children}</div>
       </main>

@@ -23,6 +23,11 @@
         "$type": "color",
         "$value": "rgba(250,250,251,.6)"
       },
+      "sidebar": {
+        "$type": "color",
+        "$value": "#e8e8eb",
+        "$description": "贴在窗口左边的侧栏：比底布亮一档的平涂，右边一道细线（老板 2026-12-11：侧栏不要单独浮起，照 Codex 嵌进窗口）"
+      },
       "overlay": {
         "$type": "color",
         "$value": "#f0f0f2",

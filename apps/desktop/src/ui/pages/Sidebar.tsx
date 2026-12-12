@@ -234,7 +234,7 @@ function Adder({ org, defaultOrgId }: { org: SidebarView; defaultOrgId: string }
   );
 }
 
-/** 首页顶上一行：品牌名 + “＋”（新建组织… / 新建岗位…）+ 搜索钮（⌘K）+ 收起按钮 */
+/** 首页品牌那一行：品牌名 + “＋”（新建组织… / 新建岗位…）+ 搜索钮（⌘K）；收起按钮在上面红绿灯那一行 */
 function Brand({ org, defaultOrgId }: { org: SidebarView; defaultOrgId: string }) {
   const act = useActions();
   return (
@@ -243,7 +243,6 @@ function Brand({ org, defaultOrgId }: { org: SidebarView; defaultOrgId: string }
       <span className={styles['grow']} />
       {act && <Adder org={org} defaultOrgId={defaultOrgId} />}
       <IconButton icon={Search} label="搜索（⌘K）" variant="option" size="sm" onClick={() => act?.jump(true)} />
-      <IconButton icon={PanelLeftClose} label="收起侧栏" variant="option" size="sm" onClick={() => act?.sidebar(false)} />
     </div>
   );
 }
@@ -436,8 +435,12 @@ export function Sidebar({ shape, current }: { shape: SidebarView; current: strin
     </nav>
   );
   return (
-    <Surface as="aside" variant="glass" className={styles['sidebar']} frame="sidebar">
+    <Surface as="aside" variant="pane" className={styles['sidebar']} frame="sidebar">
       <Material name="sidebar" />
+      {/* 窗口顶上那一条（老板 2026-12-11 照 Codex）：左边让开红绿灯，紧挨着放收起按钮；空白处拖动窗口 */}
+      <div className={styles['lights']} data-drag="">
+        <IconButton icon={PanelLeftClose} label="收起侧栏" variant="option" size="sm" onClick={() => act?.sidebar(false)} />
+      </div>
       {inside ? (
         <OrgInside key={inside.id} group={inside} away={shape.away} shape={shape} current={at} templates={insideTemplates} nav={nav} />
       ) : (

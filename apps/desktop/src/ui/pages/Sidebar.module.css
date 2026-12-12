@@ -1,13 +1,25 @@
+/* 贴着窗口左边、从顶到底（老板 2026-12-11：侧栏不要单独浮起，照 Codex 嵌进窗口）；顶上一条是红绿灯那一行 */
 .sidebar {
   position: absolute;
-  inset-block: var(--layout-inset);
-  left: var(--layout-inset);
+  inset-block: 0;
+  left: 0;
   z-index: 1;
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
   width: var(--layout-sidebar);
-  padding: var(--space-3);
+  padding: 0 var(--space-3) var(--space-3);
+}
+
+/* 红绿灯那一行：和窗口顶上那一条同高，左边让开红绿灯，收起按钮紧挨在它右边 */
+.lights {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: var(--layout-titlebar);
+  margin-bottom: calc(var(--space-4) * -1 + var(--space-1));
+  margin-inline: calc(var(--space-3) * -1);
+  padding-left: var(--layout-lights);
 }
 
 /* 首页顶上一行：品牌名，右边“＋”、搜索钮、收起按钮（老板 2026-12-04；“＋”和搜索 2026-12-06） */

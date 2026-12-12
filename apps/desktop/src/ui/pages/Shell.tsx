@@ -27,7 +27,7 @@ interface Props {
   children?: ReactNode;
 }
 
-/** 应用骨架：浮在左侧的侧栏（可收起成一条细栏）+ 主区（页头 56，对话页没有 + 页面主体；架构页的画布铺满整个窗口、垫在侧栏和页头底下）+ 右侧停靠栏（常驻细栏，打开时展开详情）。 */
+/** 应用骨架：贴着窗口左边的侧栏（可收起；收起后开关留在红绿灯右边）+ 主区（页头 56，对话页没有 + 页面主体；架构页的画布铺满整个窗口、垫在侧栏和页头底下）+ 右侧停靠栏（常驻细栏，打开时展开详情）。 */
 export function Shell({ sidebar, current, title, actions, dock, panel, modal, canvas, children }: Props) {
   const act = useActions();
   const app = [styles['app'], sidebar.collapsed && styles['folded'], canvas !== undefined && styles['over']].filter(Boolean).join(' ');
@@ -39,18 +39,21 @@ export function Shell({ sidebar, current, title, actions, dock, panel, modal, ca
         </Surface>
       )}
       {sidebar.collapsed ? (
-        <nav className={styles['left']} aria-label="侧栏">
+        <nav className={styles['left']} aria-label="侧栏" data-drag="">
           <IconButton icon={PanelLeftOpen} label="展开侧栏" variant="option" onClick={() => act?.sidebar(true)} />
         </nav>
       ) : (
         <Sidebar shape={sidebar} current={current} />
       )}
       <main className={styles['main']}>
-        {title !== undefined && (
-          <Surface as="header" variant="none" className={styles['head']} frame="page-head">
+        {title !== undefined ? (
+          <Surface as="header" variant="none" className={styles['head']} frame="page-head" drag>
             <div className={styles['title']}>{title}</div>
             <div className={styles['actions']}>{actions}</div>
           </Surface>
+        ) : (
+          // 没有页头的页（对话页）：顶上留一条和红绿灯那一行同高的空，拖得动窗口（老板 2026-12-11）
+          <div className={styles['band']} data-drag="" />
         )}
         {children !== undefined && <div className={styles['body']}>{children}</div>}
       </main>

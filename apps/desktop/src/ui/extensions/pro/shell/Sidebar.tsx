@@ -328,12 +328,15 @@ export function Sidebar({ shape, page }: { shape: SidebarView; page: string }) {
   return (
     <aside ref={panel} className={styles['panel']} style={glass.style} aria-label="侧栏">
       {glass.filter}
+      {/* 红绿灯那一行（老板 2026-12-11：没有单独的系统标题栏）：灯嵌在玻璃左上角，收起按钮紧挨在右边；空白处拖动窗口 */}
+      <div className={styles['lights']} data-drag="">
+        <IconButton icon={PanelLeftClose} label="收起侧栏" onClick={() => act?.sidebar(false)} />
+      </div>
       <div className={styles['head']}>
         <span className={styles['brand']}>RawDesk</span>
         <span className={styles['tools']}>
           <Adder org={shape} />
           <IconButton icon={Search} label="搜索（⌘K）" onClick={() => act?.jump(true)} />
-          <IconButton icon={PanelLeftClose} label="收起侧栏" onClick={() => act?.sidebar(false)} />
         </span>
       </div>
       {raw && <Raw row={raw} current={!!at && raw.id === at} templates={templates} />}

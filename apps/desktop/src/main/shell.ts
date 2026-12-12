@@ -482,6 +482,8 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
   void app.whenReady().then(() => {
     window = new BrowserWindow({
       width: 1120, height: 760, title: `RawDesk · ${instance.instanceId}`,
+      // macOS：不要单独一条系统标题栏，红绿灯嵌进侧栏顶上那一行（老板 2026-12-11 照 Codex）；位置对齐界面的 --layout-titlebar 44（灯的中线 22）/ --layout-lights 84；Pro 的 --p-titlebar 同
+      ...(process.platform === 'darwin' ? { titleBarStyle: 'hidden' as const, trafficLightPosition: { x: 16, y: 15 } } : {}),
       webPreferences: {
         preload: join(__dirname, '../preload/preload.cjs'),
         contextIsolation: true, sandbox: true, nodeIntegration: false,

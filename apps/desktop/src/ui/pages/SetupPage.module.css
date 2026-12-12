@@ -1,5 +1,14 @@
 .page {
+  position: relative;
   display: grid;
   place-items: center;
   height: 100vh;
+}
+
+/* 窗口顶上一条（红绿灯在这里）：拖动窗口用，不占排版 */
+.band {
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  height: var(--layout-titlebar);
 }

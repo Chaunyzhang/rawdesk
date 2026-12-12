@@ -39,3 +39,17 @@ html {
 textarea {
   resize: none;
 }
+
+/*
+ * 窗口没有系统标题栏（macOS 红绿灯嵌在窗口里，老板 2026-12-11）：顶上那一条打 data-drag 的地方可以拖动窗口，
+ * 能点的东西一律不拖。注意 Electron 按页面结构的先后叠拖动区，排在后面的拖动区会盖掉前面控件的“不拖”：
+ * 拖动区不要铺到别处的按钮底下（侧栏收起后的展开钮就是这样点不动的，老板 2026-12-11），页头、顶条要让开。
+ */
+[data-drag] {
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+:is(button, a, input, textarea, select, [role='button'], [tabindex]) {
+  -webkit-app-region: no-drag;
+}

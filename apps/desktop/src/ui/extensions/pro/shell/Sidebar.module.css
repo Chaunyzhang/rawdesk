@@ -1,5 +1,6 @@
 /*
- * 浮在页面上的玻璃侧栏（照 UI 实验）：离窗口四边 8px，圆角 21.7，外面一道浮起的落影。
+ * 贴在窗口左边的玻璃侧栏（老板 2026-12-11：“也改成贴边”，照 Codex，不再浮起）：从顶到底，没有圆角和落影，右边一道细线和主区分开；
+ * 红绿灯嵌在顶上那一行。原来是离窗口四边 8px、圆角 21.7、带浮起落影的一块（2026-12-07 照 UI 实验）。
  * 材质是浏览器原生的背景滤镜（老板 2026-12-07：“能不能就是原生的有一个透明度，它该透多少就透多少”）：取页面真实的画面，下面有什么透出什么——
  * 星球、架构图的点和线、对话都看得见；再由 SidebarGlass 的 SVG 滤镜给它雾面和厚度：画面略糊一点、叠一层散射的光，边上一圈斜面折射、色散、更雾
  * （老板 2026-12-07：“没有厚度了，没有折射的那种感觉，也没有散射的感觉”“再加点儿雾面，然后加厚度”）。只糊 1px：点只有 1～2px，糊狠了就抹没（量过：3px 时只剩 6%）。
@@ -7,25 +8,33 @@
  */
 .panel {
   position: absolute;
-  top: var(--p-sb-gap);
-  bottom: var(--p-sb-gap);
-  left: var(--p-sb-gap);
+  top: 0;
+  bottom: 0;
+  left: 0;
   z-index: 20;
   isolation: isolate;
   display: flex;
   flex-direction: column;
   gap: 16px;
   width: var(--p-sb-width);
-  /* 12 + CSS 版侧栏那道 1px 边：里面的字和 CSS 版落在同一个像素上 */
-  padding: 13px;
+  /* 左右 12、底 12，顶上是红绿灯那一行：里面的字和 CSS 版落在同一个像素上 */
+  padding: 0 12px 12px;
   overflow: hidden;
-  border-radius: var(--p-r-panel);
-  corner-shape: squircle;
+  border-right: 0.5px solid var(--p-line);
   background: var(--p-glass-sidebar-css);
   backdrop-filter: var(--p-sb-glass, none);
-  box-shadow: var(--p-float);
   color: var(--p-ink);
   font-size: var(--p-t-ui);
+}
+
+/* 红绿灯那一行：和窗口顶上那一条同高，中线和红绿灯对齐；左边让开红绿灯，收起按钮紧挨在右边；和品牌行之间只留 4（和 CSS 版一致） */
+.lights {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  height: var(--p-titlebar);
+  margin: 0 -12px -12px;
+  padding-left: var(--p-lights);
 }
 
 /* 品牌行和各段的位置和 CSS 版一致（内边距 12、段间 16、品牌行 32、收起按钮常驻右边），两套界面切换时不跳 */

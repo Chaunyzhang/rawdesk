@@ -10,7 +10,7 @@
   flex: 1;
   flex-direction: column;
   min-width: 0;
-  padding-left: calc(var(--layout-sidebar) + var(--layout-inset) * 2);
+  padding-left: var(--layout-sidebar);
 }
 
 .head {
@@ -37,6 +37,12 @@
   gap: var(--space-2);
 }
 
+/* 没有页头的页：顶上一条拖动窗口用的空，和红绿灯那一行同高 */
+.band {
+  flex: none;
+  height: var(--layout-titlebar);
+}
+
 .body {
   display: flex;
   flex: 1;
@@ -54,15 +60,15 @@
 
 /*
  * 窗口放不下“侧栏 + 主区最窄宽度 + 详情栏 + 细栏”时，详情栏盖满整个主区，不去挤主区，也不留半截被截断的文字。
- * 断点 = 侧栏 248 + 两道边距 16 + 主区最窄 440 + 详情栏 320 + 细栏 56 = 1080px
+ * 断点 = 侧栏 248 + 主区最窄 440 + 详情栏 320 + 细栏 56 = 1064px
  * （媒体查询里不能用 var()，改了这几个 token 要同步改这里；ui-tests 的窗口尺寸检查会在 720 / 1280 / 1920 下验）。
  */
-@media (max-width: 1079.98px) {
+@media (max-width: 1063.98px) {
   .dock {
     position: absolute;
     inset-block: 0;
     right: var(--layout-rail);
-    left: calc(var(--layout-sidebar) + var(--layout-inset) * 2);
+    left: var(--layout-sidebar);
     z-index: 1;
     width: auto;
   }
@@ -82,21 +88,32 @@
   padding-top: var(--space-3);
 }
 
-/* 侧栏收起：左边只留一条和右边细栏一样宽的栏，顶上一个展开按钮；主区从细栏右边开始 */
+/*
+ * 侧栏收起（老板 2026-12-11 照 Codex）：展开按钮留在红绿灯右边、和收起按钮同一个位置；
+ * 页面内容从左边一条细栏宽的地方开始。页头和顶条整块从展开按钮右边开始（用 margin 不用 padding）：
+ * 拖动区不能铺到展开按钮底下，不然按钮点不动
+ */
 .folded .main {
+  padding-left: 0;
+}
+
+.folded .body {
   padding-left: var(--layout-rail);
+}
+
+.folded .head,
+.folded .band {
+  margin-left: calc(var(--layout-lights) + var(--control-lg));
 }
 
 .left {
   position: absolute;
-  inset-block: 0;
-  left: 0;
-  z-index: 1;
+  top: 0;
+  left: var(--layout-lights);
+  z-index: 2;
   display: flex;
-  flex-direction: column;
   align-items: center;
-  width: var(--layout-rail);
-  padding-top: var(--space-3);
+  height: var(--layout-titlebar);
 }
 
 /*
@@ -108,7 +125,7 @@
   position: absolute;
   inset: 0;
   display: flex;
-  padding: calc(var(--layout-head) + var(--layout-canvas-pad)) var(--layout-canvas-pad) var(--layout-canvas-pad) calc(var(--layout-sidebar) + var(--layout-inset) * 2 + var(--layout-canvas-pad));
+  padding: calc(var(--layout-head) + var(--layout-canvas-pad)) var(--layout-canvas-pad) var(--layout-canvas-pad) calc(var(--layout-sidebar) + var(--layout-canvas-pad));
   overflow: auto;
   overscroll-behavior: contain;
 }

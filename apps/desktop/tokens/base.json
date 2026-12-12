@@ -262,6 +262,16 @@
       "$type": "dimension",
       "$value": "8px"
     },
+    "titlebar": {
+      "$type": "dimension",
+      "$value": "44px",
+      "$description": "窗口顶上一条：macOS 红绿灯嵌在这里，没有单独的系统标题栏（老板 2026-12-11 照 Codex）；整条可拖动窗口"
+    },
+    "lights": {
+      "$type": "dimension",
+      "$value": "84px",
+      "$description": "红绿灯占的宽度（左 16 + 三个灯 + 间距），侧栏开关紧挨在它右边"
+    },
     "head": {
       "$type": "dimension",
       "$value": "56px"

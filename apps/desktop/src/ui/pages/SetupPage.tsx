@@ -9,6 +9,8 @@ import styles from './SetupPage.module.css';
 export function SetupPage({ phase, onChoose }: { phase: 'loading' | 'setup' | 'error'; error?: string; onChoose: () => void }) {
   return (
     <Surface variant="canvas" className={styles['page']}>
+      {/* 没有系统标题栏：顶上一条拖得动窗口 */}
+      <div className={styles['band']} data-drag="" />
       {phase === 'loading' && <EmptyState icon={LoaderCircle} title="正在连接引擎…" />}
       {phase === 'setup' && (
         <EmptyState
