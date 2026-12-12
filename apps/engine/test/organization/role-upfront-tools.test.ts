@@ -8,6 +8,8 @@ import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import { checkSessionWrite, issueSessionToken, revokeSessionTokens, sessionCaller, sessionDigest } from '@rawdesk/command-runtime/session-caller';
 import type { CreateWorldRequest, Receipt, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { createDiagnostics, type Diagnostics } from '@rawdesk/diagnostics/log';
+import { logs } from '@rawdesk/diagnostics/query';
 import { createPluginHost } from '@rawdesk/extensions/host';
 import {
   BUILTIN_COMMON_UPFRONT_TOOLS,
@@ -22,6 +24,7 @@ import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { refreshExecutionConfig } from '../../src/execution/account-config.js';
 import { worldPlacement } from '../../src/execution/placement.js';
+import { put } from '../../src/execution/wake.js';
 import { worldMutations } from '../../src/execution/world-commands.js';
 import { createSessionTools, sessionHttpReply } from '../../src/mcp/server.js';
 import { worldPluginRuntime } from '../../src/runtime/plugins.js';
@@ -41,8 +44,8 @@ afterEach(() => {
   while (cleanups.length) cleanups.pop()!();
 });
 
-async function createRoleToolsEnv() {
-  const root = makeTmp('rd-role-tools-');
+async function createRoleToolsEnv(diagnostics?: Diagnostics) {
+  const root = diagnostics?.root ?? makeTmp('rd-role-tools-');
   const instance = { deviceId: 'host', instanceId: 'engine' };
   const owner = { source: instance, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
   const workspace = { ownerDeviceId: instance.deviceId, rootId: 'studio', relativePath: '.' };
@@ -60,7 +63,7 @@ async function createRoleToolsEnv() {
     userDir: join(root, 'plugins'),
   });
   await pluginHost.ready;
-  const plugins = worldPluginRuntime({ db, world, pluginHost });
+  const plugins = worldPluginRuntime({ db, world, pluginHost, diagnostics });
   const mail = mailHandlers(world, root, undefined, plugins.callerPlugin, plugins.constraints);
   expect(execute(writer, seed, owner, mail('organization.create')).status).toBe('applied');
 
@@ -127,16 +130,21 @@ async function createRoleToolsEnv() {
   const sessions = worldSessions(db);
   const tools = createSessionTools(groups, handlers, plugins.pluginToolSource, roleUpfrontToolsLookup(db, world), activeSessionLookup(db));
 
-  function issueMcpFor(roleId: string, suffix = '') {
+  function issueMcpFor(roleId: string, suffix = '', attemptId?: string) {
     const role: RoleAddress = { ...world, roleId };
     const tag = roleId + (suffix ? '-' + suffix : '');
-    const issued = issueSessionToken({
-      role, execution: instance, sessionId: 'sess-' + tag, occupancyGeneration: 1,
-      scope: 'world', worldId: world.worldId, tree: { treeId: 'tree-' + tag, launchId: 'launch-' + tag, treeGeneration: 1 },
-    });
+    const seat = { role, sessionId: 'sess-' + tag, occupancyGeneration: 1 };
+    const tree = { treeId: 'tree-' + tag, launchId: 'launch-' + tag, treeGeneration: 1 };
+    const issued = issueSessionToken({ ...seat, execution: instance, scope: 'world', worldId: world.worldId, tree });
     const tokenDigest = sessionDigest(issued.secret);
     writer.commit({ ...seed, commandId: 'tok-' + tag }, owner, tx => {
       tx.apply(issued.changes);
+      if (attemptId) {
+        put(tx, { domain: 'occupancy.current', id: roleId }, { ...seat, attemptId });
+        put(tx, { domain: 'occupancy.attempt', id: attemptId }, {
+          binding: { round: { ...seat, attemptId, roundId: 'round-1' } }, tree, state: 'inRound',
+        });
+      }
       return { commandId: 'tok-' + tag, status: 'applied', commitSequence: tx.commitSequence, result: {} };
     });
 
@@ -185,6 +193,37 @@ async function createRoleToolsEnv() {
 
   return { root, instance, world, workspace, db, writer, owner, pluginHost, tools, issueMcpFor, runOwner };
 }
+
+it('logs the MCP plugin call with its role, active attempt and result but no input or output', async () => {
+  const root = makeTmp('rd-tool-ops-');
+  const diagnostics = createDiagnostics({ root, component: 'engine', build: 'test', launchId: 'engine-1' });
+  const env = await createRoleToolsEnv(diagnostics);
+  const raw = env.issueMcpFor('raw', '', 'attempt-7');
+  const reply = await raw.callTool('templates_createOrganization', { templateId: 'template-company', name: 'private-org' }, 'create-org');
+  expect(reply.isError).toBe(false);
+  await diagnostics.flush();
+  const lines = await logs(root, { components: ['engine'], method: 'tools.call' });
+  expect(lines).toMatchObject([{ kind: 'op', commandId: 'create-org', toolName: 'templates.createOrganization',
+    pluginId: 'template-runner', roleId: 'raw', attemptId: 'attempt-7', durationMs: expect.any(Number), result: 'applied' }]);
+  const written = JSON.stringify(lines);
+  expect(written).not.toContain('private-org');
+  expect(written).not.toContain((reply.payload.result as { output: { orgId: string } }).output.orgId);
+  expect(written).not.toContain(raw.secret);
+});
+
+it('logs a plugin error without attributing it to another session’s attempt or to input ids', async () => {
+  const root = makeTmp('rd-tool-error-');
+  const diagnostics = createDiagnostics({ root, component: 'engine', build: 'test', launchId: 'engine-1' });
+  const env = await createRoleToolsEnv(diagnostics);
+  const raw = env.issueMcpFor('raw', 'old');
+  env.issueMcpFor('raw', 'new', 'attempt-new');
+  await raw.callTool('templates_list', { roleId: 'fake-role', attemptId: 'fake-attempt' }, 'bad-input');
+  await diagnostics.flush();
+  const [line] = await logs(root, { commandId: 'bad-input' });
+  expect(line).toMatchObject({ roleId: 'raw', toolName: 'templates.list', pluginId: 'template-runner', result: 'INVALID_ARGUMENT' });
+  expect(line).not.toHaveProperty('attemptId');
+  expect(JSON.stringify(line)).not.toContain('fake-');
+});
 
 describe('Role upfront tool sets, all-tool discovery, and handoff capacity alignment', () => {
   it('assigns exact upfront tool lists for common defaults, RAW (without templates_*), template roles, and spawnWorker while allowing RAW to discover and invoke templates', async () => {
@@ -448,7 +487,9 @@ describe('Role upfront tool sets, all-tool discovery, and handoff capacity align
       arguments: { params: {} },
     });
     expect(activityViaCall.isError).toBe(false);
-    expect((activityViaCall.payload.events as Array<{ kind: string }>)).toHaveLength(20);
+    expect(activityViaCall.payload.events).toMatchObject(Array.from({ length: 20 }, (_, index) => ({
+      kind: 'inbox.opened', data: { itemId: 'act-' + (index + 6), source: { sourceId: 'msg-act-' + (index + 6), recordId: expect.any(String) } },
+    })));
   });
 
   it('clears frozenSessionTools entries on forgetSession and automatic eviction after token revocation', async () => {

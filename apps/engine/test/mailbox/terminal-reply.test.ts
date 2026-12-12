@@ -7,6 +7,7 @@ import { createBudgetPort } from '@rawdesk/command-runtime/admit-round';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { inboxHandlers } from '@rawdesk/command-runtime/inbox-commands';
+import { organizationHandlers } from '@rawdesk/command-runtime/organization-commands';
 import type { AuthenticatedCaller, RowRef, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import type { RoleAddress } from '@rawdesk/contracts/base';
 import type { RoundRef } from '@rawdesk/contracts/driver';
@@ -14,13 +15,13 @@ import type { TimelineSnapshot } from '@rawdesk/contracts/original';
 import { getValidator } from '@rawdesk/contracts/original/validate';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
-import { startWorldReader } from '@rawdesk/sqlite-store/read-worker';
+import { snapshotReader, startWorldReader } from '@rawdesk/sqlite-store/read-worker';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { mailWakeupRef } from '@rawdesk/wakeups/mail';
 import { confirmTree, consumeOpenPermit, takeOpen } from '../../src/execution/dispatch.js';
 import { ingestInterventionReport, interventionMailHandler, takeInterventionMail } from '../../src/execution/intervene.js';
 import { deliveryRef, prepareMailWake, put, roleWorkspace } from '../../src/execution/wake.js';
-import { readWorldView } from '../../src/runtime/world-views.js';
+import { readWorldActivity, readWorldView } from '../../src/runtime/world-views.js';
 import { mailHandlers } from '../../src/server.js';
 import { borrowDiskWorldDb, drainDbPools } from '../support/db-pool.js';
 
@@ -154,10 +155,12 @@ function fixture(sourceRole = pm, otherRole = worker) {
     }));
   }
   const session = (round: RoundRef) => ({ ...asRole(round.role), session: { role: round.role, sessionId: round.sessionId, tree: treeFor(round) } });
-  function card(round: RoundRef) {
+  function card(round: RoundRef, peer?: RoleAddress) {
     const inbox = inboxHandlers({ trustedOwner: caller => caller.principal === 'owner', canReadSource: () => true });
-    return execute(writer, { method: 'inbox.ask', target: round.role, protocolMajor: 1, commandId: 'question',
-      params: { itemId: 'choose', messageId: 'card', conversationId, body: '是否上线？',
+    return execute(writer, { method: 'inbox.ask', target: round.role, protocolMajor: 1, commandId: peer ? 'peer-question' : 'question',
+      params: peer ? { itemId: 'legacy', messageId: 'peer-card', conversationId: 'peer', body: '何时上线？',
+        recipient: { ...world, kind: 'role', subjectId: peer.roleId } } : {
+        itemId: 'choose', messageId: 'card', conversationId, body: '是否上线？',
         recipient: { ...world, kind: 'owner', subjectId: 'owner' } } }, session(round), inbox['inbox.ask']);
   }
   const questions = () => write(tx => readWorldView(db, tx, { request: { method: 'inbox.list', target: world,
@@ -199,7 +202,7 @@ function fixture(sourceRole = pm, otherRole = worker) {
   }
   const conversation = (role: RoleAddress) => write(tx => readWorldView(db, tx, { request: { method: 'conversation.read', target: role,
     protocolMajor: 1, commandId: 'history', params: { conversationId } }, caller: owner, trustedOwner: true }));
-  return { read, messages, deliveryStatus, sendMail, startPm, workerReply, prepare, open, finish, consumeIntervention,
+  return { db, writer, write, read, messages, deliveryStatus, sendMail, startPm, workerReply, prepare, open, finish, consumeIntervention,
     card, questions, interrupt, timeline, speak, askLeader, conversation };
 }
 
@@ -289,11 +292,55 @@ it('pages the role timeline without repeating letters or losing vendor-only repl
 
 it('keeps a question out of the inbox until the interrupted round stops without an answer', () => {
   const engine = fixture();
+  const activity = () => readWorldActivity(engine.db, world, { caller: owner, trustedOwner: true,
+    request: { protocolMajor: 1, commandId: 'activity', method: 'activity.query', target: world,
+      params: { kinds: ['inbox.held', 'inbox.opened', 'inbox.stopped'] } } }, { connectionGeneration: 1 });
   const round = engine.startPm();
   expect(engine.card(round)).toMatchObject({ status: 'applied', result: { round, questionState: 'held' } });
   expect(engine.questions()).toMatchObject({ items: [] });
+  expect(activity()).toMatchObject({ events: [] });
   engine.interrupt(round);
   expect(engine.questions()).toMatchObject({ items: [{ round, status: 'resolved', questionState: 'stopped' }] });
+  expect(activity()).toMatchObject({ events: [{ kind: 'inbox.stopped', data: { itemId: 'choose', source: { sourceId: 'card' } } }] });
+});
+
+it('stops held cards, withdraws legacy questions and closes assignment asks once on organization archive', () => {
+  const engine = fixture();
+  const raw = { ...world, roleId: 'raw' };
+  const orgId = 'company';
+  engine.write(tx => {
+    put(tx, { domain: 'organization.role', id: raw.roleId }, { address: raw });
+    put(tx, { domain: 'organization.org', id: orgId }, { organization: { archived: false, values: { displayName: '公司' } } });
+    for (const role of [pm, worker]) {
+      put(tx, { domain: 'organization.role', id: role.roleId }, { address: role,
+        organization: { orgId, archived: false, values: { displayName: role.roleId } } });
+    }
+  });
+  const round = engine.startPm();
+  expect(engine.card(round)).toMatchObject({ result: { round, version: 1, questionState: 'held' } });
+  expect(engine.card(round, raw)).toMatchObject({ result: { round, version: 1, status: 'open' } });
+  engine.askLeader(round);
+  const pendingCard = { domain: 'owner-inbox.pendingQuestion', id: 'choose' };
+  const pendingAsk = { domain: 'conversations.pendingAsk', id: 'ask' };
+  expect(engine.read(pendingCard)?.value).toMatchObject({ attemptId: round.attemptId });
+  const ask = engine.read(pendingAsk)?.value;
+  expect(ask).toMatchObject({ roleId: worker.roleId, assignmentId: expect.any(String) });
+
+  const receipt = execute(engine.writer, { method: 'organization.archive', protocolMajor: 1, commandId: 'archive',
+    target: world, expectedVersion: 1, params: { subject: { kind: 'org', id: orgId } } }, owner, organizationHandlers()['organization.archive']);
+  if ('error' in receipt) throw Error(JSON.stringify(receipt.error));
+  expect(engine.read({ domain: 'owner-inbox.item', id: 'choose' })).toMatchObject({ version: 2,
+    value: { version: 2, status: 'resolved', questionState: 'stopped', releasedSequence: receipt.commitSequence } });
+  expect(engine.read({ domain: 'owner-inbox.item', id: 'legacy' })).toMatchObject({ version: 2,
+    value: { version: 2, status: 'resolved', resolution: 'withdrawn', withdrawalReason: '岗位归档' } });
+  expect(engine.read(pendingCard)).toBeUndefined();
+  expect(engine.read({ domain: 'assignments.state', id: String(ask?.assignmentId) })?.value).toMatchObject({ status: 'withdrawn' });
+  expect(engine.read(pendingAsk)).toBeUndefined();
+  expect(engine.read({ domain: 'conversations.askResult', id: 'ask' })).toMatchObject({ version: 1, value: { askStatus: 'closed' } });
+  const events = snapshotReader(engine.db)({ eventsAfter: receipt.commitSequence - 1 }).events;
+  expect(events.filter(event => event.kind.startsWith('inbox.'))).toMatchObject([
+    { kind: 'inbox.stopped', data: { itemId: 'choose', version: 2 } },
+  ]);
 });
 
 // Desktop #18: final reports stay in the reporting role's owner conversation.

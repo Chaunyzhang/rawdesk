@@ -50,17 +50,21 @@
 | 指标 | `logs/metrics/<组件>/<日期>.low.jsonl` 原样本，`<日期>.jsonl` 每小时汇总 | 进程：Node 堆、外部分配、物理占用、句柄、计时器、监听、套接字、线程（Linux）、事件循环停顿。宿主：磁盘余量、诊断占用。世界写线程：WAL 字节和未检查点帧、空闲页和实际分配字节、待投递信数和最老年龄、账号冷却剩余、各命令提交耗时。每个操作名的次数、P50、P95、最大值 | 原样本 2 天，汇总 90 天 |
 | 安全审计 | `audit/audit.sqlite` | 时间、类别（owner、signedBuild、credentialInjection、destruction、deviceTrust）、执行者类型与编号、目标、操作、授权来源、结果、原规则版本、命令号；销毁只带随机范围和代次 | 只增不改。触发器拒绝改和删，哈希链让绕过 SQLite 的改动在读时报出 |
 
-日志只写白名单字段：时间、构建、组件、启动号、进程号、命令号、关联号、调用号（启动号、轮次）、操作名、结果或稳定错误码、出错位置、耗时、分段名和数字读数。参数、路径、文件夹名、消息正文、客户内容、令牌、Cookie、密钥、授权头、账号名、邮箱一律不写；调用栈里的用户目录换成 `~`，URL 只留协议和主机，形似令牌的串打码。字段形状不对的编号换成摘要。
+日志只写白名单字段：时间、构建、组件、启动号、进程号、命令号、关联号、调用号（启动号、轮次）、操作名、工具名、插件和岗位编号、结果或稳定错误码、出错位置、耗时、分段名和数字读数。参数、返回内容、路径、文件夹名、消息正文、客户内容、令牌、Cookie、密钥、授权头、账号名、邮箱一律不写；调用栈里的用户目录换成 `~`，URL 只留协议和主机，形似令牌的串打码。字段形状不对的编号换成摘要。
+
+`tools.call` 操作行记 `toolName`（插件登记名，如 `templates.addRole`）、`pluginId`、`durationMs` 和 `result`（`applied` 或稳定错误码）。岗位调用从已认证会话取 `roleId`，从调用开始时与会话、在岗代次和进程树匹配的活动轮取 `attemptId`。无法确认的字段省略，老板直接调用不记岗位和轮号。
+
+用 `--role` 传入完整岗位编号，按返回行的 `attemptId` 分组即可查该岗位每轮的工具调用。`raw` 和 UUID 原样保留；64 位十六进制岗位编号按白名单记为 `h:` 加该编号字符串的 SHA-256 前 12 位十六进制字符。`--role` 和 `--tool` 按写入时的白名单规则换算后分别精确匹配 `roleId` 和 `toolName`，可组合使用。`slow` 先筛选再排名，`trace` 只筛选操作行，保留关联各轮所需的追踪段和标记。
 
 读请求满 200 毫秒一律记；更快的按 16 条记 1 条，低优先，记录里注明抽样倍数。命令、失败、订阅开始和结束一律记。磁盘紧张（余量低于 1 GiB）时先删 30 天内最老的低优先分片，写 `logs/pressure.json` 供老板视图提示；未到紧张只停收新的低优先条目，不删窗口内的记录。
 
 关掉桌面也能查，引擎没起也能查：
 
 ```
-rawdesk diagnostics logs     --instance <id> [--component engine,supervisor] [--since 2h] [--method m] [--command-id c] [--code E]
-rawdesk diagnostics slow     --instance <id> [--since 24h] [--limit 10]
+rawdesk diagnostics logs     --instance <id> [--role <岗位编号>] [--component engine,supervisor] [--since 2h] [--method m] [--command-id c] [--code E]
+rawdesk diagnostics slow     --instance <id> [--role <岗位编号>] [--tool <工具名>] [--since 24h] [--limit 10]
 rawdesk diagnostics lost     --instance <id>               # 只有开始、没有结束的段
-rawdesk diagnostics trace    <命令号> --instance <id>      # 这一笔经过的每一段和各段耗时，含它开出的轮次在驱动宿主和厂商进程里的段与失败
+rawdesk diagnostics trace    <命令号> --instance <id> [--role <岗位编号>] [--tool <工具名>]  # 这一笔经过的每一段和各段耗时，含它开出的轮次在驱动宿主和厂商进程里的段与失败
 rawdesk diagnostics metrics  --instance <id> [--since 6h]  # 当前读数、每小时趋势、各操作名耗时分布
 rawdesk diagnostics audit    --instance <id> [--actor a] [--target t]
 rawdesk diagnostics crashes  --instance <id>

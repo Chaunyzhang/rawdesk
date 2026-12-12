@@ -4,7 +4,7 @@ import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { isMainThread, workerData, type MessagePort } from 'node:worker_threads';
-import { operations, type InstanceAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { operations, type InstanceAddress, type Receipt, type WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { getValidator } from '@rawdesk/contracts/base/validate';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import { listenLocal, localFailure, readLocalIdentity, type LocalEndpoint } from '@rawdesk/device-transport/local';
@@ -75,9 +75,10 @@ export async function startEngine(options: EngineStart, assembly: EngineAssembly
     const method = typeof request.method === 'string' ? request.method : 'unknown';
     const opKind = operation?.kind ?? (kind === 'subscription' || kind === 'command' ? kind : 'query');
     const segment = diagnostics.span('engine.' + opKind, { commandId: id });
-    const record = (result: string) => {
+    const record = (result: string, receipt?: Receipt) => {
       const durationMs = performance.now() - start;
-      diagnostics.op({ method, commandId: id, kind: opKind, result, durationMs });
+      diagnostics.op({ method, commandId: id, kind: opKind, result, durationMs,
+        ...(method === 'tools.call' && worlds.toolFields(request, receipt)) });
       segment.end(result);
     };
     let delivered = 0;
@@ -87,7 +88,7 @@ export async function startEngine(options: EngineStart, assembly: EngineAssembly
       const caller: AuthenticatedCaller = { source, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
       if (operation.kind === 'command') {
         const receipt = await worlds.write(request, caller, id);
-        record('error' in receipt ? receipt.error.code : receipt.status);
+        record('error' in receipt ? receipt.error.code : receipt.status, receipt);
         yield receipt;
         return;
       }

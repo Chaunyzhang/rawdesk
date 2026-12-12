@@ -12,6 +12,9 @@ export type FaultCategory = typeof faultCategories[number];
 export interface LogFields {
   kind: 'op' | 'fault' | 'subscription' | 'process' | 'span' | 'mark' | 'dropped' | 'pressure' | 'crash';
   method?: string;
+  toolName?: string;
+  pluginId?: string;
+  roleId?: string;
   commandId?: string;
   correlationId?: string;
   callId?: string;
@@ -103,7 +106,7 @@ export function cleanFields(fields: LooseFields): Partial<LogFields> {
   const out: Partial<LogFields> = {};
   if (typeof fields.kind === 'string' && tokenPattern.test(fields.kind)) out.kind = fields.kind as LogFields['kind'];
   const method = tokenOf(fields.method); if (method) out.method = method;
-  for (const key of ['commandId', 'correlationId', 'callId', 'attemptId', 'spanId'] as const) {
+  for (const key of ['commandId', 'correlationId', 'callId', 'attemptId', 'spanId', 'toolName', 'pluginId', 'roleId'] as const) {
     const value = idOf(fields[key]); if (value) out[key] = value;
   }
   for (const key of ['type', 'result', 'code', 'segment', 'reason'] as const) {

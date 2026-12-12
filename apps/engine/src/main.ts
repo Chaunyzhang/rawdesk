@@ -26,7 +26,7 @@ import { worldAccountProbes } from './execution/account-probes.js';
 import { reconcileRetiredLaunch } from './execution/prepare-round.js';
 import { supervisorPeerExecution } from './execution/peer-placement.js';
 import { worldPlacement } from './execution/placement.js';
-import { archiveClosesWorker } from './execution/archive-worker.js';
+import { archiveClosesWorker, repairArchivedOrganizations } from './execution/archive-worker.js';
 import { interruptHandler } from './execution/intervene.js';
 import { worldMutations, worldSkillCommands } from './execution/world-commands.js';
 import { worldPeerMail } from './execution/peer-receive.js';
@@ -63,7 +63,7 @@ import { type Start, privateMethod, privateWriterGroup } from './runtime/writer-
 import { PLUGIN_RELOAD_METHOD } from './runtime/world-runtime.js';
 import { worldPluginRuntime } from './runtime/plugins.js';
 import { defaultPreinstalledPluginsDir, startEngine, type EngineAssembly } from './server.js';
-import { fault } from '@rawdesk/diagnostics/log';
+import { diagnosticsFor, fault } from '@rawdesk/diagnostics/log';
 
 const entry = new URL(import.meta.url);
 const binding = workerData?.worldBinding ? await worldBinding(workerData.worldBinding) : workerData;
@@ -96,7 +96,7 @@ async function worldWriter(options: Start, world: WorldAddress) {
     userDir: join(root, 'plugins'),
   });
   await pluginHost.ready;
-  const plugins = worldPluginRuntime({ db, world, pluginHost });
+  const plugins = worldPluginRuntime({ db, world, pluginHost, diagnostics: diagnosticsFor(root) });
   const { constraints } = plugins;
   const mail = mailHandlers(world, dirname(binding.path), creatorAgent(root), plugins.callerPlugin, constraints);
   const idle = new Map<string, IdleRound>();
@@ -128,8 +128,22 @@ async function worldWriter(options: Start, world: WorldAddress) {
   const liveControls = new Map<string, LiveControl>();
   const probes = worldAccountProbes(options, world, db, commit, state, committed);
   const peer = supervisorPeerExecution(options);
+  let repairPending = false;
+  function repairArchive() {
+    if (!state.active || state.relinquished || state.closing) return;
+    const before = watermark(db);
+    const failed = repairArchivedOrganizations(commit, actor, placement.handlers);
+    repairPending = failed?.error.code === 'WRITE_CONFLICT';
+    if (failed) fault(failed.error, { segment: 'archive-repair', commandId: failed.commandId });
+    if (watermark(db) === before) return false;
+    committed.postMessage(watermark(db));
+    return true;
+  }
   const placement = worldPlacement({ profilesChanged: profiles.publish, peer, db, options, writer, commit, committed, idle, liveControls, closeWorker: routes.assignments['occupancy.close'],
-    toolDescriptions: (role, tx) => JSON.stringify(tools.toolsForRole(role, undefined, tx)), schedule: () => schedule() });
+    toolDescriptions: (role, tx) => JSON.stringify(tools.toolsForRole(role, undefined, tx)), schedule() {
+      if (repairPending && repairArchive()) placement.recover(Date.now());
+      schedule();
+    } });
   const mailWork = mailSchedule({ options, world, db, state, commit, committed, liveControls,
     recoverPlacement: placement.recover, reconcileRetired: launch => reconcileRetiredLaunch(wakeDeps, launch), forget: (role, launch) => forgetWaitTree(idle, role, launch), wake: (role, unsent, occurrence) => wake(wakeDeps, role, unsent, occurrence) });
   const { schedule } = mailWork;
@@ -137,7 +151,10 @@ async function worldWriter(options: Start, world: WorldAddress) {
   const stopKeepAwake = startKeepAwake({ assertion: caffeinate(),
     check: () => state.active && !state.closing && !state.relinquished && keepAwakeStatus(db, settled, Date.now(), keepAwakeSupported).holding,
     report: error => fault(error, { segment: 'keep-awake' }) });
-  const recover = peerMail.recover(mailWork.recover);
+  const recover = peerMail.recover(() => {
+    repairArchive();
+    mailWork.recover();
+  });
   const decisionsChanged = notifyDecisions(options, world, liveControls, db);
   const controlForRound = roundControls({ options, db, commit, state, committed, liveControls, schedule });
   const work = workCommands({
@@ -150,8 +167,10 @@ async function worldWriter(options: Start, world: WorldAddress) {
   writeHandlers.set('agents.rescan', rescanAgents(options, writer, commit, profiles.rescanned));
   writeHandlers.set('devices.attachVm', devices.attach);
   writeHandlers.set('artifacts.upload', uploadAttachmentCommand(messageAttachments(dirname(binding.path)), writer));
-  writeHandlers.set('organization.archive', archiveClosesWorker(db, mutations.get('organization.archive')!, placement.handlers,
-    () => { committed.postMessage(watermark(db)); setImmediate(schedule); }));
+  for (const method of ['organization.archive', 'organization.update']) {
+    writeHandlers.set(method, archiveClosesWorker(db, mutations.get(method)!, placement.handlers,
+      () => { committed.postMessage(watermark(db)); setImmediate(schedule); }));
+  }
   writeHandlers.set('approvals.request', approvalRequestCommand({ options, world, db, writer, committed, decisionsChanged }));
   writeHandlers.set('tools.call', plugins.toolsCallHandler(writeHandlers.get('organization.apply')!));
   const cliTools = createSessionTools(groups, writeHandlers);

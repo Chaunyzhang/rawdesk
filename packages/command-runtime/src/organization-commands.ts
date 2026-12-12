@@ -1,4 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
+import { randomUUID } from 'node:crypto';
+import { recordAction } from '@rawdesk/assignments/work';
 import { INITIAL_PRICE_TABLES } from './initial-prices.js';
 import { decidePricePublication } from './pricing-commands.js';
 import { isCreateWorldRequest, readExecutionScope } from '@rawdesk/contracts/base';
@@ -36,6 +38,7 @@ import {
 import type { PluginSource } from '@rawdesk/contracts/organization';
 import { hasRole } from '@rawdesk/organization/workers';
 import { record } from '@rawdesk/owner-inbox/item';
+import { inboxItemRef, isQuestion, withdrawQuestion } from '@rawdesk/owner-inbox/questions';
 import { organizationName } from '@rawdesk/owner-inbox/system-messages';
 import { bindRegisteredAccount } from './account-commands.js';
 import type { CommandHandler } from './execute.js';
@@ -191,11 +194,11 @@ function describeRevision(state: OrganizationObject, author: MessageAuthor, item
 
 function recordChange(tx: WriteReader, request: { commandId: string }, caller: OrganizationCaller,
   states: readonly OrganizationObject[], prior?: OrganizationObject | ((subject: OrganizationSubject) => OrganizationObject | undefined),
-  restoredFrom?: number) {
+  restoredFrom?: number, descendant?: OrganizationSubject) {
   const world = tx.world;
   const author: MessageAuthor = { ...world, kind: caller.principal, subjectId: caller.subjectId };
   const itemId = JSON.stringify(['organization.changed', caller.source.deviceId, caller.principal, caller.subjectId,
-    caller.sourceGeneration, request.commandId]);
+    caller.sourceGeneration, request.commandId, ...(descendant ? [descendant.kind, descendant.id] : [])]);
   const priorFor = (state: OrganizationObject) => typeof prior === 'function' ? prior(state.subject) : prior;
   const revisions = states.map(state => {
     const prev = priorFor(state);
@@ -247,6 +250,82 @@ function checkEdgeConstraint(
   const targetIds = edges.flatMap(edge => [edge.from.id, edge.to.id]);
   return enforceConstraints(constraints, tx, caller, commandId, { op, orgIds, targetIds });
 }
+
+function withdrawRoleWork(tx: WriteReader, commandId: string, caller: OrganizationCaller, roleIds: string[]): RowChange[] {
+  if (!roleIds.length) return [];
+  if (!tx.pendingRoleWork) throw new Error('Missing pending work reader');
+  const { assignments, questions } = tx.pendingRoleWork(roleIds);
+  const actor = { ...tx.world, kind: caller.principal, subjectId: caller.subjectId };
+  const receipt = { commandId, commitSequence: tx.commitSequence };
+  const rows: RowChange[] = assignments.flatMap(assignmentId => recordAction(tx, {
+    assignmentId, actionId: randomUUID(), actor, reason: '岗位归档', receipt,
+  }).changes.rows);
+  for (const id of questions) {
+    const ref = inboxItemRef(id);
+    const current = tx.readRow(ref);
+    const item = current?.value as InboxItem | undefined;
+    if (!current || !item?.receipt || !isQuestion(item) || item.questionState) continue;
+    const next = withdrawQuestion(item, '岗位归档');
+    rows.push({ ref, expectedVersion: current.version, next: { version: next.version, value: next } });
+  }
+  return rows;
+}
+
+function activeDescendants(tx: WriteReader, root?: OrganizationSubject): OrganizationSubject[] {
+  if (root?.kind === 'role') return [];
+  if (!tx.organizationMembers) throw new Error('Missing organization membership reader');
+  const members = tx.organizationMembers();
+  const orgs = new Set<string>();
+  const nodes = new Set<string>();
+  const children = new Map<string, string[]>();
+  if (root?.kind === 'org') orgs.add(root.id);
+  if (root?.kind === 'node') nodes.add(root.id);
+  for (const member of members) {
+    if (!root && member.archived && member.kind === 'org') orgs.add(member.id);
+    if (member.kind !== 'node') continue;
+    if (!root && member.archived) nodes.add(member.id);
+    if (member.parentNode) {
+      const siblings = children.get(member.parentNode) ?? [];
+      siblings.push(member.id);
+      children.set(member.parentNode, siblings);
+    }
+  }
+  for (const parent of nodes) {
+    for (const child of children.get(parent) ?? []) nodes.add(child);
+  }
+  return members.filter(({ kind, id, orgId, parentNode, archived }) => !archived && kind !== 'org' &&
+    !(kind === root?.kind && id === root.id) && ((orgId && orgs.has(orgId)) || (parentNode && nodes.has(parentNode))))
+    .map(({ kind, id }) => ({ kind, id }));
+}
+
+function archiveDescendants(tx: WriteReader, commandId: string, caller: OrganizationCaller, root?: OrganizationSubject) {
+  const rows: RowChange[] = [];
+  const events: NonNullable<ReturnType<typeof recordChange>>['changes']['events'] = [];
+  const targetIds: string[] = [];
+  const roleIds = root?.kind === 'role' ? [root.id] : [];
+  for (const subject of activeDescendants(tx, root)) {
+    const previous = organizationObject(tx, subject);
+    if (!previous || previous.archived) continue;
+    const state = { ...previous, archived: true, version: previous.version + 1 };
+    const change = recordChange(tx, { commandId }, caller, [state], previous, undefined, subject);
+    if (!change) return failure(commandId, 'INVALID_ARGUMENT', 'organization.sourceRole');
+    rows.push({ ref: organizationRef(subject), expectedVersion: previous.version,
+      next: { version: state.version, value: organizationValue(tx, state) } }, ...change.changes.rows);
+    events.push(...change.changes.events);
+    targetIds.push(subject.id);
+    if (subject.kind === 'role') roleIds.push(subject.id);
+  }
+  rows.push(...withdrawRoleWork(tx, commandId, caller, roleIds));
+  return { rows, events, targetIds };
+}
+
+export const repairArchivedMembers: CommandHandler = {
+  decide(tx, command, caller) {
+    const changes = archiveDescendants(tx, command.commandId, caller);
+    if ('error' in changes) return changes;
+    return { status: 'applied', result: {}, changes };
+  },
+};
 
 function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCaller,
   prepareAvatar?: PrepareAvatar, constraints?: ConstraintPort) {
@@ -316,10 +395,17 @@ function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCa
     }
     state.values = restored?.values ?? (nextValues as OrganizationObject['values']);
     state.archived = restored?.archived ?? previous.archived;
+    if (restored && !state.archived) {
+      const parentId = subject.kind === 'role' ? state.nodeId : state.parentId;
+      if ((state.orgId && organizationObject(tx, { kind: 'org', id: state.orgId })?.archived) ||
+          (parentId && organizationObject(tx, { kind: 'node', id: parentId })?.archived)) {
+        return failure(commandId, 'INVALID_ARGUMENT', 'params.restoreVersion.archived');
+      }
+    }
     if (restored && !state.archived && subject.kind === 'role' && organizationWorker(tx, subject.id)?.archived) {
       return failure(commandId, 'INVALID_ARGUMENT', 'params.restoreVersion.archived');
     }
-    const invalid = validateOrganizationValues(tx, subject, state.values);
+    const invalid = validateOrganizationValues(tx, subject, state.values, previous.archived && !state.archived);
     if (invalid) return failure(commandId, 'INVALID_ARGUMENT', (restored ? 'params.restoreVersion.' : 'params.changes.') + invalid);
     if (state.values.executionScope?.scope === 'node' && state.values.executionScope.scopeId !== undefined) {
       const scopeId = state.values.executionScope.scopeId;
@@ -382,14 +468,19 @@ function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCa
   const change = recordChange(tx, request, caller, [state], previous, restoredFrom);
   if (!change) return failure(commandId, 'INVALID_ARGUMENT', 'organization.sourceRole');
   const callerOrg = caller.principal === 'role' ? subjectOrgId(tx, { kind: 'role', id: caller.subjectId }) : undefined;
-  if (request.method === 'organization.archive') {
+  if (request.method === 'organization.archive' || (state.archived && !previous.archived)) {
+    const descendants = archiveDescendants(tx, commandId, caller, subject);
+    if ('error' in descendants) return descendants;
     const blocked = enforceConstraints(constraints, tx, caller, commandId, {
       op: 'archive',
       orgIds: [callerOrg, subjectOrgId(tx, subject)],
-      targetIds: [subject.id],
+      targetIds: [subject.id, ...descendants.targetIds],
     });
     if (blocked) return blocked;
-  } else if (request.method === 'organization.update') {
+    change.changes.rows.push(...descendants.rows);
+    change.changes.events.push(...descendants.events);
+  }
+  if (request.method === 'organization.update') {
     const prevEdges = previous.values.relations ?? [];
     const nextEdges = state.values.relations ?? [];
     const prevSigs = new Set(prevEdges.map(edgeSignature));
