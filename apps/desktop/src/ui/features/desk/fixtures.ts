@@ -1,15 +1,16 @@
 import type { MessageAttachment } from '@rawdesk/contracts/base';
 import type { ApprovalCard, IrreversibleRule, RuleSet } from '@rawdesk/contracts/approval';
-import type { CreatedOrganization, ExecutionScope, FactPosition, RegisteredWorkspaceRoot, Message, OrganizationObject, OrganizationRelation, OrganizationSnapshot, RoleAddress, SnapshotPosition } from '@rawdesk/contracts/base';
-import type { DeliveryStatus, MessageDelivery } from '@rawdesk/contracts/intervention';
-import type { RoundActivityItem, RoundActivitySnapshot, RoundActivityView } from '@rawdesk/contracts/original';
+import type { CreatedOrganization, ExecutionScope, RegisteredWorkspaceRoot, Message, OrganizationObject, OrganizationRelation, OrganizationSnapshot, RoleAddress, SnapshotPosition } from '@rawdesk/contracts/base';
+import type { MessageDeliveryState } from '@rawdesk/contracts/intervention';
+import type { Entry, Timeline } from './timeline.js';
+import type { RoundActivityItem, RoundActivityView } from '@rawdesk/contracts/original';
 import type { GrantSnapshot, InboxItem, InboxSnapshot, SystemMessage } from '@rawdesk/contracts/owner';
 import type { BudgetSnapshot, OccupancyStatus, RoundAttemptState, RoundRef } from '@rawdesk/contracts/round';
 import type { NotificationStatus, WakeStatus } from '@rawdesk/contracts/collaboration';
 import type { LiveResource } from '@rawdesk/contracts/driver';
 import type { Org, PluginScanError, RevisionSummary } from '@rawdesk/contracts/organization';
 import type { AssignmentView, WorkerList } from '@rawdesk/contracts/work';
-import type { MailSnapshot, PendingFile } from '../../shared/api/index.js';
+import type { PendingFile } from '../../shared/api/index.js';
 import { filler } from './filler.js';
 import { permissionMode } from './permission-modes.js';
 
@@ -89,7 +90,7 @@ export function occupancy(roleId: string, state: RoundAttemptState | 'none'): Oc
 const author = (roleId?: string) =>
   roleId ? { ...company, kind: 'role' as const, subjectId: roleId } : { ...company, kind: 'owner' as const, subjectId: 'owner' };
 
-/** 公司库的提交序号：话和轮里的记录同一条序号、按发生先后递增（真引擎也是一个公司一条，见 sqlite-store writer）；页面靠它把轮里后插的话排到它发出那一刻 */
+/** 公司库的提交序号：话和轮里的记录同一条序号、按发生先后递增（真引擎也是一个公司一条，见 sqlite-store writer）；插信读入的位置另记在时间线条目上 */
 let commits = 0;
 const commit = () => ++commits;
 
@@ -135,23 +136,14 @@ export interface ChatWorld {
   roleId: string;
   /** 真引擎还没读过这个人的对话（刚点开、空闲预读还没轮到他）：第一次读回来就没了。模拟引擎没有 */
   loading?: boolean;
-  conversation: MailSnapshot;
-  deliveries: DeliveryStatus;
-  rounds: RoundActivitySnapshot;
+  timeline: Timeline;
+  deliveryStates?: Map<string, MessageDeliveryState>;
+  paging?: boolean;
+  paged?: boolean;
   /** 老板正在纠正的那件事（还没发出去，只是输入框里选中了它）：RoundActivityItem.sourceId */
   correcting?: string;
-  /**
-   * 模型正在说、还没说完的那一段（累计文本），按轮号存。真引擎从对话推送的 speechDraft 来（5815fe8 起有，Chaunyzhang/rawdesk#16），
-   * draftCleared 或那一轮不再跑就删；模拟引擎自己逐字吐。
-   */
-  drafts?: Record<string, string>;
   /** 老板刚发出去、引擎数据里还没有的话（先显示、后确认，只有真引擎有；见 Sending） */
   sending?: Sending[];
-  /**
-   * 别的对话里发给这个岗位的话：别的岗位从它们各自的对话发来（Leader 叫醒临时 Worker、Worker 回 Leader 都是这样），老板和它的那条对话（conversation）里没有。
-   * 从 mailbox 视图读，投递状态（进了哪一轮）按各自的对话查；页面把它们和老板的话一样挂到轮上，画在左边、写发话岗位。只有真引擎有
-   */
-  elsewhere?: { messages: Message[]; deliveries: DeliveryStatus['messages']; processed?: string[]; messagePositions?: Record<string, FactPosition> };
   /** 就地连接（EngineOp role.connect）：pending = 正在登记、绑定；done = 这个窗口里已经连上（旧引擎的“缺账号”提醒不会自己撤，Chaunyzhang/rawdesk#11） */
   connect?: 'pending' | 'done';
   /** 在这个对话的“未连接”卡上点了登录（EngineOp agent.login）：pending = 等终端里登录完；done = 登录完、引擎已重新扫描 */
@@ -162,7 +154,7 @@ export interface ChatWorld {
 
 /**
  * 先显示、后确认（老板 2026-12-06：“不是我摁完回车就弹出去”）：按回车就记一条，页面马上出气泡，再等引擎回执。
- * messageId、commandId 是界面自己生成的，引擎记下后同一个 messageId 出现在对话和投递状态里，这一条就去掉、气泡不重挂；
+ * messageId、commandId 是界面自己生成的，引擎记下后同一个 messageId 出现在时间线里，这一条就去掉、气泡不重挂；
  * 回执报错时留着、标 failed，重试用同一个 commandId（引擎按重复命令处理，不会发两遍）。
  */
 export interface Sending {
@@ -177,15 +169,47 @@ export interface Sending {
   failReason?: string;
 }
 
-/** 发消息工具在 Claude Code 里的名字：岗位之间传话（老板 2026-12-06：画成左边气泡） */
-const sendTool = 'mcp__rawdesk__conversation_send';
+/** 演示引擎从一轮的记录产生有序快照，读入点由演示脚本指定。 */
+export function sampleTimeline(views: RoundActivityView[], draft?: string): Timeline {
+  const entries: Entry[] = [];
+  for (const { items, round, state, latestProgress } of views) {
+    entries.push({ kind: 'round', round, state, commitSequence: entries.length, ...(latestProgress && { latestProgress }) });
+    for (const value of items) {
+      const speech = value.activity.kind === 'speech' && !value.activity.parentToolCallId && !value.activity.taskId;
+      entries.push({ kind: speech ? 'speech' : 'activity', value, commitSequence: entries.length });
+    }
+  }
+  const last = views.at(-1);
+  return { entries, position: position('timeline'), ...(last && draft !== undefined && { speechDraft: { roundId: last.round.roundId, sequence: 1, text: draft } }) };
+}
+
+export function reportTimeline(roleId: string, ref = roundRef(roleId, 1)): Timeline {
+  const conversation = 'owner/' + roleId;
+  const leader = '测试 Leader';
+  const direct = 'direct/' + JSON.stringify([roleId, leader].sort());
+  const cause = { causeKind: 'assignment' as const, causeId: 'test-assignment', threadId: 'ask-leader' };
+  const ask = { ...message('ask-leader', direct, '请确认测试结果。', leader, roleId), ...cause,
+    commitSequence: 6, round: ref, askStatus: 'answered' as const };
+  const card = { ...inboxItem('report-question', 'decision', roleId, conversation, 'report-source', '需要附上测试明细吗？'),
+    options: ['需要', '不用'], version: 2, questionState: 'pending' as const, releasedSequence: 9, round: ref };
+  return { position: position('report'), entries: [
+    { kind: 'message', commitSequence: 1, readRound: ref, readMode: 'start', status: 'consumed', value: { ...message('owner-question', conversation, '为啥没汇报给我？', roleId), commitSequence: 1 } },
+    { kind: 'round', commitSequence: 2, round: ref, state: 'idle' },
+    { kind: 'speech', commitSequence: 3, value: item(ref, 0, 'speech', '我去确认测试进度。') },
+    { kind: 'activity', commitSequence: 4, value: item(ref, 1, 'toolCall', JSON.stringify({ itemId: card.itemId }), { toolName: 'inbox_ask', toolCallId: 'ask-card' }) },
+    { kind: 'activity', commitSequence: 5, value: item(ref, 2, 'toolResult', '', { toolCallId: 'ask-card' }) },
+    { kind: 'action', commitSequence: 6, action: 'ask', value: ask },
+    { kind: 'message', commitSequence: 7, readRound: ref, readMode: 'insert', status: 'consumed',
+      value: { ...message('delivery', direct, '测试通过，报告已提交。', roleId, leader), ...cause, commitSequence: 7, replyToMessageId: ask.messageId } },
+    { kind: 'speech', commitSequence: 8, value: item(ref, 3, 'speech', '测试已完成，全部用例通过。') },
+    { kind: 'card', commitSequence: 9, value: card },
+  ] };
+}
 
 function chatWorld(roleId: string, count: number, seed: number, maxWork: number, live: boolean, approvals: Map<string, ApprovalCard>, items: InboxItem[], superior?: string): ChatWorld {
   const r = seeded(seed);
   const conversationId = `${roleId}-chat`;
-  const messages: Message[] = [];
-  const deliveries: MessageDelivery[] = [];
-  const views: RoundActivityView[] = [];
+  const entries: Entry[] = [];
   let correcting: string | undefined;
   for (let i = 0; i < count; i++) {
     const ref = roundRef(roleId, i + 2);
@@ -195,8 +219,8 @@ function chatWorld(roleId: string, count: number, seed: number, maxWork: number,
     for (let k = 0; k < asks; k++) {
       const id = `${ref.roundId}-ask-${k}`;
       const from = superior && i % 7 === 4 && k === 0 ? superior : undefined;
-      messages.push(message(id, conversationId, filler(k === 0 ? r(6, 120) : r(4, 30), i * 17 + k), roleId, from));
-      deliveries.push({ message: { role: role(roleId), conversationId, messageId: id }, commandId: `${id}-command`, state: 'consumed', round: ref });
+      entries.push({ kind: 'message', commitSequence: entries.length, readRound: ref, readMode: 'start', status: 'consumed',
+        value: message(id, conversationId, filler(k === 0 ? r(6, 120) : r(4, 30), i * 17 + k), roleId, from) });
     }
     // 这轮做的事
     const work = r(0, maxWork);
@@ -209,27 +233,18 @@ function chatWorld(roleId: string, count: number, seed: number, maxWork: number,
       const pending = isLive && w === work - 1;
       if (!pending) list.push(item(ref, n++, 'toolResult', '', { toolCallId: callId, ...(w % 9 === 4 ? { isError: true } : {}) }));
     }
-    // 传话：岗位调发消息工具发给上级（第 3 轮起每 6 轮一次，每 12 轮里有一次没发出去）；不动随机数，别的数据不变。
-    // 发出去了的，引擎还把这条消息记一条 speech、sourceId 是 messageId（真引擎这样，Chaunyzhang/rawdesk#18），界面不能再当回复画一遍
-    if (superior && i % 6 === 2) {
-      const callId = `${ref.roundId}-send`;
-      const failed = i % 12 === 8;
-      const params = { messageId: `${ref.roundId}-relay`, conversationId: `${superior}-chat`, body: filler(24 + (i % 5) * 12, i * 17 + 91), recipients: [role(superior)], workspace };
-      list.push(item(ref, n++, 'toolCall', JSON.stringify({ target: { worldId }, params }), { toolName: sendTool, toolCallId: callId }));
-      if (!failed) list.push({ ...item(ref, n++, 'speech', params.body), sourceId: params.messageId });
-      list.push(item(ref, n++, 'toolResult', '', { toolCallId: callId, ...(failed ? { isError: true } : {}) }));
-    }
     // 回复（Agent 说的话）
     const reply = Array.from({ length: r(1, 3) }, () => r(20, 200));
     reply.forEach((chars, p) => list.push(item(ref, n++, 'speech', filler(chars, i * 17 + p * 13))));
-    const lastCall = list.findLast((x) => x.activity.toolCallId && x.activity.kind !== 'toolResult' && x.activity.toolName !== sendTool);
-    views.push({
+    const lastCall = list.findLast((x) => x.activity.toolCallId && x.activity.kind !== 'toolResult');
+    const page = sampleTimeline([{
       round: ref,
       state: isLive ? 'inRound' : i % 50 === 17 ? 'terminated' : 'idle',
       items: list,
       unavailable: i % 11 === 6 ? [{ field: 'toolResult', reason: '厂商未提供' }] : [],
       ...(isLive && lastCall?.activity.toolCallId ? { latestProgress: [{ toolCallId: lastCall.activity.toolCallId, sourceSequence: 1, body: filler(24, i) }] } : {}),
-    });
+    }]);
+    for (const entry of page.entries) entries.push({ ...entry, commitSequence: entries.length });
     if (isLive && lastCall && maxWork > 20) correcting = lastCall.sourceId;
     // 这轮要拍板的卡：早先的轮都已经拍过板
     if (i % 4 === 2) {
@@ -242,14 +257,11 @@ function chatWorld(roleId: string, count: number, seed: number, maxWork: number,
   // 老板在 Agent 干活时插的话：还排在队里，没进当前这一轮
   if (live) {
     const id = `${roleId}-queued`;
-    messages.push(message(id, conversationId, filler(18, seed), roleId));
-    deliveries.push({ message: { role: role(roleId), conversationId, messageId: id }, commandId: `${id}-command`, state: 'queued' });
+    entries.push({ kind: 'message', status: 'pending', commitSequence: entries.length, value: message(id, conversationId, filler(18, seed), roleId) });
   }
   return {
     roleId,
-    conversation: { messages, deliveries: [], position: position(`${conversationId}-snapshot`) },
-    deliveries: { messages: deliveries, corrections: [], processed: [], position: position(`${conversationId}-deliveries`) },
-    rounds: { rounds: views, position: position(`${conversationId}-rounds`) },
+    timeline: { entries, position: position(conversationId) },
     ...(correcting ? { correcting } : {}),
   };
 }
@@ -752,7 +764,11 @@ function world(a: Amount, org: OrgShape): World {
   const items: InboxItem[] = [];
   const chat = chatWorld(current, a.rounds, a.seed + 3, a.maxWork, a.rounds > 0, approvals, items, current === 'ceo' ? undefined : 'ceo');
   // 派单那句话在派单岗位自己的对话里（停靠栏的“派了什么”读它）
-  chat.conversation.messages.push(message('assignment-1-mail', `${current}-chat`, filler(120, 4), workers.workers[0]?.worker.role.roleId ?? current, current));
+  const first = chat.timeline.entries.find(e => e.kind === 'round');
+  if (first) chat.timeline.entries.splice(chat.timeline.entries.indexOf(first) + 1, 0, {
+    kind: 'action', action: 'dispatch', commitSequence: first.commitSequence,
+    value: { ...message('assignment-1-mail', `${current}-chat`, filler(120, 4), workers.workers[0]?.worker.role.roleId ?? current, current), round: first.round },
+  });
 
   // 待处理：来自“等老板”的岗位，批准类和其他种类轮流
   const waiting = roles.filter((x) => x.state === 'waitingOwner').map((x) => x.address.roleId);

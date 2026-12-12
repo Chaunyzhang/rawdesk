@@ -1,15 +1,12 @@
 import { motion } from 'motion/react';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Bot, Brain, ChevronRight, CircleAlert, FilePen, FilePlus, FileText, LoaderCircle, Search, Send, SquareTerminal, Timer, Wrench, type LucideIcon } from 'lucide-react';
-import { useActions, workSummary, type FileChangeView, type ReplyView, type SubagentRecord, type WorkKind, type WorkView } from '../../../../features/desk/index.js';
+import { useActions, workSummary, type FileChangeView, type SubagentRecord, type WorkKind, type WorkView } from '../../../../features/desk/index.js';
 import { Markdown } from '../../ui/Markdown.js';
 import { fade, settle } from '../../ui/springs.js';
 import styles from './Chat.module.css';
 
-/** 过程记录里的一项：数据层的“做的事”，加上发给别的岗位的话（send） */
-export type Step = Omit<WorkView, 'kind'> & { kind: WorkKind | 'send' };
-
-const icons: Record<Step['kind'], LucideIcon> = {
+const icons: Record<WorkKind, LucideIcon> = {
   send: Send,
   command: SquareTerminal,
   read: FileText,
@@ -23,23 +20,16 @@ const icons: Record<Step['kind'], LucideIcon> = {
 };
 
 /**
- * 发给别的岗位的话（数据层的传话，conversation.send）在发话这边只是它做的一件事（老板 2026-12-07：“这个你好只会在 leader 那边显示，因为是发出去的”）：
- * 进过程记录，一行“发消息给 X”，正文不重复（在收的那边画成气泡）；没发出去这一行标红，和别的出错一样
- */
-export const sendOf = (r: ReplyView & { to: string }): Step => ({ id: r.id, kind: 'send', text: `发消息给 ${r.to}`, failed: r.delivery === 'failed' });
-
-/**
  * Agent 连着做的一组事：一条可以收起的过程记录，不是卡片（照 UI 实验的 dispatch）。一轮里做事和说话按先后交替，一组一条（老板 2026-12-08，照 Claude 桌面端）。
  * 标题按种类数（数据层的 workSummary），折叠箭头跟在字后面：做完是“已运行 2 个命令 ›”“已读取 1 个文件、写入 1 个文件 ›”，正在做是“正在……”。
- * 正在做的时候展开、标题是一道慢慢扫过的微光；做完（后面说了话或这轮结束）自动收起成一行（老板点过就按老板的）。出错的那件图标变红；还没结果的那件右边是最新进度。
+ * 过程默认折叠，正在做时标题是一道慢慢扫过的微光；出错的那件图标变红；还没结果的那件右边是最新进度。
  * 派单那一件右边是这单现在的样子（待领取 / 等待连接 Agent / 进行中 / 已交货 / 已撤回）：等待连接 Agent 用提醒色，已交货用完成色，别的是淡字。
  * 能点的两种（老板 2026-12-08）：派单那一件读到了接单的岗位，点一下打开它的对话（行尾斜箭头）；交给子代理那一件有记录，点开原地展开它的只读记录（行尾箭头转下来）。
  * 顺（老板 2026-12-08：“执行操作那块感觉不太丝滑”）：列表的高一直跟着里面走，多一件、展开、收起都用临界阻尼的弹簧（settle，不冲过头）长过去，
  * 下面的回复跟着平平地挪，不一格一格跳；新的一件淡进来。收起以后不挂列表，几十轮也不多占。
  */
-export function WorkNote({ work, live }: { work: Step[]; live?: boolean }) {
-  const [chosen, setChosen] = useState<boolean>();
-  const open = chosen ?? live === true;
+export function WorkNote({ work, live }: { work: WorkView[]; live?: boolean }) {
+  const [open, setOpen] = useState(false);
   // 收起的动画放完才卸掉列表
   const [mounted, setMounted] = useState(open);
   if (open && !mounted) setMounted(true);
@@ -58,7 +48,7 @@ export function WorkNote({ work, live }: { work: Step[]; live?: boolean }) {
   const failed = work.filter((w) => w.failed).length;
   return (
     <div className={styles['work']} data-open={open || undefined}>
-      <button type="button" className={styles['workHead']} aria-expanded={open} onClick={() => setChosen(!open)}>
+      <button type="button" className={styles['workHead']} aria-expanded={open} onClick={() => setOpen(!open)}>
         <span className={live ? styles['shimmer'] : undefined}>
           {live ? '正在' : '已'}
           {workSummary(work)}
@@ -92,7 +82,7 @@ export function WorkNote({ work, live }: { work: Step[]; live?: boolean }) {
   );
 }
 
-function Item({ w }: { w: Step }) {
+function Item({ w }: { w: WorkView }) {
   const act = useActions();
   const [open, setOpen] = useState(false);
   const line = (
@@ -105,6 +95,7 @@ function Item({ w }: { w: Step }) {
           {w.progress}
         </span>
       )}
+      {w.askStatus && <span className={styles['workStatus']}>{w.askStatus}</span>}
       {w.dispatch && (
         <span className={styles['workStatus']} data-state={w.dispatch.state}>
           {w.dispatch.text}
@@ -113,7 +104,7 @@ function Item({ w }: { w: Step }) {
     </>
   );
   const to = w.roleId;
-  if (to)
+  if (to && !w.original)
     return (
       <li className={styles['workItem']} data-failed={w.failed || undefined}>
         <button type="button" className={styles['workLink']} title="打开对话" onClick={() => act?.open(to)}>
@@ -123,7 +114,7 @@ function Item({ w }: { w: Step }) {
       </li>
     );
   // 思考那一件给了内容：点开原地看（照 Claude 桌面端的 Thought for 8s），和子代理记录一样排
-  if (w.thought)
+  if (w.thought || w.original)
     return (
       <>
         <li className={styles['workItem']}>
@@ -135,7 +126,8 @@ function Item({ w }: { w: Step }) {
         {open && (
           <li className={styles['workRecord']}>
             <div className={styles['workSaid']}>
-              <Markdown>{w.thought}</Markdown>
+              {to && <button type="button" className={styles['workLink']} onClick={() => act?.open(to)}>打开对话 <ArrowUpRight size={13} /></button>}
+              <Markdown>{w.original ?? w.thought ?? ''}</Markdown>
             </div>
           </li>
         )}
@@ -182,7 +174,7 @@ function Record({ record }: { record: SubagentRecord }) {
   );
 }
 
-function StepIcon({ kind, failed }: { kind: Step['kind']; failed: boolean }) {
+function StepIcon({ kind, failed }: { kind: WorkKind; failed: boolean }) {
   const I = failed ? CircleAlert : icons[kind];
   return <I size={13} strokeWidth={1.75} aria-hidden />;
 }

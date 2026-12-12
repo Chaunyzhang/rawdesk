@@ -155,9 +155,7 @@ function makeWorld(opts: {
     approvals: new Map(),
     chat: {
       roleId: 'raw',
-      conversation: { messages: [], deliveries: [], position: position('c') },
-      deliveries: { messages: [], corrections: [], processed: [], position: position('d') },
-      rounds: { rounds: [], position: position('r') },
+      timeline: { entries: [], position: position('r') },
     },
     rules: { version: 1, rules: [] },
     grants: { grants: [], position: position('g') },
@@ -206,7 +204,7 @@ function mountRealDesk(options: {
       command: applied,
     },
     rawdeskIntervention: { query: async () => ok({ messages: [], corrections: [], processed: [], position: position('d') }), command: applied },
-    rawdeskOriginals: { rounds: async () => ok({ rounds: [], position: position('r') }) },
+    rawdeskOriginals: { timeline: async () => ok({ entries: [], position: position('r') }) },
     rawdeskApproval: {
       approval: async () => ({ ok: false, error: { code: 'NOT_FOUND', retry: 'none', location: 'test', correlationId: '' } }),
       rules: async () => ok({ version: 1, rules: [] }),

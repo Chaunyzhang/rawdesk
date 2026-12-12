@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { RoundActivityItem, RoundActivityView } from '@rawdesk/contracts/original';
-import { item, roundRef, worlds } from '../../src/ui/features/desk/fixtures.js';
+import { sampleTimeline, message, item, roundRef, worlds } from '../../src/ui/features/desk/fixtures.js';
 import type { World } from '../../src/ui/features/desk/fixtures.js';
 import { chatView, sidebarView } from '../../src/ui/features/desk/view.js';
 import { workText } from '../../src/ui/features/desk/work-text.js';
@@ -13,65 +13,14 @@ const at = (kind: RoundActivityItem['activity']['kind'], body: string, extra: Pa
   const one = item(ref, n++, kind, body, extra);
   return sourceId ? { ...one, sourceId } : one;
 };
-const send = (body: string, conversationId: string, recipients: { roleId: string }[], messageId: string, toolCallId: string) =>
-  at('toolCall', JSON.stringify({ target: { deviceId: 'device-1', instanceId: 'instance-1', worldId: 'company-1' }, params: { messageId, conversationId, body, recipients } }),
-    { toolName: 'mcp__rawdesk__conversation_send', toolCallId });
-
 const withRound = (items: RoundActivityItem[], state: RoundActivityView['state'] = 'released', draft?: string): World => ({
   ...base,
   chat: {
     ...base.chat,
-    rounds: { ...base.chat.rounds, rounds: [{ round: ref, state, items, unavailable: [] }] },
-    ...(draft !== undefined ? { drafts: { [ref.roundId]: draft } } : {}),
+    timeline: sampleTimeline([{ round: ref, state, items, unavailable: [] }], draft),
   },
 });
 const roundOf = (w: World) => chatView(w).rounds.find((r) => r.id === ref.roundId)!;
-
-const letter = '老板好，我是您的贴身管家 RAW：您交代的事我来接、分派给合适的岗位并盯到底，进展、待办、卡住的地方和需要您拍板的事，我都会及时跟您汇报。';
-const retold = '老板好，我是您的贴身管家 RAW。您交代的事我来接手，派给合适的岗位去办，一直跟到办完；进展、待办、卡住的地方和要您拍板的事，我都会及时向您汇报。';
-
-it('shows a reply sent to the owner with the send tool once, not again as the round final words', () => {
-  const items = [
-    at('toolCall', '{"query":"select:mcp__rawdesk__conversation_send","max_results":1}', { toolName: 'ToolSearch', toolCallId: 'search-1' }),
-    at('toolResult', '[{"type":"tool_reference","tool_name":"mcp__rawdesk__conversation_send"}]', { toolName: 'ToolSearch', toolCallId: 'search-1' }),
-    send(letter, `owner/${roleId}`, [], 'm-intro', 'send-1'),
-    at('speech', letter, { speechSource: 'message' }, 'm-intro'),
-    at('toolResult', '{"status":"received"}', { toolName: 'mcp__rawdesk__conversation_send', toolCallId: 'send-1' }),
-    at('speech', retold, { speechSource: 'action' }),
-    at('speech', retold, { speechSource: 'reply' }),
-  ];
-  const round = roundOf(withRound(items));
-  expect(round.reply).toEqual([{ id: items[2]!.sourceId, text: letter }]);
-  expect(round.work.map((w) => w.text)).toEqual(['加载工具 发消息']);
-  expect(round.segments.flatMap((s) => s.reply.map((r) => r.text))).toEqual([letter]);
-});
-
-it('keeps words that differ from what was just said, and words said again after doing something', () => {
-  const items = [
-    send(letter, `owner/${roleId}`, [], 'm-1', 'send-1'),
-    at('speech', '已经回复老板了。', { speechSource: 'action' }),
-    at('command', '{"command":"pnpm test","description":"Run tests"}', { toolName: 'Bash', toolCallId: 'bash-1' }),
-    at('speech', retold, { speechSource: 'reply' }),
-  ];
-  expect(roundOf(withRound(items)).reply.map((r) => r.text)).toEqual([letter, '已经回复老板了。', retold]);
-});
-
-it('still shows a message to another role as sent to it, and a post to a group as one more thing done', () => {
-  const items = [
-    send('请把报价单发我', 'group-1', [{ roleId: 'role-x' }], 'm-2', 'send-2'),
-    send('大家好', 'group-1', [], 'm-3', 'send-3'),
-  ];
-  const round = roundOf(withRound(items));
-  expect(round.reply).toHaveLength(1);
-  expect(round.reply[0]!.to).toBeTruthy();
-  expect(round.work.map((w) => w.text)).toEqual(['发消息']);
-});
-
-it('does not show the words being spoken again while they retell the reply just sent', () => {
-  const items = [send(letter, `owner/${roleId}`, [], 'm-4', 'send-4')];
-  expect(roundOf(withRound(items, 'inRound', retold.slice(0, 30))).draft).toBeUndefined();
-  expect(roundOf(withRound(items, 'inRound', '另外，明天的会我已经约好了')).draft).toBe('另外，明天的会我已经约好了');
-});
 
 it('words each thing done as an action and what it acted on, never the raw input', () => {
   const call = (toolName: string, body: string, kind: RoundActivityItem['activity']['kind'] = 'toolCall', extra: Partial<RoundActivityItem['activity']> = {}) =>
@@ -99,11 +48,13 @@ it('does not show a letter sent with a dispatch as words to the owner, and names
     { toolName: 'mcp__rawdesk__assignments_dispatch', toolCallId: 'dispatch-1' });
   const items = [
     dispatch,
-    { ...at('speech', '【老板交办】调研', { speechSource: 'message' }), messageId: 'm-9', recipients: [leader.address], conversationId: 'direct/x' },
     at('toolResult', '{"status":"received"}', { toolName: 'mcp__rawdesk__assignments_dispatch', toolCallId: 'dispatch-1' }),
     at('speech', '老板，已经派出去了。', { speechSource: 'reply' }),
   ];
-  const round = roundOf(withRound(items));
+  const w = withRound(items);
+  w.chat.timeline.entries.splice(2, 0, { kind: 'action', action: 'dispatch', commitSequence: 2,
+    value: { ...message('m-9', 'direct/x', '【老板交办】调研', leader.address.roleId, roleId), round: ref } });
+  const round = roundOf(w);
   expect(round.reply.map((r) => r.text)).toEqual(['老板，已经派出去了。']);
   expect(round.work.map((w) => w.text)).toEqual([`派单给 ${leader.displayName}`]);
 });

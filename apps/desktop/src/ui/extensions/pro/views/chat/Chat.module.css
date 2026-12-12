@@ -90,9 +90,20 @@
 }
 
 /* 取整：14vh 常落在半像素上，整张卡（连同里面的字和控件）跟着糊 */
-/* 等老板回的事接着上一段话往下写，不像新开一轮那样空一大段（上一段回复底下还有一行悬停才出的复制）：两段字之间都是 32 */
-.column > .asks {
-  margin-top: -32px;
+/* 待答卡和输入框同宽，长问题和多卡独立滚动。 */
+.asks {
+  flex: none;
+  width: 100%;
+  max-width: 760px;
+  max-height: 38vh;
+  margin: 0 auto;
+  padding: 0 24px 12px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.jumpAnchor {
+  position: relative;
 }
 
 /* 答过的问题留在问它的那一轮里，同样贴着上一段回复 */
@@ -831,7 +842,7 @@
 
 .jump {
   position: absolute;
-  bottom: 136px;
+  bottom: 12px;
   left: 50%;
   z-index: 3;
   display: inline-flex;

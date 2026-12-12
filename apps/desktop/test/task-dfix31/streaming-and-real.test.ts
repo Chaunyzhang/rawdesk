@@ -1,11 +1,12 @@
+import type { Timeline } from '../../src/ui/features/desk/timeline.js';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { CreatedOrganization, RoleAddress } from '@rawdesk/contracts/base';
-import type { RoundActivityItem, RoundActivityView } from '@rawdesk/contracts/original';
+import type { RoundActivityItem, RoundActivityView, SpeechDraft } from '@rawdesk/contracts/original';
 import type { InboxItem, SystemMessage } from '@rawdesk/contracts/owner';
 import type { AssignmentView } from '@rawdesk/contracts/work';
-import type { MailSnapshot, MailUpdate } from '../../src/preload/mail.js';
+import type { MailUpdate } from '../../src/preload/mail.js';
 import { staleDraft } from '../../src/ui/features/desk/draft-gate.js';
-import { item, occupancy, position, roundRef } from '../../src/ui/features/desk/fixtures.js';
+import { item, message, occupancy, position, reportTimeline, roundRef, sampleTimeline } from '../../src/ui/features/desk/fixtures.js';
 import { RealDesk } from '../../src/ui/features/desk/real.js';
 import { chatView, globalReminders, inboxItems } from '../../src/ui/features/desk/view.js';
 
@@ -30,24 +31,18 @@ const org: CreatedOrganization = {
   },
 };
 
-const emptyMailSnapshot = (speechDraft?: MailSnapshot['speechDraft']): MailSnapshot => ({
-  messages: [],
-  deliveries: [],
-  position: position('snap'),
-  ...(speechDraft ? { speechDraft } : {}),
-});
-
 interface Harness {
   desk: RealDesk;
   push: (update: Partial<MailUpdate>) => void;
-  setMail: (s: MailSnapshot) => void;
+  setDraft: (s?: SpeechDraft) => void;
   setRounds: (r: RoundActivityView[]) => void;
   setInbox: (items: InboxItem[]) => void;
   setSystem: (result: { ok: true; value: { messages: SystemMessage[]; position: ReturnType<typeof position> } } | { ok: false; error: { code: 'HOST_OFFLINE'; retry: 'sameCommand'; location: string; correlationId: string } }) => void;
   setAssignment: (id: string, view: AssignmentView) => void;
   setOccupancy: (roleId: string, status: ReturnType<typeof occupancy>) => void;
   holdAssignmentRead: () => () => void;
-  counts: { mailRead: number; orgRead: number; assignmentRead: number };
+  counts: { timelineRead: number; orgRead: number; assignmentRead: number };
+  commands: unknown[];
   cleanup: () => void;
 }
 
@@ -61,9 +56,9 @@ async function flush(n = 30) {
   for (let i = 0; i < n; i++) await Promise.resolve();
 }
 
-async function mountRealDesk(initial: { mail?: MailSnapshot; rounds?: RoundActivityView[]; system?: SystemMessage[]; inbox?: InboxItem[] } = {}): Promise<Harness> {
+async function mountRealDesk(initial: { timeline?: (role: RoleAddress, params: { cursor?: string }) => Timeline; draft?: SpeechDraft; rounds?: RoundActivityView[]; system?: SystemMessage[]; inbox?: InboxItem[] } = {}): Promise<Harness> {
   vi.useFakeTimers();
-  let mailSnap = initial.mail ?? emptyMailSnapshot();
+  let draft = initial.draft;
   let roundsList: RoundActivityView[] = initial.rounds ?? [];
   let inboxList: InboxItem[] = initial.inbox ?? [];
   let systemResult:
@@ -76,17 +71,14 @@ async function mountRealDesk(initial: { mail?: MailSnapshot; rounds?: RoundActiv
   const occupancies = new Map<string, ReturnType<typeof occupancy>>();
   let assignmentGate: Promise<void> | undefined;
   let onUpdate: ((u: MailUpdate) => void) | undefined;
-  const counts = { mailRead: 0, orgRead: 0, assignmentRead: 0 };
+  const counts = { timelineRead: 0, orgRead: 0, assignmentRead: 0 };
 
+  const commands: unknown[] = [];
   const win: Record<string, unknown> = {
     rawdeskMail: {
       current: async () => ({ ok: true, value: { instanceId: 'inst-1', company: org } }),
       chooseWorkspace: async () => ({ ok: true, value: { instanceId: 'inst-1', company: org } }),
       send: async () => ({ commandId: 'c', status: 'applied', result: {} }),
-      read: async (_role: RoleAddress, view: string) => {
-        if (view === 'owner') counts.mailRead++;
-        return { ok: true, value: view === 'owner' ? mailSnap : emptyMailSnapshot() };
-      },
       follow: (_role: RoleAddress, _view: string, _after: number, cb: (u: MailUpdate) => void) => {
         onUpdate = cb;
         return () => {
@@ -126,7 +118,11 @@ async function mountRealDesk(initial: { mail?: MailSnapshot; rounds?: RoundActiv
       command: async () => ({ commandId: 'c', status: 'applied', result: {} }),
     },
     rawdeskOriginals: {
-      rounds: async () => ({ ok: true, value: { rounds: roundsList, position: position('r') } }),
+      timeline: async (role: RoleAddress, params: { cursor?: string }) => {
+        if (initial.timeline && role.roleId === 'raw') return { ok: true, value: structuredClone(initial.timeline(role, params)) };
+        counts.timelineRead++;
+        return { ok: true, value: { ...sampleTimeline(roundsList), speechDraft: draft } };
+      },
     },
     rawdeskApproval: {
       approval: async () => ({ ok: false, error: { code: 'NOT_FOUND', retry: 'none', location: 'test', correlationId: '' } }),
@@ -154,7 +150,10 @@ async function mountRealDesk(initial: { mail?: MailSnapshot; rounds?: RoundActiv
     },
     rawdeskCollaboration: {
       query: async () => ({ ok: true, value: { settings: { enabled: false, sound: false }, version: 1 } }),
-      command: async () => ({ commandId: 'c', status: 'applied', result: {} }),
+      command: async (cmd: unknown) => {
+        commands.push(cmd);
+        return { commandId: 'c', status: 'applied', result: {} };
+      },
     },
     rawdeskRuntime: {
       status: async () => ({ status: { ok: true, value: {} } }),
@@ -183,13 +182,14 @@ async function mountRealDesk(initial: { mail?: MailSnapshot; rounds?: RoundActiv
   cleanups.push(cleanup);
 
   return {
+    commands,
     desk,
     push: (u) => {
       if (!onUpdate) throw new Error('mail.follow subscriber not attached');
       onUpdate({ messages: [], deliveries: [], commitSequence: 10, ...u });
     },
-    setMail: (s) => {
-      mailSnap = s;
+    setDraft: (s) => {
+      draft = s;
     },
     setRounds: (r) => {
       roundsList = r;
@@ -227,25 +227,25 @@ it('clears a snapshot draft when draftCleared was missed, handles trimmed/relay 
   const at = (kind: RoundActivityItem['activity']['kind'], body: string, extra: Partial<RoundActivityItem['activity']> = {}) =>
     item(ref, seq++, kind, body, extra);
 
-  // 1) 打开对话时经 mail.read 拿到草稿；随后没收到 draftCleared 推送，下一轮快照无草稿且落库了带尾空格的正式 speech + 工具调用
+  // 1) 打开对话时经 conversation.timeline 拿到草稿；随后没收到 draftCleared 推送，下一轮快照无草稿且落库了带尾空格的正式 speech + 工具调用
   const h = await mountRealDesk({
-    mail: emptyMailSnapshot({ roundId: ref.roundId, sequence: 5, text: '我先查一下代码 ' }),
+    draft: { roundId: ref.roundId, sequence: 5, text: '我先查一下代码 ' },
     rounds: [{ round: ref, state: 'inRound', items: [], unavailable: [] }],
   });
-  expect(h.desk.worldFor('raw').chat.drafts).toEqual({ [ref.roundId]: '我先查一下代码 ' });
+  expect(h.desk.worldFor('raw').chat.timeline.speechDraft).toMatchObject({ text: '我先查一下代码 ' });
 
   // 子代理发言碰巧带相同前缀（parentToolCallId 有值），不能误清主岗位草稿
-  h.setMail(emptyMailSnapshot({ roundId: ref.roundId, sequence: 6, text: '我先查一下代码 ' }));
+  h.setDraft({ roundId: ref.roundId, sequence: 6, text: '我先查一下代码 ' });
   h.setRounds([
     { round: ref, state: 'inRound', items: [at('speech', '我先查一下代码 ', { parentToolCallId: 'sub-1' })], unavailable: [] },
   ]);
   await vi.advanceTimersByTimeAsync(1500);
   await flush();
-  expect(h.desk.worldFor('raw').chat.drafts).toEqual({ [ref.roundId]: '我先查一下代码 ' });
+  expect(h.desk.worldFor('raw').chat.timeline.speechDraft).toMatchObject({ text: '我先查一下代码 ' });
 
-  // 随后该段说完并进入调工具（客户端从未收到 draftCleared），mail.read 不再返回 speechDraft，且 formal speech 被 trim
+  // 随后该段说完并进入调工具（客户端从未收到 draftCleared），conversation.timeline 不再返回 speechDraft，且 formal speech 被 trim
   // 同时轮里还有一条子代理 speech（parentToolCallId 有值）
-  h.setMail(emptyMailSnapshot());
+  h.setDraft();
   h.setRounds([
     {
       round: ref,
@@ -261,14 +261,14 @@ it('clears a snapshot draft when draftCleared was missed, handles trimmed/relay 
   await vi.advanceTimersByTimeAsync(1500);
   await flush();
   // 草稿必须收起，不能在工具调用后反弹重复显示
-  expect(h.desk.worldFor('raw').chat.drafts).toBeUndefined();
+  expect(h.desk.worldFor('raw').chat.timeline.speechDraft).toBeUndefined();
   expect(chatView(h.desk.worldFor('raw')).rounds[0]!.draft).toBeUndefined();
 
   // 2) 新一段草稿碰巧与子代理 speech 同文：seen.closed 为真时，said 不能把子代理发言当成主岗位已说过而误丢新草稿；
   //    随后经 conversation_send 发给老板（无主岗位 speech 记录）且收到 draftCleared -> 同样能收起
   h.push({ speechDraft: { roundId: ref.roundId, sequence: 20, text: '已找到问题所在' } });
-  expect(h.desk.worldFor('raw').chat.drafts).toEqual({ [ref.roundId]: '已找到问题所在' });
-  h.setMail(emptyMailSnapshot());
+  expect(h.desk.worldFor('raw').chat.timeline.speechDraft).toMatchObject({ text: '已找到问题所在' });
+  h.setDraft();
   h.setRounds([
     {
       round: ref,
@@ -287,12 +287,12 @@ it('clears a snapshot draft when draftCleared was missed, handles trimmed/relay 
   ]);
   h.push({ draftCleared: true });
   await flush();
-  expect(h.desk.worldFor('raw').chat.drafts).toBeUndefined();
+  expect(h.desk.worldFor('raw').chat.timeline.speechDraft).toBeUndefined();
 
   // 3) 另一段草稿收到 draftCleared 后未落库匹配 speech，但模型接着调用了新工具 -> 必须收起
   h.push({ speechDraft: { roundId: ref.roundId, sequence: 30, text: '准备跑测试' } });
-  expect(h.desk.worldFor('raw').chat.drafts).toEqual({ [ref.roundId]: '准备跑测试' });
-  h.setMail(emptyMailSnapshot());
+  expect(h.desk.worldFor('raw').chat.timeline.speechDraft).toMatchObject({ text: '准备跑测试' });
+  h.setDraft();
   h.setRounds([
     {
       round: ref,
@@ -312,7 +312,7 @@ it('clears a snapshot draft when draftCleared was missed, handles trimmed/relay 
   ]);
   h.push({ draftCleared: true });
   await flush();
-  expect(h.desk.worldFor('raw').chat.drafts).toBeUndefined();
+  expect(h.desk.worldFor('raw').chat.timeline.speechDraft).toBeUndefined();
 });
 
 it('does not trigger pull or full refresh when a draft-only update is stale or unchanged', async () => {
@@ -323,22 +323,22 @@ it('does not trigger pull or full refresh when a draft-only update is stale or u
 
   h.push({ speechDraft: { roundId: ref.roundId, sequence: 10, text: '正在整理方案' } });
   await flush();
-  const mailBefore = h.counts.mailRead;
+  const timelineBefore = h.counts.timelineRead;
   const orgBefore = h.counts.orgRead;
 
   // 推送旧序号草稿 & 重复相同文本草稿：被去重丢弃，绝不触发 pull / refresh
   h.push({ speechDraft: { roundId: ref.roundId, sequence: 8, text: '正在整理' } });
   h.push({ speechDraft: { roundId: ref.roundId, sequence: 10, text: '正在整理方案' } });
   await flush();
-  expect(h.counts.mailRead).toBe(mailBefore);
+  expect(h.counts.timelineRead).toBe(timelineBefore);
   expect(h.counts.orgRead).toBe(orgBefore);
 });
 
 it('distinguishes attemptId in SeenDraft on retry and initializes chat on agent.login / agent.rescan / role.connect', async () => {
   // 建议改 #4：同 roundId 换新 attemptId，sequence 归零后不误判为旧草稿
   const seen = { roundId: 'r-retry', attemptId: 'att-1', sequence: 40, text: '上次失败前的话', closed: true as const };
-  expect(staleDraft({ roundId: 'r-retry', attemptId: 'att-2', sequence: 1, text: '上次' }, seen, () => true)).toBe(false);
-  expect(staleDraft({ roundId: 'r-retry', attemptId: 'att-1', sequence: 1, text: '上次' }, seen, () => false)).toBe(true);
+  expect(staleDraft({ roundId: 'r-retry', attemptId: 'att-2', sequence: 1, text: '上次' }, seen)).toBe(false);
+  expect(staleDraft({ roundId: 'r-retry', attemptId: 'att-1', sequence: 1, text: '上次' }, seen)).toBe(true);
 
   // 建议改 #4：leader 还没读过 readChat（chats.get('leader') 未初始化），直接执行 agent.login / agent.rescan / role.connect 必须生效
   const h = await mountRealDesk();
@@ -489,7 +489,6 @@ it('keeps system.messages isolated from inbox, retains previous system messages 
     deliveries: [],
   };
   h.setRounds([{ round: ref2, state: 'released', items: [delCall, delRes], unavailable: [] }]);
-  // 对话的轮只读变了的、和读过的合在一起（rounds.ts），前面那一轮还在：按轮 id 找这一轮
   const delegated = () => chatView(h.desk.worldFor('raw')).rounds.find((r) => r.id === ref2.roundId)!;
   h.setAssignment('a-worked-1', workedAssign);
   h.setOccupancy('leader', occupancy('leader', 'none'));
@@ -507,4 +506,62 @@ it('keeps system.messages isolated from inbox, retains previous system messages 
   await flush();
   expect(h.desk.world.dispatchesWorked?.has('a-worked-1')).toBe(true);
   expect(delegated().work[0]!.dispatch).toEqual({ state: 'claimed', text: '进行中' });
+});
+
+it('prepends the cursor page and refreshes a previously loaded ask when its reply arrives', async () => {
+  const older = reportTimeline('raw');
+  const action = older.entries.find(e => e.kind === 'action')!;
+  action.value.askStatus = 'pending';
+  const latest = sampleTimeline([{ round: roundRef('raw', 2), state: 'idle', unavailable: [], items: [item(roundRef('raw', 2), 0, 'speech', '下一轮')] }]);
+  latest.position.nextCursor = 'opaque-position';
+  const h = await mountRealDesk({ timeline: (target, params) => {
+    expect(target).toEqual(rawRole);
+    if (params.cursor === 'opaque-position') return older;
+    if (Object.keys(params).length) throw new Error('wrong cursor');
+    return latest;
+  } });
+  const view = () => chatView(h.desk.worldFor('raw'));
+  expect(view().rounds.map(r => r.id)).toEqual(['raw-round-2']);
+  await h.desk.earlier('raw');
+  expect(view().rounds.map(r => r.id)).toEqual(['raw-round-1', 'raw-round-2']);
+  expect(view().cursor).toBeUndefined();
+  expect(view().rounds[0]!.work.at(-1)?.askStatus).toBe('等回复');
+  await flush();
+  action.value.askStatus = 'answered';
+  h.push({ roundsChanged: true });
+  await flush();
+  expect(view().rounds.map(r => r.work.at(-1)?.askStatus)).toEqual(['已回复', undefined]);
+});
+
+it('hands off an optimistic owner bubble by message id even before any delivery status arrives', async () => {
+  const timeline = sampleTimeline([]);
+  const h = await mountRealDesk({ timeline: () => timeline });
+  const sent = h.desk.send('raw', '进展如何？');
+  const world = () => h.desk.worldFor('raw');
+  const id = world().chat.sending![0]!.messageId;
+  expect(chatView(world()).queued.map(a => a.id)).toEqual([id]);
+  const value = message(id, 'owner/raw', '进展如何？', 'raw');
+  timeline.entries.push({ kind: 'message', commitSequence: 1, status: 'pending', value });
+  await sent;
+  await flush();
+  expect(world().chat.sending).toEqual([]);
+  expect(chatView(world()).queued.map(a => a.id)).toEqual([id]);
+  timeline.entries = [{ kind: 'message', commitSequence: 1, status: 'consumed', value }];
+  h.push({ roundsChanged: true });
+  await flush();
+  expect(chatView(world()).rounds.flatMap(r => r.asks.map(a => a.id))).toEqual([id]);
+  expect(chatView(world()).queued).toEqual([]);
+});
+
+it.each(['skip', 'answer'] as const)('uses the newest question version and source for %s', async kind => {
+  const timeline = reportTimeline('raw');
+  const card = timeline.entries.find(e => e.kind === 'card')!.value;
+  const inbox = [{ ...card, version: kind === 'skip' ? 1 : 4 }];
+  const h = await mountRealDesk({ timeline: () => timeline, inbox });
+  await h.desk.engine(kind === 'skip' ? { kind: 'item.skip', itemId: card.itemId } : { kind: 'item.answer', itemId: card.itemId, option: '不用' });
+  expect(h.commands).toEqual([expect.objectContaining({
+    method: 'inbox.reply', expectedVersion: kind === 'skip' ? 2 : 4,
+    params: { itemId: 'report-question', causeKind: 'message', causeId: 'report-source',
+      ...(kind === 'skip' ? { kind: 'skip' } : { kind: 'decision', option: '不用', messageId: expect.any(String) }) },
+  })]);
 });

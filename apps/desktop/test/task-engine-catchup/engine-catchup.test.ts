@@ -15,24 +15,11 @@ it('draws a processed message in the round it was delivered into, though the eng
     ...base,
     chat: {
       ...base.chat,
-      conversation: { ...base.chat.conversation, messages: [asked] },
-      deliveries: {
-        ...base.chat.deliveries,
-        messages: [],
-        processed: [{ messageId: 'm-done', conversationId, completedPosition: { commitSequence: 9_000, ordinal: 0 } }],
-      },
-      rounds: {
-        ...base.chat.rounds,
-        rounds: [{
-          round: ref,
-          state: 'released',
-          unavailable: [],
-          items: [
-            item(ref, 0, 'intervention', JSON.stringify({ state: 'vendorAccepted', messageId: 'm-done' })),
-            item(ref, 1, 'speech', 'MANGO-417', { speechSource: 'reply' }),
-          ],
-        }],
-      },
+      timeline: { ...base.chat.timeline, entries: [
+        { kind: 'message', value: asked, commitSequence: 1, status: 'consumed', readMode: 'start', readRound: ref },
+        { kind: 'round', round: ref, state: 'released', commitSequence: 2 },
+        { kind: 'speech', value: item(ref, 1, 'speech', 'MANGO-417', { speechSource: 'reply' }), commitSequence: 3 },
+      ] },
     },
   };
   const view = chatView(w);

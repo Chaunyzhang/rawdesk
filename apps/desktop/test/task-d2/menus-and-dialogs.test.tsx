@@ -205,9 +205,7 @@ function makeScenarioWorld(opts: { empty?: boolean; uninstalled?: boolean; flat?
     approvals: new Map(),
     chat: {
       roleId: 'raw',
-      conversation: { messages: [], deliveries: [], position: position('c') },
-      deliveries: { messages: [], corrections: [], processed: [], position: position('d') },
-      rounds: { rounds: [], position: position('r') },
+      timeline: { entries: [], position: position('r') },
     },
     rules: { version: 1, rules: [] },
     grants: { grants: [], position: position('g') },
@@ -469,9 +467,7 @@ it('generic AddRoleDialog defaults to world scope (empty nodeId) when a layer ha
     approvals: new Map(),
     chat: {
       roleId: 'raw',
-      conversation: { messages: [], deliveries: [], position: position('c') },
-      deliveries: { messages: [], corrections: [], processed: [], position: position('d') },
-      rounds: { rounds: [], position: position('r') },
+      timeline: { entries: [], position: position('r') },
     },
     rules: { version: 1, rules: [] },
     grants: { grants: [], position: position('g') },

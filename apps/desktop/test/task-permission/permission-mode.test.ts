@@ -1,6 +1,5 @@
 import { expect, it } from 'vitest';
-import type { RoundActivityView } from '@rawdesk/contracts/original';
-import { inboxItem, item, roundRef, worlds, type World } from '../../src/ui/features/desk/fixtures.js';
+import { sampleTimeline, inboxItem, item, roundRef, worlds, type World } from '../../src/ui/features/desk/fixtures.js';
 import { chatView } from '../../src/ui/features/desk/view.js';
 
 const base = worlds.typical;
@@ -42,7 +41,7 @@ it('keeps an answered question in the round of the call it asked about, with the
   const w: World = {
     ...base,
     inbox: { ...base.inbox, items: [...base.inbox.items, answered] },
-    chat: { ...base.chat, rounds: { ...base.chat.rounds, rounds: [{ round: ref, state: 'released', items: [call], unavailable: [] } as RoundActivityView] } },
+    chat: { ...base.chat, timeline: sampleTimeline([{ round: ref, state: 'released', items: [call], unavailable: [] }]) },
   };
   const card = chatView(w).rounds.find((r) => r.id === ref.roundId)!.cards.find((c) => c.id === 'perm-2')!;
   expect(card).toMatchObject({ status: 'resolved', answer: '拒绝' });

@@ -3,6 +3,7 @@ import type { ApprovalCard } from '@rawdesk/contracts/approval';
 import type { Message, MessageAttachment } from '@rawdesk/contracts/base';
 import type { MessageDelivery } from '@rawdesk/contracts/intervention';
 import type { RoundActivityItem, RoundActivityView } from '@rawdesk/contracts/original';
+import type { Entry } from './timeline.js';
 import type { InboxItem } from '@rawdesk/contracts/owner';
 import type { RoundAttemptState, RoundRef } from '@rawdesk/contracts/round';
 import { buildSampleOrgCharts, emptyManage, samplePlugins, sampleTemplates, type ManageData } from './fixtures.js';
@@ -10,7 +11,7 @@ import type { BusinessTarget, CompanySection, DockPanel, EngineOp, Notice, RoleS
 import type { PickedFolder } from './actions.js';
 import { Levels } from './levels.js';
 import { adoptPreviews, type PendingFile } from '../../shared/api/index.js';
-import { worldId, device, inboxItem, workspace, item, message, now, occupancy, position, role, roundRef, worlds, type ChatWorld, type World } from './fixtures.js';
+import { worldId, device, inboxItem, workspace, item, message, now, occupancy, reportTimeline, sampleTimeline, role, roundRef, worlds, type World } from './fixtures.js';
 
 /*
  * 模拟引擎（老板 2026-12-04 定：先全能点，用模拟引擎）。
@@ -163,14 +164,35 @@ const continuation = (approved: boolean, reason: string | undefined, number: num
 let sequence = 0;
 const nextId = (prefix: string) => `${prefix}-${++sequence}`;
 
-function emptyChat(roleId: string): ChatWorld {
-  const id = `${roleId}-chat`;
+function emptyChat(roleId: string) {
   return {
-    roleId,
-    conversation: { messages: [], deliveries: [], position: position(`${id}-snapshot`) },
-    deliveries: { messages: [], corrections: [], processed: [], position: position(`${id}-deliveries`) },
-    rounds: { rounds: [], position: position(`${id}-rounds`) },
+    roleId, messages: [] as Message[], deliveries: [] as MessageDelivery[], rounds: [] as RoundActivityView[],
+    drafts: {} as Record<string, string>, inserts: new Map<string, string>(), history: [] as Entry[],
   };
+}
+
+/** 模拟引擎在开轮和插话处直接标出读入点。 */
+function snapshot(c: ReturnType<typeof emptyChat>) {
+  const timeline = sampleTimeline(c.rounds, c.drafts[c.rounds.at(-1)?.round.roundId ?? '']);
+  const entries = [...c.history];
+  const messages = new Map(c.messages.map(m => [m.messageId, m]));
+  const letter = (id: string, ref?: RoundRef, readMode: 'start' | 'insert' = 'start') => {
+    entries.push({ kind: 'message', commitSequence: entries.length, value: messages.get(id)!,
+      ...(ref ? { readRound: ref, readMode, status: 'consumed' as const } : { status: 'pending' as const }) });
+  };
+  const inserted = new Set(c.inserts.values());
+  for (const e of timeline.entries) {
+    if (e.kind === 'round') {
+      for (const d of c.deliveries) {
+        if (d.round?.attemptId === e.round.attemptId && !inserted.has(d.message.messageId)) letter(d.message.messageId, e.round);
+      }
+    }
+    const id = e.kind === 'activity' && c.inserts.get(e.value.sourceId);
+    if (id && e.kind === 'activity') letter(id, e.value.round, 'insert');
+    else entries.push({ ...e, commitSequence: entries.length });
+  }
+  for (const d of c.deliveries) if (!d.round) letter(d.message.messageId);
+  return { ...timeline, entries };
 }
 
 function approvalCard(roleId: string, ref: RoundRef, a: NonNullable<Plan['approval']>): ApprovalCard {
@@ -218,7 +240,7 @@ export class LiveDesk {
   route: Route;
   /** 侧栏跟到哪一层、每个业务上次打开的人 */
   readonly levels = new Levels();
-  private chats = new Map<string, ChatWorld>();
+  private chats = new Map<string, ReturnType<typeof emptyChat>>();
   private runs = new Map<string, Run>();
   private rounds = new Map<string, number>();
   private version = 0;
@@ -292,7 +314,7 @@ export class LiveDesk {
 
   /** 某个岗位的对话：页面的 view 函数按“当前对话”读 World.chat */
   worldFor(roleId: string): World {
-    return { ...this.world, manage: this.manage, chat: this.chat(roleId) };
+    return { ...this.world, manage: this.manage, chat: { roleId, timeline: snapshot(this.chat(roleId)) } };
   }
 
   private chat(roleId: string) {
@@ -321,10 +343,10 @@ export class LiveDesk {
     const id = nextId(`${roleId}-message`);
     const attachments = files?.map((f, i) => fakeAttachment(`${id}-${i}`, f));
     if (files && attachments) adoptPreviews(files, attachments);
-    c.conversation.messages.push({ ...message(id, `${roleId}-chat`, body, roleId), ...(attachments?.length ? { attachments } : {}) });
+    c.messages.push({ ...message(id, `${roleId}-chat`, body, roleId), ...(attachments?.length ? { attachments } : {}) });
     const run = this.runs.get(roleId);
     const delivery: MessageDelivery = { message: { role: role(roleId), conversationId: `${roleId}-chat`, messageId: id }, commandId: `${id}-command`, state: 'queued' };
-    c.deliveries.messages.push(delivery);
+    c.deliveries.push(delivery);
     if (!run) this.start(roleId, body, [delivery]);
     this.changed();
   }
@@ -406,7 +428,7 @@ export class LiveDesk {
     this.rounds.set(roleId, n);
     const ref = roundRef(roleId, n);
     const view: RoundActivityView = { round: ref, state: 'inRound', items: [], unavailable: [] };
-    this.chat(roleId).rounds.rounds.push(view);
+    this.chat(roleId).rounds.push(view);
     for (const d of deliveries) Object.assign(d, { state: 'consumed', round: ref });
     const run: Run = { ref, view, plan: plan ?? planFor(roleId, said, n), at: 0 };
     this.runs.set(roleId, run);
@@ -419,11 +441,12 @@ export class LiveDesk {
     if (!run) return;
     run.timer = setTimeout(() => {
       // 插话：下一步之前进到这一轮
-      const waiting = this.chat(roleId).deliveries.messages.filter((d) => d.state === 'queued');
+      const waiting = this.chat(roleId).deliveries.filter((d) => d.state === 'queued');
       for (const d of waiting) {
         Object.assign(d, { state: 'consumed', round: run.ref });
-        // 和真引擎一样记一条“送进这一轮”（conversations.roundDelivery → intervention），页面靠它把插话排到送进去的那一刻
-        run.view.items.push(item(run.ref, run.view.items.length, 'intervention', JSON.stringify({ messageId: d.message.messageId })));
+        const marker = item(run.ref, run.view.items.length, 'intervention', '');
+        this.chat(roleId).inserts.set(marker.sourceId, d.message.messageId);
+        run.view.items.push(marker);
       }
       // 每轮开头先想一下：一条思考记录，带内容和用了多久（真引擎从开源仓的 thinking 活动起才有；契约加上 thinking 前按字符串塞）
       if (!run.thought) {
@@ -458,7 +481,7 @@ export class LiveDesk {
   }
 
   private finish(roleId: string, run: Run, heard: MessageDelivery[]) {
-    const interjected = this.chat(roleId).deliveries.messages.filter((d) => d.round?.roundId === run.ref.roundId).length > 1 || heard.length > 0;
+    const interjected = this.chat(roleId).deliveries.filter((d) => d.round?.roundId === run.ref.roundId).length > 1 || heard.length > 0;
     const reply = interjected ? `${run.plan.reply}（中途你插的话也照着改了。）` : run.plan.reply;
     this.speak(roleId, run, reply);
   }
@@ -469,7 +492,7 @@ export class LiveDesk {
    */
   private speak(roleId: string, run: Run, reply: string) {
     const c = this.chat(roleId);
-    const drafts = (c.drafts ??= {});
+    const drafts = c.drafts;
     const roundId = run.ref.roundId;
     drafts[roundId] = '';
     const next = () => {
@@ -513,7 +536,7 @@ export class LiveDesk {
     run.view.state = 'idle';
     this.setState(roleId, 'none');
     // 干活时攒下的话还没进任何一轮（打断以后发的）：接着开下一轮
-    const left = this.chat(roleId).deliveries.messages.filter((d) => d.state === 'queued');
+    const left = this.chat(roleId).deliveries.filter((d) => d.state === 'queued');
     if (left.length) this.start(roleId, this.textOf(roleId, left.at(-1)), left);
   }
 
@@ -527,7 +550,7 @@ export class LiveDesk {
     entry.status = 'resolved';
     this.moveToEnd(entry);
     const roleId = entry.sourceRole.roleId;
-    const waiting = card.round ? this.chat(roleId).rounds.rounds.find((r) => r.round.roundId === card.round?.roundId) : undefined;
+    const waiting = card.round ? this.chat(roleId).rounds.find((r) => r.round.roundId === card.round?.roundId) : undefined;
     if (waiting) waiting.state = 'idle';
     const target = card.action.binding.target;
     const number = target.kind === 'pullRequestMerge' ? (target.pullRequest?.number ?? 0) : 0;
@@ -537,7 +560,7 @@ export class LiveDesk {
   }
 
   private textOf(roleId: string, d: MessageDelivery | undefined) {
-    return this.chat(roleId).conversation.messages.find((m) => m.messageId === d?.message.messageId)?.body;
+    return this.chat(roleId).messages.find((m) => m.messageId === d?.message.messageId)?.body;
   }
 
   /** 已处理的按处理先后排：刚处理的挪到最后 */
@@ -565,8 +588,8 @@ export class LiveDesk {
     if (said) {
       const id = nextId(`${roleId}-message`);
       const m: Message = message(id, `${roleId}-chat`, said, roleId, from);
-      c.conversation.messages.push(m);
-      c.deliveries.messages.push({ message: { role: role(roleId), conversationId: `${roleId}-chat`, messageId: id }, commandId: `${id}-command`, state: 'consumed', round: ref });
+      c.messages.push(m);
+      c.deliveries.push({ message: { role: role(roleId), conversationId: `${roleId}-chat`, messageId: id }, commandId: `${id}-command`, state: 'consumed', round: ref });
     }
     const items: RoundActivityItem[] = [];
     for (const s of steps) {
@@ -576,11 +599,14 @@ export class LiveDesk {
     }
     items.push(item(ref, items.length, 'speech', reply));
     const view: RoundActivityView = { round: ref, state, items, unavailable: [] };
-    c.rounds.rounds.push(view);
+    c.rounds.push(view);
     return view;
   }
 
   private seed() {
+    const report = reportTimeline('ceo');
+    this.chat('ceo').history = report.entries;
+    for (const e of report.entries) if (e.kind === 'card') this.world.inbox.items.push(e.value);
     // CEO：老板交代的事 + 它自己醒来汇总的一轮
     this.history(
       'ceo',
@@ -619,9 +645,9 @@ export class LiveDesk {
     this.history('b0-r1', '价格页先列个方案给我。', [read('src/pages/pricing.tsx')], '方案：三档套餐（基础 / 专业 / 企业）横向对比，移动端改成可以左右滑的卡片。你看行就开做。');
     const c = this.chat('b0-r1');
     const id = nextId('b0-r1-message');
-    c.conversation.messages.push(message(id, 'b0-r1-chat', '行，就这么做，移动端一定要能横滑。', 'b0-r1'));
+    c.messages.push(message(id, 'b0-r1-chat', '行，就这么做，移动端一定要能横滑。', 'b0-r1'));
     const d: MessageDelivery = { message: { role: role('b0-r1'), conversationId: 'b0-r1-chat', messageId: id }, commandId: `${id}-command`, state: 'queued' };
-    c.deliveries.messages.push(d);
+    c.deliveries.push(d);
     this.start('b0-r1', '价格页三档套餐对比，移动端横滑', [d]);
 
     // 企业订单 Leader：报价单服务做完，等老板批准合并
@@ -700,12 +726,22 @@ export class LiveDesk {
     this.world.inbox.items.unshift(inboxItem(merged.approval.itemId, 'approval', 'b0-r0', 'b0-r0-chat', merged.action.binding.actionId, merged.report ?? '', 'resolved'));
     this.world.inbox.items.unshift(inboxItem('b1-r1-conflict', 'decision', 'b1-r1', 'b1-r1-chat', 'old', '报价模板里“含税价”和财务给的口径不一样，以哪个为准？', 'resolved'));
     // 网站 Leader 那轮老板还没回：把它挪回最后
-    const last = this.chat('b0-r0').rounds.rounds;
+    const last = this.chat('b0-r0').rounds;
     last.push(...last.splice(last.indexOf(leader), 1));
   }
 
   /** 预览里的管理类操作：仅在内存中写入演示对象并刷新组织图，模板规则校验、自动连上下级与默认帮手均以引擎和模板运行器为准 */
   engine(op: EngineOp) {
+    if (op.kind === 'item.skip' || op.kind === 'item.answer') {
+      const card = this.world.inbox.items.find(i => i.itemId === op.itemId);
+      if (!card || card.status !== 'open') return;
+      card.status = 'resolved';
+      card.version = (card.version ?? 0) + 1;
+      card.questionState = op.kind === 'item.skip' ? 'skipped' : 'answered';
+      if (op.kind === 'item.answer') this.send(card.sourceRole.roleId, op.option ?? op.body ?? '');
+      this.changed();
+      return;
+    }
     let text = `预览中不可更改（${op.kind}）`;
     const created = this.world.organization.worlds[0];
     const rebuildCharts = () => {

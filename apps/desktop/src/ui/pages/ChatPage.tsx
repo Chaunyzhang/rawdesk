@@ -4,7 +4,7 @@ import { Material } from '../shared/material/index.js';
 import { canPickFiles, carriesFiles, openAttachment, pickPending, releasePending, sizeText, takeFiles, useAgentModels, usePicture, type PendingFile } from '../shared/api/index.js';
 import { useAppearance } from '../shared/appearance/index.js';
 import { anchorOf, Attachment, Button, EmptyState, Field, Icon, IconButton, ListRow, Markdown, Menu, PendingAttachment, StatusDot, Surface, Tag, Text, TextArea, TypingDots, type AgentStatus, type MenuAnchor } from '../shared/ui/index.js';
-import { autoMode, deliveryHint, effortName, effortsOf, findModel, modelsOf, roundStatus, startingStatus, type AskFile, type AskView, type AssignmentDetailView, type ChatView, type FlowPart, type ReplyView, type RolePanelView, type RoundView, type SidebarView, useActions } from '../features/desk/index.js';
+import { autoMode, deliveryHint, effortName, effortsOf, findModel, modelsOf, roundStatus, startingStatus, type AskFile, type AskView, type AssignmentDetailView, type ChatView, type RolePanelView, type RoundView, type SidebarView, useActions } from '../features/desk/index.js';
 import { RolePanel } from './RolePanel.js';
 import { DecisionCard, useClamp } from './DecisionCard.js';
 import { Copier } from './Copier.js';
@@ -57,7 +57,7 @@ function Ask({ ask }: { ask: AskView }) {
   const agent = ask.side === 'agent';
   return (
     <div className={agent ? `${styles['asked']} ${styles['relayed']}` : styles['asked']}>
-      {agent && ask.from && <Text role="caption" tone="tertiary">{ask.from}</Text>}
+      {ask.from && <Text role="caption" tone="tertiary">{ask.from}</Text>}
       {ask.files?.length ? <AskFiles files={ask.files} /> : null}
       {ask.text && (
         <Surface variant={agent ? 'relay' : 'bubble'} className={styles['ask']}>
@@ -97,19 +97,6 @@ function AskFileItem({ file }: { file: AskFile }) {
   const src = usePicture(file.picture ? file.local : undefined, file.picture ? file.attachment : undefined);
   const open = file.attachment;
   return <Attachment name={file.name} size={sizeText(file.byteLength)} src={src} onOpen={open && (() => void openAttachment(open))} />;
-}
-
-/** 传话：岗位调发消息工具发给别的岗位的话（老板 2026-12-06），按它在轮里的位置画在左边，和收到的传话同一种气泡、同样按 MD 渲染、同样默认收起；上面小字“发给 X”，没发出去下面写“未发送”（是 Agent 发的，老板这里不重试） */
-function Relay({ reply }: { reply: ReplyView }) {
-  return (
-    <div className={`${styles['asked']} ${styles['relayed']}`}>
-      <Text role="caption" tone="tertiary">发给 {reply.to}</Text>
-      <Surface variant="relay" className={styles['ask']}>
-        <Folded text={reply.text} />
-      </Surface>
-      {reply.delivery === 'failed' && <Text role="caption" tone="danger">{deliveries.failed}</Text>}
-    </div>
-  );
 }
 
 const ends = { terminated: '已中止', needsReconciliation: '待核对' } as const;
@@ -231,28 +218,25 @@ function Reply({ md, live, tools = true }: { md: string; live: boolean; tools?: 
 
 function Round({ round, status }: { round: RoundView; status: string | undefined }) {
   // 正在做、正在说的那一段：最后一段有做的事或说的话的；后面只剩等着插进去的话时，模型正说着的还在这一段，插话排在它后面
-  const found = round.segments.findLastIndex((p) => p.flow.length > 0);
-  const last = found < 0 ? 0 : found;
+  const last = round.segments.length - 1;
   return (
     <section className={styles['round']}>
-      {/* 按时间分段（view.ts 的 RoundView.segments）：开轮那批话 → 做的事和说的话；轮里后插的话落在它发出那一刻，从它起另起一段，进轮时不跳 */}
+      {/* 按时间分段（view.ts 的 RoundView.segments）：开轮那批话 → 做的事和说的话；轮里后插的话落在确认读入的位置，从它起另起一段，进轮时不跳 */}
       {round.segments.map((part, k) => {
         // 一段里做事和说话按先后交替（view.ts 的 FlowPart，照 Claude 桌面端，老板 2026-12-08）：连着做的几件事一组，说一段话，再一组……
         // 正在说的那段接在最后、同一个序号：说完时就是同一块换成整段，不重挂
-        const flow: FlowPart[] = k === last && round.draft !== undefined ? [...part.flow, { kind: 'reply', reply: { id: 'draft', text: round.draft } }] : part.flow;
+        const flow = part.flow;
         return (
           <Fragment key={k}>
             {part.asks.map((ask) => (
               <Ask key={ask.id} ask={ask} />
             ))}
-            {/* 做的事一组一条（正在做的是这轮还开着时最后那一组）；回复是不带气泡的正文；传话（有 to）是左边的气泡 */}
+            {/* 做的事一组一条（正在做的是这轮还开着时最后那一组）；回复是不带气泡的正文 */}
             {flow.map((p, j) =>
               p.kind === 'work' ? (
                 <WorkStrip key={j} work={p.work} {...(round.live && k === last && j === flow.length - 1 ? { live: true } : {})} />
-              ) : p.reply.to ? (
-                <Relay key={j} reply={p.reply} />
               ) : (
-                <Reply key={j} md={p.reply.text} live={p.reply.id === 'draft'} tools={flow[j + 1]?.kind !== 'work'} />
+                <Reply key={j} md={p.reply.text} live={!!p.reply.draft} tools={flow[j + 1]?.kind !== 'work'} />
               ),
             )}
             {/* 这轮开着、模型没在说话时，最后接一行它在干什么：“思考中”“正在运行命令”“等你批准”+ 三个起伏的点（view.ts 的 roundStatus，老板 2026-12-10）。
@@ -380,10 +364,9 @@ const fromBottom = (el: HTMLElement) => (getComputedStyle(el).flexDirection === 
 export function ChatPage({ sidebar, chat, detail, role, modal, focus = 0 }: { sidebar: SidebarView; chat: ChatView; detail?: AssignmentDetailView; role?: RolePanelView; modal?: ReactNode; focus?: number }) {
   const act = useActions();
   const { reduced } = useAppearance();
-  // 挂了几屏：点“更早的 N 轮”多挂一屏；流贴底，往上加内容时视野停在原来那一轮
   const [pages, setPages] = useState(1);
-  const shown = chat.rounds.slice(-roundWindow * pages);
-  const earlier = chat.rounds.length - shown.length;
+  const shown = chat.cursor || chat.paged ? chat.rounds : chat.rounds.slice(-roundWindow * pages);
+  const earlier = !!chat.cursor || shown.length < chat.rounds.length;
   const running = chat.busy;
   const [draft, setDraft] = useState('');
   // 输入框上方等着发的文件（附件托盘）：发送时先传给引擎，消息带着附件发出去
@@ -433,7 +416,7 @@ export function ChatPage({ sidebar, chat, detail, role, modal, focus = 0 }: { si
   const put = (files: readonly PendingFile[]) => {
     if (!files.length) return;
     setTray((t) => [...t, ...files]);
-    composer.current?.querySelector('textarea')?.focus();
+    composer.current?.querySelectorAll('textarea').item((composer.current?.querySelectorAll('textarea').length ?? 1) - 1)?.focus();
   };
   const remove = (id: string) => setTray((t) => {
     releasePending(t.filter((f) => f.id === id));
@@ -464,7 +447,7 @@ export function ChatPage({ sidebar, chat, detail, role, modal, focus = 0 }: { si
   };
   // 换了对话：贴底、清空草稿以外的状态由 key 重置（App 按岗位给 key）
   useEffect(() => {
-    if (focus > 0) composer.current?.querySelector('textarea')?.focus();
+    if (focus > 0) Array.from(composer.current?.querySelectorAll('textarea') ?? []).at(-1)?.focus();
   }, [focus]);
   return (
     <Shell
@@ -487,19 +470,19 @@ export function ChatPage({ sidebar, chat, detail, role, modal, focus = 0 }: { si
         }}
       >
         <div className={styles['column']}>
-          {earlier > 0 && (
+          {earlier && (
             <div className={styles['earlier']}>
-              <Button variant="ghost" size="sm" onClick={() => setPages(pages + 1)}>更早的 {earlier} 轮</Button>
+              <Button variant="ghost" size="sm" disabled={!!chat.paging} onClick={() => chat.cursor ? act?.earlier() : setPages(pages + 1)}>显示更早的消息</Button>
             </div>
           )}
           {/* 已经有话（没进轮的、找老板的事）时不出空状态 */}
-          {shown.length === 0 && chat.queued.length === 0 && chat.asks.length === 0 && chat.agent !== 'missing' && (
+          {!chat.loading && shown.length === 0 && chat.queued.length === 0 && chat.asks.length === 0 && chat.agent !== 'missing' && (
             <div className={styles['empty']}>
               <EmptyState icon={Bot} title={`和 ${chat.role.name} 说点什么`} />
             </div>
           )}
           {shown.map((round) => (
-            <Round key={round.id} round={round} status={roundStatus(round, chat.asks)} />
+            <Round key={round.key ?? round.id} round={round} status={roundStatus(round, chat.asks)} />
           ))}
           {/* 还没进轮的话紧跟在最后一轮后面、在还开着的事前面：轮开出来就在同一个位置，气泡不跳（开着的事一直压在最后） */}
           {chat.queued.length > 0 && (
@@ -509,15 +492,6 @@ export function ChatPage({ sidebar, chat, detail, role, modal, focus = 0 }: { si
               ))}
               {/* 正在为这批话开轮、轮还没出来：气泡下面就出“思考中”和三个起伏的点，不等轮出来 */}
               {chat.starting && <TypingDots text={startingStatus} />}
-            </section>
-          )}
-          {chat.asks.length > 0 && (
-            <section className={styles['round']}>
-              {chat.asks.map((card) => (
-                <Surface key={card.id} variant="outline" className={styles['card']}>
-                  <DecisionCard card={card} />
-                </Surface>
-              ))}
             </section>
           )}
           {chat.agent === 'missing' && (
@@ -540,6 +514,15 @@ export function ChatPage({ sidebar, chat, detail, role, modal, focus = 0 }: { si
               回到最新
             </Button>
           </span>
+        )}
+        {chat.asks.length > 0 && (
+          <section className={styles['asks']}>
+            {chat.asks.map((card) => (
+              <Surface key={card.id} variant="outline" className={styles['card']}>
+                <DecisionCard card={card} />
+              </Surface>
+            ))}
+          </section>
         )}
         <Field frame="composer">
           <Material name="composer" active={running} />

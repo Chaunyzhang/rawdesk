@@ -11,6 +11,9 @@ import type { ApprovalApi } from './renderer/approval/DecisionCard.js';
 import type { RulesApi } from './renderer/approval/RuleList.js';
 import type { InterventionApi } from './renderer/chat/Intervene.js';
 import type { OriginalApi } from './renderer/chat/Originals.js';
+import type { TimelineParams, TimelineSnapshot } from '@rawdesk/contracts/original';
+import type { RoleAddress } from '@rawdesk/contracts/base';
+import type { Outcome } from './preload/mail.js';
 import type { RoundsApi } from './renderer/chat/Rounds.js';
 import type { WorkApi } from './renderer/work/Workers.js';
 
@@ -21,11 +24,15 @@ const interventionGlobal = 'rawdeskIntervention';
 const originalGlobal = 'rawdeskOriginals';
 const approvalGlobal = 'rawdeskApproval';
 
+export interface TimelineApi {
+  timeline(role: RoleAddress, params: TimelineParams): Promise<Outcome<TimelineSnapshot>>;
+}
+
 declare global {
   interface Window {
     [workGlobal]: WorkApi;
     [interventionGlobal]: InterventionApi;
-    [originalGlobal]: OriginalApi & RoundsApi;
+    [originalGlobal]: OriginalApi & RoundsApi & TimelineApi;
     [approvalGlobal]: ApprovalApi & RulesApi;
   }
 }
@@ -40,9 +47,10 @@ const interventionApi: InterventionApi = {
   command: request => ipcRenderer.invoke('intervention:command', request),
 };
 
-// Originals and the round activity they come from: the original group's two reads.
-const originalApi: OriginalApi & RoundsApi = {
+// Originals and the round activity they come from: the original group's reads.
+const originalApi: OriginalApi & RoundsApi & TimelineApi = {
   graph: request => ipcRenderer.invoke('original:query', { ...request, method: 'memory.graph' }),
+  timeline: (role, params) => ipcRenderer.invoke('original:query', { method: 'conversation.timeline', target: role, params }),
   rounds: (role, params) => ipcRenderer.invoke('original:query', { method: 'conversation.readRounds', target: role, params }),
 };
 

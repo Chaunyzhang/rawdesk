@@ -1,37 +1,13 @@
 import { expect, it } from 'vitest';
-import type { RoundActivitySnapshot, RoundActivityView } from '@rawdesk/contracts/original';
-import { item, message, occupancy, position, roundRef, worlds } from '../../src/ui/features/desk/fixtures.js';
+import type { RoundActivityView } from '@rawdesk/contracts/original';
+import { sampleTimeline, message, occupancy, position, roundRef, worlds } from '../../src/ui/features/desk/fixtures.js';
 import type { World } from '../../src/ui/features/desk/fixtures.js';
 import { entering, Levels } from '../../src/ui/features/desk/levels.js';
 import type { Route } from '../../src/ui/features/desk/live.js';
-import { mergeRounds } from '../../src/ui/features/desk/rounds.js';
 import { chatView, sidebarView } from '../../src/ui/features/desk/view.js';
 
 const base = worlds.typical;
 const roleId = base.chat.roleId;
-
-// 一轮：几条记录，提交序号照给的写（排序看第一条的序号）
-const round = (k: number, seqs: number[]): RoundActivityView => {
-  const ref = roundRef(roleId, k);
-  return { round: ref, state: 'released', items: seqs.map((s) => ({ ...item(ref, s, 'speech', `第 ${k} 轮 ${s}`), commitSequence: s })), unavailable: [] } as RoundActivityView;
-};
-const snapshot = (rounds: RoundActivityView[], watermark: number): RoundActivitySnapshot => ({ rounds, position: { ...position('s'), watermark } });
-const order = (s: RoundActivitySnapshot) => s.rounds.map((r) => [r.round.attemptId.replace(`${roleId}-attempt-`, ''), r.items.length]);
-
-it('reads only the rounds that changed and keeps them in start order', () => {
-  const first = snapshot([round(1, [10, 11]), round(2, [20])], 30);
-  // 没变：同一组轮（页面不重画），只记下新的 watermark
-  const same = mergeRounds(first, snapshot([], 35));
-  expect(same.rounds).toBe(first.rounds);
-  expect(same.position.watermark).toBe(35);
-  // 第 2 轮多了一条、第 3 轮开了：换掉第 2 轮，第 3 轮接在后面
-  const next = mergeRounds(same, snapshot([round(2, [20, 31]), round(3, [32])], 40));
-  expect(order(next)).toEqual([['1', 2], ['2', 2], ['3', 1]]);
-  expect(next.position.watermark).toBe(40);
-  // 一轮更早的（不在最近那页里）晚到的变化：排回它开始的位置，不排到最后
-  const late = mergeRounds(next, snapshot([round(0, [5, 41])], 45));
-  expect(order(late)).toEqual([['0', 2], ['1', 2], ['2', 2], ['3', 1]]);
-});
 
 // 别的岗位在群里发来、没 @ 它的话：引擎说下次开工再给它（nextRound）
 const fromGroup = (busy: boolean): World => {
@@ -43,10 +19,8 @@ const fromGroup = (busy: boolean): World => {
     agents: new Map([[roleId, 'explicit']]),
     chat: {
       ...base.chat,
-      rounds: { ...base.chat.rounds, rounds: [] },
-      conversation: { ...base.chat.conversation, messages: [] },
-      deliveries: { ...base.chat.deliveries, messages: [] },
-      elsewhere: { messages: [said], deliveries: [{ message: { role: said.recipients[0]!, conversationId: 'group/fde', messageId: 'g-1' }, commandId: 'c', state: 'nextRound' }] },
+      timeline: { position: position('s'), entries: [{ kind: 'message', commitSequence: 1, value: said, status: 'pending' }] },
+      deliveryStates: new Map([['g-1', 'nextRound']]),
     },
   };
 };
@@ -78,6 +52,7 @@ it('opens the business page when entering a business, and keeps the main area in
 it('leaves out rounds that left nothing behind, so the conversation does not open with a stack of empty gaps', () => {
   const empty = (k: number) => ({ round: roundRef(roleId, 100 + k), state: 'released', items: [], unavailable: [] }) as unknown as RoundActivityView;
   const before = chatView(base).rounds.map((r) => r.id);
-  const crashed: World = { ...base, chat: { ...base.chat, rounds: { ...base.chat.rounds, rounds: [empty(1), empty(2), ...base.chat.rounds.rounds, empty(3)] } } };
+  const crashed: World = { ...base, chat: { ...base.chat, timeline: { ...base.chat.timeline,
+    entries: [...sampleTimeline([empty(1), empty(2)]).entries, ...base.chat.timeline.entries.slice(0, -1), ...sampleTimeline([empty(3)]).entries, ...base.chat.timeline.entries.slice(-1)] } } };
   expect(chatView(crashed).rounds.map((r) => r.id)).toEqual(before);
 });

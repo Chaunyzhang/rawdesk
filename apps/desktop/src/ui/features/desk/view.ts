@@ -1,5 +1,5 @@
 import type { ApprovalCard, ApprovalState } from '@rawdesk/contracts/approval';
-import type { FactPosition, Message, MessageAttachment, WorkspaceRef } from '@rawdesk/contracts/base';
+import type { MessageAttachment, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { PendingFile } from '../../shared/api/index.js';
 import type { RoundActivityItem, RoundActivityView } from '@rawdesk/contracts/original';
 import type { InboxItem, SystemMessage } from '@rawdesk/contracts/owner';
@@ -7,18 +7,19 @@ import type { BudgetSnapshot, OccupancyStatus } from '@rawdesk/contracts/round';
 import type { OrganizationRelation, PluginScanError, RoleSettings } from '@rawdesk/contracts/organization';
 import type { Stage } from '@rawdesk/contracts/update';
 import type { AssignmentView } from '@rawdesk/contracts/work';
-import type { AgentSeat, AgentSource, ChatWorld, OrgChartRoleNode, PermissionMode, TemplateInfo, TemplateNodeKindInfo, TemplatePluginItem, TemplateRoleKindInfo, World } from './fixtures.js';
+import type { AgentSeat, AgentSource, OrgChartRoleNode, PermissionMode, TemplateInfo, TemplateNodeKindInfo, TemplatePluginItem, TemplateRoleKindInfo, World } from './fixtures.js';
+import { latestItems, roundIndex, timelineBlocks } from './timeline.js';
 import { repeats, type Repeat } from './ops.js';
 import { nodeOf } from './scope.js';
 import { rolePlacements } from './placement.js';
 import { isThinking, toolInput, workText } from './work-text.js';
-import { dispatchReceiptsIn, type DispatchReceipt, type RoleNotReadyReason } from './dispatch.js';
+import { dispatchedIn, dispatchReceiptsIn, type DispatchReceipt, type RoleNotReadyReason } from './dispatch.js';
 import { isGlobalSystemKind, isRoleSystemKind, isSystemKind, isSystemMessageOpen } from './system-item.js';
 
 /*
  * 接口数据 → 页面要显示的样子。规则都在这一处（Spec §3“接口对照”和 §7 的决定）：
  *   - 状态点 6 种：等你 > 待核对 > 在干活 > 暂停 > 在等 > 空闲（同时成立时取前面的）；侧栏只标等你、在干活两种；
- *   - 一轮 = 一个 RoundActivityView；开头的话按 MessageDelivery.round 挂到轮上，还没进轮的排在最后；
+ *   - 轮和来信按时间线原位切段；
  *   - 一件事 = 工具调用 + 按 toolCallId 配对的结果；回复 = speech；
  *   - 批准类的卡以批准 / 驳回为主，Agent 给的选项是快捷回复，超过 4 个由界面折叠。
  */
@@ -536,6 +537,10 @@ export interface CardView {
   options?: string[];
   /** 处理完的非批准的事：老板最后选的那项或写的回复（InboxItem.responses 最后一条）；岗位撤回的没有 */
   answer?: string;
+  answeredByMail?: boolean;
+  skippable?: boolean;
+  outcome?: string;
+  withdrawalReason?: string;
   /** 能不能直接回答：引擎自己发的通知（execution.*、runtime.*、budget.*）不能，只能去对话 */
   answerable?: boolean;
   /** 只能在卡上选、不能另写回复：Agent 问这一步能不能执行（execution.permissionPending） */
@@ -608,7 +613,10 @@ export function cardView(w: World, item: InboxItem, card?: ApprovalCard): CardVi
     const chosen = permissionAnswers.find((a) => a.value === answer)?.label;
     return { ...base, report: permissionReport(item), options: permissionAnswers.map((a) => a.label), ...(chosen ? { answer: chosen } : {}), answerable: true, choiceOnly: true };
   }
-  if (!card) return { ...base, report: item.body, ...(item.options?.length ? { options: item.options } : {}), ...(answer ? { answer } : {}), answerable: !notice(item.kind) };
+  const state = item.questionState ?? item.resolution;
+  const outcome = state === 'withdrawn' ? '已撤回' : state === 'skipped' ? '已跳过' : state === 'stopped' ? '未回答，对话已停止' : undefined;
+  if (!card) return { ...base, ...(state === 'pending' && { skippable: true }), ...(outcome && { outcome }),
+    ...(item.withdrawalReason && { withdrawalReason: item.withdrawalReason }), report: item.body, ...(item.options?.length ? { options: item.options } : {}), ...(answer ? { answer } : {}), answerable: !notice(item.kind) };
   const b = card.action.binding;
   const pr = b.target.kind === 'pullRequestMerge' ? b.target : undefined;
   return {
@@ -655,7 +663,7 @@ export function inboxView(w: World, limit = 20): InboxView {
  * 一件事的种类：决定图标，也决定一组事合起来怎么说（见 workSummary）。
  * 读文件（read）、写文件（write，整份写入）、改文件（file，改几处，或别家 Agent 报的改文件）分开（老板 2026-12-08：“现在不显示读写的这个东西”）
  */
-export type WorkKind = 'command' | 'read' | 'write' | 'file' | 'search' | 'subagent' | 'task' | 'tool' | 'think';
+export type WorkKind = 'command' | 'read' | 'write' | 'file' | 'search' | 'subagent' | 'task' | 'tool' | 'think' | 'send';
 
 export interface WorkView {
   id: string;
@@ -671,6 +679,8 @@ export interface WorkView {
   running?: true;
   /** 思考那一件（kind 'think'）：Agent 给看的思考内容，点开那一行看；没给就没有 */
   thought?: string;
+  original?: string;
+  askStatus?: string;
   /** 派单那一件：这单现在怎么样了（读到了或回执带了阻断原因才有） */
   dispatch?: { state: DispatchState; text: string; reasonCode?: RoleNotReadyReason; reason?: string; retryAtMs?: number };
   /** 派单那一件：接单的岗位（单子读到了且属于本世界未归档岗位才有），点一下打开它的对话 */
@@ -836,7 +846,7 @@ export interface AskView {
   from?: string;
   /**
    * 画在哪边（老板 2026-12-06）：owner 是老板说的，右边气泡；agent 是别的岗位传来的话（Message.sender 是岗位），左边（Agent 那一侧）气泡，上面一行小字写 from。
-   * 有 from 的一律是 agent
+   * 老板和其他发信人都标名
    */
   side: 'owner' | 'agent';
   /**
@@ -878,21 +888,10 @@ export const deliveryHint: Partial<Record<NonNullable<AskView['delivery']>, stri
   unread: '它还没读到：这句话不会叫醒它，下次开工时一起读到',
 };
 
-/**
- * 这一轮说的一段（老板 2026-12-06：传话和回复分开）：
- *   - 回复：一条 speech，给老板看的正文，不画气泡；
- *   - 传话：岗位调发消息工具（conversation.send，toolCall）发给别的岗位的话，不算“做了 N 件事”，按它在轮里的位置画成左边气泡，上面小字“发给 X”。
- * 被别的岗位叫醒的那轮，引擎会把回复自动发回给叫醒它的岗位（Chaunyzhang/rawdesk#18，引擎的问题）：界面不迁就，照样当回复画。
- */
 export interface ReplyView {
-  /** 这条记录的 sourceId */
   id: string;
-  /** 回复是一段 MD 原文；传话是发出去的正文（工具入参 params.body） */
   text: string;
-  /** 传话发给哪个岗位（名字，几个用“、”连）；没有就是回复 */
-  to?: string;
-  /** 传话没发出去：发消息工具的结果报错 */
-  delivery?: 'failed';
+  draft?: true;
 }
 
 /**
@@ -927,23 +926,19 @@ export interface FileChangeView {
 
 export interface RoundView {
   id: string;
-  /**
-   * 这一轮按时间排好的几段（2026-12-06 实测：插话被收进轮里时气泡从底部飞到轮的最上面，跳了约 430px）：
-   * 开轮那批话在第一段；轮里后插的话落在它送进这一轮的那一刻（轮里最早那条 intervention 记录的提交序号，和话、记录是同一个世界库的提交序号），从它起另起一段；
-   * 还在等着插进去（待插入）时排在这一轮最后，就是“现在”，送进去时后面没有新记录就不挪。最后一段可能只有等着插进去的话：正在说的那段（draft）画在它们前面。
-   * 页面照这个顺序画；asks / work / reply 是整轮合起来的。
-   */
+  /** 同一轮可被其他事件切开，渲染键包含尝试号和块起点。 */
+  key?: string;
   segments: RoundSegment[];
   asks: AskView[];
   work: WorkView[];
   /** 这一轮改过的文件，按第一次改的先后（见 FileChangeView）；轮结束后画在最后 */
   changes: FileChangeView[];
   live: boolean;
-  /** 这轮说的话：一条 speech（回复）或一次发消息工具调用（传话）一项，按发生先后 */
+  /** 这轮说的话：一条 speech（回复）一项，按发生先后 */
   reply: ReplyView[];
   /**
    * 模型正在说、还没说完的那一段（累计的 MD 原文）：接在 reply 后面显示；完整的 speech 一到它就没了、那段进 reply。
-   * 真引擎还不给（Chaunyzhang/rawdesk#16），只有模拟引擎有。
+   * 草稿只预览，不进入正式发言列表。
    */
   draft?: string;
   cards: CardView[];
@@ -990,6 +985,9 @@ export interface ChatView {
   /** 这一轮正在跑（starting / inRound）：输入框是插话、发送键空着时是停止。和状态点分开算——等你的卡没处理时它也可能在干活 */
   busy: boolean;
   rounds: RoundView[];
+  cursor?: string;
+  paging?: boolean;
+  paged?: boolean;
   /** 已发出、还没进任何一轮的话 */
   queued: AskView[];
   /** queued 里有开轮那批话：岗位正在为它们开轮（attempt starting）、轮还没出来，或者岗位空闲时老板刚发出去、还在等回执。页面在它们下面出“思考中” */
@@ -1052,7 +1050,7 @@ function fileOf(i: RoundActivityItem): string | undefined {
 }
 
 /** 一组事合起来怎么说的那几种（都是动词开头，界面前面加“已”就是做完了）；send 是发消息给别的岗位，给把传话也算成一件事的界面用 */
-const summaryWords: Record<WorkKind | 'send', (n: number) => string> = {
+const summaryWords: Record<WorkKind, (n: number) => string> = {
   read: (n) => `读取 ${n} 个文件`,
   write: (n) => `写入 ${n} 个文件`,
   file: (n) => `修改 ${n} 个文件`,
@@ -1067,6 +1065,7 @@ const summaryWords: Record<WorkKind | 'send', (n: number) => string> = {
 
 /** 正在做哪一种事时，三个点前面写什么（老板 2026-12-10：三个点那会儿要显示状态，比如思考、命令） */
 const doingWords: Record<WorkKind, string> = {
+  send: '正在发送消息',
   command: '正在运行命令',
   read: '正在读取文件',
   write: '正在写入文件',
@@ -1100,8 +1099,8 @@ export function roundStatus(round: RoundView, asks: readonly CardView[]): string
  * 连着做的一组事合起来的一句（照 Claude 桌面端的“已运行 2 个命令”）：按种类数，种类按第一次出现的先后，用“、”连，比如“读取 2 个文件、运行 1 个命令”。
  * 读、写、改按文件数（同一个文件读两遍算一个，不知道是哪个文件的各算一个），别的按次数。不带“已”“正在”，界面自己加
  */
-export function workSummary(work: readonly { kind: WorkKind | 'send'; path?: string | undefined }[]): string {
-  const seen = new Map<WorkKind | 'send', Set<string>>();
+export function workSummary(work: readonly { kind: WorkKind; path?: string | undefined }[]): string {
+  const seen = new Map<WorkKind, Set<string>>();
   work.forEach((w, k) => {
     const set = seen.get(w.kind) ?? new Set<string>();
     set.add(w.path && (w.kind === 'read' || w.kind === 'write' || w.kind === 'file') ? w.path : `#${k}`);
@@ -1162,104 +1161,6 @@ function changesOf(all: RoundActivityView): FileChangeView[] {
 
 const baseName = (p: string) => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p;
 
-const INF_POS: FactPosition = { commitSequence: Infinity, ordinal: 0 };
-
-function comparePos(a: FactPosition, b: FactPosition): number {
-  if (a.commitSequence === b.commitSequence) return a.ordinal - b.ordinal;
-  return a.commitSequence < b.commitSequence ? -1 : 1;
-}
-
-/** 轮里“送进这一轮”的那条记录（引擎的 conversations.roundDelivery，kind 是 intervention）正文里带着送进来的那句话的 messageId 与状态 */
-function deliveredInfo(body: string): { messageId: string; state?: string } | undefined {
-  try {
-    const parsed = JSON.parse(body) as { messageId?: unknown; state?: unknown };
-    if (typeof parsed.messageId !== 'string') return undefined;
-    return typeof parsed.state === 'string' ? { messageId: parsed.messageId, state: parsed.state } : { messageId: parsed.messageId };
-  } catch {
-    return undefined;
-  }
-}
-
-function interventionRank(state: string | undefined): number {
-  if (state === 'consumed') return 3;
-  if (state === 'vendorAccepted') return 2;
-  return 1;
-}
-
-/**
- * 把一轮分段：每句话找到它在这一轮里的位置，每遇到一条要显示的记录（做的事、说的话），先把排在它前面的话放下来——前面这段已经有做的事或说的话，就从这些话起另起一段。
- * 话的位置：发出时这一轮还没有要显示的记录的（开轮那批）按发出的那一刻（createdPosition / commitSequence），排在最前，不管送进去的记录记在哪；
- * 其余按送进这一轮的那一刻：同一句话有好几条 intervention 记录（真引擎一般是 vendorAccepted、consumed 两条）时取最早的那条——
- * Agent 那边收下就算送进去，模型对它的反应都在这之后；consumed 可能等模型第一次动手才记（Chaunyzhang/rawdesk#12），取它会把模型的反应排到气泡上面。
- * 还在等着插进去的（待插入）排在最后，也就是“现在”。
- * 说的话（回复、传话）见 repliesOf。不知道位置的话排到最后。
- */
-function segmentsOf(
-  w: World,
-  view: RoundActivityView,
-  asks: AskView[],
-  sentAt: (a: AskView) => FactPosition,
-  said: Map<string, ReplyView>,
-  all = view,
-  precomputedWork?: WorkView[],
-  itemPos: (i: RoundActivityItem) => FactPosition = (i) => ({ commitSequence: i.commitSequence, ordinal: 0 }),
-): RoundSegment[] {
-  const work = new Map((precomputedWork ?? workView(w, view, all)).map((x) => [x.id, x]));
-  const delivered = new Map<string, FactPosition>();
-  for (const i of view.items) {
-    const info = i.activity.kind === 'intervention' ? deliveredInfo(i.body) : undefined;
-    if (info) {
-      const p = itemPos(i);
-      const prev = delivered.get(info.messageId);
-      if (!prev || comparePos(p, prev) < 0) delivered.set(info.messageId, p);
-    }
-  }
-  const firstItem = view.items.find((i) => work.has(i.sourceId) || said.has(i.sourceId));
-  const first = firstItem ? itemPos(firstItem) : INF_POS;
-  const at = (a: AskView): FactPosition => {
-    const sent = sentAt(a);
-    if (comparePos(sent, first) < 0) return sent;
-    return delivered.get(a.id) ?? (a.delivery === 'inject' ? INF_POS : sent);
-  };
-  const queue = [...asks].sort((a, b) => comparePos(at(a), at(b)));
-  const segments: RoundSegment[] = [];
-  let current: RoundSegment = { asks: [], flow: [], work: [], reply: [] };
-  // before 不给就是轮末：剩下的话全放下来（排在最后的是 INF_POS，比较不出“之前”）
-  const land = (before?: FactPosition) => {
-    const come: AskView[] = [];
-    while (queue[0] && (before === undefined || comparePos(at(queue[0]), before) < 0)) come.push(...queue.splice(0, 1));
-    if (!come.length) return;
-    if (current.work.length || current.reply.length) {
-      segments.push(current);
-      current = { asks: come, flow: [], work: [], reply: [] };
-    } else current.asks.push(...come);
-  };
-  for (const i of view.items) {
-    const w = work.get(i.sourceId);
-    const reply = said.get(i.sourceId);
-    if (!w && !reply) continue;
-    land(itemPos(i));
-    const tail = current.flow.at(-1);
-    if (w) {
-      current.work.push(w);
-      // 连着做的事并进同一组；中间说过话就另起一组
-      if (tail?.kind === 'work') tail.work.push(w);
-      else current.flow.push({ kind: 'work', work: [w] });
-    } else if (reply) {
-      current.reply.push(reply);
-      current.flow.push({ kind: 'reply', reply });
-    }
-  }
-  land();
-  segments.push(current);
-  return segments;
-}
-
-/**
- * 发消息工具（conversation.send）的那次调用：各家驱动给的工具名不一样（Claude Code 是 mcp__rawdesk__conversation_send），按结尾认；
- * toolCall 的正文是入参 JSON（{ target, params: { messageId, conversationId, body, recipients } }）。发给岗位、认得出正文的才算传话；
- * 收件人是空的、发进自己和老板的对话（owner/…）的，是用工具说给老板的话（2026-12-08 实测 RAW 会这么回老板），recipients 为空。认不出照普通的一件事画
- */
 export function relayOf(i: RoundActivityItem): { messageId?: string; body: string; recipients: string[] } | undefined {
   if (i.activity.kind !== 'toolCall' || !/conversation[._]send$/.test(i.activity.toolName ?? '')) return undefined;
   const input = toolInput(i.body);
@@ -1271,89 +1172,7 @@ export function relayOf(i: RoundActivityItem): { messageId?: string; body: strin
   return { ...(typeof rawParams['messageId'] === 'string' ? { messageId: rawParams['messageId'] } : {}), body: rawParams['body'], recipients };
 }
 
-/** 字两两一组（去掉空白和标点）数重合的比例，0 到 1 */
-function overlap(a: string, b: string): number {
-  const grams = (s: string) => {
-    const t = s.replace(/[\s\p{P}]/gu, '');
-    const m = new Map<string, number>();
-    for (let k = 0; k < t.length - 1; k++) m.set(t.slice(k, k + 2), (m.get(t.slice(k, k + 2)) ?? 0) + 1);
-    return m;
-  };
-  const x = grams(a);
-  const y = grams(b);
-  let shared = 0;
-  for (const [g, n] of x) shared += Math.min(n, y.get(g) ?? 0);
-  const total = [...x.values(), ...y.values()].reduce((sum, n) => sum + n, 0);
-  return total ? (2 * shared) / total : 0;
-}
-
-/**
- * 同一番话又说了一遍：一字不差，或换了几个词（老板 2026-12-08：RAW 先用发消息工具回了老板，轮末又把差不多的话说一遍，界面上出了两段）。
- * 只比挨着的两段，中间做过事的不算。“已经回复老板了”这种和前面不像的照常显示。根子在引擎（Chaunyzhang/rawdesk#26），改好后这段兜底可以删
- */
-const retold = (said: string, before: string) => said === before || overlap(said, before) >= 0.6;
-
-/**
- * 一轮里说的话，按记录先后（见 ReplyView）：speech 是回复，同一句话连着记两条（模型输出的那一块 + 发进对话的回复，sourceId 一个是 action、一个是 reply）只留一条；
- * 发消息工具调用是传话，同一次调用（toolCallId，没有就 messageId）只留一条，结果报错的标“未发送”；发进老板对话的（收件人空）是回复，不写“发给”。
- * 岗位自己发出去的消息引擎也记一条 speech（sourceId 就是 messageId；Chaunyzhang/rawdesk#18），那是传话本身，不再当回复画一遍：
- * sourceId 是本轮某次传话的 messageId 的跳过；兜底，sourceId 不是驱动的数组形式、正文又和本轮某次传话一字不差的也跳过。
- * 给老板的话紧接着又说一遍（见 retold）只留先说的那段；中间做过事就不比了。
- * 引擎把岗位发给别的岗位的信也记成 speech（speechSource 是 message，带 messageId、收件人）：派单、交货这些命令顺带发的，那条命令本身画成一件事，信不当回复
- */
-function repliesOf(w: World, view: RoundActivityView, subEcho: (i: RoundActivityItem) => boolean = () => false): Map<string, ReplyView> {
-  const failed = new Set(view.items.filter((i) => i.activity.kind === 'toolResult' && i.activity.isError).map((i) => i.activity.toolCallId));
-  const relays = view.items.flatMap((i) => relayOf(i) ?? []);
-  const relayIds = new Set(relays.flatMap((r) => r.messageId ?? []));
-  const relayBodies = new Set(relays.map((r) => r.body));
-  const echo = (i: RoundActivityItem) =>
-    relayIds.has(i.sourceId) || (i.messageId !== undefined && relayIds.has(i.messageId)) || (!i.sourceId.startsWith('[') && relayBodies.has(i.body));
-  // 岗位发给别的岗位的信（派单、交货这些命令顺带发的，speechSource 是 message、带收件人）：那一下已经是一件做的事（“派单给 X”），不是说给老板的话（老板 2026-12-08：派给 Leader 的“【老板交办】…”出在了老板的对话里）
-  const letter = (i: RoundActivityItem) => i.activity.speechSource === 'message' && (i.recipients?.length ?? 0) > 0;
-  const out = new Map<string, ReplyView>();
-  const sent = new Set<string>();
-  // 上一段说给老板的话；做了实际的事就清掉（子代理过程回声不算做过事，不能打断重复回复去重）
-  let last: string | undefined;
-  for (const i of view.items) {
-    if (subEcho(i)) continue;
-    if (isWork(i)) {
-      last = undefined;
-      continue;
-    }
-    if (i.activity.kind === 'speech') {
-      if (!i.body || echo(i) || letter(i) || (last !== undefined && retold(i.body, last))) continue;
-      last = i.body;
-      out.set(i.sourceId, { id: i.sourceId, text: i.body });
-      continue;
-    }
-    const relay = relayOf(i);
-    const key = i.activity.toolCallId ?? relay?.messageId ?? i.sourceId;
-    if (!relay || sent.has(key)) continue;
-    sent.add(key);
-    const toOwner = relay.recipients.length === 0;
-    if (toOwner && last !== undefined && retold(relay.body, last)) continue;
-    if (toOwner) last = relay.body;
-    out.set(i.sourceId, {
-      id: i.sourceId,
-      text: relay.body,
-      ...(toOwner ? {} : { to: relay.recipients.map((id) => roleName(w, id)).join('、') }),
-      ...(i.activity.toolCallId && failed.has(i.activity.toolCallId) ? { delivery: 'failed' as const } : {}),
-    });
-  }
-  return out;
-}
-
-/** 找老板的那次调用（inbox.ask、inbox.requestMaterial）问的是哪件事：入参 params.itemId（兼容 Claude / Codex / Antigravity 工具名与包装） */
-function asksOwner(i: RoundActivityItem): string | undefined {
-  if (i.activity.kind !== 'toolCall' || !/^(?:(?:mcp__)?rawdesk(?:__|:))?inbox[._](ask|request_material|requestMaterial)$/.test(i.activity.toolName ?? '')) return undefined;
-  const input = toolInput(i.body);
-  const params = input?.['params'] && typeof input['params'] === 'object' ? (input['params'] as Record<string, unknown>) : input;
-  const id = params?.['itemId'];
-  return typeof id === 'string' && id ? id : undefined;
-}
-
-/** 做的事：工具调用、命令、改文件、子代理、后台任务；传话（发消息工具）不算，见 repliesOf */
-const isWork = (i: RoundActivityItem) => (['toolCall', 'command', 'fileChange', 'subagent', 'backgroundTask'].includes(i.activity.kind) || isThinking(i)) && !relayOf(i);
+const isWork = (i: RoundActivityItem) => (['toolCall', 'command', 'fileChange', 'subagent', 'backgroundTask'].includes(i.activity.kind) || isThinking(i));
 
 const parseJsonObject = (s: string | undefined): Record<string, unknown> | undefined => {
   if (!s) return undefined;
@@ -1703,10 +1522,6 @@ export function globalReminders(w: World): ReminderView[] {
   return openSystemReminders(w).filter((r) => isGlobalSystemKind(r.kind) || !r.roleId);
 }
 
-/** 这几种记录不算模型动手：发进来的话、插话、打断、厂商的事件 */
-const quiet = new Set(['message', 'intervention', 'interrupt', 'vendorEvent']);
-const actedIn = (r: RoundActivityView): boolean => r.items.some((i) => !quiet.has(i.activity.kind));
-
 /**
  * 岗位自己的记录：去掉它派出去的子代理（Claude Code 的 Agent / Task）在里面说的话、做的事（activity.parentToolCallId 是派它的那次调用）。
  * 那是子代理交回给岗位的笔记，不是岗位说给老板的话；岗位派它那一下照常是一件做的事（“交给子代理”）。
@@ -1715,337 +1530,115 @@ const actedIn = (r: RoundActivityView): boolean => r.items.some((i) => !quiet.ha
  */
 const own = (r: RoundActivityView): RoundActivityView => ({ ...r, items: r.items.filter((i) => !i.activity.parentToolCallId) });
 
+const actions = { send: '发消息给', ask: '问', dispatch: '派单给', deliver: '交货给', rework: '退回返工给' };
+const replies = { pending: '等回复', answered: '已回复', closed: '已关闭' };
+
 export function chatView(w: World): ChatView {
   const c = w.chat;
-  const msgPositions = { ...c.elsewhere?.messagePositions, ...c.conversation.messagePositions };
-  const replyPositions = c.conversation.replyPositions ?? {};
-  const messagePos = (m: Message): FactPosition => msgPositions[m.messageId] ?? { commitSequence: m.commitSequence, ordinal: 0 };
-  const replyPos = (sourceId: string, commitSequence: number): FactPosition => replyPositions[sourceId] ?? { commitSequence, ordinal: 0 };
-  const itemPos = (i: RoundActivityItem): FactPosition => replyPositions[i.sourceId] ?? { commitSequence: i.commitSequence, ordinal: 0 };
-
-  // 合并 conversation.readRounds 与 conversation.read 的 roundReply：
-  // 已在 rounds 里的按 sourceId 补齐缺失回复；不在 rounds 里的按引擎位置合成为只读轮次，保证岗位回复一条不丢
-  const baseRounds: RoundActivityView[] = [...c.rounds.rounds];
-  const byAttempt = new Map<string, number>();
-  const byRoundId = new Map<string, number>();
-  baseRounds.forEach((r, idx) => {
-    byAttempt.set(r.round.attemptId, idx);
-    byRoundId.set(r.round.roundId, idx);
-  });
-  const replyItemFrom = (rr: NonNullable<ChatWorld['conversation']['roundReplies']>[number]): RoundActivityItem => ({
-    round: rr.round,
-    holder: { deviceId: rr.round.role.deviceId, instanceId: rr.round.role.instanceId },
-    sourceId: rr.sourceId,
-    recordId: rr.sourceId,
-    conversationId: rr.conversationId,
-    commitSequence: rr.commitSequence,
-    activity: { kind: 'speech', speechSource: 'reply' },
-    body: rr.body,
-  });
-  const synthByKey = new Map<string, { view: RoundActivityView; firstPos: FactPosition }>();
-  for (const rr of c.conversation.roundReplies ?? []) {
-    const existingIdx = byAttempt.get(rr.round.attemptId) ?? byRoundId.get(rr.round.roundId);
-    if (existingIdx !== undefined) {
-      const existing = baseRounds[existingIdx]!;
-      if (!existing.items.some((i) => i.sourceId === rr.sourceId)) {
-        const nextItems = [...existing.items, replyItemFrom(rr)].sort((a, b) => comparePos(itemPos(a), itemPos(b)));
-        baseRounds[existingIdx] = { ...existing, items: nextItems };
-      }
-      continue;
+  const { entries, position } = c.timeline;
+  const index = roundIndex(entries);
+  const items = latestItems(inboxItems(w), entries);
+  const askIds = new Set(entries.flatMap(e => e.kind === 'card' ? [e.value.itemId] : []));
+  const received = new Set(entries.flatMap(e => e.kind === 'message' ? [e.value.messageId] : []));
+  const asks: CardView[] = [];
+  const cards = new Map<string, CardView>();
+  for (const i of items.values()) {
+    if (i.sourceRole.roleId !== c.roleId || i.questionState === 'held' || notice(i.kind)) continue;
+    const attempt = w.approvals.get(i.itemId)?.round ?? i.permissionRequest?.round ?? i.round;
+    if (!askIds.has(i.itemId)) {
+      if (i.status === 'resolved' && i.kind !== permissionAsk && (!attempt || !index.has(attempt.attemptId))) continue;
+      // 收件箱可能先看到刚放出的提问。已加载的轮必须等到同一份时间线给出卡的位置。
+      if (i.questionState && (c.loading || (attempt && index.has(attempt.attemptId)))) continue;
     }
-    const key = rr.round.attemptId || rr.round.roundId;
-    const rrItem = replyItemFrom(rr);
-    const pos = replyPos(rr.sourceId, rr.commitSequence);
-    const prev = synthByKey.get(key);
-    if (prev) {
-      if (!prev.view.items.some((i) => i.sourceId === rr.sourceId)) {
-        prev.view.items = [...prev.view.items, rrItem].sort((a, b) => comparePos(itemPos(a), itemPos(b)));
-      }
-      if (comparePos(pos, prev.firstPos) < 0) prev.firstPos = pos;
-    } else {
-      synthByKey.set(key, {
-        view: { round: rr.round, state: 'released', items: [rrItem], unavailable: [] },
-        firstPos: pos,
-      });
-    }
+    const card = cardView(w, i, w.approvals.get(i.itemId));
+    const response = i.responses?.findLast(r => r.kind === 'answer' || r.kind === 'decision');
+    if (response?.mail && received.has(response.mail.messageId)) card.answeredByMail = true;
+    if (i.status === 'open' && i.kind !== 'approval') asks.push(card);
+    else cards.set(i.itemId, card);
   }
-  const roundFirstPos = (r: RoundActivityView): FactPosition => {
-    let min: FactPosition | undefined;
+  const work = new Map<string, Map<string, WorkView>>();
+  const linked = new Map<string, WorkView>();
+  const outgoing = new Set(entries.flatMap(e => e.kind === 'action' ? [e.value.messageId] : []));
+  const dispatched = new Set(entries.flatMap(e => e.kind === 'action' && e.action === 'dispatch' ? [e.value.causeId] : []));
+  for (const [attempt, all] of index) {
+    const r = own(all);
+    const steps = new Map(workView(w, r, all).map(s => [s.id, s]));
+    const ids = dispatchedIn(r);
+    // 一次外发也会留工具调用，只有明确的消息编号或派单回执才能把两者并成一行。
     for (const i of r.items) {
-      const p = itemPos(i);
-      if (!min || comparePos(p, min) < 0) min = p;
+      const step = steps.get(i.sourceId);
+      if (!step || step.failed || i.activity.kind !== 'toolCall') continue;
+      const input = toolInput(i.body);
+      const params = input?.['params'] as Record<string, unknown> | undefined;
+      const messageId = params?.['messageId'] ?? input?.['messageId'];
+      const assignment = ids.get(i.sourceId);
+      if (typeof messageId === 'string' && outgoing.has(messageId)) {
+        linked.set('mail:' + messageId, step);
+      } else if (assignment && dispatched.has(assignment)) {
+        linked.set('dispatch:' + assignment, step);
+      } else continue;
+      steps.delete(i.sourceId);
     }
-    return min ?? INF_POS;
-  };
-  const allRounds: RoundActivityView[] = [...baseRounds];
-  const synthesized = [...synthByKey.values()].sort((a, b) => comparePos(a.firstPos, b.firstPos));
-  for (const s of synthesized) {
-    const at = allRounds.findIndex((r) => comparePos(s.firstPos, roundFirstPos(r)) < 0);
-    if (at < 0) allRounds.push(s.view);
-    else allRounds.splice(at, 0, s.view);
+    work.set(attempt, steps);
   }
-  const roundIdSet = new Set(allRounds.map((r) => r.round.roundId));
-
-  // 老板和它的那条对话，加上别的对话里发给它的话（ChatWorld.elsewhere）；投递按消息先后排，挂到轮上、排队的顺序都按发出的先后
-  const byId = new Map([...c.conversation.messages, ...(c.elsewhere?.messages ?? [])].map((m) => [m.messageId, m]));
-  const deliveryPos = (d: ChatWorld['deliveries']['messages'][number]): FactPosition => {
-    const m = byId.get(d.message.messageId);
-    return m ? messagePos(m) : INF_POS;
-  };
-  const delivered = c.elsewhere?.deliveries.length ? [...c.deliveries.messages, ...c.elsewhere.deliveries].sort((a, b) => comparePos(deliveryPos(a), deliveryPos(b))) : c.deliveries.messages;
-  // 别的岗位传来的话（sender 是岗位）画在左边、上面写发话岗位；其余是老板说的，画在右边
-  const ask = (m: Message, delivery?: AskView['delivery']): AskView => ({
-    id: m.messageId,
-    text: m.body,
-    ...(m.sender.kind === 'role' ? { from: roleName(w, m.sender.subjectId), side: 'agent' as const } : { side: 'owner' as const }),
-    ...(delivery ? { delivery } : {}),
-    ...(m.attachments?.length ? { files: m.attachments.map(attachedFile) } : {}),
-  });
-  const asksByRound = new Map<string, AskView[]>();
-  const queued: AskView[] = [];
-  let starting = false;
-  const attempt = w.occupancy.get(c.roleId)?.attempt?.state ?? '';
+  const attempt = w.occupancy.get(c.roleId)?.attempt?.state;
   const busy = attempt === 'starting' || attempt === 'inRound';
-  // 岗位能自己开工：连着 Agent、没暂停、没卡住。这时没进轮的话就是马上要开的那一轮的，不写“未开始”
   const status = agentStatus(w.occupancy.get(c.roleId));
   const source = w.agents?.get(c.roleId);
   const ready = status !== 'paused' && status !== 'blocked' && status !== 'attention' && source !== 'missing' && source !== 'unavailable' && !w.manage?.dispatch.get(c.roleId)?.paused;
-  // 模型动过手的轮（说了话或做了事）：开轮那批话要等模型第一次出声或动手才记 consumed，之前一直是 queued，那时轮里写着“思考中”，不写状态；
-  // 动过手以后还挂着 queued / dispatching 的，就是这轮里后插、下一步前才插进去的话
-  const drafts = c.drafts ?? {};
-  const acted = new Set(allRounds.filter((r) => actedIn(r) || drafts[r.round.roundId] !== undefined).map((r) => r.round.roundId));
-  // 开轮那批话在模型动手前常常还没挂到轮上（delivery.round 是空的，2026-12-06 真窗口实录约 3 秒）：
-  // 最后一轮正在跑、还没有挂上任何话、模型也没动手时，没进轮又挂着的话就是开这一轮的那批，放进这一轮、不写状态。
-  // 边界：定时唤醒或上级派活开的轮，模型动手前老板插的一句也会被当成开轮的，直到模型动手（根治靠 Chaunyzhang/rawdesk#12）
-  const last = allRounds.at(-1);
-  const opening =
-    last && (last.state === 'starting' || last.state === 'inRound') && !acted.has(last.round.roundId) && !delivered.some((d) => d.round?.roundId === last.round.roundId && d.state !== 'nextRound')
-      ? last.round.roundId
-      : undefined;
-  const into = (roundId: string, a: AskView) => asksByRound.set(roundId, [...(asksByRound.get(roundId) ?? []), a]);
-  // 正在跑、模型已经动过手的最后一轮：岗位在忙时发的话就是插话（引擎在下一步之前把它收进这一轮，见 conversations 域 takeInterventionMail），
-  // 还没挂上轮时也先放进这一轮、按发出那一刻排（RoundView.segments），写“待插入”；收进去以后位置不变（2026-12-06：之前从底部飞到轮顶，跳约 430px）
-  const inject = last && (last.state === 'starting' || last.state === 'inRound') && acted.has(last.round.roundId) && busy ? last.round.roundId : undefined;
-  const shown = new Set<string>();
-  const orphanConsumed: Message[] = [];
-  for (const d of delivered) {
-    const m = byId.get(d.message.messageId);
-    if (!m) continue;
-    shown.add(m.messageId);
-    const pending = d.state === 'queued' || d.state === 'dispatching';
-    if (d.round && d.state !== 'nextRound') {
-      if (roundIdSet.has(d.round.roundId)) {
-        into(d.round.roundId, ask(m, d.state === 'needsReconciliation' ? 'unconfirmed' : pending && acted.has(d.round.roundId) ? 'inject' : undefined));
-      } else if (d.state === 'consumed') {
-        orphanConsumed.push(m);
-      } else {
-        queued.push(ask(m, d.state === 'needsReconciliation' ? 'unconfirmed' : undefined));
-        if (d.state !== 'needsReconciliation') starting = true;
+  const { rounds, queued, messages } = timelineBlocks(c.timeline, index, {
+    work, cards, changes: changesOf,
+    fallbackAttempt(id) {
+      const i = items.get(id)!;
+      const ref = w.approvals.get(id)?.round ?? i.permissionRequest?.round ?? i.round ??
+        (i.kind === permissionAsk ? [...index.values()].find(r => r.items.some(x => x.sourceId === i.sourceId))?.round : undefined);
+      return ref?.attemptId;
+    },
+    action({ action, value: m }) {
+      const step = linked.get('mail:' + m.messageId) ?? (action === 'dispatch' && m.causeId ? linked.get('dispatch:' + m.causeId) : undefined);
+      const to = m.recipients.map(r => roleName(w, r.roleId)).join('、') || (m.conversationId.startsWith('owner/') ? '老板' : '');
+      const dispatch = step?.dispatch ?? (action === 'dispatch' && m.causeId ? dispatchStatus(w, w.dispatches?.get(m.causeId)) : undefined);
+      return { kind: 'send', id: m.messageId, failed: false, original: m.body,
+        text: to ? actions[action] + ' ' + to : '发消息',
+        ...(action === 'ask' && m.askStatus && { askStatus: replies[m.askStatus] }),
+        ...(dispatch && { dispatch }), ...(step?.roleId && { roleId: step.roleId }) };
+    },
+    incoming(e) {
+      const sender = e.kind === 'message' ? e.value.sender : e.value.author;
+      const owner = sender.kind === 'owner';
+      const from = owner ? '老板' : sender.kind === 'role' ? roleName(w, sender.subjectId) : '系统';
+      const base = { text: e.value.body, from, side: owner ? 'owner' as const : 'agent' as const };
+      if (e.kind === 'blindReply') return { ...base, id: 'blind:' + e.value.replyId };
+      const m = e.value;
+      const state = c.deliveryStates?.get(m.messageId);
+      let delivery: AskView['delivery'];
+      if (!e.readRound && (e.status === 'pending' || e.status === 'received')) {
+        if (state === 'needsReconciliation') delivery = 'unconfirmed';
+        else if (state === 'nextRound') delivery = busy ? 'afterRound' : 'unread';
+        else if (state === 'dispatching' && busy) delivery = 'inject';
+        else if (!busy && !ready) delivery = 'waitStart';
       }
-    } else if (pending && opening) {
-      into(opening, ask(m));
-    } else if (pending && inject) {
-      into(inject, ask(m, 'inject'));
-    } else if (pending && (attempt === 'starting' || (!busy && ready && d.state !== 'nextRound'))) {
-      // 正在为这批话开轮、轮还没出来：算开轮那批，不写状态，下面出三个点。
-      // 引擎刚收下、读到的状态还是空闲（还没开始为它开轮）也算：不然三个点先没、等开轮了又出来（老板 2026-12-08：“那3个加载点会消失一下，然后又出来”）
-      queued.push(ask(m));
-      starting = true;
-    } else {
-      // “排队中”只在它真的正忙着别的轮时写（老板 2026-12-06）；等下次开工、它又没在忙的是“未读”
-      const note = d.state === 'needsReconciliation' ? 'unconfirmed' : (d.state === 'nextRound' || pending) && busy ? 'afterRound' : d.state === 'nextRound' ? 'unread' : pending ? 'waitStart' : undefined;
-      queued.push(ask(m, note));
-    }
-  }
-  // 引擎处理完的信（mailState: processed、deliveries: []）不再出现在 deliveryStatus.messages 里：
-  // 优先按轮次里的 intervention 证据挂回对应轮次，否则按引擎给的 createdPosition 排进对应轮次或轮次之后，一条不丢
-  const roundByIntervention = new Map<string, { roundId: string; rank: number; roundIdx: number }>();
-  allRounds.forEach((r, roundIdx) => {
-    for (const i of r.items) {
-      if (i.activity.kind !== 'intervention') continue;
-      const info = deliveredInfo(i.body);
-      if (!info) continue;
-      const rank = interventionRank(info.state);
-      const prev = roundByIntervention.get(info.messageId);
-      if (!prev || rank > prev.rank || (rank === prev.rank && roundIdx > prev.roundIdx)) {
-        roundByIntervention.set(info.messageId, { roundId: r.round.roundId, rank, roundIdx });
-      }
-    }
+      return { ...base, id: m.messageId, ...(delivery && { delivery }), ...(m.attachments?.length && { files: m.attachments.map(attachedFile) }) };
+    },
   });
-  const roundEndPos = (r: RoundActivityView): FactPosition | undefined => {
-    if (r.state === 'starting' || r.state === 'inRound') return INF_POS;
-    let max: FactPosition | undefined;
-    for (const i of r.items) {
-      const p = itemPos(i);
-      if (!max || comparePos(p, max) > 0) max = p;
-    }
-    return max;
-  };
-  const roundEnds = allRounds.map((r) => roundEndPos(r));
-  const processedIds = new Set([
-    ...(c.conversation.processed ?? []),
-    ...c.deliveries.processed.map((d) => d.messageId),
-    ...(c.elsewhere?.processed ?? []),
-  ]);
-  const pendingConvReceiptIds = new Set(
-    c.conversation.deliveries
-      .filter((d) => d.recipient.roleId === c.roleId && d.status !== 'consumed')
-      .map((d) => d.messageId),
-  );
-  const sendingIds = new Set((c.sending ?? []).map((p) => p.messageId));
-  const isIncoming = (m: Message): boolean => {
-    if (m.sender.kind === 'owner') return true;
-    if (m.sender.kind === 'role' && m.sender.subjectId !== c.roleId) {
-      return m.recipients.some((r) => r.roleId === c.roleId);
-    }
-    return false;
-  };
-  const unshown: Message[] = [...orphanConsumed];
-  const seenUnshown = new Set(orphanConsumed.map((m) => m.messageId));
-  for (const m of [...c.conversation.messages, ...(c.elsewhere?.messages ?? [])]) {
-    if (shown.has(m.messageId) || seenUnshown.has(m.messageId) || !isIncoming(m)) continue;
-    seenUnshown.add(m.messageId);
-    unshown.push(m);
+  for (const p of c.sending ?? []) {
+    if (messages.has('mail:' + p.messageId)) continue;
+    queued.push({ id: p.messageId, text: p.text, side: 'owner', from: '老板',
+      ...(p.failed && { delivery: 'failed' as const }), ...(p.failReason && { failReason: p.failReason }),
+      ...(p.files?.length && { files: p.files.map(pendingFile) }) });
   }
-  unshown.sort((a, b) => comparePos(messagePos(a), messagePos(b)));
-  const trailingProcessed: AskView[] = [];
-  for (const m of unshown) {
-    shown.add(m.messageId);
-    const isInFlight = !processedIds.has(m.messageId) && (pendingConvReceiptIds.has(m.messageId) || sendingIds.has(m.messageId));
-    if (isInFlight) {
-      if (opening) {
-        into(opening, ask(m));
-      } else if (inject) {
-        into(inject, ask(m, 'inject'));
-      } else if (attempt === 'starting' || (!busy && ready)) {
-        queued.push(ask(m));
-        starting = true;
-      } else {
-        queued.push(ask(m, busy ? 'afterRound' : 'waitStart'));
-      }
-      continue;
-    }
-    const matched = roundByIntervention.get(m.messageId);
-    if (matched) {
-      into(matched.roundId, ask(m));
-      continue;
-    }
-    const pos = messagePos(m);
-    // 按引擎 createdPosition 挂进第一个结束位置不早于它的轮次；
-    // 若这封信早于 readRounds 读回的最早一轮（readRounds 只取最近 20 轮）且没有更早的 roundReply，
-    // 会挂进最早那一轮的开头，展示顺序仍严格排在最前，不受影响
-    const targetIdx = roundEnds.findIndex((end) => end !== undefined && comparePos(pos, end) <= 0);
-    if (targetIdx >= 0) {
-      into(allRounds[targetIdx]!.round.roundId, ask(m));
-    } else {
-      trailingProcessed.push(ask(m));
-    }
-  }
-  // 先显示、后确认：刚发出去、引擎数据里还没出来的话排在最后（id 就是 messageId，进了引擎数据气泡不重挂），不写状态；
-  // 岗位空闲时它就是开下一轮的那句，“思考中”同时出来。回执报错的写“未发送”
-  const waiting = (c.sending ?? []).filter((p) => !shown.has(p.messageId));
-  for (const p of waiting) {
-    const a: AskView = {
-      id: p.messageId,
-      text: p.text,
-      side: 'owner',
-      ...(p.failed ? { delivery: 'failed' as const } : {}),
-      ...(p.failReason ? { failReason: p.failReason } : {}),
-      ...(p.files?.length ? { files: p.files.map(pendingFile) } : {}),
-    };
-    // 岗位正跑着一轮时先显示的话也放进这一轮（模型还没动手就算开轮那批、不写；动过手就是插话、写“待插入”），引擎数据出来后位置不变
-    if (p.failed) queued.push(a);
-    else if (opening) into(opening, a);
-    else if (inject) into(inject, { ...a, delivery: 'inject' });
-    else queued.push(a);
-  }
-  if (!busy && !opening && waiting.some((p) => !p.failed)) starting = true;
-  const cardsByRound = new Map<string, CardView[]>();
-  const items = inboxItems(w);
-  // 岗位找老板（inbox.ask / inbox.requestMaterial）是在哪一轮问的：调用的入参里带着这件事的 itemId
-  const askedIn = new Map(allRounds.flatMap((r) => r.items.flatMap((i) => (asksOwner(i) ? [[asksOwner(i)!, r.round.roundId] as const] : []))));
-  for (const i of items) {
-    if (i.sourceRole.roleId !== c.roleId) continue;
-    const card = i.kind === 'approval' ? w.approvals.get(i.itemId) : undefined;
-    // 批准类按卡上记的轮；别的事处理完了（老板答了、岗位撤了）留在问它的那一轮里，不然一答就整张不见、只剩老板那句回答（老板 2026-12-08：“卡没有了”）。
-    // 还没处理的照旧接在消息流最后（asks）
-    // 请求权限卡带着它问的是哪一轮（permissionRequest.round）；没带的旧条目按那次工具调用所在的轮放（卡的 sourceId 就是那次调用的记录）
-    const askedRound =
-      i.permissionRequest?.round.roundId ??
-      (i.kind === permissionAsk ? allRounds.find((r) => r.items.some((x) => x.sourceId === i.sourceId))?.round.roundId : undefined) ??
-      askedIn.get(i.itemId);
-    const roundId = card?.round?.roundId ?? (i.status === 'resolved' && i.kind !== 'approval' && !notice(i.kind) ? askedRound : undefined);
-    if (!roundId) continue;
-    cardsByRound.set(roundId, [...(cardsByRound.get(roundId) ?? []), cardView(w, i, card)]);
-  }
-  const mine = items.filter((i) => i.status === 'open' && i.sourceRole.roleId === c.roleId);
-  const asks = mine.filter((i) => i.kind !== 'approval' && !notice(i.kind)).map((i) => cardView(w, i));
-  const reminders = openSystemReminders(w).filter((r) => isRoleSystemKind(r.kind) && r.roleId === c.roleId);
-  const isWorker = w.workers.workers.some((x) => x.worker.role.roleId === c.roleId);
-  const correcting = c.correcting ? allRounds.flatMap((r) => r.items).find((i) => i.sourceId === c.correcting)?.body : undefined;
-  const roundViews: RoundView[] = allRounds.map((all) => {
-    const r = own(all);
-    const sub = analyzeSubagents(all);
-    const said = repliesOf(w, r, sub.echo);
-    const work = workView(w, r, all, sub);
-    // 正在说的这段和刚说给老板的那段是同一番话（见 retold）：不再出一段；没说完的按那段同样长的开头比。那段之后做过实际的事就不比（子代理过程回声不算做过事）
-    const latest = r.items.findLast((i) => said.has(i.sourceId) || (isWork(i) && !sub.echo(i)));
-    const shownReply = latest && said.get(latest.sourceId);
-    const before = shownReply && !shownReply.to ? shownReply.text : undefined;
-    const draft = drafts[r.round.roundId];
-    const retelling = draft !== undefined && before !== undefined && (before.startsWith(draft) || retold(draft, before.slice(0, draft.length)));
-    return {
-      id: r.round.roundId,
-      segments: segmentsOf(
-        w,
-        r,
-        asksByRound.get(r.round.roundId) ?? [],
-        (a) => {
-          const m = byId.get(a.id);
-          return m ? messagePos(m) : INF_POS;
-        },
-        said,
-        all,
-        work,
-        itemPos,
-      ),
-      asks: asksByRound.get(r.round.roundId) ?? [],
-      work,
-      changes: changesOf(all),
-      live: r.state === 'starting' || r.state === 'inRound',
-      reply: [...said.values()],
-      ...(draft !== undefined && !retelling ? { draft } : {}),
-      cards: cardsByRound.get(r.round.roundId) ?? [],
-      ...(r.state === 'terminated' || r.state === 'needsReconciliation' ? { end: r.state } : {}),
-      unavailable: r.unavailable.length,
-      acted: acted.has(r.round.roundId),
-    };
-  })
-    // 什么都没留下的轮不画（老板 2026-12-09：“上头那么多，下头还有一截”）：Antigravity 的 Worker 一启动就崩，开了 11 轮都是空的，
-    // 每轮一块零高的区块加一道间距，唯一那句话被顶到半中间。没在跑、没有话、没做事、没说话、没有卡、没改文件、也不是中止或待核对的，就是空轮
-    .filter((r) => r.live || r.asks.length > 0 || r.work.length > 0 || r.reply.length > 0 || r.draft !== undefined || r.cards.length > 0 || r.changes.length > 0 || r.end !== undefined);
-  if (trailingProcessed.length > 0) {
-    roundViews.push({
-      id: `messages:${trailingProcessed[0]!.id}`,
-      segments: [{ asks: trailingProcessed, flow: [], work: [], reply: [] }],
-      asks: trailingProcessed,
-      work: [],
-      changes: [],
-      live: false,
-      reply: [],
-      cards: [],
-      unavailable: 0,
-      acted: false,
-    });
-  }
+  const starting = !rounds.some(r => r.live) && (!busy || attempt === 'starting') && ready && queued.some(a => !a.delivery && a.side === 'owner');
+  const reminders = openSystemReminders(w).filter(r => isRoleSystemKind(r.kind) && r.roleId === c.roleId);
+  const isWorker = w.workers.workers.some(x => x.worker.role.roleId === c.roleId);
+  const correcting = c.correcting ? [...index.values()].flatMap(r => r.items).find(i => i.sourceId === c.correcting)?.body : undefined;
   return {
     roleId: c.roleId,
-    ...(c.loading ? { loading: true } : {}),
-    role: { name: roleName(w, c.roleId), status: agentStatus(w.occupancy.get(c.roleId)) },
-    busy,
-    rounds: roundViews,
-    queued,
-    starting,
+    ...(position.nextCursor && { cursor: position.nextCursor }),
+    ...(c.paged && { paged: true }),
+    ...(c.paging && { paging: true }),
+    ...(c.loading && { loading: true }),
+    role: { name: roleName(w, c.roleId), status },
+    busy, rounds, queued, starting,
     ...(correcting ? { correcting } : {}),
     asks,
     reminders,
@@ -2096,7 +1689,7 @@ export interface AssignmentDetailView {
 export function assignmentView(w: World): AssignmentDetailView {
   const a = w.assignment;
   if (!a) return { none: true, claimant: '', brief: '', deliveries: [], targets: [] };
-  const origin = w.chat.conversation.messages.find((m) => m.messageId === a.assignment.origin.messageId);
+  const origin = w.chat.timeline.entries.find(e => (e.kind === 'message' || e.kind === 'action') && e.value.messageId === a.assignment.origin.messageId);
   const assignee = a.state?.assignee?.roleId ?? a.claim?.claimant.role.roleId;
   const status = a.state?.status ?? (a.claim ? 'claimed' : 'offered');
   return {
@@ -2111,7 +1704,7 @@ export function assignmentView(w: World): AssignmentDetailView {
         const name = o.values.displayName ?? o.subject.id;
         return { id: o.subject.id, name: business ? `${business} · ${name}` : name };
       }),
-    brief: origin?.body ?? '',
+    brief: origin && 'value' in origin ? origin.value.body : '',
     deliveries: a.deliveries.map((d) => ({
       id: d.delivery.deliveryId,
       text: d.message?.body ?? '',

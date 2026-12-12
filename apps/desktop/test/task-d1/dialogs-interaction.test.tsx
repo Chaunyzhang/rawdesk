@@ -367,9 +367,7 @@ it('SpawnDialog defaults to initiator settings.defaultHelperRoleId within own or
     approvals: new Map(),
     chat: {
       roleId: 'ecom-pm',
-      conversation: { messages: [], deliveries: [], position: position('c') },
-      deliveries: { messages: [], corrections: [], processed: [], position: position('d') },
-      rounds: { rounds: [], position: position('r') },
+      timeline: { entries: [], position: position('r') },
     },
     rules: { version: 1, rules: [] },
     grants: { grants: [], position: position('g') },

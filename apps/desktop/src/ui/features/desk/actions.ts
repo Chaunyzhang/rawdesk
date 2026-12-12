@@ -49,6 +49,7 @@ export interface Actions {
   /** conversation.send：对当前对话说话；Agent 在干活时就是插话。files 是输入框下托盘里的文件，发送时先传给引擎 */
   send(text: string, files?: readonly PendingFile[]): void;
   /** 重发一句没发出去的话（气泡下写“未发送”的那句）：同一个 commandId，引擎按重复命令处理，不会发两遍 */
+  earlier(): void;
   resend(messageId: string): void;
   /** occupancy.interrupt：打断当前对话这一轮 */
   interrupt(): void;

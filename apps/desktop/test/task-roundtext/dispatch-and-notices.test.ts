@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import type { RoundActivityItem, RoundActivityView } from '@rawdesk/contracts/original';
 import type { SystemMessage } from '@rawdesk/contracts/owner';
 import type { AssignmentView } from '@rawdesk/contracts/work';
-import { item, message, roundRef, worlds } from '../../src/ui/features/desk/fixtures.js';
+import { sampleTimeline, item, message, roundRef, worlds } from '../../src/ui/features/desk/fixtures.js';
 import type { World } from '../../src/ui/features/desk/fixtures.js';
 import { dispatchedIn } from '../../src/ui/features/desk/dispatch.js';
 import { isSystemMessageOpen } from '../../src/ui/features/desk/system-item.js';
@@ -39,7 +39,7 @@ const assignment = (assignmentId: string, more: Partial<AssignmentView> = {}): A
 const withRound = (items: RoundActivityItem[], extra: Partial<World> = {}): World => ({
   ...base,
   ...extra,
-  chat: { ...base.chat, rounds: { ...base.chat.rounds, rounds: [{ round: ref, state: 'released', items, unavailable: [] } as RoundActivityView] } },
+  chat: { ...base.chat, timeline: sampleTimeline([{ round: ref, state: 'released', items, unavailable: [] }]) },
 });
 const work = (w: World) => chatView(w).rounds.find((r) => r.id === ref.roundId)!.work;
 
@@ -135,6 +135,7 @@ it('keeps an answered question in the round that asked it, and an open one at th
     ...(status === 'resolved' ? { responses: [{ kind: 'decision' as const, option: '归档' } as unknown as NonNullable<World['inbox']['items'][number]['responses']>[number]] } : {}),
   });
   const w = withRound([ask('q-1'), ask('q-2')], { inbox: { ...base.inbox, items: [question('q-1', 'resolved'), question('q-2', 'open')] } });
+  for (const value of w.inbox.items) w.chat.timeline.entries.push({ kind: 'card', commitSequence: 4, value: { ...value, round: ref } });
   const chat = chatView(w);
   const round = chat.rounds.find((r) => r.id === ref.roundId)!;
   expect(round.cards.map((c) => [c.id, c.status, c.answer])).toEqual([['q-1', 'resolved', '归档']]);
@@ -149,9 +150,7 @@ it('keeps the thinking dots under a message the engine just took while the role 
     agents: new Map([[roleId, agent]]),
     chat: {
       ...base.chat,
-      rounds: { ...base.chat.rounds, rounds: [] },
-      conversation: { ...base.chat.conversation, messages: [sent] },
-      deliveries: { ...base.chat.deliveries, messages: [{ message: { role: leader.address, conversationId: `owner/${roleId}`, messageId: 'm-new' }, commandId: 'c', state: 'queued' }] },
+      timeline: { ...base.chat.timeline, entries: [{ kind: 'message', commitSequence: 1, value: sent, status: 'pending' }] },
     },
   });
   const ready = chatView(idle('explicit'));

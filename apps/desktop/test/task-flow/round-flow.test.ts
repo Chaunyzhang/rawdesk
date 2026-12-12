@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { RoundActivityItem, RoundActivityView } from '@rawdesk/contracts/original';
-import { item, roundRef, worlds } from '../../src/ui/features/desk/fixtures.js';
+import { sampleTimeline, item, roundRef, worlds } from '../../src/ui/features/desk/fixtures.js';
 import type { World } from '../../src/ui/features/desk/fixtures.js';
 import { chatView, workSummary } from '../../src/ui/features/desk/view.js';
 
@@ -14,8 +14,7 @@ const withRound = (items: RoundActivityItem[], state: RoundActivityView['state']
   ...base,
   chat: {
     ...base.chat,
-    rounds: { ...base.chat.rounds, rounds: [{ round: ref, state, items, unavailable: [] }] },
-    ...(draft !== undefined ? { drafts: { [ref.roundId]: draft } } : {}),
+    timeline: sampleTimeline([{ round: ref, state, items, unavailable: [] }], draft),
   },
 });
 const roundOf = (w: World) => chatView(w).rounds.find((r) => r.id === ref.roundId)!;
@@ -107,7 +106,7 @@ it('lists the files the round changed, with lines added and removed', () => {
 it('keeps the speech being written after the latest group, and nothing changed means no file list', () => {
   const items = [bash('ls', 'c1'), at('speech', '先看一下。', { speechSource: 'action' }), bash('pwd', 'c2')];
   const round = roundOf(withRound(items, 'inRound', '看完了，'));
-  expect(round.segments.at(-1)!.flow.map((p) => p.kind)).toEqual(['work', 'reply', 'work']);
+  expect(round.segments.at(-1)!.flow.map((p) => p.kind)).toEqual(['work', 'reply', 'work', 'reply']);
   expect(round.draft).toBe('看完了，');
   expect(round.changes).toEqual([]);
 });

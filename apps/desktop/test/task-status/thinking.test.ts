@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { RoundActivityItem, RoundActivityView } from '@rawdesk/contracts/original';
-import { item, roundRef, worlds } from '../../src/ui/features/desk/fixtures.js';
+import { sampleTimeline, item, roundRef, worlds } from '../../src/ui/features/desk/fixtures.js';
 import type { World } from '../../src/ui/features/desk/fixtures.js';
 import { chatView, roundStatus, workSummary } from '../../src/ui/features/desk/view.js';
 
@@ -13,7 +13,7 @@ const at = (kind: string, body: string, extra: Record<string, unknown> = {}) =>
   item(ref, n++, kind as RoundActivityItem['activity']['kind'], body, extra as Partial<RoundActivityItem['activity']>);
 const withRound = (items: RoundActivityItem[], state: RoundActivityView['state'] = 'released'): World => ({
   ...base,
-  chat: { ...base.chat, rounds: { ...base.chat.rounds, rounds: [{ round: ref, state, items, unavailable: [] }] } },
+  chat: { ...base.chat, timeline: sampleTimeline([{ round: ref, state, items, unavailable: [] }]) },
 });
 const roundOf = (w: World) => chatView(w).rounds.find((r) => r.id === ref.roundId)!;
 const think = (body: string, durationMs?: number) => at('thinking', body, durationMs === undefined ? {} : { durationMs });

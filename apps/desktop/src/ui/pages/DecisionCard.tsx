@@ -189,7 +189,8 @@ export function DecisionCard({ card, detail }: { card: CardView; detail?: boolea
   };
   /** 非批准的事在抽屉里直接写回答（Spec §3 找老板的事 · 抽屉里回答） */
   // Agent 问能不能执行某一步（choiceOnly）：只在卡上选允许或拒绝，不另写回复
-  const write = detail && !a && card.status === 'open' && card.answerable && !card.choiceOnly;
+  const [writing, setWriting] = useState(false);
+  const write = (detail || writing) && !a && card.status === 'open' && card.answerable && !card.choiceOnly;
   /** 能回的才有“自己回复…”；引擎发的提醒（execution.*、runtime.*）回不了，卡底不出“去对话”，一个回答都没有时整排不出 */
   const reply = !!a || (!!card.answerable && !card.choiceOnly);
   const head = detail ? (
@@ -255,8 +256,9 @@ export function DecisionCard({ card, detail }: { card: CardView; detail?: boolea
       )}
       {card.status === 'resolved' && !a ? (
         <div className={styles['outcome']}>
-          <Text tone="secondary">已处理</Text>
-          {card.answer && <Text tone="tertiary" truncate>· {card.answer}</Text>}
+          <Text tone="secondary">{card.outcome ?? '已处理'}</Text>
+          {card.withdrawalReason && <Text tone="tertiary">· {card.withdrawalReason}</Text>}
+          {card.answer && (detail || !card.answeredByMail) && <Text tone="tertiary" truncate>· {card.answer}</Text>}
         </div>
       ) : a && !pending ? (
         <div className={styles['outcome']}>
@@ -282,12 +284,19 @@ export function DecisionCard({ card, detail }: { card: CardView; detail?: boolea
               </Button>
             </span>
           )}
+          {card.skippable && (
+            <span data-ui-item="">
+              <Button block variant="option" onClick={() => act?.engine({ kind: 'item.skip', itemId: card.id })}>
+                <Choice><Text role="secondary" tone="tertiary">跳过</Text></Choice>
+              </Button>
+            </span>
+          )}
           {write ? (
             <span data-ui-item="" className={styles['write']}>
               <TextArea label="写回答" value={body} rows={3} placeholder="直接写回答，发给它" onChange={(e) => setBody(e.target.value)} />
               <span className={styles['send']}>
-                <Button size="sm" onClick={() => act?.reply(card.roleId)}>
-                  去对话
+                <Button size="sm" onClick={() => card.skippable && !detail ? setWriting(!writing) : act?.reply(card.roleId)}>
+                  {detail ? '去对话' : '取消'}
                 </Button>
                 <Button size="sm" variant="primary" disabled={!body.trim()} onClick={() => act?.engine({ kind: 'item.answer', itemId: card.id, body: body.trim() })}>
                   发送
@@ -297,7 +306,7 @@ export function DecisionCard({ card, detail }: { card: CardView; detail?: boolea
           ) : (
             reply && (
               <span data-ui-item="">
-                <Button block variant="option" onClick={() => act?.reply(card.roleId)}>
+                <Button block variant="option" onClick={() => card.skippable && !detail ? setWriting(!writing) : act?.reply(card.roleId)}>
                   <Choice mark={marks[answers.length]}>
                     <Text role="secondary" tone="tertiary">自己回复…</Text>
                   </Choice>

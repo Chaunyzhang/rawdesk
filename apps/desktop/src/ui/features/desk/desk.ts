@@ -42,6 +42,7 @@ export function deskActions(): Actions {
     // 进业务开业务页（关掉开着的设置）；返回首页时主区跟着换成这个业务的业务页（见 levels.ts 的 entering）
     enter: (level) => d.go({ ...entering(d.route, level), ...(level !== undefined ? closed : {}) }),
     send: (text, files) => void (d instanceof RealDesk ? d.send(d.route.roleId, text, undefined, files) : d.send(d.route.roleId, text, files)),
+    earlier: () => { if (d instanceof RealDesk) void d.earlier(d.route.roleId); },
     // 模拟引擎发话是同步的、不会失败，只有真引擎有要重发的
     resend: (messageId) => {
       if (d instanceof RealDesk) void d.resend(d.route.roleId, messageId);

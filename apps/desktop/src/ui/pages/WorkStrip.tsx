@@ -1,4 +1,4 @@
-import { ArrowUpRight, Bot, Brain, ChevronRight, CircleAlert, FileText, FilePen, FilePlus, Search, SquareTerminal, Timer, Wrench, type LucideIcon } from 'lucide-react';
+import { ArrowUpRight, Bot, Brain, ChevronRight, CircleAlert, FileText, FilePen, FilePlus, Search, SquareTerminal, Send, Timer, Wrench, type LucideIcon } from 'lucide-react';
 import { useState } from 'react';
 import { Button, Icon, Markdown, Surface, Text } from '../shared/ui/index.js';
 import { useActions, workSummary, type FileChangeView, type SubagentRecord, type WorkKind, type WorkView } from '../features/desk/index.js';
@@ -6,6 +6,7 @@ import styles from './WorkStrip.module.css';
 
 /** 一件事的种类 → 图标（种类来自接口的 ActivityDetail.kind，见 data/view.ts） */
 const icons: Record<WorkKind, LucideIcon> = {
+  send: Send,
   command: SquareTerminal,
   read: FileText,
   write: FilePlus,
@@ -21,19 +22,18 @@ const icons: Record<WorkKind, LucideIcon> = {
  * Agent 发的内容不加框也不加底色，直接落在底布上（§7 方案 C）。
  * Agent 连着做的一组事（工具调用、命令、读写改文件、子代理、后台任务）：一轮里做事和说话按先后交替，一组一条（view.ts 的 FlowPart，照 Claude 桌面端，老板 2026-12-08）。
  * 标题按种类数（workSummary）：做完是“已读取 2 个文件、运行 1 个命令”，正在做是“正在……”。点标题原地展开 / 收起，箭头跟着转；
- * 正在做的那组默认展开，做完（后面说了话或这轮结束）自动收起只剩一行，老板点过就按老板的（老板 2026-12-04）。出错的那件图标变红；还没出结果的那件右边是它的最新进度。
+ * 过程默认折叠。出错的那件图标变红；还没出结果的那件右边是它的最新进度。
  * 派单那一件右边是这单现在的样子（待领取 / 等待连接 Agent / 进行中 / 已交货 / 已撤回），等待连接 Agent 用提醒色。
  * 派单那一件读到了接单的岗位就能点，点一下打开它的对话（行尾一个斜箭头）；交给子代理那一件有记录就能点，原地展开它的只读记录（老板 2026-12-08）。
  * 接口里没有每件事的时间，这里不显示耗时（Spec §3 接口缺）。
  */
 export function WorkStrip({ work, live }: { work: WorkView[]; live?: boolean }) {
-  const [chosen, setChosen] = useState<boolean>();
-  const open = chosen ?? live === true;
+  const [open, setOpen] = useState(false);
   if (work.length === 0) return null;
   return (
     <div className={open ? `${styles['strip']} ${styles['open']}` : styles['strip']} data-ui-slot="">
       <div className={styles['head']}>
-        <Button variant="ghost" size="sm" icon={ChevronRight} aria-expanded={open} onClick={() => setChosen(!open)}>
+        <Button variant="ghost" size="sm" icon={ChevronRight} aria-expanded={open} onClick={() => setOpen(!open)}>
           {live ? '正在' : '已'}{workSummary(work)}
         </Button>
       </div>
@@ -61,6 +61,7 @@ function Item({ w }: { w: WorkView }) {
           <Text role="caption" tone="tertiary" truncate>{w.progress}</Text>
         </span>
       )}
+      {w.askStatus && <Text role="caption" tone="tertiary">{w.askStatus}</Text>}
       {w.dispatch && (
         <span className={styles['status']}>
           <Text role="caption" tone={w.dispatch.state === 'waiting' ? 'warning' : 'tertiary'}>{w.dispatch.text}</Text>
@@ -69,7 +70,7 @@ function Item({ w }: { w: WorkView }) {
     </>
   );
   const to = w.roleId;
-  if (to)
+  if (to && !w.original)
     return (
       <button type="button" className={`${styles['item']} ${styles['link']}`} data-ui-item="" title="打开对话" onClick={() => act?.open(to)}>
         {line}
@@ -77,7 +78,7 @@ function Item({ w }: { w: WorkView }) {
       </button>
     );
   // 思考那一件给了内容：点开原地看（照 Claude 桌面端的 Thought for 8s），和子代理记录一样排
-  if (w.thought)
+  if (w.thought || w.original)
     return (
       <>
         <button type="button" className={`${styles['item']} ${styles['link']}`} data-ui-item="" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -89,7 +90,8 @@ function Item({ w }: { w: WorkView }) {
         {open && (
           <div className={styles['record']}>
             <div className={styles['said']}>
-              <Markdown>{w.thought}</Markdown>
+              {to && <Button variant="ghost" size="sm" icon={ArrowUpRight} onClick={() => act?.open(to)}>打开对话</Button>}
+              <Markdown>{w.original ?? w.thought ?? ''}</Markdown>
             </div>
           </div>
         )}

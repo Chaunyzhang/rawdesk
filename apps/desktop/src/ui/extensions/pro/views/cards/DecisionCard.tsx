@@ -67,7 +67,8 @@ export function DecisionCard({ card, detail }: { card: CardView; detail?: boolea
     else act?.option(card.id, text);
   };
   // Agent 问能不能执行某一步（choiceOnly）：只在卡上选允许或拒绝，不另写回复
-  const write = detail && !a && card.status === 'open' && card.answerable && !card.choiceOnly;
+  const [writing, setWriting] = useState(false);
+  const write = (detail || writing) && !a && card.status === 'open' && card.answerable && !card.choiceOnly;
   // 正文就是汇报；批准类没写汇报时用要批准的是什么顶上
   const report = card.report.trim() || subjectOf(card);
   return (
@@ -96,10 +97,11 @@ export function DecisionCard({ card, detail }: { card: CardView; detail?: boolea
         )}
       </div>
       {card.status === 'resolved' && !a ? (
-        // 答过的：对话里不再写，老板那句回答就在下面（选项收掉，和常见聊天里的快捷回复一样）；抽屉里写一行选了什么
-        detail || !card.answer ? (
+        // 答过的：仅在时间线里有对应来信时省略答案，抽屉保留
+        detail || !card.answeredByMail ? (
           <div className={styles['outcome']}>
-            {card.answer ? '已回答' : '已处理'}
+            {card.outcome ?? (card.answer ? '已回答' : '已处理')}
+            {card.withdrawalReason && <span>· {card.withdrawalReason}</span>}
             {card.answer && <span>· {card.answer}</span>}
           </div>
         ) : null
@@ -123,12 +125,18 @@ export function DecisionCard({ card, detail }: { card: CardView; detail?: boolea
               <span className={styles['words']}>其余 {more} 项</span>
             </button>
           )}
+          {card.skippable && (
+            <button type="button" className={styles['answer']} data-quiet="" onClick={() => act?.engine({ kind: 'item.skip', itemId: card.id })}>
+              <span className={styles['mark']} />
+              <span className={styles['words']}>跳过</span>
+            </button>
+          )}
           <AnimatePresence initial={false}>
             {write ? (
               <motion.div className={styles['write']} initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto', transition: settle }}>
                 <TextArea aria-label="回复" value={body} rows={3} placeholder="输入回复" onChange={(e) => setBody(e.target.value)} />
                 <span className={styles['send']}>
-                  <Button onClick={() => act?.reply(card.roleId)}>打开对话</Button>
+                  <Button onClick={() => card.skippable && !detail ? setWriting(!writing) : act?.reply(card.roleId)}>{detail ? '打开对话' : '取消'}</Button>
                   <Button variant="primary" disabled={!body.trim()} onClick={() => act?.engine({ kind: 'item.answer', itemId: card.id, body: body.trim() })}>
                     发送
                   </Button>
@@ -137,7 +145,7 @@ export function DecisionCard({ card, detail }: { card: CardView; detail?: boolea
             ) : (
               // 只有能回的卡才有“回复…”；系统提醒（缺账号、运行出错这类）回不了，不摆“打开对话”
               (a || (card.answerable && !card.choiceOnly)) && (
-                <button type="button" className={styles['answer']} data-quiet="" onClick={() => act?.reply(card.roleId)}>
+                <button type="button" className={styles['answer']} data-quiet="" onClick={() => card.skippable && !detail ? setWriting(!writing) : act?.reply(card.roleId)}>
                   <span className={styles['mark']}>{marks[answers.length]}</span>
                   <span className={styles['words']}>回复…</span>
                 </button>

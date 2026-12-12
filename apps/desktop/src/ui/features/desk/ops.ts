@@ -97,6 +97,7 @@ export type EngineOp =
   | { kind: 'assignment.transfer'; assignmentId: string; toRoleId: string; reason: string }
   | { kind: 'assignment.rework'; assignmentId: string; body: string }
   // 找老板的事
+  | { kind: 'item.skip'; itemId: string }
   | { kind: 'item.answer'; itemId: string; option?: string; body?: string }
   // 用量
   /** 钱的上限是百万分之一货币单位；账号窗口是万分比 */

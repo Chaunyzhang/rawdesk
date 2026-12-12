@@ -1,7 +1,7 @@
 import { AnimatePresence, motion } from 'motion/react';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent } from 'react';
 import { ArrowDown, CircleSlash, FileText } from 'lucide-react';
-import { deliveryHint, roundStatus, startingStatus, useActions, type AskFile, type AskView, type FlowPart, type ReplyView, type AssignmentDetailView, type ChatView, type RolePanelView, type RoundView, type SidebarView } from '../../../../features/desk/index.js';
+import { deliveryHint, roundStatus, startingStatus, useActions, type AskFile, type AskView, type AssignmentDetailView, type ChatView, type RolePanelView, type RoundView, type SidebarView } from '../../../../features/desk/index.js';
 import { carriesFiles, openAttachment, releasePending, sizeText, takeFiles, usePicture, type PendingFile } from '../../../../shared/api/index.js';
 import { useAppearance } from '../../../../shared/appearance/index.js';
 import { Copier } from '../../ui/Copier.js';
@@ -14,7 +14,7 @@ import { blow as blowing, fade, settle } from '../../ui/springs.js';
 import { DecisionCard } from '../cards/DecisionCard.js';
 import { Composer } from './Composer.js';
 import { AssignmentPanel, RolePanel } from './DockPanels.js';
-import { FileChanges, WorkNote, sendOf, type Step } from './WorkNote.js';
+import { FileChanges, WorkNote } from './WorkNote.js';
 import { NoticeBanner } from '../notices/Notices.js';
 import { AgentGate, gateOf, harnessOf, isGate } from './AgentGate.js';
 import styles from './Chat.module.css';
@@ -203,38 +203,15 @@ function Reply({ md, live, tools = true }: { md: string; live: boolean; tools?: 
   );
 }
 
-/** Pro 画的一块：做的事一组（发给别的岗位的话也算一件，见 WorkNote 的 sendOf），或说给老板的一段话 */
-type Block = { kind: 'steps'; steps: Step[] } | { kind: 'said'; reply: ReplyView };
-
-/**
- * 一段里按先后排的几块（数据层的 FlowPart，照 Claude 桌面端，老板 2026-12-08：“阶段性地显示上面两个命令，然后又干嘛，再回复一句，下面再几个命令”）：
- * 连着做的事一组，说一段话，再一组……；传话进过程记录，和挨着的事并成同一组
- */
-function blocksOf(flow: FlowPart[]): Block[] {
-  const out: Block[] = [];
-  for (const p of flow) {
-    if (p.kind === 'reply' && !p.reply.to) {
-      out.push({ kind: 'said', reply: p.reply });
-      continue;
-    }
-    const steps = p.kind === 'work' ? p.work : p.reply.to ? [sendOf({ ...p.reply, to: p.reply.to })] : [];
-    const tail = out.at(-1);
-    if (tail?.kind === 'steps') tail.steps.push(...steps);
-    else out.push({ kind: 'steps', steps: [...steps] });
-  }
-  return out;
-}
-
 function Round({ round, name, opened, status }: { round: RoundView; name: string; opened: ReadonlySet<string>; status: string | undefined }) {
   // 正在说的那段接在“最后一段有做的事或说的话的那段”后面；后面只剩等着插进去的话时，draft 排在它们前面
-  const found = round.segments.findLastIndex((p) => p.flow.length > 0);
-  const last = found < 0 ? 0 : found;
+  const last = round.segments.length - 1;
   return (
     <section className={styles['round']}>
       {/* 按时间分段（数据层的 RoundView.segments，和基础版同一套）：这段的话 → Agent（做的事、说的话按先后交替）；轮里后插的话落在它送进这一轮的那一刻，进轮时不跳 */}
       {round.segments.map((part, k) => {
         // 正在说的那段排在最后、同一个序号：说完时就是同一块换成整段，不重挂、高度不跳
-        const blocks = blocksOf(k === last && round.draft !== undefined ? [...part.flow, { kind: 'reply', reply: { id: 'draft', text: round.draft } }] : part.flow);
+        const blocks = part.flow;
         // 这轮开着、模型没在说话时，正在做、正在说的那一段最后接一行它在干什么（数据层 roundStatus）
         const thinking = k === last ? status : undefined;
         return (
@@ -247,10 +224,10 @@ function Round({ round, name, opened, status }: { round: RoundView; name: string
                 <div className={styles['agentBody']} aria-label={name}>
                   {/* 正在做的是这轮还开着时最后那一组：后面说了话就算做完，自动收起 */}
                   {blocks.map((b, j) =>
-                    b.kind === 'steps' ? (
-                      <WorkNote key={j} work={b.steps} {...(round.live && k === last && j === blocks.length - 1 ? { live: true } : {})} />
+                    b.kind === 'work' ? (
+                      <WorkNote key={j} work={b.work} {...(round.live && k === last && j === blocks.length - 1 ? { live: true } : {})} />
                     ) : (
-                      <Reply key={j} md={b.reply.text} live={b.reply.id === 'draft'} tools={blocks[j + 1]?.kind !== 'steps'} />
+                      <Reply key={j} md={b.reply.text} live={!!b.reply.draft} tools={blocks[j + 1]?.kind !== 'work'} />
                     ),
                   )}
                   {thinking && <Thinking text={thinking} />}
@@ -289,14 +266,16 @@ export function ChatPage({ sidebar, chat, detail, role, focus }: { sidebar: Side
   // 打开这个对话时已经在的话：不算刚发的，不吹（换了岗位重新记）。还没读过时打开的，第一次读回来的那些也算打开时就在（不然整页的气泡一起吹、整列推一下）
   const ids = () => new Set([...chat.rounds.flatMap((r) => r.asks), ...chat.queued].map((a) => a.id));
   const who = chat.roleId ?? chat.role.name;
-  const [opened, setOpened] = useState(() => ({ role: who, loading: !!chat.loading, ids: ids() }));
-  if (opened.role !== who || (opened.loading && !chat.loading)) setOpened({ role: who, loading: !!chat.loading, ids: ids() });
-  // 挂了几屏：点“更早的 N 轮”多挂一屏，视野停在原来那一轮（记住离底多远，挂上去以后照这个距离放回去）
+  const [opened, setOpened] = useState(() => ({ role: who, loading: !!chat.loading, paging: !!chat.paging, ids: ids() }));
+  // 旧页前插带来的老板来信也属于历史，不能触发发送动画或追底。
+  if (opened.role !== who || (opened.loading && !chat.loading) || opened.paging !== !!chat.paging) setOpened({ role: who, loading: !!chat.loading, paging: !!chat.paging, ids: ids() });
+  const act = useActions();
   const [pages, setPages] = useState(1);
-  const shown = chat.rounds.slice(-roundWindow * pages);
-  const earlier = chat.rounds.length - shown.length;
+  const shown = chat.cursor || chat.paged ? chat.rounds : chat.rounds.slice(-roundWindow * pages);
+  const earlier = !!chat.cursor || shown.length < chat.rounds.length;
   const stream = useRef<HTMLDivElement>(null);
   const keep = useRef<number>(undefined);
+  const stick = useRef(true);
   // 拖进对话区（消息流或输入框）的文件交给输入框，放进附件托盘
   const intake = useRef<(files: readonly PendingFile[]) => void>(undefined);
   const dragging = (e: DragEvent) => {
@@ -315,13 +294,14 @@ export function ChatPage({ sidebar, chat, detail, role, focus }: { sidebar: Side
     const el = stream.current;
     if (el && keep.current !== undefined) el.scrollTop = el.scrollHeight - keep.current;
     keep.current = undefined;
-  }, [pages]);
+  }, [pages, chat.cursor]);
   const more = () => {
     const el = stream.current;
     if (el) keep.current = el.scrollHeight - el.scrollTop;
-    setPages(pages + 1);
+    stick.current = false;
+    if (chat.cursor) act?.earlier();
+    else setPages(pages + 1);
   };
-  const stick = useRef(true);
   const [away, setAway] = useState(false);
   // 岗位没连上 Agent：消息流中间出“未连接”卡（不再在页顶横幅里说同一件事）
   const gate = gateOf(chat, shown.length);
@@ -426,10 +406,10 @@ export function ChatPage({ sidebar, chat, detail, role, focus }: { sidebar: Side
           }}
         >
           <div ref={column} className={styles['column']}>
-            {earlier > 0 && (
+            {earlier && (
               <div className={styles['earlier']}>
-                <Button size="s" onClick={more}>
-                  显示更早的 {earlier} 轮
+                <Button size="s" disabled={!!chat.paging} onClick={more}>
+                  显示更早的消息
                 </Button>
               </div>
             )}
@@ -440,7 +420,7 @@ export function ChatPage({ sidebar, chat, detail, role, focus }: { sidebar: Side
               </div>
             )}
             {shown.map((round) => (
-              <Round key={round.id} round={round} name={chat.role.name} opened={opened.ids} status={roundStatus(round, chat.asks)} />
+              <Round key={round.key ?? round.id} round={round} name={chat.role.name} opened={opened.ids} status={roundStatus(round, chat.asks)} />
             ))}
             {chat.queued.length > 0 && (
               <section className={styles['round']}>
@@ -456,30 +436,32 @@ export function ChatPage({ sidebar, chat, detail, role, focus }: { sidebar: Side
               </section>
             )}
             {gate && <AgentGate kind={gate} chat={chat} harness={harnessOf(sidebar, chat.roleId)} />}
-            {cards.length > 0 && (
-              <section className={`${styles['round']} ${styles['asks']}`}>
-                {cards.map((card) => (
-                  <DecisionCard key={card.id} card={card} />
-                ))}
-              </section>
-            )}
           </div>
         </div>
-        <AnimatePresence>
-          {away && (
-            <motion.button
-              type="button"
-              className={styles['jump']}
-              initial={{ opacity: 0, y: 8, x: '-50%' }}
-              animate={{ opacity: 1, y: 0, x: '-50%' }}
-              exit={{ opacity: 0, y: 8, x: '-50%' }}
-              onClick={toBottom}
-            >
-              <ArrowDown size={13} strokeWidth={2} aria-hidden />
-              回到底部
-            </motion.button>
-          )}
-        </AnimatePresence>
+        <div className={styles['jumpAnchor']}>
+          <AnimatePresence>
+            {away && (
+              <motion.button
+                type="button"
+                className={styles['jump']}
+                initial={{ opacity: 0, y: 8, x: '-50%' }}
+                animate={{ opacity: 1, y: 0, x: '-50%' }}
+                exit={{ opacity: 0, y: 8, x: '-50%' }}
+                onClick={toBottom}
+              >
+                <ArrowDown size={13} strokeWidth={2} aria-hidden />
+                回到底部
+              </motion.button>
+            )}
+          </AnimatePresence>
+        </div>
+        {cards.length > 0 && (
+          <section className={`${styles['round']} ${styles['asks']}`}>
+            {cards.map((card) => (
+              <DecisionCard key={card.id} card={card} />
+            ))}
+          </section>
+        )}
         <Composer chat={chat} focus={focus} intakeRef={intake} />
       </div>
     </Shell>

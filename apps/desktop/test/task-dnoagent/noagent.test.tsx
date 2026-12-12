@@ -267,9 +267,7 @@ it('shows neither unconnected card nor model/no-Agent button for a temporary wor
   const emptyWorkerChat = {
     ...base.chat,
     roleId: workerId,
-    rounds: { ...base.chat.rounds, rounds: [] },
-    conversation: { ...base.chat.conversation, messages: [], deliveries: [] },
-    deliveries: { ...base.chat.deliveries, messages: [], corrections: [], processed: [] },
+    timeline: { ...base.chat.timeline, entries: [] },
   };
 
   // 情形一：引擎 agents.bindings 列出临时 Worker 且其自身 source 为 missing（父岗位已连 explicit Agent）
@@ -371,7 +369,7 @@ it('re-reads agents.bindings after saving role.agent in RealDesk so the unconnec
       command: applied,
     },
     rawdeskIntervention: { query: async () => ok({ messages: [], corrections: [], processed: [], position: position('d') }), command: applied },
-    rawdeskOriginals: { rounds: async () => ok({ rounds: [], position: position('r') }) },
+    rawdeskOriginals: { timeline: async () => ok({ entries: [], position: position('r') }) },
     rawdeskApproval: {
       approval: async () => ({ ok: false, error: { code: 'NOT_FOUND', retry: 'none', location: 'test', correlationId: '' } }),
       rules: async () => ok({ version: 1, rules: [] }),

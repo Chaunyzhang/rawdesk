@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import type { RoundActivityItem, RoundActivityView } from '@rawdesk/contracts/original';
 import type { SystemMessage } from '@rawdesk/contracts/owner';
 import type { AssignmentView } from '@rawdesk/contracts/work';
-import { item, occupancy, roundRef, worlds, type World } from '../../src/ui/features/desk/fixtures.js';
+import { sampleTimeline, item, occupancy, roundRef, worlds, type World } from '../../src/ui/features/desk/fixtures.js';
 import { dispatchReceiptsIn, dispatchedIn, isDispatch } from '../../src/ui/features/desk/dispatch.js';
 import { chatView, dispatchState, dispatchStatus } from '../../src/ui/features/desk/view.js';
 import { workText } from '../../src/ui/features/desk/work-text.js';
@@ -34,7 +34,7 @@ const makeAssignment = (assignmentId: string, more: Partial<AssignmentView> = {}
 const withRound = (items: RoundActivityItem[], extra: Partial<World> = {}): World => ({
   ...base,
   ...extra,
-  chat: { ...base.chat, rounds: { ...base.chat.rounds, rounds: [{ round: ref, state: 'inRound', items, unavailable: [] } as RoundActivityView] } },
+  chat: { ...base.chat, timeline: sampleTimeline([{ round: ref, state: 'inRound', items, unavailable: [] }]) },
 });
 
 const roundWork = (w: World) => chatView(w).rounds.find((r) => r.id === ref.roundId)!.work;
@@ -340,6 +340,7 @@ it('recognizes bare Codex and Antigravity RawDesk tool names, unwraps Codex item
 
   const resolvedQuestion = {
     itemId: 'q-cx-1',
+    round: ref,
     sourceId: 'q-cx-1',
     kind: 'decision',
     body: '确认发版？',
@@ -365,7 +366,7 @@ it('recognizes bare Codex and Antigravity RawDesk tool names, unwraps Codex item
     dispatch: { state: 'waiting', text: '限流中', reasonCode: 'rateLimited' },
     roleId: 'worker-codex',
   });
-  // Codex 裸名 inbox_ask 也能把已答卡片挂回原轮
+  // 已答卡按引擎轮号挂回原轮
   expect(round.cards.map((c) => [c.id, c.answer])).toEqual([['q-cx-1', '发版']]);
   expect(workText(codexAsk)).toBe('找老板');
 });

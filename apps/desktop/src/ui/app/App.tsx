@@ -42,6 +42,7 @@ const noopActions: Actions = {
   sidebar: () => {},
   enter: () => {},
   send: () => {},
+  earlier: () => {},
   resend: () => {},
   interrupt: () => {},
   approve: () => {},

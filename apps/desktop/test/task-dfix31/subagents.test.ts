@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { RoundActivityItem, RoundActivityView } from '@rawdesk/contracts/original';
-import { item, roundRef, worlds, type World } from '../../src/ui/features/desk/fixtures.js';
+import { sampleTimeline, item, roundRef, worlds, type World } from '../../src/ui/features/desk/fixtures.js';
 import { chatView } from '../../src/ui/features/desk/view.js';
 
 const base = worlds.typical;
@@ -19,11 +19,7 @@ const withRound = (
   ...base,
   chat: {
     ...base.chat,
-    rounds: {
-      ...base.chat.rounds,
-      rounds: [{ round: ref, state: opts.state ?? 'inRound', items, unavailable: [], ...(opts.latestProgress ? { latestProgress: opts.latestProgress } : {}) }],
-    },
-    ...(opts.draft !== undefined ? { drafts: { [ref.roundId]: opts.draft } } : {}),
+    timeline: sampleTimeline([{ round: ref, state: opts.state ?? 'inRound', items, unavailable: [], ...(opts.latestProgress ? { latestProgress: opts.latestProgress } : {}) }], opts.draft),
   },
 });
 
@@ -111,33 +107,6 @@ it('preserves nested grandchild subagent records, filters inner process echoes, 
     ['speech', '孙代理查到了 auth.ts 的逻辑。'],
     ['tool', `发消息给 ${leader.displayName}：同步进展`],
   ]);
-});
-
-it('does not let subagent process echoes break reply or streaming-draft retelling deduplication', () => {
-  const original = '老板，我已经查完登录链路，结论是没有读取任何本地凭据文件，全部走官方命令行登录流程。';
-  const retold = '老板，我已经查完登录链路了，结论是没有读取任何本地凭据文件，全部走官方命令行登录流程。';
-  const items = [
-    at('subagent', JSON.stringify({ description: '核查登录' }), { toolName: 'Agent', toolCallId: 'ag-d1' }),
-    at(
-      'toolCall',
-      JSON.stringify({ params: { messageId: 'm-owner-1', conversationId: `owner/${roleId}`, body: original, recipients: [] } }),
-      { toolName: 'mcp__rawdesk__conversation_send', toolCallId: 'send-o1' },
-    ),
-    // 子代理过程回声夹在 conversation_send 与轮末复述 / 草稿之间
-    at('subagent', JSON.stringify({ type: 'system', subtype: 'task_notification', task_id: 't-d1' }), {
-      toolCallId: 'ag-d1',
-      taskId: 't-d1',
-    }),
-    at('speech', retold, { speechSource: 'reply' }),
-  ];
-
-  const round = roundOf(withRound(items, { state: 'released' }));
-  expect(round.reply.map((r) => r.text)).toEqual([original]);
-
-  // 正在说的草稿在过程回声之后复述同一段话时，仍被 retelling 去重隐藏
-  const liveItems = items.slice(0, 3);
-  const liveRound = roundOf(withRound(liveItems, { state: 'inRound', draft: retold.slice(0, 28) }));
-  expect(liveRound.draft).toBeUndefined();
 });
 
 it('recognizes Antigravity invoke_subagent and deduplicates Codex nameless started/completed subagent pairs', () => {

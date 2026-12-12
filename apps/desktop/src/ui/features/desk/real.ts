@@ -9,10 +9,10 @@ import { permissionMode } from './permission-modes.js';
 import { rolePlacements } from './placement.js';
 import { effortName, harnessName } from './agents.js';
 import { errorText, repeats, type EngineOp, type Notice, type Repeat, type Subject } from './ops.js';
-import { analyzeSubagents, DEFAULT_NODE_KIND_LABEL, hierarchyEdges, permissionAnswers, permissionAsk, relayOf } from './view.js';
+import { DEFAULT_NODE_KIND_LABEL, hierarchyEdges, permissionAnswers, permissionAsk } from './view.js';
 import { dispatchedIn } from './dispatch.js';
 import { staleDraft, type SeenDraft } from './draft-gate.js';
-import { mergeRounds } from './rounds.js';
+import { latestItems, roundIndex, type Timeline } from './timeline.js';
 import type { NotificationStatus, WakeStatus } from '@rawdesk/contracts/collaboration';
 import type { AgentPermissionMode, RecoveryStatus } from '@rawdesk/contracts/harness';
 import type { AssignmentView } from '@rawdesk/contracts/work';
@@ -26,7 +26,7 @@ import { engineSubject, ledgerKind, nodeOf, nodeScope, scopeOf, worldScope } fro
  * 真引擎：和模拟引擎（live.ts）同一个样子，页面不用动。数据和动作全走 Electron preload 的接口（shared/api/desk），
  * 调用方式照旧界面（src/renderer）里已经跑通的那一套：
  *   公司和组织 mail.current；临时 Worker organization.listWorkers；状态 occupancy.status；
- *   找老板的事 owner.inboxList + owner.systemMessages（引擎自己的提醒）+ approval.approval；对话 mail.read(owner) + conversation.deliveryStatus + conversation.readRounds；
+ *   找老板的事 owner.inboxList + owner.systemMessages（引擎自己的提醒）+ approval.approval；对话 conversation.timeline；
  *   说话 mail.send；打断 occupancy.interrupt；批准 / 驳回 owner.prepare + owner.confirm（主进程做本人确认）；
  *   快捷回复当成对那个动作的纠正发给它（不算批准，和旧界面一样）。
  * 当前对话的岗位订着对话推送（mail.follow，主进程那边是 conversation.subscribe）：有新消息、送达回执变了，马上补读这个岗位的对话和状态，
@@ -57,30 +57,9 @@ function emptyChat(roleId: string): ChatWorld {
   return {
     roleId,
     loading: true,
-    conversation: { messages: [], deliveries: [], position: position(`${roleId}-snapshot`) },
-    deliveries: { messages: [], corrections: [], processed: [], position: position(`${roleId}-deliveries`) },
-    rounds: { rounds: [], position: position(`${roleId}-rounds`) },
+    paged: true,
+    timeline: { entries: [], position: position(roleId) },
   };
-}
-
-function ownSpeechMatches(r: ChatWorld['rounds']['rounds'][number], text: string): boolean {
-  const needle = text.trim();
-  if (!needle) return false;
-  return r.items.some((i) => {
-    if (i.activity.parentToolCallId) return false;
-    if (i.activity.kind === 'speech') return i.body.trim().startsWith(needle);
-    const relay = relayOf(i);
-    return !!relay && relay.recipients.length === 0 && relay.body.trim().startsWith(needle);
-  });
-}
-
-function hasNewOwnWork(r: ChatWorld['rounds']['rounds'][number], startCount: number): boolean {
-  const ownItems = r.items.filter((i) => !i.activity.parentToolCallId);
-  if (ownItems.length <= startCount) return false;
-  const sub = analyzeSubagents(r);
-  return ownItems
-    .slice(startCount)
-    .some((i) => ['toolCall', 'command', 'fileChange', 'subagent', 'backgroundTask'].includes(i.activity.kind) && !relayOf(i) && !sub.echo(i));
 }
 
 export class RealDesk {
@@ -108,21 +87,15 @@ export class RealDesk {
   private pullAgain = false;
   /** 每个岗位最后显示过的正在说的话；收掉以后也留着，记成 closed（见 staleDraft） */
   private draftSeq = new Map<string, SeenDraft>();
-  /** 引擎已经说“清掉”或快照确认已无草稿、界面还留着的那段（见 draft） */
-  private draftEnded = new Set<string>();
   /** 最近一次经推送写入草稿时的 ticket，避免更早发出的 readChat 误清空之后刚推送来的新草稿 */
   private draftTicket = new Map<string, number>();
-  /** 草稿刚进入时这一轮已有的主岗位条目数，用来判断草稿清掉后模型是否已继续调工具 */
-  private draftStartItems = new Map<string, { roundId: string; count: number }>();
-  /** 已经历过一次无草稿快照核对（draftCleared 后若未落库 speech 且无新工作项，下一次读确认收起） */
-  private draftClearObserved = new Set<string>();
   /** 撤回、转派、退回等操作成功后标记“要重读”的单号（不删缓存，避免重读回来前状态标签闪烁） */
   private rereadDispatches = new Set<string>();
   /** 同一样东西两遍读撞上（推送补读和整遍轮询）：先发出去的晚回来，不能盖掉后发出去的。key → 已用上的最新一遍的号 */
   private ticket = 0;
   private landed = new Map<string, number>();
-  /** 每个岗位的轮读到了哪（watermark）：有了以后只读变了的轮（见 rounds.ts） */
-  private roundsAt = new Map<string, number>();
+  private responding = new Set<string>();
+  private pageCount = new Map<string, number>();
   /** 空闲时正在先读一个岗位的对话（见 prefetch） */
   private prefetching = false;
   /** 上次拉取模板列表与组织图时的插件/组织指纹，避免每次 1.5s 轮询重复发 tools.call */
@@ -330,13 +303,13 @@ export class RealDesk {
     const role = this.address(roleId);
     if (!role) return;
     // 从读过的那一版往后推；还没读过就从头推，头一下等于补读一遍
-    const after = this.chats.get(roleId)?.conversation.position.watermark ?? 0;
+    const after = this.chats.get(roleId)?.timeline.position.watermark ?? 0;
     const stop = desk.mail().follow(
       role,
       'owner',
       after,
       (update) => {
-        // 正在说的话（流式输出）：推送里直接带着这一轮说到哪儿的整段文字，放进 drafts 马上显示，不用再读一遍
+        // 正在说的话（流式输出）：推送里直接带着这一轮说到哪儿的整段文字，更新预览，不用再读一遍
         const drafted = this.draft(roleId, update, true);
         if (drafted) this.changed();
         // 纯 speechDraft 推送（不含 draftCleared / 轮变化 / 新消息 / 投递 / 事项）：无论是否被去重丢弃都不触发补读与全量刷新
@@ -362,44 +335,19 @@ export class RealDesk {
     this.following = { roleId, stop };
   }
 
-  /**
-   * 推送里的正在说的话（speechDraft：这一轮说到哪儿的累计文本，带序号）和“说完了 / 重订了，清掉”（draftCleared）记进 chat.drafts。
-   * 一个岗位同一时间只有一段在说；同一轮里序号比已经显示的旧就不要（推送乱序、读回来的比推送慢时不倒退）。有变化才返回 true
-   */
-  private draft(
-    roleId: string,
-    update: { speechDraft?: { roundId: string; attemptId?: string; sequence: number; text: string }; draftCleared?: boolean },
-    fromPush = false,
-  ) {
+  private draft(roleId: string, update: { speechDraft?: SeenDraft }, fromPush = false) {
     const chat = this.chats.get(roleId);
-    if (!chat) return false;
-    let changed = false;
-    // “清掉”不马上删（老板 2026-12-08：“一会消失，然后一会又出现……就跟出 BUG 似的”）：引擎每有一笔新记录就重算一遍推送，
-    // 赶上上一段刚记下、下一段还没放出来的空档也会发“清掉”，说完的那一下正式回复也要晚一点才读回来。先留着这段，
-    // 等读回来那一轮不在跑了、这段话已正式记下或模型已继续调工具再收掉（readChat），下一段来了直接换掉
-    if (update.draftCleared && chat.drafts) this.draftEnded.add(roleId);
     const d = update.speechDraft;
-    if (!d) return changed;
-    const round = chat.rounds.rounds.find((r) => r.round.roundId === d.roundId);
-    const occRound = this.world.occupancy.get(roleId)?.attempt?.binding.round;
-    const attemptId = d.attemptId ?? (occRound?.roundId === d.roundId ? occRound.attemptId : undefined) ?? round?.round.attemptId;
-    const incoming = attemptId !== undefined ? { ...d, attemptId } : d;
-    const seen = this.draftSeq.get(roleId);
-    const said = (text: string) => !!round && ownSpeechMatches(round, text);
-    if (!staleDraft(incoming, seen, said) && chat.drafts?.[d.roundId] !== d.text) {
-      const sameSlot = chat.drafts?.[d.roundId] !== undefined;
-      chat.drafts = { [d.roundId]: d.text };
-      this.draftSeq.set(roleId, { roundId: d.roundId, ...(attemptId !== undefined ? { attemptId } : {}), sequence: d.sequence, text: d.text });
-      if (fromPush) this.draftTicket.set(roleId, ++this.ticket);
-      if (!sameSlot || this.draftEnded.has(roleId)) {
-        const ownCount = round ? round.items.filter((i) => !i.activity.parentToolCallId).length : 0;
-        this.draftStartItems.set(roleId, { roundId: d.roundId, count: ownCount });
-      }
-      this.draftEnded.delete(roleId);
-      this.draftClearObserved.delete(roleId);
-      changed = true;
-    }
-    return changed;
+    if (!chat || !d) return false;
+    const current = chat.timeline.entries.findLast(e => e.kind === 'round' && e.round.roundId === d.roundId);
+    if (current?.kind !== 'round' || (current.state !== 'inRound' && current.state !== 'starting')) return false;
+    if (d.attemptId && current.round.attemptId !== d.attemptId) return false;
+    const incoming = { ...d, attemptId: current.round.attemptId };
+    if (staleDraft(incoming, this.draftSeq.get(roleId))) return false;
+    chat.timeline.speechDraft = incoming;
+    this.draftSeq.set(roleId, incoming);
+    if (fromPush) this.draftTicket.set(roleId, ++this.ticket);
+    return true;
   }
 
   /** 推送来了、刚换到这个人的对话：只补读当前对话的岗位的对话和他的状态，马上显示（路上又换了人，读完接着读新的那个） */
@@ -601,84 +549,87 @@ export class RealDesk {
     return messages;
   }
 
-  /** 读一个岗位的对话；ahead = 空闲时先读好的别的岗位（不在对话页也读，见 prefetch） */
+  /** 翻页只前插，不覆盖正在接收的最新页。刷新则从最新页沿游标重读整个已展开窗口。 */
+  async earlier(roleId: string) {
+    const chat = this.chats.get(roleId);
+    const role = this.address(roleId);
+    const cursor = chat?.timeline.position.nextCursor;
+    if (!chat || !role || !cursor || chat.paging) return;
+    chat.paging = true;
+    this.changed();
+    try {
+      const result = await desk.originals().timeline(role, { cursor });
+      if (!result.ok) return;
+      const page = result.value as Timeline;
+      chat.timeline.entries = [...page.entries, ...chat.timeline.entries];
+      delete chat.timeline.position.nextCursor;
+      if (page.position.nextCursor) chat.timeline.position.nextCursor = page.position.nextCursor;
+      this.pageCount.set(roleId, (this.pageCount.get(roleId) ?? 1) + 1);
+      await this.readDispatches(chat);
+    } catch (error) {
+      reportFault(error, 'timeline');
+    } finally {
+      delete chat.paging;
+      this.changed();
+      void this.pull();
+    }
+  }
+
   private async readChat(roleId: string, ahead = false) {
     const role = this.address(roleId);
     if (!role || (!ahead && this.route.page !== 'chat')) return;
+    const chat = this.chatOf(roleId);
+    if (chat.paging) return;
     const seq = ++this.ticket;
-    // 读过整份的只读变了的轮（见 rounds.ts）
-    const since = this.roundsAt.get(roleId);
-    const [conversation, deliveries, rounds, mailbox] = await Promise.all([
-      desk.mail().read(role, 'owner'),
-      desk.intervention().query({ method: 'conversation.deliveryStatus', target: role, params: { conversationId: `owner/${role.roleId}` } }),
-      desk.originals().rounds(role, since === undefined ? {} : { afterSequence: since }),
-      desk.mail().read(role, 'mailbox'),
-    ]);
-    const elsewhere = mailbox.ok ? await this.elsewhere(role, mailbox.value as unknown as ChatWorld['conversation']) : undefined;
-    if (!this.fresh(`chat:${roleId}`, seq)) return;
-    const chat = this.chats.get(roleId) ?? emptyChat(roleId);
-    if (conversation.ok) chat.conversation = conversation.value as unknown as ChatWorld['conversation'];
-    if (deliveries.ok) chat.deliveries = deliveries.value as unknown as ChatWorld['deliveries'];
-    if (rounds.ok) {
-      const read = rounds.value as unknown as ChatWorld['rounds'];
-      chat.rounds = since === undefined ? read : mergeRounds(chat.rounds, read);
-      this.roundsAt.set(roleId, chat.rounds.position.watermark);
-    } else this.roundsAt.delete(roleId); // 读不了变了的（引擎不认、出错）：下一遍整份读
-    if (conversation.ok && rounds.ok) delete chat.loading;
-    if (elsewhere) chat.elsewhere = elsewhere;
-    // 读对话时引擎也带着正在说的话（打开对话时岗位正说到一半）。收掉正在说的那段：那一轮已经不在跑了（错过了“说完了”的推送也不留半截），
-    // 或者引擎说过“清掉”、这段话也已经正式记进这一轮（和正式回复同一次读回来，中间不空一下）
-    this.chats.set(roleId, chat);
-    if (conversation.ok) this.draft(roleId, conversation.value, false);
-    // 引擎快照确认当前无在说草稿（且本次读发起后没有新草稿推入）：补置 draftEnded，防止错过 draftCleared 推送导致草稿整轮卡住或回弹
-    const snapshotNoDraft = conversation.ok && !conversation.value.speechDraft && (this.draftTicket.get(roleId) ?? 0) <= seq;
-    if (snapshotNoDraft && chat.drafts) this.draftEnded.add(roleId);
-    for (const [roundId, text] of Object.entries(chat.drafts ?? {})) {
-      const r = chat.rounds.rounds.find((x) => x.round.roundId === roundId);
-      const ended = this.draftEnded.has(roleId);
-      const needle = text.trim();
-      const replied = !!needle && (chat.conversation.roundReplies ?? []).some((rr) => rr.round.roundId === roundId && rr.body.trim().startsWith(needle));
-      const recorded = ended && ((!!r && ownSpeechMatches(r, text)) || replied);
-      const start = this.draftStartItems.get(roleId);
-      const progressed = !!r && ended && snapshotNoDraft && hasNewOwnWork(r, start?.roundId === roundId ? start.count : 0);
-      const roundDone = !!r && r.state !== 'starting' && r.state !== 'inRound';
-      const empty = text.trim().length === 0;
-      const confirmedGone = ended && snapshotNoDraft && rounds.ok && (!r || this.draftClearObserved.has(roleId));
-      if (roundDone || recorded || progressed || empty || confirmedGone) {
-        delete chat.drafts;
-        const seen = this.draftSeq.get(roleId);
-        if (seen) seen.closed = true;
-        this.draftEnded.delete(roleId);
-        this.draftStartItems.delete(roleId);
-        this.draftClearObserved.delete(roleId);
-      } else if (ended && snapshotNoDraft && rounds.ok) {
-        this.draftClearObserved.add(roleId);
-      }
+    const limit = this.pageCount.get(roleId) ?? 1;
+    const pages: Timeline[] = [];
+    let cursor: string | undefined;
+    do {
+      const result = await desk.originals().timeline(role, cursor ? { cursor } : {});
+      if (!result.ok) return;
+      const page = result.value as Timeline;
+      pages.push(page);
+      cursor = page.position.nextCursor;
+    } while (cursor && pages.length < limit);
+    // 只补在途状态标签，信件内容、位置和读轮一律来自时间线。
+    const latest = pages[0]!;
+    const entries = pages.reverse().flatMap(p => p.entries);
+    const pending = new Set(entries.flatMap(e => e.kind === 'message' && e.status && e.status !== 'consumed' ? [e.value.conversationId] : []));
+    const states = await Promise.all([...pending].map(conversationId =>
+      desk.intervention().query({ method: 'conversation.deliveryStatus', target: role, params: { conversationId } })));
+    if (chat.paging || limit !== (this.pageCount.get(roleId) ?? 1) || !this.fresh(`chat:${roleId}`, seq)) return;
+    const position = { ...latest.position };
+    if (cursor) position.nextCursor = cursor;
+    else delete position.nextCursor;
+    chat.deliveryStates = new Map(states.flatMap(s => s.ok ? s.value.messages.map(d => [d.message.messageId, d.state] as const) : []));
+    const previous = chat.timeline.speechDraft;
+    chat.timeline = { entries, position };
+    delete chat.loading;
+    this.pageCount.set(roleId, pages.length);
+    const seen = this.draftSeq.get(roleId);
+    if (previous && entries.some(e => e.kind === 'round' && e.round.attemptId === seen?.attemptId &&
+      (e.state === 'starting' || e.state === 'inRound'))) chat.timeline.speechDraft = previous;
+    if (latest.speechDraft) this.draft(roleId, latest);
+    else if ((this.draftTicket.get(roleId) ?? 0) <= seq) {
+      delete chat.timeline.speechDraft;
+      if (seen) this.draftSeq.set(roleId, { ...seen, closed: true });
     }
-    // 先显示的话：引擎数据里对话已收下且投递状态（在途或已处理）也已接上，就交给引擎数据显示（同一个 id，气泡不重挂）
     if (chat.sending?.length) {
-      const known = new Set(chat.conversation.messages.map((m) => m.messageId));
-      const settled = new Set([
-        ...chat.deliveries.messages.map((d) => d.message.messageId),
-        ...chat.deliveries.processed.map((d) => d.messageId),
-        ...(chat.conversation.processed ?? []),
-      ]);
-      const shown = (p: Sending) => known.has(p.messageId) && settled.has(p.messageId);
-      for (const p of chat.sending) if (shown(p) && p.files?.length) adoptPreviews(p.files, p.attachments);
-      chat.sending = chat.sending.filter((p) => !shown(p));
+      const known = new Set(entries.flatMap(e => e.kind === 'message' ? [e.value.messageId] : []));
+      for (const p of chat.sending) if (known.has(p.messageId) && p.files?.length) adoptPreviews(p.files, p.attachments);
+      chat.sending = chat.sending.filter(p => !known.has(p.messageId));
     }
-    this.chats.set(roleId, chat);
     await this.readDispatches(chat);
   }
 
   /**
    * 空闲时先读好侧栏里别的岗位（和没收回的临时 Worker）的对话：每整遍读完读一个，没读过的先读。
-   * 第一次点开就有东西看（老板 2026-12-08：“打开 Agent 会有一段加载时间”），点开时只补读变了的。
+   * 第一次点开就有东西看（老板 2026-12-08：“打开 Agent 会有一段加载时间”），点开时刷新时间线。
    */
   private async prefetch() {
     if (this.prefetching || !this.company) return;
     const ids = [...this.company.roles.map((r) => r.address.roleId), ...this.world.workers.workers.filter((w) => !w.worker.archived).map((w) => w.worker.role.roleId)];
-    const next = ids.find((id) => id !== this.route.roleId && !this.roundsAt.has(id));
+    const next = ids.find((id) => id !== this.route.roleId && !this.pageCount.has(id));
     if (!next) return;
     this.prefetching = true;
     try {
@@ -705,7 +656,10 @@ export class RealDesk {
       if (existing.state?.status === 'withdrawn') return true;
       return existing.deliveries.length > 0 && !this.rereadDispatches.has(id);
     };
-    const ids = [...new Set(chat.rounds.rounds.flatMap((r) => [...dispatchedIn(r).values()]))].filter((id) => !settled(id));
+    const ids = [...new Set([
+      ...[...roundIndex(chat.timeline.entries).values()].flatMap(r => [...dispatchedIn(r).values()]),
+      ...chat.timeline.entries.flatMap(e => e.kind === 'action' && e.action === 'dispatch' && e.value.causeId ? [e.value.causeId] : []),
+    ])].filter((id) => !settled(id));
     await Promise.all(
       ids.map(async (assignmentId) => {
         const read = await desk.work().query({ method: 'assignments.read', target: company.world, params: { assignmentId } } as never);
@@ -716,39 +670,6 @@ export class RealDesk {
       }),
     );
     this.trackDispatchWork();
-  }
-
-  /**
-   * 别的对话里发给这个岗位的话（见 ChatWorld.elsewhere）：mailbox 视图里收件人是它、又不在老板那条对话里的；
-   * 投递状态只能按对话查（conversation.deliveryStatus 必须带 conversationId），一条对话查一次，查不到的那条对话这次先不显示
-   */
-  private async elsewhere(role: RoleAddress, box: ChatWorld['conversation']): Promise<NonNullable<ChatWorld['elsewhere']>> {
-    const own = `owner/${role.roleId}`;
-    const mine = new Set(box.deliveries.filter((d) => d.recipient.roleId === role.roleId).map((d) => d.messageId));
-    const sameRole = (r: RoleAddress) =>
-      r.roleId === role.roleId && r.worldId === role.worldId && r.deviceId === role.deviceId && r.instanceId === role.instanceId;
-    const messages = box.messages.filter((m) => m.conversationId !== own && (mine.has(m.messageId) || m.recipients.some(sameRole)));
-    const conversations = [...new Set(messages.map((m) => m.conversationId))];
-    const status = await Promise.all(
-      conversations.map((conversationId) => desk.intervention().query({ method: 'conversation.deliveryStatus', target: role, params: { conversationId } })),
-    );
-    const deliveries = status.flatMap((s) => (s.ok ? (s.value as unknown as ChatWorld['deliveries']).messages : []));
-    const processed = [
-      ...new Set([
-        ...(box.processed ?? []),
-        ...status.flatMap((s) => (s.ok ? (s.value as unknown as ChatWorld['deliveries']).processed.map((p) => p.messageId) : [])),
-      ]),
-    ];
-    const messagePositions = box.messagePositions
-      ? Object.fromEntries(messages.flatMap((m) => (box.messagePositions?.[m.messageId] ? [[m.messageId, box.messagePositions[m.messageId]!] as const] : [])))
-      : undefined;
-    const hasPositions = !!messagePositions && Object.keys(messagePositions).length > 0;
-    return {
-      messages,
-      deliveries,
-      ...(processed.length ? { processed } : {}),
-      ...(hasPositions ? { messagePositions } : {}),
-    };
   }
 
   /**
@@ -1318,6 +1239,17 @@ export class RealDesk {
 
   /** 引擎操作的入口：做完说一句结果，再读一遍 */
   async engine(op: EngineOp) {
+    if (op.kind !== 'item.answer' && op.kind !== 'item.skip') return this.execute(op);
+    if (this.responding.has(op.itemId)) return;
+    this.responding.add(op.itemId);
+    try {
+      await this.execute(op);
+    } finally {
+      this.responding.delete(op.itemId);
+    }
+  }
+
+  private async execute(op: EngineOp) {
     const company = this.company;
     if (!company) return;
     let outcome: { ok: boolean; error?: CommandError | undefined; hint?: string | undefined; cancelled?: boolean };
@@ -1640,9 +1572,17 @@ export class RealDesk {
         done = op.granted ? '已授权' : '已取消授权';
         break;
       }
+      case 'item.skip':
       case 'item.answer': {
-        const item = this.world.inbox.items.find((i) => i.itemId === op.itemId);
-        if (!item) return;
+        const item = latestItems(this.world.inbox.items, [...this.chats.values()].flatMap(c => c.timeline.entries)).get(op.itemId);
+        if (!item || item.status !== 'open') return;
+        if (op.kind === 'item.skip') {
+          if (item.questionState !== 'pending') return;
+          outcome = await this.command('collaboration', 'inbox.reply', company.world,
+            { itemId: item.itemId, kind: 'skip', causeKind: 'message', causeId: item.sourceId }, item.version);
+          done = '已跳过';
+          break;
+        }
         // Agent 在它自己的权限模式下问的（execution.permissionPending）：针对的是那次工具调用，回 allow / deny
         const permission = item.kind === permissionAsk;
         const option = permission ? permissionAnswers.find((a) => a.label === op.option)?.value : op.option;
