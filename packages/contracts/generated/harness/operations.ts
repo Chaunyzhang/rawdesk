@@ -182,6 +182,34 @@ export const operations = {
     ],
     "mcp": "agents_list"
   },
+  "agents.accountSettings": {
+    "description": "Read automatic switching, saved agy logins and provider order.",
+    "kind": "query",
+    "owner": "occupancy",
+    "callers": [
+      "owner"
+    ],
+    "target": "base.json#/definitions/WorldAddress",
+    "params": "#/definitions/CapacityParams",
+    "result": "#/definitions/AccountSettings",
+    "error": "base.json#/definitions/CommandError",
+    "cli": null,
+    "mcp": null
+  },
+  "agents.configureAccounts": {
+    "description": "Manage local subscription accounts and automatic switching.",
+    "kind": "command",
+    "owner": "occupancy",
+    "callers": [
+      "owner"
+    ],
+    "target": "base.json#/definitions/WorldAddress",
+    "params": "#/definitions/AccountSettingsChange",
+    "result": "#/definitions/AccountSettings",
+    "error": "base.json#/definitions/CommandError",
+    "cli": null,
+    "mcp": null
+  },
   "agents.rescan": {
     "description": "Refresh the local Agent inventory.",
     "kind": "command",
@@ -302,6 +330,16 @@ export interface OperationTypes {
     target: import("../base/types.js").WorldAddress;
     params: import("./types.js").AgentListParams;
     result: import("./types.js").LocalAgentList;
+  };
+  "agents.accountSettings": {
+    target: import("../base/types.js").WorldAddress;
+    params: Record<string, never>;
+    result: import("./types.js").AccountSettings;
+  };
+  "agents.configureAccounts": {
+    target: import("../base/types.js").WorldAddress;
+    params: import("./types.js").AccountSettingsChange;
+    result: import("./types.js").AccountSettings;
   };
   "agents.rescan": {
     target: import("../base/types.js").WorldAddress;

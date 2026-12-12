@@ -60,6 +60,15 @@ function readExecutionDocument(root: string): Cached {
   return value;
 }
 
+// This switch has its own small instance-level file. A world writer never
+// needs the login vault to decide whether to queue a terminal for switching.
+export function automaticSince(root: string) {
+  try {
+    const since = Number(readFileSync(join(root, 'agent-accounts', 'automatic'), 'utf8'));
+    if (Number.isSafeInteger(since) && since > 0) return since;
+  } catch { /* An absent or unreadable switch is off. */ }
+}
+
 export function refreshExecutionConfig(root: string) {
   const value = readExecutionDocument(root);
   configurations.set(root, value);

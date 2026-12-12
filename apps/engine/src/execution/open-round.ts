@@ -408,6 +408,8 @@ export async function wake(deps: {
       if (state.closing || state.relinquished) return;
       const outcome = commit('execution.unconfirmed', tx => {
         markUnconfirmed(tx, attempt);
+        const switched = attempt.resumeRefused && tx.readRow({ domain: 'execution.switchResume', id: role.roleId })?.value;
+        if (switched && switched.opening === id && switched.refused) return 'settled' as const;
         const settled = attempt.resumeRefused && tx.readRow({ domain: 'occupancy.summary', id: role.roleId })?.value;
         const reason = settled && (settled.outcome as { reason?: unknown } | undefined)?.reason;
         if (settled && settled.attemptId === id && typeof reason === 'string') return 'settled' as const;

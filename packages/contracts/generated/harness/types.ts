@@ -1073,4 +1073,36 @@ export type RoleAgentBinding = {
 
 export type Source = "missing" | "legacy" | "explicit" | "unavailable" | "suspectedIdentityChange";
 
+export type AccountSettingsChange = {
+    action:    Action;
+    driverId?: DriverID;
+    enabled?:  boolean;
+    id?:       string;
+    ids?:      string[];
+    paused?:   boolean;
+}
+
+export type Action = "automatic" | "order" | "pause" | "saveAgy" | "selectAgy" | "deleteAgy";
+
+export type DriverID = "codex" | "claude" | "agy";
+
+export type AccountSettings = {
+    accounts:                  SwitchAccount[];
+    automaticAccountSwitching: boolean;
+}
+
+/**
+ * For Claude and Codex id is agents.list loginRef. Saved agy ids select one shared login.
+ * Usage carries its own observation time.
+ */
+export type SwitchAccount = {
+    configRef?: string;
+    current?:   boolean;
+    driverId:   DriverID;
+    email?:     string;
+    id:         string;
+    paused:     boolean;
+    usage?:     AccountState;
+}
+
 export type AgentLoginResult = AgentLoginLaunch | AgentLoginFlow;

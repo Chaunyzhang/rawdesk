@@ -131,6 +131,9 @@ export function systemMessage(tx: Reader, item: Item, eventData?: Details): Syst
         body = role + ' 这一轮的执行结果没能记下。';
       }
       break;
+    case 'execution.accountSwitched':
+      category = 'notification';
+      break;
     case 'organization.changed':
       category = 'notification';
       details.handled = item.status === 'resolved';

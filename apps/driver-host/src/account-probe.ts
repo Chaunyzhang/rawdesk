@@ -102,13 +102,15 @@ export async function agyAccountStatus(config: Config, cwd: string, version: str
     return { state: { accountRef: config.accountRef, state: 'loginRequired', observedAtMs: Date.now(), sourceRef: 'agy/usage/' + randomUUID() } };
   }
   const observedAtMs = Date.now(), sourceRef = 'agy/usage/' + randomUUID();
-  const windows = quotaWindows(JSON.parse(stdout), config.accountRef, observedAtMs, sourceRef);
+  const snapshot = JSON.parse(stdout);
+  const windows = quotaWindows(snapshot, config.accountRef, observedAtMs, sourceRef);
+  const email = snapshot.command?.data?.email ?? snapshot.account?.email;
   if (!windows.length) return;
   const groups = new Set(windows.map(w => w.modelGroup));
   const exhausted = new Set(windows.filter(w => w.remainingFraction === 0).map(w => w.modelGroup));
   const resetsAt = Object.fromEntries(windows.filter(window => Number.isFinite(Date.parse(window.resetTime)))
     .map(window => [window.reading.windowId, window.resetTime]));
-  return { authenticated: true, ...(Object.keys(resetsAt).length && { resetsAt }), state: { accountRef: config.accountRef, observedAtMs, sourceRef,
+  return { authenticated: true, ...(typeof email === 'string' && { email }), ...(Object.keys(resetsAt).length && { resetsAt }), state: { accountRef: config.accountRef, observedAtMs, sourceRef,
     state: exhausted.size === groups.size ? 'exhausted' : exhausted.size ? 'unknown' : 'available', windows: windows.map(w => w.reading) } };
 }
 

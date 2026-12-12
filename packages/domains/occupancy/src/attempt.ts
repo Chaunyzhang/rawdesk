@@ -24,18 +24,18 @@ export type Occupant = OccupantSettings & {
 
 /**
  * Single session-lifetime decision point across occupancy transitions.
- * Only explicit handoff, account/execution changes, or confirmed vendor
+ * Only explicit handoff, manual account changes, execution changes, or confirmed vendor
  * resume refusals end the current session; all other config/runtime/scope/
  * workspace changes preserve sessionId for round-boundary resume.
  */
 export function decideSessionLifetime(
   current: Pick<Occupant, 'sessionId' | 'accountRef' | 'execution' | 'sessionReason'> | undefined,
   desired: Pick<OccupantSettings, 'accountRef' | 'execution'>,
-  options: { explicitHandoff?: boolean; resumeRefused?: boolean } = {},
+  options: { explicitHandoff?: boolean; automaticAccountChange?: boolean; resumeRefused?: boolean } = {},
 ): SessionLifetimeDecision {
   if (!current?.sessionId) return { action: 'reopen', reason: 'handoff' };
   if (options.resumeRefused) return { action: 'reopen', reason: 'resumeRefused' };
-  if (current.accountRef !== desired.accountRef) return { action: 'reopen', reason: 'accountChanged' };
+  if (!options.automaticAccountChange && current.accountRef !== desired.accountRef) return { action: 'reopen', reason: 'accountChanged' };
   if (!isDeepStrictEqual(current.execution, desired.execution)) return { action: 'reopen', reason: 'executionChanged' };
   if (options.explicitHandoff) return { action: 'reopen', reason: 'handoff' };
   return { action: 'keep', sessionId: current.sessionId, sessionReason: current.sessionReason ?? 'initial' };
@@ -83,7 +83,7 @@ export function assignOccupant(tx: Reader, role: RoleAddress, settings: Occupant
 // A settings change belongs to the next round. Reopening a driver connection
 // preserves the session ID unless occupancy transitions via handoff, account/execution switch, or resume refusal.
 export function prepareOccupant(tx: Reader, role: RoleAddress, desired: Omit<OccupantSettings, 'sessionId'>,
-  options: { hotReload?: boolean; reopen?: boolean; resumeRefused?: boolean; explicitSelection?: boolean } = {}) {
+  options: { hotReload?: boolean; automaticAccountChange?: boolean; reopen?: boolean; resumeRefused?: boolean; explicitSelection?: boolean } = {}) {
   checkRole(tx, role);
   const placement = tx.readRow(placementRef(role))?.value;
   if (placement?.state === 'pendingHandoff' || placement?.state === 'closed') return;
@@ -101,7 +101,8 @@ export function prepareOccupant(tx: Reader, role: RoleAddress, desired: Omit<Occ
   }
   if (!current?.sessionId) return;
   const appointed = placement?.handoffId !== undefined;
-  if (appointed && (current.accountRef !== desired.accountRef || !isDeepStrictEqual(current.execution, desired.execution))) return;
+  const switching = options.automaticAccountChange === true;
+  if (appointed && ((!switching && current.accountRef !== desired.accountRef) || !isDeepStrictEqual(current.execution, desired.execution))) return;
   // The appointed model, effort and permission mode belong to this placement across rounds unless
   // explicitly updated by the caller's live selection.
   if (appointed && !options.explicitSelection) {
@@ -120,7 +121,7 @@ export function prepareOccupant(tx: Reader, role: RoleAddress, desired: Omit<Occ
   }
   const attempt = attemptId && tx.readRow({ domain: 'occupancy.attempt', id: attemptId })?.value;
   if (attempt && !attempt.terminalSourceId && attempt.state !== 'released' && attempt.state !== 'terminated') return;
-  const decision = decideSessionLifetime(current, desired, { explicitHandoff, resumeRefused });
+  const decision = decideSessionLifetime(current, desired, { explicitHandoff, resumeRefused, automaticAccountChange: switching });
   const nextSession = decision.action === 'keep' ? decision.sessionId : randomUUID();
   const sessionReason: SessionReason = decision.action === 'keep' ? decision.sessionReason : decision.reason;
   const { sessionReason: _ignoredReason, ...desiredSettings } =

@@ -1,3 +1,4 @@
+import { accountSettings } from './account-settings.js';
 import { BroadcastChannel } from 'node:worker_threads';
 import type { DatabaseSync } from 'node:sqlite';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
@@ -177,6 +178,21 @@ async function localInventory(options: Start, signal: AbortSignal, detailed: boo
 
 export function agentReaders(options: Start): NonNullable<EngineAssembly['readers']> {
   return {
+    async *'agents.accountSettings'(wire, ctx) {
+      const request = wire as HarnessRequest<'agents.accountSettings'>;
+      const denied = checkHarnessCaller(request, ctx.caller);
+      if (denied) throw localFailure(denied, wire.commandId);
+      const page = await ctx.world(request.target.worldId).read({ domains: ['occupancy.account', 'occupancy.accountConfig'] });
+      const settings = await accountSettings(options, snapshotTx(request.target, page));
+      if (settings.accounts.some(account => account.configRef)) {
+        const inventory = await localInventory(options, ctx.signal, true).catch(() => undefined);
+        for (const account of settings.accounts) {
+          const email = account.configRef && inventory?.details?.[account.configRef]?.email;
+          if (email) account.email = email;
+        }
+      }
+      yield settings;
+    },
     async *'agents.list'(wire, ctx) {
       const request = wire as HarnessRequest<'agents.list'>;
       const error = checkHarnessCaller(request, ctx.caller);

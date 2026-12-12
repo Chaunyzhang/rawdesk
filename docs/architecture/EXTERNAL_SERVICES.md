@@ -113,7 +113,7 @@ Codex 的 `thread/resume` 响应在 `thread.turns` 返回历史轮。首个新�
 
 岗位选的完全访问、需审批等模式由驱动通过官方参数传给 Agent，参数和用户设置的优先级由 Agent 决定。引擎在发消息前独立检查预算，超限就停止派送，无需修改 Agent 设置。
 
-`occupancy.selectAgent` 省略 `loginRef` 就选官方目录，不要求先登记。执行设备、实例、驱动和配置引用确定稳定的记账键；保留原安装的键、模型、预留和账目。另加账号目录才需显式选择。
+`occupancy.selectAgent` 省略 `loginRef` 就选官方目录，不要求先登记。执行设备、实例、驱动和配置引用确定稳定的记账键；保留原安装的键、模型、预留和账目。Claude Code 和 Codex 另加账号时使用独立配置目录。
 
 老板调用 `agents.login`，Codex 经 app-server `account/login/start` 发起 `chatgpt` 或 `chatgptDeviceCode`，只接受匹配登录号的 `account/login/completed`。Claude 经 SDK 0.3.316 的 `claudeAuthenticate(true)` 取得 `automaticUrl`，用 `claudeOAuthWaitForCompletion()` 等官方本机回调。桌面端打开 `url`，有 `userCode` 时显示设备码，带原 Agent、所选登录和 `flowId` 查询结果。回调由官方程序接收，授权网址和设备码不落盘。agy 仍返回官方交互终端的启动参数。
 
@@ -122,8 +122,10 @@ Codex 的 `thread/resume` 响应在 `thread.turns` 返回历史轮。首个新�
 - **agy** 默认用 `~/.gemini/antigravity-cli`，无需 `--app-data-dir`。正式 ACP 会话加载默认自定义项。仅模型探测用 `--include-default-customizations=false`，该参数不能保证屏蔽所有全局 MCP。另选目录时，ACP 启动、模型探测与 `agy acp --login` 都传相对于真实主目录下 `.gemini` 的路径。状态探测只用已验证零轮次的版本与命令，ACP 握手无法证明订阅身份。[Antigravity 自定义配置查找](https://antigravity.google/docs/customization-discovery/) · [Antigravity CLI 参数](https://antigravity.google/docs/cli/reference/)。以下为 **agy 1.5.27 在 macOS 上的实测结论，Windows 与 Linux 未测**：
   - `--app-data-dir` 只接受相对 `$HOME/.gemini` 的路径，传绝对路径会报 `must not be absolute` 后退出。干活路径不按版本放行，旧版本若不认相对路径只能升级 agy；Windows 上若数据目录与启动主目录不在同一个盘，`agyDataArguments` 直接报错拒绝启动。
   - 官方程序通过 `$HOME/Library/Keychains` 访问 macOS 登录钥匙串。交互登录须沿用返回的 `HOME`，保证和工作会话使用同一份登录、解析到同一目录。
-  - `usage` 不接受 `--app-data-dir`（参数放子命令前后都会报 `flags provided but not defined: -app-data-dir` 后退出），固定按启动 `HOME` 经钥匙串找到的那份登录查额度；当前零轮查额度白名单只放行 1.5.27。macOS 上 agy 一台机器只绑一个订阅，所以这份额度就是岗位在用的那个号（`boundUsage: true`）；以后放开 macOS 上 agy 多账号时须重新评估 `boundUsage`。1.5.22、1.5.23 的旧证据是在传绝对路径时测得的，改传相对路径后没有实测证据。
+  - `usage` 不接受 `--app-data-dir`（参数放子命令前后都会报 `flags provided but not defined: -app-data-dir` 后退出），固定按启动 `HOME` 经钥匙串找到的那份登录查额度；当前零轮查额度白名单只放行 1.5.27。用量查询反映当前共享登录，不能证明旧进程仍在使用的身份。1.5.22、1.5.23 的旧证据是在传绝对路径时测得的，改传相对路径后没有实测证据。
 
+- **账号设置。** 只有老板可用 `agents.accountSettings` 查询和 `agents.configureAccounts` 更新。实例内共用一套顺序、暂停名单和「额度用完自动换账号」开关。默认关闭。开启后，确认的额度耗尽终态才提交换号请求。轮间复核当前绑定、登录、顺序和可用性。切换后按原派单唤醒，下一轮重启进程并尝试续接。厂商在输入前明确拒绝续接时改开新会话。`system.messages` 的 `execution.accountSwitched` 记录来源岗位和会话、原账号、目标账号、原因及续接失败。没有可用账号时仍按原回执排队。
+- **agy 共享登录。** 登录后保存，添加下一个先在 agy 登出、再登录、保存。实例下 `agent-accounts/` 保存私有副本。macOS 优先使用 gemini/antigravity 钥匙串条目，条目缺失或强制文件模式使用 `~/.gemini/antigravity-cli/antigravity-oauth-token`。钥匙串超时回退期间不切换。切换后通过独立的零轮用量查询和登录存储回读核对，有邮箱时比对邮箱，失败回滚。当前账号不能删除。新会话使用共享登录，已有进程重启后跟随，额度分别显示。自动换号与同一系统用户下受管的 agy 轮次互斥，外部终端由老板管理。
 - **短时断网或超时。** 记录最后确认位置，重连后先查原会话、回调、输入和动作状态。安全的读取可以退避重试，结果未知的写入走动作核对。
 - **429、额度耗尽、登录失效。** 定时、手动和会话内读数携带来源与观测时间，新读数直接替换旧状态，未知也不继承旧结论。不据此拦截派送或另设冷却。厂商决定重试，实际错误通过系统消息和提醒反馈，探测恢复即更新。派送仍检查[预算](ARCHITECTURE.md#预算的三本账)、执行位置和会话安全。
 - **协议漂移。** 未识别通知保存经保护的原始证据；影响审批、轮次终态、动作确认的变化令对应操作待核对，记录受影响的版本与能力。一个账号或驱动的异常不影响无关账号。恢复和补送只认已验证的回执。

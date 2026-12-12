@@ -125,7 +125,7 @@ export function roundWriterActions(deps: {
       ignored = !!abandoned;
       const receipt = abandoned ?? (report.kind === 'driver.controlResponse'
         ? ingestControlResponse(db, tx, budget, link, tree, value.attemptId, report)
-        : reportWithApprovals(db, tx, budget, link, tree, report));
+        : reportWithApprovals(db, tx, budget, link, tree, report, root));
       if (remote && intent && report.kind === 'driver.openRejected') {
         const ref = { domain: 'execution.peerReceipt', id: intent.round.attemptId };
         if (tx.readRow(ref)?.value.state !== 'rejected') put(tx, ref, { state: 'rejected', requestId: intent.intentId });

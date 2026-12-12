@@ -2025,6 +2025,88 @@ pub enum Source {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSettingsChange {
+    pub action: Action,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub driver_id: Option<DriverId>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ids: Option<Vec<String>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paused: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Action {
+    Automatic,
+
+    #[serde(rename = "deleteAgy")]
+    DeleteAgy,
+
+    Order,
+
+    Pause,
+
+    #[serde(rename = "saveAgy")]
+    SaveAgy,
+
+    #[serde(rename = "selectAgy")]
+    SelectAgy,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DriverId {
+    Agy,
+
+    Claude,
+
+    Codex,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSettings {
+    pub accounts: Vec<SwitchAccount>,
+
+    pub automatic_account_switching: bool,
+}
+
+/// For Claude and Codex id is agents.list loginRef. Saved agy ids select one shared login.
+/// Usage carries its own observation time.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwitchAccount {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config_ref: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current: Option<bool>,
+
+    pub driver_id: DriverId,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+
+    pub id: String,
+
+    pub paused: bool,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<AccountState>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum AgentLoginResult {
     AgentLoginLaunch(AgentLoginLaunch),

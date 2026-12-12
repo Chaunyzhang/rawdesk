@@ -1,3 +1,4 @@
+import { switchAfterQuota } from './automatic-account-switch.js';
 import { controlRoute, declineOnHost, executeOnHost } from './host-control.js';
 import { adoptionOpening, confirmDecline, settleVendorTurn, takeDecline, type VendorTurnDecision } from './vendor-turn.js';
 import { settleUnconfirmedAction, verifyApprovalLink } from './peer-approval.js';
@@ -146,7 +147,25 @@ export function mailSchedule(deps: {
       generation: typeof row?.generation === 'number' ? row.generation : undefined,
     };
   };
+  const pendingSwitch = db.prepare("SELECT 1 FROM current_rows WHERE domain='execution.pendingAccountSwitch' AND id=?");
+  const switches = db.prepare("SELECT 1 FROM current_rows WHERE domain='execution.pendingAccountSwitch' LIMIT 1");
+  let switching = false;
+  let retrySwitch: NodeJS.Timeout | undefined;
+  function runSwitches() {
+    if (switching || !switches.get()) return;
+    switching = true;
+    clearTimeout(retrySwitch);
+    void switchAfterQuota(options, db, change, active, now()).then(waiting => {
+      if (!active()) return;
+      if (waiting) retrySwitch = setTimeout(schedule, 500).unref();
+      else setImmediate(schedule);
+    }, error => {
+      report(error, 'account-switch');
+      if (active()) retrySwitch = setTimeout(schedule, 1000).unref();
+    }).finally(() => { switching = false; });
+  }
   function launch(role: RoleAddress, unsent?: MailIntent, occurrence?: Occurrence) {
+    if (pendingSwitch.get(role.roleId)) return;
     if (!onPeer(role)) {
       void wake(role, unsent, occurrence).then(() => settled(role)).catch(error => report(error, role.roleId));
       return;
@@ -419,6 +438,7 @@ export function mailSchedule(deps: {
   const handOverDeps = { db, options, state, commit: change, schedule, releaseTree: deps.releaseTree };
   function schedule(attemptId?: string) {
     if (!active()) return;
+    runSwitches();
     void handOverOrphanedRounds(handOverDeps).catch(error => report(error, 'handOverRetry'));
     releaseSettledReceipts();
     if (pendingRemoteHandoff.get(world.deviceId, world.instanceId)) retry();
@@ -445,5 +465,5 @@ export function mailSchedule(deps: {
     for (const controls of liveControls.values()) controls.drive();
     schedule();
   }
-  return { schedule, recover, close() { clearTimeout(retryPeers); clearTimeout(childExpiry); clearTimeout(summaryExpiry); polling?.(); lifetime.abort(); } };
+  return { schedule, recover, close() { clearTimeout(retrySwitch); clearTimeout(retryPeers); clearTimeout(childExpiry); clearTimeout(summaryExpiry); polling?.(); lifetime.abort(); } };
 }

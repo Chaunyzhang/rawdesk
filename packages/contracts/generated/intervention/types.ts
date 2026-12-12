@@ -339,8 +339,12 @@ export type RoundEnd = {
  * request ID when supplied. RoundTerminal.sourceRef identifies the evidence.
  */
 export type TerminalFailure = {
-    code:             Code;
-    evidenceLevel:    EvidenceLevel;
+    code:          Code;
+    evidenceLevel: EvidenceLevel;
+    /**
+     * Whether a billing failure includes an explicit subscription limit rejection.
+     */
+    quotaConfirmed?:  boolean;
     rateLimited?:     boolean;
     retryAtMs?:       number;
     vendorReason:     string;

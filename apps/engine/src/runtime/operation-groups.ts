@@ -77,6 +77,8 @@ export const publicGroups = [
     'occupancy.reset': harness['occupancy.reset'],
     'occupancy.recoveryStatus': harness['occupancy.recoveryStatus'],
     'occupancy.interruptStatus': harness['occupancy.interruptStatus'],
+    'agents.accountSettings': harness['agents.accountSettings'],
+    'agents.configureAccounts': harness['agents.configureAccounts'],
     'agents.login': harness['agents.login'],
     'occupancy.selectAgent': harness['occupancy.selectAgent'],
     'agents.rescan': harness['agents.rescan'],

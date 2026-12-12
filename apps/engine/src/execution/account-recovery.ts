@@ -1,5 +1,5 @@
 import { retryHintRef } from './dispatch-retry.js';
-import { discoveredLogin, type LaunchProfile } from './account-config.js';
+import { automaticSince, discoveredLogin, type LaunchProfile } from './account-config.js';
 import type { BudgetSource } from '@rawdesk/budget/limits';
 import type { AccountBudgetState } from '@rawdesk/budget/reserve';
 import { createBudgetPort } from '@rawdesk/command-runtime/admit-round';
@@ -97,7 +97,7 @@ export function observeDiscoveredLogin(tx: WriteTransaction, root: string, accou
   return status.state;
 }
 
-export function recordTerminalAccountState(tx: WriteTransaction, report: RoundTerminal) {
+export function recordTerminalAccountState(tx: WriteTransaction, report: RoundTerminal, root?: string) {
   const { attemptId } = report.target.round;
   const receipt = tx.readRow({ domain: 'execution.report', id: JSON.stringify([attemptId, report.header.requestId]) })?.value;
   const fact = receipt?.fact as Omit<RoundTerminal, 'header'> | undefined;
@@ -113,6 +113,22 @@ export function recordTerminalAccountState(tx: WriteTransaction, report: RoundTe
   const snapshot = readOriginalAccountSnapshot(tx, intent.round);
   if (!snapshot || !originalLoginIsCurrent(tx, snapshot)) return;
   const { role } = intent.round;
+  const registration = snapshot.account?.registration;
+  // Only the original terminal transaction can request a switch. Neither a
+  // replay nor any out-of-turn status/usage observation is a trigger.
+  if (registration?.authMode === 'subscription' && registration.execution.instanceId === tx.world.instanceId &&
+      registration.execution.deviceId === tx.world.deviceId && fact.state === 'failed' &&
+      error.code === 'ACCOUNT_QUOTA_EXHAUSTED' && (registration.driverId !== 'claude' || error.quotaConfirmed === true) &&
+      !error.rateLimited && !/\b429\b/.test(error.vendorReason) &&
+      receipt?.commitSequence === tx.commitSequence && !intent.summary &&
+      ['codex', 'claude', 'agy'].includes(registration.driverId) && root && automaticSince(root) !== undefined) {
+    const process = registration.driverId === 'agy' && tx.readRow({ domain: 'execution.agyProcess', id: role.roleId })?.value;
+    put(tx, { domain: 'execution.pendingAccountSwitch', id: role.roleId }, {
+      attemptId, role, accountRef: attempt.binding.accountRef, driverId: registration.driverId,
+      ...(process && process.launchId === intent.tree.launchId && { startedAt: process.startedAt }),
+      failedAtMs: original.occurredAtMs, ...(error.retryAtMs && { retryAtMs: error.retryAtMs }),
+    });
+  }
   return writeObservation(tx, { accountRef: attempt.binding.accountRef, state: states[error.code],
     sourceRef: fact.sourceRef, observedAtMs: original.occurredAtMs },
     { role, attemptId, scope: snapshot.scope, conversationId: intent.conversationId },
