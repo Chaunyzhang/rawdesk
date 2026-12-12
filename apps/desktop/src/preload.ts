@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import { exposeAgentApi } from './preload/agents.js';
 import { exposeDeskApis } from './preload/desk.js';
+import { exposeDiagnosticsApi } from './preload/diagnostics.js';
 import { exposeFileApi } from './preload/files.js';
 import { exposeLinkApi } from './preload/links.js';
 import { exposeMailApi } from './preload/mail.js';
@@ -57,6 +58,7 @@ exposeNotifyApi();
 exposeAgentApi();
 exposeOwnerApi();
 exposeDeskApis();
+exposeDiagnosticsApi();
 contextBridge.exposeInMainWorld(workGlobal, workApi);
 contextBridge.exposeInMainWorld(interventionGlobal, interventionApi);
 contextBridge.exposeInMainWorld(originalGlobal, originalApi);

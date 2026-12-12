@@ -337,8 +337,10 @@ export function agentLogin(
   quit: AbortSignal,
   deps: AgentLoginDeps = {},
 ): Promise<Outcome<true>> {
+  // One id for the whole login: the engine read, the failure the page sees and the logs share it.
+  const requestId = randomUUID();
   const error = (code: CommandError['code'], retry: CommandError['retry'], extra?: { command?: string; platform?: NodeJS.Platform }): AgentLoginError =>
-    ({ code, retry, location: 'desktop.agents', correlationId: randomUUID(), ...extra });
+    ({ code, retry, location: 'desktop.agents', correlationId: requestId, ...extra });
   const failed = (code: CommandError['code'], retry: CommandError['retry'], extra?: { command?: string; platform?: NodeJS.Platform }): Outcome<true> =>
     ({ ok: false, error: error(code, retry, extra) });
 
@@ -353,7 +355,7 @@ export function agentLogin(
   const existing = inFlight?.get(driverId);
   if (existing) return existing;
 
-  const task = runAgentLogin(shell, target, driverId, quit, deps, error, failed);
+  const task = runAgentLogin(shell, target, driverId, quit, deps, requestId, error, failed);
   if (!inFlight) return task;
   inFlight.set(driverId, task);
   void task.finally(() => {
@@ -368,6 +370,7 @@ async function runAgentLogin(
   driverId: string,
   quit: AbortSignal,
   deps: AgentLoginDeps,
+  requestId: string,
   error: (code: CommandError['code'], retry: CommandError['retry'], extra?: { command?: string; platform?: NodeJS.Platform }) => AgentLoginError,
   failed: (code: CommandError['code'], retry: CommandError['retry'], extra?: { command?: string; platform?: NodeJS.Platform }) => Outcome<true>,
 ): Promise<Outcome<true>> {
@@ -381,7 +384,7 @@ async function runAgentLogin(
   const carried = (reason: unknown) => (reason as { error?: CommandError } | undefined)?.error;
   let rawLaunch: unknown;
   try {
-    rawLaunch = await client.query({ protocolMajor, commandId: randomUUID(), method: 'agents.login', target,
+    rawLaunch = await client.query({ protocolMajor, commandId: requestId, method: 'agents.login', target,
       params: { agent: { driverId, execution: local.instance } } } as never);
   } catch (reason) {
     return { ok: false, error: carried(reason) ?? error('HOST_OFFLINE', 'sameCommand') };

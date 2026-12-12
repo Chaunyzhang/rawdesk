@@ -225,7 +225,7 @@ export function createRuntimeRoute(
       const error = failure(local, reason);
       return error && error.code !== 'EFFECT_UNKNOWN'
         ? { commandId, status: 'failed', error }
-        : { commandId, status: 'needsReconciliation', error: error ?? localError('EFFECT_UNKNOWN', 'sameCommand') };
+        : { commandId, status: 'needsReconciliation', error: error ?? { ...localError('EFFECT_UNKNOWN', 'sameCommand'), correlationId: commandId } };
     });
     if (receipt.status === 'needsReconciliation') forget(local);
     if ('error' in receipt) return receipt;

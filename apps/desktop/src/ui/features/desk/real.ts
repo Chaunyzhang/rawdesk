@@ -2,7 +2,7 @@ import type { ApprovalCard } from '@rawdesk/contracts/approval';
 import type { CommandError, CreatedOrganization, ExecutionScope, RoleAddress } from '@rawdesk/contracts/base';
 import type { InboxItem, SystemMessage } from '@rawdesk/contracts/owner';
 import type { BudgetSnapshot, OccupancyStatus } from '@rawdesk/contracts/round';
-import { adoptPreviews, agentLogin, desk, pickDirectory, uploadPending, type PendingFile } from '../../shared/api/index.js';
+import { adoptPreviews, agentLogin, desk, pickDirectory, reportFault, reportTiming, uploadPending, type PendingFile } from '../../shared/api/index.js';
 import type { PickedFolder } from './actions.js';
 import { emptyManage, position, worlds, type AgentSeat, type AgentSource, type ChatWorld, type ManageData, type OrgChartData, type PermissionMode, type Sending, type TemplateInfo, type TemplatePluginItem, type World } from './fixtures.js';
 import { effortName, harnessName } from './agents.js';
@@ -198,9 +198,26 @@ export class RealDesk {
 
   /** 还没有公司：选一个工作目录，引擎在那里按默认预设建公司 */
   async chooseWorkspace() {
+    const clicked = performance.now();
     const outcome = await desk.mail().chooseWorkspace();
+    reportTiming('createWorld.receipt', performance.now() - clicked, outcome.ok ? 'ok' : outcome.error.code, outcome.ok ? undefined : outcome.error.correlationId);
     if (!outcome.ok) return this.fail(outcome.error);
+    // 从点下到首屏读完：首轮整遍读完时记下，每一项各记一笔
+    this.firstRound = { clicked, segment: 'createWorld.visible' };
     this.take(outcome.value.company);
+  }
+
+  /** 首轮整遍读：点下的时刻和要记的分段名；读完一遍就清掉 */
+  private firstRound: { clicked: number; segment: string } | undefined;
+
+  /** 首轮里每一项读各记一笔耗时，之后的轮不记 */
+  private timedRead<T>(name: string, read: Promise<T>): Promise<T> {
+    if (!this.firstRound) return read;
+    const started = performance.now();
+    return read.then(
+      (value) => { reportTiming('firstRead.' + name, performance.now() - started); return value; },
+      (error: unknown) => { reportTiming('firstRead.' + name, performance.now() - started, 'failed'); throw error; },
+    );
   }
 
   private take(company: CreatedOrganization | undefined) {
@@ -243,14 +260,21 @@ export class RealDesk {
         this.changed();
         return;
       }
-      await Promise.all([this.readOrganization(company), this.readWorkers(company), this.readAgents(company), this.readInbox(company), this.readChat(this.route.roleId), this.readAssignment(company, this.route.roleId), this.readManage(company), this.readNotifications(company)]);
+      const t = <T,>(name: string, read: Promise<T>) => this.timedRead(name, read);
+      await Promise.all([t('organization', this.readOrganization(company)), t('workers', this.readWorkers(company)), t('agents', this.readAgents(company)),
+        t('inbox', this.readInbox(company)), t('chat', this.readChat(this.route.roleId)), t('assignment', this.readAssignment(company, this.route.roleId)),
+        t('manage', this.readManage(company)), t('notifications', this.readNotifications(company))]);
       const latest = this.company ?? company;
-      await Promise.all([this.readOccupancy(latest), this.readPluginsAndTemplates(latest)]);
+      await Promise.all([t('occupancy', this.readOccupancy(latest)), t('pluginsAndTemplates', this.readPluginsAndTemplates(latest))]);
       this.world.now = Date.now();
       this.changed();
+      if (this.firstRound) {
+        reportTiming(this.firstRound.segment, performance.now() - this.firstRound.clicked);
+        this.firstRound = undefined;
+      }
       void this.prefetch();
     } catch (error) {
-      console.error('读引擎出错', error);
+      reportFault(error, 'refresh');
     } finally {
       this.reading = false;
       this.timer = setTimeout(() => void this.refresh(), this.again ? 0 : pollMs);
@@ -358,7 +382,7 @@ export class RealDesk {
         this.changed();
       } while (this.pullAgain);
     } catch (error) {
-      console.error('读引擎出错', error);
+      reportFault(error, 'pull');
     } finally {
       this.pulling = false;
     }
@@ -629,7 +653,7 @@ export class RealDesk {
     try {
       await this.readChat(next, true);
     } catch (error) {
-      console.error('预读对话出错', error);
+      reportFault(error, 'prefetch');
     } finally {
       this.prefetching = false;
     }
@@ -803,10 +827,10 @@ export class RealDesk {
       }
     } catch (reason) {
       failed = true;
-      console.error('发送没成功', reason);
+      reportFault(reason, 'send', { commandId: sending.commandId });
     }
     if (failed) {
-      if (error) console.error('发送没成功', error);
+      if (error) reportFault({ code: error.code }, 'send', { commandId: sending.commandId });
       const isConstraint = error?.code === 'CONSTRAINT_REJECTED' || error?.code === 'CONSTRAINT_UNAVAILABLE';
       const failReason = isConstraint || hint ? errorText(error, hint) : undefined;
       chat.sending = (chat.sending ?? []).map((p) => (p.messageId === sending.messageId ? { ...p, failed: true, ...(failReason ? { failReason } : {}) } : p));
@@ -821,7 +845,7 @@ export class RealDesk {
     if (!attempt) return;
     const round = attempt.binding.round;
     const receipt = await desk.intervention().command({ method: 'occupancy.interrupt', target: round.role, params: { round }, commandId: id() } as never);
-    if ('error' in receipt) console.error('打断没成功', receipt.error);
+    if ('error' in receipt) reportFault({ code: receipt.error.code }, 'interrupt', { commandId: receipt.commandId });
     void this.refresh();
   }
 
@@ -842,9 +866,9 @@ export class RealDesk {
         ? { operation: 'approvals.approve', commandId: id(), company: this.company.world, params, expectedVersion: card.version }
         : { operation: 'approvals.reject', commandId: id(), company: this.company.world, params: { ...params, reason }, expectedVersion: card.version };
     const preview = await desk.owner().prepare(change);
-    if (!preview.ok) return console.error('拍板没成功（准备）', preview.error);
+    if (!preview.ok) return reportFault({ code: preview.error.code }, 'decide-prepare', { commandId: change.commandId });
     const result = await desk.owner().confirm(change, preview.value.digest);
-    if ('error' in result) console.error('拍板没成功', result.error);
+    if ('error' in result) reportFault({ code: result.error.code }, 'decide', { commandId: change.commandId });
     void this.refresh();
   }
 

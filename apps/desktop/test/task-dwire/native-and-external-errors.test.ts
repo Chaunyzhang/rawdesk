@@ -14,7 +14,11 @@ const fixture = vi.hoisted(() => ({
   root: '',
   client: undefined as unknown,
 }));
-vi.mock('electron', () => ({ app: { once: () => undefined } }));
+vi.mock('electron', () => ({ app: { once: () => undefined, getVersion: () => '0.0.0-test' } }));
+vi.mock('../../src/main/diagnostics.js', async original => ({
+  ...await original<typeof import('../../src/main/diagnostics.js')>(),
+  startDesktopDiagnostics: () => undefined,
+}));
 vi.mock('@rawdesk/device-transport/local', () => ({
   connectLocal: async () => fixture.client,
   connectSupervisor: () => new Promise(() => undefined),

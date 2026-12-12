@@ -1,4 +1,5 @@
-import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { Component, type ReactNode } from 'react';
+import { reportFault } from '../api/index.js';
 
 interface Props {
   children: ReactNode;
@@ -14,8 +15,9 @@ export class ErrorBoundary extends Component<Props, { failed: boolean }> {
     return { failed: true };
   }
 
-  override componentDidCatch(error: unknown, info: ErrorInfo): void {
-    console.error('界面出错', error, info.componentStack);
+  override componentDidCatch(error: unknown): void {
+    // 只记错误码和调用栈；组件树里可能有业务内容，不送
+    reportFault(error, 'error-boundary');
   }
 
   override render(): ReactNode {

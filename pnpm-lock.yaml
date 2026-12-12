@@ -65,6 +65,9 @@ importers:
       '@rawdesk/device-transport':
         specifier: workspace:*
         version: link:../../packages/device-transport
+      '@rawdesk/diagnostics':
+        specifier: workspace:*
+        version: link:../../packages/diagnostics
       '@rawdesk/system-integrations':
         specifier: workspace:*
         version: link:../../packages/system-integrations

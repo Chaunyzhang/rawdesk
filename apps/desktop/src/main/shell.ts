@@ -13,6 +13,7 @@ import { operations as organizationOperations } from '@rawdesk/contracts/organiz
 import { mailChannels, mailSnapshot, mailUpdate, type DeskState, type Draft, type MailSnapshot, type MailView, type Outcome } from '../preload/mail.js';
 import type { PickedFolder } from '../preload/desk.js';
 import { carriedHint } from '../shared/hint.js';
+import { desktopDiagnostics, ownerAction, watchRenderer } from './diagnostics.js';
 
 export const protocolMajor = 1;
 
@@ -244,6 +245,16 @@ export interface Shell {
 }
 
 // Returns undefined when this process quits instead: no instance was named, or another process holds its lock.
+// The result an IPC answer carries: an error code from an Outcome or a receipt, else ok.
+function outcomeCode(value: unknown) {
+  const answer = value as { ok?: boolean; error?: { code?: unknown }; status?: unknown } | null | undefined;
+  if (answer && typeof answer === 'object') {
+    if (typeof answer.error?.code === 'string') return answer.error.code;
+    if (typeof answer.status === 'string') return answer.status;
+  }
+  return 'ok';
+}
+
 export function startShell(connect: ConnectLocal, argv: readonly string[] = process.argv): Shell | undefined {
   let instance: DesktopInstance;
   try {
@@ -325,18 +336,25 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
     return closing || picked.canceled || !chosen ? undefined : chosen;
   }
 
+  // Creating a world is timed in steps under the command id the engine receives: pick the folder,
+  // connect to the engine, the command until its receipt, and the whole action.
   async function chooseWorkspace(): Promise<Outcome<DeskState>> {
+    const action = ownerAction('createWorld');
+    action.step('pickFolder');
     const chosen = await pickFolder();
-    if (!chosen) return desk();
+    if (!chosen) { action.end(randomUUID(), 'cancelled'); return desk(); }
+    action.step('connect');
     const local = await client();
-    if ('code' in local) return { ok: false, error: local };
+    if ('code' in local) { action.end(local.correlationId, local.code); return { ok: false, error: local }; }
     const root = registerWorkspaceRoot(instance.instanceRoot, local.instance.deviceId, chosen);
     // After an unknown outcome, the same folder resends the same command and gets the original receipt.
     const request = unsettledCreate?.params.workspace.rootId === root.rootId
       ? unsettledCreate : createCompanyRequest(local.instance, root);
+    action.step('command');
     const receipt = await local.command(request)
       .catch(reason => failedCommand(request.commandId, failure(local, reason), carriedHint(reason)));
     unsettledCreate = receipt.status === 'needsReconciliation' ? request : undefined;
+    action.end(request.commandId, 'error' in receipt ? receipt.error.code : receipt.status);
     if ('error' in receipt) return { ok: false, error: receipt.error };
     if (!('world' in receipt.result)) return { ok: false, error: localError('PROTOCOL_UNSUPPORTED', 'none') };
     return { ok: true, value: deskFor(receipt.result) };
@@ -452,10 +470,24 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
   }
 
   // Only the desk window may call these channels.
+  // Every call from the page is timed by its channel. Commands carry the page's own command id.
   function handle<Args extends unknown[], Result>(channel: string, run: (event: IpcMainInvokeEvent, ...args: Args) => Result) {
-    ipcMain.handle(channel, (event, ...args) => {
+    ipcMain.handle(channel, async (event, ...args) => {
       if (event.sender !== window?.webContents) throw new Error(`Rejected ${channel} from another frame.`);
-      return run(event, ...(args as Args));
+      const started = performance.now();
+      let result = 'ok';
+      try {
+        const value = await run(event, ...(args as Args));
+        result = outcomeCode(value);
+        return value;
+      } catch (reason) {
+        result = (reason as { error?: { code?: string } })?.error?.code ?? 'EFFECT_UNKNOWN';
+        throw reason;
+      } finally {
+        const first = args[0] as { commandId?: unknown } | undefined;
+        desktopDiagnostics()?.op({ method: 'ipc.' + channel, kind: channel.endsWith(':command') ? 'command' : 'query', result,
+          commandId: typeof first?.commandId === 'string' ? first.commandId : undefined, durationMs: performance.now() - started });
+      }
     });
   }
 
@@ -492,6 +524,7 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
     window.on('close', () => { closing = true; });
     window.on('closed', unfollowAll);
     window.webContents.on('render-process-gone', unfollowAll);
+    watchRenderer(window.webContents, instance.instanceRoot);
     // The desk never leaves its own page: links open in the default browser through link:open instead.
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     // Reloading its own page is fine; going anywhere else is not.

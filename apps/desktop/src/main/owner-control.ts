@@ -116,12 +116,16 @@ export function nativeFailure(reason: unknown, location: string): CommandError &
 const carriedError = (reason: unknown): CommandError | undefined =>
   (reason as { error?: CommandError } | undefined)?.error;
 
+// A failure this desktop made answers a known command: it carries that command's id, not a new one.
+const ownId = (commandId: string, error: CommandError): CommandError =>
+  error.location?.startsWith('desktop.') ? { ...error, correlationId: commandId } : error;
+
 const failed = (commandId: string, error: CommandError, hint?: string): FailedReceipt =>
-  ({ commandId, status: 'failed', error, ...(hint !== undefined ? { hint } : {}) });
+  ({ commandId, status: 'failed', error: ownId(commandId, error), ...(hint !== undefined ? { hint } : {}) });
 
 // The proof of a first submission was consumed or lost with it. The owner checks the state, then makes a new change.
 const unknownOutcome = (commandId: string, error?: CommandError): FailedReceipt =>
-  ({ commandId, status: 'needsReconciliation', error: { ...(error ?? localError('EFFECT_UNKNOWN', 'reconcileFirst')), retry: 'reconcileFirst' } });
+  ({ commandId, status: 'needsReconciliation', error: { ...ownId(commandId, error ?? localError('EFFECT_UNKNOWN', 'reconcileFirst')), retry: 'reconcileFirst' } });
 
 const sameCompany = (a: WorldAddress, b: WorldAddress) =>
   a.worldId === b.worldId && a.deviceId === b.deviceId && a.instanceId === b.instanceId;

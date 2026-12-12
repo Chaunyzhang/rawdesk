@@ -8,6 +8,7 @@
   "dependencies": {
     "@rawdesk/contracts": "workspace:*",
     "@rawdesk/device-transport": "workspace:*",
+    "@rawdesk/diagnostics": "workspace:*",
     "@rawdesk/system-integrations": "workspace:*",
     "lucide-react": "1.86.0",
     "react": "19.2.8",

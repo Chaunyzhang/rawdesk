@@ -13,9 +13,11 @@ import { operations as ownerOperations } from '@rawdesk/contracts/owner/operatio
 import { operations as roundOperations } from '@rawdesk/contracts/round/operations';
 import { operations as workOperations } from '@rawdesk/contracts/work/operations';
 import { connectLocal, connectSupervisor } from '@rawdesk/device-transport/local';
+import { fault } from '@rawdesk/diagnostics/log';
 import type { OwnerControlPort } from '@rawdesk/system-integrations/darwin/owner-port';
 import { loadedBuild, mountRuntimeRoute } from './main/runtime-route.js';
 import { mountAgents } from './main/agents.js';
+import { forwarded, rendererReport, startDesktopDiagnostics } from './main/diagnostics.js';
 import { mountFiles } from './main/files.js';
 import { mountLinks } from './main/links.js';
 import { mountNotify } from './main/notify.js';
@@ -160,25 +162,27 @@ const asViewClient = (local: LocalClient) => local as unknown as ViewClient;
 
 function mountView(shell: Pick<Shell, 'instance' | 'handle' | 'client'>, name: keyof typeof views) {
   const catalog: Catalog = views[name];
-  const localError = (code: CommandError['code'], retry: CommandError['retry']): CommandError =>
-    ({ code, retry, location: `desktop.${name}`, correlationId: randomUUID() });
+  // A failure made here carries the id of the request it answers, the same id the engine and the logs have.
+  const localError = (code: CommandError['code'], retry: CommandError['retry'], correlationId: string = randomUUID()): CommandError =>
+    ({ code, retry, location: `desktop.${name}`, correlationId });
   // Renderer input is checked here: a request that is not an object is refused as a wrong request.
   const isRequest = (request: unknown): request is AnyRequest => typeof request === 'object' && request !== null;
   shell.handle(`${name}:query`, async (_, request: unknown): Promise<Outcome<unknown>> => {
-    if (!isRequest(request)) return { ok: false, error: localError('INVALID_ARGUMENT', 'correctInput') };
-    if (kindOf(catalog, request.method) !== 'query') return { ok: false, error: localError('ACCESS_DENIED', 'none') };
+    const id = randomUUID();
+    if (!isRequest(request)) return { ok: false, error: localError('INVALID_ARGUMENT', 'correctInput', id) };
+    if (kindOf(catalog, request.method) !== 'query') return { ok: false, error: localError('ACCESS_DENIED', 'none', id) };
     const local = await shell.client();
-    if ('code' in local) return { ok: false, error: local };
+    if ('code' in local) return { ok: false, error: { ...local, correlationId: id } };
     // A trustedOwner read, such as the rule list, makes sure the owner control is registered once the
     // instance is reached, as the owner control does.
     if (needsControl.has(request.method)) {
       const refused = await ensureControl(shell.instance.instanceRoot).then(
-        () => undefined, (reason: unknown) => carriedError(reason) ?? localError('ACCESS_DENIED', 'sameCommand'));
+        () => undefined, (reason: unknown) => carriedError(reason) ?? localError('ACCESS_DENIED', 'sameCommand', id));
       if (refused) return { ok: false, error: refused };
     }
-    return asViewClient(local).query(envelope(request, randomUUID())).then(
+    return forwarded(request.method, id, 'query', () => asViewClient(local).query(envelope(request, id))).then(
       value => ({ ok: true, value }),
-      reason => ({ ok: false, error: carriedError(reason) ?? localError('HOST_OFFLINE', 'sameCommand') }),
+      reason => ({ ok: false, error: carriedError(reason) ?? localError('HOST_OFFLINE', 'sameCommand', id) }),
     );
   });
   if (!Object.values(catalog).some(operation => operation.kind === 'command')) return;
@@ -190,22 +194,26 @@ function mountView(shell: Pick<Shell, 'instance' | 'handle' | 'client'>, name: k
     }
     const { commandId } = request;
     if (kindOf(catalog, request.method) !== 'command') {
-      return { commandId, status: 'failed', error: localError('ACCESS_DENIED', 'none') };
+      return { commandId, status: 'failed', error: localError('ACCESS_DENIED', 'none', commandId) };
     }
     const local = await shell.client();
-    if ('code' in local) return { commandId, status: 'failed', error: local };
-    return asViewClient(local).command(envelope(request, commandId)).catch((reason): FailedReceipt => {
+    if ('code' in local) return { commandId, status: 'failed', error: { ...local, correlationId: commandId } };
+    return forwarded(request.method, commandId, 'command', () => asViewClient(local).command(envelope(request, commandId)),
+      receipt => 'error' in receipt ? receipt.error.code : receipt.status).catch((reason): FailedReceipt => {
       const error = carriedError(reason);
       const hint = carriedHint(reason);
       return error && error.code !== 'EFFECT_UNKNOWN'
         ? { commandId, status: 'failed', error, ...(hint !== undefined ? { hint } : {}) }
-        : { commandId, status: 'needsReconciliation', error: error ?? localError('EFFECT_UNKNOWN', 'sameCommand'), ...(hint !== undefined ? { hint } : {}) };
+        : { commandId, status: 'needsReconciliation', error: error ?? localError('EFFECT_UNKNOWN', 'sameCommand', commandId), ...(hint !== undefined ? { hint } : {}) };
     });
   });
 }
 
 const shell = startShell(connectLocal);
 if (shell) {
+  startDesktopDiagnostics(shell.instance.instanceRoot, loadedBuild(process.execPath, shell.instance.instanceRoot) ?? app.getVersion());
+  // The page reports its faults and timings here; only allowlisted fields are kept.
+  shell.handle('diagnostics:report', (_, report: unknown) => { rendererReport(report); });
   // Build status and rollback for the settings page, on the same route that observes supervisor notifications.
   const route = mountRuntimeRoute(shell, connectSupervisor);
   const desktopBuild = loadedBuild(process.execPath, shell.instance.instanceRoot);
@@ -228,7 +236,7 @@ if (shell) {
       await delay(retryMs, undefined, { signal: quitting.signal, ref: false }).catch(() => {});
       retryMs = Math.min(retryMs * 2, 5000);
     }
-  })().catch(reason => console.error('Runtime subscription', reason));
+  })().catch(reason => fault(reason, { segment: 'runtime-subscription' }));
   mountOwnerControl(shell, connectOwner, ownerProof, { ...decisionOperations, ...rulesOperations });
   mountView(shell, 'work');
   mountView(shell, 'intervention');

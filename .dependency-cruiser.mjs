@@ -24,6 +24,8 @@ export default {
           // Local protocol client and the native owner-confirmation port.
           '^packages/device-transport/target/src/local\\.(?:js|d\\.ts)$',
           '^packages/system-integrations/target/src/darwin/owner-port\\.(?:js|d\\.ts)$',
+          // Local diagnostics: the same allowlisted log, crash summaries and metrics the engine writes.
+          '^packages/diagnostics/target/src/(?:log|crash|metrics|fields)\\.(?:js|d\\.ts)$',
         ],
       },
     },
