@@ -16,6 +16,7 @@ import { connectLocal, connectSupervisor } from '@rawdesk/device-transport/local
 import { fault } from '@rawdesk/diagnostics/log';
 import type { OwnerControlPort } from '@rawdesk/system-integrations/darwin/owner-port';
 import { loadedBuild, mountRuntimeRoute } from './main/runtime-route.js';
+import { connectionTimeoutMs } from './main/world-connection.js';
 import { mountAgents } from './main/agents.js';
 import { forwarded, rendererReport, startDesktopDiagnostics } from './main/diagnostics.js';
 import { mountFiles } from './main/files.js';
@@ -215,7 +216,8 @@ if (shell) {
   // The page reports its faults and timings here; only allowlisted fields are kept.
   shell.handle('diagnostics:report', (_, report: unknown) => { rendererReport(report); });
   // Build status and rollback for the settings page, on the same route that observes supervisor notifications.
-  const route = mountRuntimeRoute(shell, connectSupervisor);
+  const supervisor = () => connectSupervisor(shell.instance, AbortSignal.timeout(connectionTimeoutMs));
+  const route = mountRuntimeRoute(shell, supervisor);
   const desktopBuild = loadedBuild(process.execPath, shell.instance.instanceRoot);
   const quitting = new AbortController();
   app.once('will-quit', () => quitting.abort());
@@ -223,7 +225,7 @@ if (shell) {
     let retryMs = 250;
     while (!quitting.signal.aborted) {
       try {
-        const client = await connectSupervisor(shell.instance);
+        const client = await supervisor();
         for await (const status of client.subscribe({ protocolMajor, commandId: randomUUID(), method: 'runtime.watchStatus',
           target: client.instance, params: desktopBuild ? { desktopBuild } : {} })) {
           retryMs = 250;

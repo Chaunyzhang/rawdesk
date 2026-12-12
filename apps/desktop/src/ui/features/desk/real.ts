@@ -34,7 +34,16 @@ import { engineSubject, ledgerKind, nodeOf, nodeScope, scopeOf, worldScope } fro
  * 窗口藏起来时每 1.5 秒只读弹通知要用的几样，露出来马上整遍读（见 refresh）。
  */
 
-export type Phase = { kind: 'loading' } | { kind: 'setup' } | { kind: 'ready' } | { kind: 'error'; error: CommandError };
+export type Phase = { kind: 'loading' } | { kind: 'setup' } | { kind: 'ready' } | { kind: 'error'; message: string; canStart: boolean };
+
+const worldErrors: Partial<Record<CommandError['code'], string>> = {
+  HOST_OFFLINE: '无法连接后台服务',
+  INSTANCE_MISMATCH: '后台服务实例不匹配',
+  PEER_IDENTITY_MISMATCH: '后台服务身份不匹配',
+  PROTOCOL_UNSUPPORTED: '界面与引擎版本不匹配',
+  ACCESS_DENIED: '无权访问后台服务',
+  CONFIG_CORRUPT: '实例配置损坏',
+};
 
 const pollMs = 1500;
 
@@ -192,10 +201,25 @@ export class RealDesk {
 
   // ---------- 开局：有没有公司 ----------
 
-  private async start() {
-    const outcome = await desk.mail().current();
-    if (!outcome.ok) return this.fail(outcome.error);
-    this.take(outcome.value.company);
+  async retry(action: 'retry' | 'start') {
+    if (this.phase.kind !== 'error' || (action === 'start' && !this.phase.canStart)) return;
+    this.phase = { kind: 'loading' };
+    this.changed();
+    await this.start(action);
+  }
+
+  private async start(action?: 'retry' | 'start') {
+    try {
+      const outcome = await desk.mail().current(action);
+      if (outcome.ok) return this.take(outcome.value.company);
+      const reason = outcome.failure === 'timeout' ? '后台服务连接超时'
+        : outcome.failure === 'launch' ? '后台服务启动失败'
+        : worldErrors[outcome.error.code] ?? '引擎读取失败';
+      this.fail(`无法加载世界：${reason}`, outcome.canStart);
+    } catch (error) {
+      reportFault(error, 'loadWorld');
+      this.fail('无法加载世界：桌面服务未响应');
+    }
   }
 
   /** 还没有公司：选一个工作目录，引擎在那里按默认预设建公司 */
@@ -203,7 +227,7 @@ export class RealDesk {
     const clicked = performance.now();
     const outcome = await desk.mail().chooseWorkspace();
     reportTiming('createWorld.receipt', performance.now() - clicked, outcome.ok ? 'ok' : outcome.error.code, outcome.ok ? undefined : outcome.error.correlationId);
-    if (!outcome.ok) return this.fail(outcome.error);
+    if (!outcome.ok) return this.fail(`无法创建世界：${worldErrors[outcome.error.code] ?? '工作目录不可用'}`);
     // 从点下到首屏读完：首轮整遍读完时记下，每一项各记一笔
     this.firstRound = { clicked, segment: 'createWorld.visible' };
     this.take(outcome.value.company);
@@ -247,8 +271,8 @@ export class RealDesk {
     void this.refresh();
   }
 
-  private fail(error: CommandError) {
-    this.phase = { kind: 'error', error };
+  private fail(message: string, canStart = false) {
+    this.phase = { kind: 'error', message, canStart };
     this.changed();
   }
 

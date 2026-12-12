@@ -5,7 +5,7 @@ import { expect, expectTypeOf, it, vi } from 'vitest';
 import type {
   CommandError, CreatedOrganization, Receipt, RoleAddress, SentMessage,
 } from '@rawdesk/contracts/base';
-import type { DeskState, Draft, MailApi, MailSnapshot, MailUpdate, MailView, Outcome } from '../../src/preload/mail.js';
+import type { Draft, MailApi, MailSnapshot, MailUpdate, MailView, Outcome, WorldOutcome } from '../../src/preload/mail.js';
 
 const exposed = vi.hoisted(() => ({ name: '', api: undefined as unknown }));
 vi.mock('electron', () => ({
@@ -170,7 +170,7 @@ it('exposes only the fixed mail channels with the declared types', async () => {
   expect(Object.keys(exposed.api as object).sort()).toEqual(['chooseWorkspace', 'current', 'follow', 'read', 'send']);
 
   expectTypeOf<Window['rawdeskMail']>().toEqualTypeOf<MailApi>();
-  expectTypeOf<MailApi['current']>().returns.resolves.toEqualTypeOf<Outcome<DeskState>>();
+  expectTypeOf<MailApi['current']>().returns.resolves.toEqualTypeOf<WorldOutcome>();
   expectTypeOf<MailApi['send']>().parameters.toEqualTypeOf<[Draft]>();
   expectTypeOf<MailApi['send']>().returns.resolves.toEqualTypeOf<Receipt<SentMessage>>();
   expectTypeOf<MailApi['read']>().returns.resolves.toEqualTypeOf<Outcome<MailSnapshot>>();

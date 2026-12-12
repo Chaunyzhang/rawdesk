@@ -78,3 +78,16 @@ export function useDesk(): DeskState {
 
 /** 选工作区（真引擎还没进公司时的那一步）；模拟引擎没有这一步 */
 export const chooseWorkspace = (d: Desk) => (d instanceof RealDesk ? d.chooseWorkspace() : Promise.resolve());
+
+export function setupProps(desk: Desk, phase: Exclude<Phase['kind'], 'ready'>) {
+  const failure = desk instanceof RealDesk && desk.phase.kind === 'error' ? desk.phase : undefined;
+  return {
+    phase,
+    message: failure?.message,
+    onChoose: () => void chooseWorkspace(desk),
+    onRetry: () => { if (desk instanceof RealDesk) void desk.retry('retry'); },
+    onStart: failure?.canStart && desk instanceof RealDesk ? () => void desk.retry('start') : undefined,
+  };
+}
+
+export type SetupProps = ReturnType<typeof setupProps>;

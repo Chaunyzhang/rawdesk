@@ -19,7 +19,7 @@ export interface LocalIdentity { instance: InstanceAddress; key: string }
 export interface LocalClient {
   readonly instance: InstanceAddress;
   command<M extends MethodOfKind<'command'>>(request: CommandEnvelope<M>, signal?: AbortSignal): Promise<Receipt<OperationTypes[M]['result']>>;
-  query<M extends MethodOfKind<'query'>>(request: CommandEnvelope<M>): Promise<OperationTypes[M]['result']>;
+  query<M extends MethodOfKind<'query'>>(request: CommandEnvelope<M>, signal?: AbortSignal, onEngine?: (address: string) => void): Promise<OperationTypes[M]['result']>;
   subscribe<M extends MethodOfKind<'subscription'>>(request: CommandEnvelope<M>): AsyncIterable<OperationTypes[M]['result']>;
 }
 
@@ -278,8 +278,10 @@ export async function listenLocal(endpoint: LocalEndpoint, service: string, hand
   }) };
 }
 
-async function open(endpoint: LocalEndpoint, identity: LocalIdentity, service: string, signal?: AbortSignal) {
-  const socket = connectWithSignal({ path: socketPath(endpoint, service) }, signal);
+async function open(endpoint: LocalEndpoint, identity: LocalIdentity, service: string, signal?: AbortSignal, onAddress?: (address: string) => void) {
+  const path = socketPath(endpoint, service);
+  onAddress?.(path);
+  const socket = connectWithSignal({ path }, signal);
   const wire = channel(socket);
   try {
     const nonce = randomBytes(32).toString('hex');
@@ -310,12 +312,12 @@ async function discover(endpoint: LocalEndpoint, identity: LocalIdentity, signal
 }
 
 function clientFor(endpoint: LocalEndpoint, identity: LocalIdentity, fixedService?: string) {
-  async function* exchange(kind: string, request: WireCommandEnvelope, signal?: AbortSignal, selected = fixedService) {
+  async function* exchange(kind: string, request: WireCommandEnvelope, signal?: AbortSignal, selected = fixedService, onEngine?: (address: string) => void) {
     let socket: Socket | undefined;
     let sent = false;
     try {
       const service = selected ?? await discover(endpoint, identity, signal, request.target.worldId);
-      const connection = await open(endpoint, identity, service, signal);
+      const connection = await open(endpoint, identity, service, signal, onEngine);
       socket = connection.socket;
       signal?.throwIfAborted();
       sent = true;
@@ -338,8 +340,8 @@ function clientFor(endpoint: LocalEndpoint, identity: LocalIdentity, fixedServic
       throw problem;
     } finally { socket?.destroy(); }
   }
-  async function single(kind: string, request: WireCommandEnvelope, selected?: string, signal?: AbortSignal) {
-    for await (const value of exchange(kind, request, signal, selected)) return value;
+  async function single(kind: string, request: WireCommandEnvelope, selected?: string, signal?: AbortSignal, onEngine?: (address: string) => void) {
+    for await (const value of exchange(kind, request, signal, selected, onEngine)) return value;
     throw localFailure('HOST_OFFLINE', request.commandId);
   }
   return {
@@ -375,7 +377,7 @@ function clientFor(endpoint: LocalEndpoint, identity: LocalIdentity, fixedServic
         return { status: 'needsReconciliation', commandId: request.commandId, ...problem };
       }
     },
-    query: (request: WireCommandEnvelope) => single('query', request),
+    query: (request: WireCommandEnvelope, signal?: AbortSignal, onEngine?: (address: string) => void) => single('query', request, undefined, signal, onEngine),
     subscribe: (request: WireCommandEnvelope) => ({
       [Symbol.asyncIterator]() {
         const stop = new AbortController();
@@ -386,10 +388,10 @@ function clientFor(endpoint: LocalEndpoint, identity: LocalIdentity, fixedServic
   };
 }
 
-export async function connectLocal(endpoint: LocalEndpoint, commandId?: string): Promise<LocalClient> {
+export async function connectLocal(endpoint: LocalEndpoint, commandId?: string, signal?: AbortSignal): Promise<LocalClient> {
   try {
     const identity = readLocalIdentity(endpoint);
-    await discover(endpoint, identity);
+    await discover(endpoint, identity, signal);
     return clientFor(endpoint, identity);
   } catch (reason) { throw failure(reason, 'HOST_OFFLINE', commandId); }
 }
@@ -407,10 +409,10 @@ export interface SupervisorClient {
   subscribe(request: RequestEnvelope<'runtime.watchStatus', InstanceAddress, WatchStatusParams>): AsyncIterable<UpdateStatus>;
 }
 
-export async function connectSupervisor(endpoint: LocalEndpoint): Promise<SupervisorClient> {
+export async function connectSupervisor(endpoint: LocalEndpoint, signal?: AbortSignal): Promise<SupervisorClient> {
   try {
     const identity = readLocalIdentity(endpoint);
-    const connection = await open(endpoint, identity, 'supervisor');
+    const connection = await open(endpoint, identity, 'supervisor', signal);
     connection.socket.end();
     return clientFor(endpoint, identity, 'supervisor');
   } catch (reason) { throw failure(reason, 'HOST_OFFLINE'); }

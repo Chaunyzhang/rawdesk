@@ -10,6 +10,7 @@ Pro 自己的规范（闭源，只在产品仓 rawdesk-desktop）。基础版的
 
 - 岗位设置和输入框的权限模式名称与说明沿用基础版 §6，使用同一份桌面端映射。
 - 侧栏和架构页沿用基础版 §5 的岗位归属规则，不把归属失效的岗位挂在 RAW 下。
+- 加载世界失败时直接结束开场，显示与基础版 §5 相同的系统提示和恢复操作。
 
   - 守护：`ui-layers.json` + `code-audit.mjs`（分层、跨模块、写死颜色），`eslint.config.js`（hooks、页面层禁写死内联样式、特例写理由，以及新旧界面隔离：`src/ui` 不引用 `src/renderer`、主进程和 contracts 以外的包，preload 只能 `import type`；`src/renderer` 不引用 `src/ui`；基础版不引用 Pro：`src/ui` 除 `pro/`、`ui-tests` 除 `pro/` 都不能 import pro，Pro 不能 import `app`、`pages`，`ui-layers.json` 也把 pro 放在最上层），`stylelint.config.js`（数值必须来自 tokens、页面层不写视觉样式）。lint 只覆盖新界面和检查套件，主进程、preload、旧渲染层只守隔离那一条。
   - 开源与闭源（PROJECT_STRUCTURE 的分界）：基础版（纯 CSS，含全部 CSS 和 tokens）开源，Pro 不开源。Pro 只占两个目录：`src/ui/pro`（代码、自己的 tokens `pro/tokens/`、入口 `install.ts`）和 `ui-tests/pro`（替换检查、Pro 截图和标准照、性能、预算例外 `budgets.json`）。删掉这两个目录就是开源仓的桌面端，照样能类型检查、构建、过基础版的全部检查。基础版只留中性的材质槽 `shared/material`（`<Material name="composer" | "sidebar">` + `registerMaterial`，没注册时渲染为空），以及浮层下面内容的画家登记 `backdrop`；`vite.ui.config.ts` 在 `src/ui/pro/install.ts` 存在时把它插在基础版入口前面，先注册、再挂载；`style-dictionary.config.mjs` 在 `src/ui/pro/tokens` 存在时另外生成到 `src/ui/pro/generated/`。

@@ -229,6 +229,8 @@ pnpm build:owner-proof --dev "$dev_id"
 export RAWDESK_DEV_OWNER_PROOF="$PWD/target/dev-owner-proof/$dev_id/owner-proof.node"
 ```
 
+**重启后恢复开发实例。** macOS 开发实例的 LaunchAgent 配置在实例根目录，不随登录自动加载。打开桌面端后点「启动后台服务」，或在开源仓根执行 `node apps/supervisor/target/src/dev-instance.js "$dev_id" start`（`dev_id` 用已安装的开发实例编号），重新向当前图形登录会话 bootstrap 持钥服务和守护服务。不要重新分配实例或重复首装。
+
 首装从本地开源仓选取当前 HEAD，通过已有安装器的 `system` 后端为新编号装入持钥程序，使用该实例的 `Library/Keychains/test.keychain-db`。在系统弹窗核对实例和提交后确认。安装器核验并登记固定程序后，命令把回执中的 CDHash、实例号、规范实例根保存在开源仓的 `target/dev-owner-proof/<dev_id>.json`。构建命令将三项编入模块，运行时直接使用编入的身份。保留首装记录供重编使用。普通 `dev-instance.js first-install` 为自动化编入模拟后端；已有模拟实例的开发者用上面的新编号做真人确认。更换固定持钥程序后，旧 CDHash 会被 XPC 拒绝，真人联调用新的系统确认实例。首版构建中断时按安装器打印的 `resume` 命令续办。
 
 在闭源桌面仓用原来的 Electron 启动命令，传入 `--instance="$dev_id"`。如传 `--instance-root`，请用 `--instance-root=<该实例绝对路径>`。桌面主进程先解析并核对启动实例，在完成下面的模块选择后才复用已有登记。路径变量只供未打包的 macOS 开发窗口使用。

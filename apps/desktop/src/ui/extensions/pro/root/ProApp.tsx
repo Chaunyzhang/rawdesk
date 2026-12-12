@@ -8,7 +8,8 @@ import {
   businessSettingsView,
   companySettingsView,
   chatView,
-  chooseWorkspace,
+  setupProps,
+  type SetupProps,
   deskActions,
   globalReminders,
   harnesses,
@@ -49,18 +50,24 @@ import { Intro, introOnce, introPlayed, type IntroMode } from '../views/intro/In
 import styles from './ProApp.module.css';
 
 /** 真引擎还没进公司：读取中 / 还没有公司（选工作目录）/ 连不上 */
-function Setup({ phase, onChoose }: { phase: 'loading' | 'setup' | 'error'; onChoose: () => void }) {
+export function Setup({ phase, message, onChoose, onRetry, onStart }: SetupProps) {
   const I = phase === 'loading' ? LoaderCircle : phase === 'setup' ? Globe : CircleAlert;
   return (
-    <div className={styles['setup']}>
+    <div className={styles['setup']} role={phase === 'error' ? 'alert' : 'status'}>
       <span className={styles['setupIcon']} data-spin={phase === 'loading' || undefined}>
         <I size={22} strokeWidth={1.5} aria-hidden />
       </span>
       <p>
-        {phase === 'loading' && '正在连接引擎…'}
+        {phase === 'loading' && '正在加载世界…'}
         {phase === 'setup' && '选择工作目录以创建世界'}
-        {phase === 'error' && '无法连接引擎：后台服务未运行'}
+        {phase === 'error' && message}
       </p>
+      {phase === 'error' && (
+        <div className={styles['actions']}>
+          <Button variant="primary" size="l" onClick={onRetry}>重试</Button>
+          {onStart && <Button variant="soft" size="l" onClick={onStart}>启动后台服务</Button>}
+        </div>
+      )}
       {phase === 'setup' && (
         <Button variant="primary" size="l" onClick={onChoose}>
           选择目录…
@@ -119,6 +126,10 @@ export default function ProApp() {
   // 启动动画（电影开场）：放完之前整页藏在后面，开幕时从微微放大淡进来
   const [intro, setIntro] = useState<IntroMode | 'done'>(introOnce);
   const [curtain, setCurtain] = useState<'hold' | 'open' | 'done'>(intro === 'done' ? 'done' : 'hold');
+  if (phase === 'error' && intro !== 'done') {
+    setIntro('done');
+    setCurtain('done');
+  }
   const introView = phase === 'ready' && intro !== 'done' ? orgView(w) : null;
   // 启动先进 RawDesk 星球（老板 2026-12-07：“先进 raw 页”）：开场动画放着的时候，后面的页面就切到架构页的星球视图
   const landed = useRef(false);
@@ -185,7 +196,7 @@ export default function ProApp() {
   const from = useMemo(() => (phase === 'ready' && kind === 'chat' && r.roleId ? dive.peek(r.roleId) : null), [phase, kind, r.roleId]);
   const custom: Turn = { dive: from, dir: useTurnDirection(turn, sidebar) };
   const page = (() => {
-    if (phase !== 'ready') return <Setup phase={phase} onChoose={() => void chooseWorkspace(desk)} />;
+    if (phase !== 'ready') return <Setup {...setupProps(desk, phase)} />;
     switch (r.page) {
       case 'inbox':
         return <InboxPage key={r.item ? `${r.item}:${r.focus}` : 'inbox'} sidebar={sidebar} inbox={inbox} tab={r.inboxTab} {...(r.item ? { open: r.item } : {})} />;

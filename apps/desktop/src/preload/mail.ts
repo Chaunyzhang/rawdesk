@@ -113,8 +113,13 @@ export interface Draft {
   attachments?: MessageAttachment[];
 }
 
+export type WorldAction = 'retry' | 'start';
+export type WorldOutcome = { ok: true; value: DeskState } | {
+  ok: false; error: CommandError; failure?: 'timeout' | 'launch'; canStart?: boolean;
+};
+
 export interface MailApi {
-  current(): Promise<Outcome<DeskState>>;
+  current(action?: WorldAction): Promise<WorldOutcome>;
   // Resolves to the unchanged state when the owner cancels the folder picker.
   chooseWorkspace(): Promise<Outcome<DeskState>>;
   send(draft: Draft): Promise<Receipt<SentMessage>>;
@@ -139,7 +144,7 @@ type Ipc = Pick<IpcRenderer, 'invoke' | 'on' | 'removeListener'>;
 
 export function createMailApi(ipc: Ipc): MailApi {
   return {
-    current: () => ipc.invoke(mailChannels.current),
+    current: action => ipc.invoke(mailChannels.current, action),
     chooseWorkspace: () => ipc.invoke(mailChannels.chooseWorkspace),
     send: draft => ipc.invoke(mailChannels.send, draft),
     read: (role, view, cursor) => ipc.invoke(mailChannels.read, role, view, cursor),

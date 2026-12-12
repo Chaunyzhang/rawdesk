@@ -4,7 +4,7 @@ import {
   businessSettingsView,
   pageNodeOf,
   chatView,
-  chooseWorkspace,
+  setupProps,
   companySettingsView,
   deskActions,
   globalReminders,
@@ -42,7 +42,7 @@ export function Live() {
     return () => removeEventListener('keydown', key);
   }, [phase, jumping, setting]);
   if (phase !== 'ready') {
-    return <SetupPage phase={phase} onChoose={() => void chooseWorkspace(d)} />;
+    return <SetupPage {...setupProps(d, phase)} />;
   }
   const sidebar = { ...sidebarView(w, r.level), collapsed: !r.sidebar, ...(r.page === 'business' && r.node ? { node: r.node } : {}) };
   const inbox = inboxView(w);

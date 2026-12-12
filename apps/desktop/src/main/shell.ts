@@ -10,7 +10,8 @@ import {
   type RegisteredWorkspaceRoot, type Retry, type RoleAddress, type SentMessage,
 } from '@rawdesk/contracts/base';
 import { operations as organizationOperations } from '@rawdesk/contracts/organization/operations';
-import { mailChannels, mailSnapshot, mailUpdate, type DeskState, type Draft, type MailSnapshot, type MailView, type Outcome } from '../preload/mail.js';
+import { mailChannels, mailSnapshot, mailUpdate, type DeskState, type Draft, type MailSnapshot, type MailView, type Outcome, type WorldAction, type WorldOutcome } from '../preload/mail.js';
+import { loadWorld } from './world-connection.js';
 import type { PickedFolder } from '../preload/desk.js';
 import { carriedHint } from '../shared/hint.js';
 import { desktopDiagnostics, ownerAction, watchRenderer } from './diagnostics.js';
@@ -60,11 +61,11 @@ export function selectInstance(argv: readonly string[], home: string, accountHom
 export interface LocalClient {
   readonly instance: InstanceAddress;
   command<M extends MethodOfKind<'command'>>(request: CommandEnvelope<M>): Promise<Receipt<OperationTypes[M]['result']>>;
-  query<M extends MethodOfKind<'query'>>(request: CommandEnvelope<M>): Promise<OperationTypes[M]['result']>;
+  query<M extends MethodOfKind<'query'>>(request: CommandEnvelope<M>, signal?: AbortSignal, onEngine?: (address: string) => void): Promise<OperationTypes[M]['result']>;
   subscribe<M extends MethodOfKind<'subscription'>>(request: CommandEnvelope<M>): AsyncIterable<OperationTypes[M]['result']>;
 }
 
-export type ConnectLocal = (endpoint: Pick<DesktopInstance, 'instanceId' | 'instanceRoot'>) => Promise<LocalClient>;
+export type ConnectLocal = (endpoint: Pick<DesktopInstance, 'instanceId' | 'instanceRoot'>, commandId?: string, signal?: AbortSignal) => Promise<LocalClient>;
 
 // The holding device's mapping from root ids to local folders. Messages and rounds carry only WorkspaceRef.
 export const workspaceRootsFile = (instanceRoot: string) => join(instanceRoot, 'workspace-roots.json');
@@ -319,13 +320,25 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
   }
 
   // The desk opens the instance's first company. Stage-1 creates one per instance.
-  async function desk(): Promise<Outcome<DeskState>> {
-    const local = await client();
-    if ('code' in local) return { ok: false, error: local };
-    return local.query(readOrganizationRequest(local.instance)).then(
-      snapshot => ({ ok: true, value: deskFor(snapshot.worlds[0]) }),
-      reason => ({ ok: false, error: failure(local, reason) ?? localError('HOST_OFFLINE', 'sameCommand') }),
-    );
+  let opening: Promise<WorldOutcome> | undefined;
+  let canStart = false;
+  function desk(action?: WorldAction): Promise<WorldOutcome> {
+    if (opening) return opening;
+    if (action === 'start' && !canStart) action = 'retry';
+    return opening = loadWorld(instance, action, async (signal, onEngine) => {
+      const local = await connect(instance, undefined, signal);
+      signal.throwIfAborted();
+      if (local.instance.instanceId !== instance.instanceId) throw { error: localError('INSTANCE_MISMATCH', 'none') };
+      const snapshot = await local.query(readOrganizationRequest(local.instance), signal, onEngine);
+      signal.throwIfAborted();
+      const state = deskFor(snapshot.worlds[0]);
+      live = local;
+      connecting = Promise.resolve(local);
+      return state;
+    }).then(outcome => {
+      canStart = !outcome.ok && outcome.canStart === true;
+      return outcome;
+    }).finally(() => { opening = undefined; });
   }
 
   // The folder the owner actually picked. Closing the window, as quitting does, ends an open folder dialog
@@ -491,7 +504,7 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
     });
   }
 
-  handle(mailChannels.current, desk);
+  handle(mailChannels.current, (_, action?: WorldAction) => desk(action === 'start' || action === 'retry' ? action : undefined));
   handle(mailChannels.chooseWorkspace, chooseWorkspace);
   handle(mailChannels.send, (_, draft: Draft) => send(draft));
   handle(mailChannels.read, (_, role: RoleAddress, view: MailView, cursor?: string) => read(role, view, cursor));
