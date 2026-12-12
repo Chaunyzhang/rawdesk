@@ -122,7 +122,7 @@ function settingsReview(raw, details, detailsHash) {
         return credential.valueVersion;
     }
     function budget(edit, previous) {
-        fields(edit, ['scope', 'limit'], ['creditsEnabled']);
+        fields(edit, ['scope', 'limit']);
         const { scope, limit } = edit;
         const window = scope?.kind === 'accountWindow';
         fields(scope, ['kind', 'scopeId', window ? 'windowId' : 'currency']);
@@ -142,14 +142,7 @@ function settingsReview(raw, details, detailsHash) {
             case 'accountMoney':
                 subject = 'Agent「' + id + '」的金额预算';
                 break;
-            case 'accountCredits':
-                subject = 'Agent「' + id + '」的点数预算';
-                break;
             default: throw new Error('INVALID_ARGUMENT');
-        }
-        if ('creditsEnabled' in edit) {
-            check(scope.kind === 'accountCredits');
-            on(edit.creditsEnabled);
         }
         if (limit === null || limit === 'unlimited') {
             check(previous || scope.kind === 'world' || scope.kind === 'node' || window);
@@ -171,8 +164,7 @@ function settingsReview(raw, details, detailsHash) {
                 fields(params, ['limit']);
                 const from = budget(before.limit, true), to = budget(params.limit, false);
                 check(sameSettingsTarget(item, issuer.worldId));
-                return to.subject + '上限从' + from.amount + '改为' + to.amount + (params.limit.scope.kind === 'accountCredits' ?
-                    '，允许使用点数从' + on(before.limit.creditsEnabled ?? false) + '改为' + on(params.limit.creditsEnabled ?? false) : '');
+                return to.subject + '上限从' + from.amount + '改为' + to.amount;
             }
             case 'approvals.setRules':
                 fields(before, ['rules']);
@@ -258,8 +250,7 @@ function settingsReview(raw, details, detailsHash) {
     const { kind, scopeId, windowId } = edit.scope;
     check(request.targetId === ['budget.limit', kind, scopeId, ...(windowId ? [windowId] : [])].join(':'), 'OWNER_DIGEST_MISMATCH');
     const title = (world === '所选项目' ? '所选世界的预算设置' : '世界「' + world + '」的预算设置') + '（实例「' + instance + '」，版本 ' + request.targetVersion + '）';
-    return title + '\n' + subject + '上限改为' + amount +
-        (kind === 'accountCredits' ? '\n允许动用 credits：' + (edit.creditsEnabled ? '开启' : '关闭') : '');
+    return title + '\n' + subject + '上限改为' + amount;
 }
 function desktopEnrollmentPrompt(instance) {
     const label = settingsName(instance);

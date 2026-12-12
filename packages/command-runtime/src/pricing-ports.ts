@@ -83,9 +83,7 @@ export function checkPricePublication(tx: TransactionReader, command: Accounting
   if (new Set(table.models.map(entry => entry.model)).size !== table.models.length) return invalid('pricing.models');
 }
 
-// These units come from the holding world and the official balance for this
-// account. Pure credits are CREDIT. An absent unit is an unknown observation.
-export type AccountUnits = (tx: TransactionReader, accountRef: string) => { worldCurrency: string; creditsCurrency?: string };
+export type AccountUnits = (tx: TransactionReader, accountRef: string) => { worldCurrency: string };
 
 export function accountingLimitChanges(tx: TransactionReader, limit: SaveAccountingLimitParams['limit'],
   decision: SettingDecision, budget: Pick<BudgetPort, 'setLimit'>, accountUnits: AccountUnits) {
@@ -103,15 +101,9 @@ export function accountingLimitChanges(tx: TransactionReader, limit: SaveAccount
       throw new OwnerDenial('INVALID_ARGUMENT', 'budget.limit.node');
     }
   }
-  if (scope.kind === 'accountMoney' || scope.kind === 'accountCredits') {
-    const units = accountUnits(tx, scope.scopeId);
-    const currency = scope.kind === 'accountMoney' ? units.worldCurrency : units.creditsCurrency
-      ?? (tx.readRow(target.row)?.value as BudgetLimit | undefined)?.scope.currency
-      ?? (tx.readRow({ domain: 'budget.ledger', id: target.row.id })?.value as LedgerBalance | undefined)?.scope.currency;
-    if (!currency || currency !== scope.currency) throw budgetConflict('budget.limit.currency');
-  }
-  const rule = scope.kind === 'accountCredits' ? { ...limit, creditsEnabled: limit.creditsEnabled ?? false } : limit;
-  return budget.setLimit(tx, rule, decision);
+  if (scope.kind === 'accountMoney' && accountUnits(tx, scope.scopeId).worldCurrency !== scope.currency)
+    throw budgetConflict('budget.limit.currency');
+  return budget.setLimit(tx, limit, decision);
 }
 
 export function executeAccountingLimit(writer: TransactionPort, command: AccountingRequest<'budget.setLimit'>,

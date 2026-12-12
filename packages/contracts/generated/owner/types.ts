@@ -45,9 +45,8 @@ export type DeviceChallengeRequest = {
     settingsBytes?: string;
     /**
      * For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
-     * accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
-     * operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a
-     * credential grant use
+     * accountWindow. accountMoney uses the accountRef as scopeId. The operation digest binds
+     * the limit, unit and expectedVersion. For a credential grant use
      * privacy.grant:world:<worldId>:<deviceId>:<instanceId>:<credentialRef> or
      * privacy.grant:node:<worldId>:<scopeId>:<deviceId>:<instanceId>:<credentialRef>. For a
      * browser identity use privacy.browserIdentityGrant: followed by the compact JSON array
@@ -166,9 +165,8 @@ export type BudgetSetting = {
 }
 
 export type BudgetLimitEdit = {
-    creditsEnabled?: boolean;
-    limit:           BudgetLimitValue;
-    scope:           LedgerScope;
+    limit: BudgetLimitValue;
+    scope: LedgerScope;
 }
 
 /**
@@ -180,8 +178,7 @@ export type BudgetLimitValueEnum = "unlimited";
 
 /**
  * scopeId is the node, world or verified account reference. All money uses millionths of
- * the world currency. Account credits use millionths of the official balance unit (CREDIT
- * for pure credits). Only subscription windows have a windowId and use basis points.
+ * the world currency. Only subscription windows have a windowId and use basis points.
  */
 export type LedgerScope = {
     currency?: string;
@@ -190,16 +187,15 @@ export type LedgerScope = {
     windowId?: string;
 }
 
-export type Kind = "node" | "world" | "accountWindow" | "accountMoney" | "accountCredits";
+export type Kind = "node" | "world" | "accountWindow" | "accountMoney";
 
 export type PreviousBudgetSetting = {
     limit: Limit;
 }
 
 export type Limit = {
-    creditsEnabled?: boolean;
-    limit:           BudgetLimitValue;
-    scope:           LedgerScope;
+    limit: BudgetLimitValue;
+    scope: LedgerScope;
 }
 
 export type RulesSetting = {
@@ -396,9 +392,8 @@ export type ChallengeRequest = {
     settingsBytes?: string;
     /**
      * For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
-     * accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
-     * operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a
-     * credential grant use
+     * accountWindow. accountMoney uses the accountRef as scopeId. The operation digest binds
+     * the limit, unit and expectedVersion. For a credential grant use
      * privacy.grant:world:<worldId>:<deviceId>:<instanceId>:<credentialRef> or
      * privacy.grant:node:<worldId>:<scopeId>:<deviceId>:<instanceId>:<credentialRef>. For a
      * browser identity use privacy.browserIdentityGrant: followed by the compact JSON array
@@ -430,7 +425,7 @@ export type SettingsReceipt = {
 
 /**
  * Original handler for node, world and subscription window rules. The accounting handler
- * also checks the established unit of account money and credits.
+ * also checks the established unit of account money.
  */
 export type SetLimitParams = {
     limit: BudgetLimit;
@@ -438,13 +433,8 @@ export type SetLimitParams = {
 }
 
 export type BudgetLimit = {
-    /**
-     * Only on the accountCredits rule. Absent means disabled. Its limit is independent of the
-     * account money limit.
-     */
-    creditsEnabled?: boolean;
-    limit:           number;
-    scope:           LedgerScope;
+    limit: number;
+    scope: LedgerScope;
 }
 
 /**

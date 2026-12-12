@@ -60,10 +60,10 @@ function buildModelCapacities(declared: Record<string, DeclaredModelCapacity>, t
   return map;
 }
 
-async function publishProfiles(root: string, versionRoot: string, found: Found, skipSync = false) {
+async function publishProfiles(root: string, versionRoot: string, found: Found, loginCompletedAt: Record<string, number>, skipSync = false) {
   const path = join(root, 'execution.json');
   const [prior, defaults, modelRecord] = await Promise.all([
-    readRecord<{ accounts?: Record<string, Profile>; localAgents?: Inventory['agents']; alternateAgents?: Inventory['agents']; agentBalances?: unknown }>(path),
+    readRecord<{ accounts?: Record<string, Profile>; localAgents?: Inventory['agents']; alternateAgents?: Inventory['agents']; agentBalances?: unknown; loginCompletedAt?: Record<string, number> }>(path),
     readRecord<Defaults>(join(versionRoot, 'apps/supervisor/config/agent-profiles.json')),
     readModels(root).catch(() => ({ entries: {} as ModelRecord['entries'] })),
   ]);
@@ -138,9 +138,10 @@ async function publishProfiles(root: string, versionRoot: string, found: Found, 
   const alternates = found.flatMap(entry => entry.alternates ?? []);
   const alternateAgents = alternates.map(({ agent }) => agent);
   const agentBalances = Object.fromEntries([...found, ...alternates].flatMap(({ agent, balance }) => balance ? [[agent.registration.configRef, balance]] : []));
-  if (!isDeepStrictEqual(accounts, prior?.accounts) || !isDeepStrictEqual(localAgents, prior?.localAgents) ||
+  if (!isDeepStrictEqual(loginCompletedAt, prior?.loginCompletedAt ?? {}) ||
+      !isDeepStrictEqual(accounts, prior?.accounts) || !isDeepStrictEqual(localAgents, prior?.localAgents) ||
       !isDeepStrictEqual(alternateAgents, prior?.alternateAgents) || !isDeepStrictEqual(agentBalances, prior?.agentBalances))
-    await publishRecord(path, { ...prior, accounts, localAgents, alternateAgents, agentBalances }, false, skipSync);
+    await publishRecord(path, { ...prior, accounts, localAgents, alternateAgents, agentBalances, loginCompletedAt }, false, skipSync);
 }
 
 // The model list each discovered Agent reported, keyed by the installation's configRef.
@@ -300,6 +301,7 @@ export function startAgentInventory(root: string, versionRoot: string, instance:
   type Scan = { force: boolean; refreshing: boolean };
   let scan: Scan | undefined;
   let forcedAfter: Promise<Inventory> | undefined;
+  const loginCompletedAt: Record<string, number> = {};
   function rescan(force = false): Promise<Inventory> {
     if (signal.aborted) return Promise.reject(signal.reason);
     if (pending && scan) {
@@ -316,7 +318,7 @@ export function startAgentInventory(root: string, versionRoot: string, instance:
     let delay = 30000;
     pending = discover(force).then(async found => {
       signal.throwIfAborted();
-      await publishProfiles(root, versionRoot, found, skipSync);
+      await publishProfiles(root, versionRoot, found, loginCompletedAt, skipSync);
       own.refreshing = true;
       // The lists are written before a rescan returns, so the next agents.list reads them.
       await refreshModels(root, found, own.force, probeModels, signal, skipSync).catch(error => {
@@ -324,7 +326,7 @@ export function startAgentInventory(root: string, versionRoot: string, instance:
         fault(error, { segment: 'agent-model-lists', category: 'vendor' });
       });
       signal.throwIfAborted();
-      await publishProfiles(root, versionRoot, found, skipSync);
+      await publishProfiles(root, versionRoot, found, loginCompletedAt, skipSync);
       const alternates = found.flatMap(entry => entry.alternates ?? []);
       const samples = [...found, ...alternates];
       const alternateAgents = alternates.map(({ agent }) => agent);
@@ -345,7 +347,10 @@ export function startAgentInventory(root: string, versionRoot: string, instance:
   // Keep startup responsive. The first list joins this scan and sees its outcome.
   void rescan().catch(() => {});
   const list = () => pending ?? (current ? Promise.resolve(current) : rescan());
-  const login = agentLogin(root, versionRoot, signal, () => rescan(true));
+  const login = agentLogin(root, versionRoot, signal, configRef => {
+    loginCompletedAt[configRef] = Date.now();
+    return rescan(true);
+  });
   const dispatch: DispatchHandler = async (request, socket) => {
     try {
       if (request?.login) {

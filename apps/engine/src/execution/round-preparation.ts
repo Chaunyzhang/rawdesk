@@ -98,7 +98,7 @@ function prepareSummaryInput({ options, db, idle, now = Date.now }: Pick<LocalRo
     tree: reuse?.tree ?? { treeId: orderedUuid(), launchId: orderedUuid(), treeGeneration: 1 },
     workspace, ...(config.account && { launchProfile: config }), credentialRefs: Object.keys(credentials), credentialScope: seatScope, estimate: {
       intentId: orderedUuid(), currency: config.currency,
-      estimatedMicros: config.estimatedMicros, ...(config.estimatedCredits && { estimatedCredits: config.estimatedCredits }),
+      estimatedMicros: config.estimatedMicros,
       windows: summaryWindows, basis: {
         kind: 'estimated', observedAtMs: Date.now(), confidence: 'low',
         reason: '本机 Agent 的轮前用量预估', sourceRef: config.estimateSource,
@@ -229,7 +229,7 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
     tree: unsent?.tree ?? reuse?.tree ?? { treeId: orderedUuid(), launchId: orderedUuid(), treeGeneration: 1 },
     workspace, roleInput: input, ...(appointed && { launchProfile: config }), credentialRefs: Object.keys(credentials), credentialScope: seatScope, estimate: {
       intentId: unsent?.intentId ?? orderedUuid(), currency: config.currency,
-      estimatedMicros: config.estimatedMicros, ...(config.estimatedCredits && { estimatedCredits: config.estimatedCredits }),
+      estimatedMicros: config.estimatedMicros,
       windows: resolvedWindows, basis: {
         kind: 'estimated', observedAtMs: Date.now(), confidence: 'low',
         reason: '本机 Agent 的轮前用量预估', sourceRef: config.estimateSource,

@@ -1,6 +1,7 @@
 import { BroadcastChannel } from 'node:worker_threads';
 import type { DatabaseSync } from 'node:sqlite';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
+import { releaseDispatchRetries } from './dispatch-retry.js';
 import { discoveryObservation, observeDiscoveredLogin } from './account-recovery.js';
 import { isDeepStrictEqual } from 'node:util';
 import { execute } from '@rawdesk/command-runtime/execute';
@@ -64,6 +65,7 @@ export function worldAgentProfiles(options: Start, db: DatabaseSync, commit: Com
           observeDiscoveredLogin(tx, root, login.account, binding?.role,
             binding && readExecutionScope(tx.world.worldId, binding.scope));
         }
+        releaseDispatchRetries(db, tx, Date.now(), root);
       });
       return configChanged || watermark(db) !== before;
     } catch (error) {

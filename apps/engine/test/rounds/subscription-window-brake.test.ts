@@ -389,6 +389,22 @@ it('handles remote peers, remote summary brakes, empty-windowId rejection, and k
     expect(tx.readRow({ domain: 'occupancy.current', id: remoteRole.roleId })!.value.accountWindowIds).toEqual(['five_hour']);
   });
 
+  e.commit('remote.paid', tx => {
+    const ref = accountStatusRef(remoteAccount);
+    put(tx, ref, { ...tx.readRow(ref)!.value, ordinaryUsageAllowed: false,
+      credits: { currency: 'CREDIT', balanceMicros: 1000, basis: { kind: 'reported', sourceRef: 'peer', observedAtMs: 901 } } });
+  });
+  e.post(remoteRole, 'peer-m1', undefined, nodeScope);
+  let connections = 0;
+  const drive = () => drivePeerRound({
+    world: e.worldAddr, db: e.db, commit: e.commit, options: e.options,
+    state: { active: true, closing: false, relinquished: false },
+    peer: { connect: async () => { connections++; return undefined; } } as never,
+    prepareWake: (db, tx, budget, role) => prepareMailWake(db, tx, budget, role),
+  }, remoteRole);
+  expect(await drive()).toBe('retry');
+  expect(connections).toBe(1);
+
   // Set limit below current usage (9500 >= 5000), fire 100% alert via observeWindows, and confirm knownPeerBrake stops before connecting.
   e.setWindowLimit(remoteAccount, 'five_hour', 5000, 'remote-limit');
   e.commit('remote.overLimit', tx => {
@@ -402,16 +418,8 @@ it('handles remote peers, remote summary brakes, empty-windowId rejection, and k
     const seatRow = tx.readRow({ domain: 'occupancy.current', id: remoteRole.roleId })!.value;
     put(tx, { domain: 'occupancy.current', id: remoteRole.roleId }, { ...seatRow, accountWindowIds: [] });
   });
-  e.post(remoteRole, 'peer-m1', undefined, nodeScope);
-  let attemptedPeerConnect = false;
-  const result = await drivePeerRound({
-    world: e.worldAddr, db: e.db, commit: e.commit, options: e.options,
-    state: { active: true, closing: false, relinquished: false },
-    peer: { connect: () => { attemptedPeerConnect = true; throw new Error('must not dial braked peer'); } } as never,
-    prepareWake: (d, t, b, r) => prepareMailWake(d, t, b, r),
-  }, remoteRole);
-  expect(result).toBe('handled');
-  expect(attemptedPeerConnect).toBe(false);
+  expect(await drive()).toBe('handled');
+  expect(connections).toBe(1);
 });
 
 it('enforces brake on summary handoffs discovered after round 1, preserves vendor adoption windows, and isolates apiKey', async () => {

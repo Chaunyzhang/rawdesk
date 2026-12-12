@@ -715,7 +715,7 @@ Rationale: 架构塑形：底层存储不能做成完全不可清除的单一不
 
 ### Atom-74
 
-Statement: 厂商额度耗尽或限流时，Agent 按自己的规则停止或重试，RawDesk 显示实际错误，不自动换号，也不按登录、额度或 429 冷却状态拦截下一轮。引擎仍在发消息前检查预算。
+Statement: Agent 干到一半厂商额度用完，由 Agent 自己按厂商规则停下或报错；引擎不另加拦截，单子按派单回执排队，恢复后自动开工。
 Kind: State
 Belongs To: Requirement-1
 Status: Confirmed
@@ -1042,7 +1042,7 @@ Related: Atom-5, Atom-43, Atom-64
 
 ### Atom-105
 
-Statement: RawDesk 不做 Harness，不自己直接调模型。Claude Code 走 Agent SDK，Codex 走 `codex app-server`，Antigravity 走 `agy acp`。工作台可发起前两家的官方浏览器登录，Codex 也可用设备码，agy 保留终端登录。用户登录的是 Agent，不是 RawDesk。非 macOS 上只为查询 Claude 额度重置券，驱动临时读取所选目录的 OAuth 令牌并请求官方用量接口，不保存、不转发令牌。
+Statement: RawDesk 不做 Harness，不自己直接调模型。Claude Code 走 Agent SDK，Codex 走 `codex app-server`，Antigravity 走 `agy acp`。默认用本机 Agent 现有的登录；没登录时可以在 RawDesk 里点登录，走 Agent 官方的登录流程。Claude Code 和 Codex 可走浏览器登录，Codex 也可用设备码，agy 保留终端登录。非 macOS 上只为查询 Claude 额度重置券，驱动临时读取所选目录的 OAuth 令牌并请求官方用量接口，不保存、不转发令牌。
 Kind: Rule
 Belongs To: Product Core
 Status: Confirmed

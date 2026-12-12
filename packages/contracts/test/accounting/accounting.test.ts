@@ -31,10 +31,11 @@ it('routes account limits and detailed reads under the accounting contracts and 
 
   const set = (limit: object) => ({ ...envelope, method: 'budget.setLimit', expectedVersion: 0, params: { limit, proof } });
   for (const rule of [{ scope: window, limit: 10000 }, { scope: { ...money, kind: 'node' }, limit: 0 },
-    { scope: money, limit: 10 }, { scope: credits, limit: 0 }, { scope: credits, limit: 50, creditsEnabled: true }]) {
+    { scope: money, limit: 10 }]) {
     expect(getValidator()(set(rule))).toBe(true);
   }
-  for (const rule of [{ scope: money, limit: 1, creditsEnabled: false }, { scope: { ...credits, windowId: 'w' }, limit: 1 },
+  for (const rule of [{ scope: credits, limit: 0 }, { scope: credits, limit: 50, creditsEnabled: true },
+    { scope: money, limit: 1, creditsEnabled: false }, { scope: { ...credits, windowId: 'w' }, limit: 1 },
     { scope: { ...window, currency: 'USD' }, limit: 100 }, { scope: window, limit: 10001 },
     { scope: credits, creditsEnabled: true }, { scope: { kind: 'accountCredits', scopeId: 'account' }, limit: 1 }]) {
     expect(getValidator()(set(rule))).toBe(false);
@@ -61,8 +62,8 @@ it('requires all four fixed-point rates and preserves the original estimate, sou
   const validate = getValidator('#/definitions/AccountingSnapshot');
   expect(validate(snapshot)).toBe(true);
   expect(snapshot.consumption.usage[0]!.reading.tokens).not.toHaveProperty('cacheRead');
-  const accountSnapshot = { ...snapshot, accountMoney: { ...snapshot.world, scope: money, limitVersion: 4 },
-    accountCredits: { ...snapshot.world, scope: credits, limitVersion: 7, creditsEnabled: true } };
+  const accountSnapshot = { ...snapshot, accountMoney: { ...snapshot.world, scope: money, limitVersion: 4 } };
+  expect(validate({ ...accountSnapshot, accountCredits: { ...snapshot.world, scope: credits } })).toBe(false);
   expect(validate(accountSnapshot)).toBe(true);
   const evidence = getValidator('#/definitions/UsageEvidence');
   expect(evidence({ ...meter, parentInclusion: 'included' })).toBe(false);
@@ -74,7 +75,7 @@ it('requires all four fixed-point rates and preserves the original estimate, sou
   expect(validate({ ...snapshot, accountMoney: { ...snapshot.world, scope: credits } })).toBe(false);
 });
 
-it('shares the original consumption ID across token-priced ledgers and keeps credits and windows on their own units', () => {
+it('shares the original consumption ID across token-priced ledgers and keeps windows on their own units', () => {
   const validate = getValidator('round.json#/definitions/BudgetPosting');
   const posting = { consumptionId: 'round/one', sourceId: 'catalog-v2', kind: 'correction', amount: -2,
     basis: { kind: 'reported', observedAtMs: 120, sourceRef: 'frame' }, pricingVersion: 'v2' };
@@ -84,6 +85,6 @@ it('shares the original consumption ID across token-priced ledgers and keeps cre
   }
   for (const scope of [credits, { ...credits, currency: 'USD' }, window]) {
     expect(validate({ ...posting, scope, repricing })).toBe(false);
-    expect(validate({ ...posting, scope })).toBe(true);
+    expect(validate({ ...posting, scope })).toBe(scope === window);
   }
 });

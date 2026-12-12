@@ -232,18 +232,26 @@ it('pushes a round that a turn joined to an incremental reader', () => {
     vendorTurn: { parentRound: f.round, vendorTurnId: 'vendor/turn-1', taskIds: ['task-1'], disposition: 'joined' } })]);
 });
 
+function setPaidBudgetBelowEstimate(fixture: ReturnType<typeof ended>) {
+  const accountRef = fixture.frame.permit.binding.accountRef;
+  const scope = { kind: 'accountMoney' as const, scopeId: accountRef, currency: 'USD' };
+  fixture.write(tx => {
+    put(tx, { domain: 'occupancy.accountStatus', id: accountRef }, { accountRef, state: 'exhausted',
+      ordinaryUsageAllowed: false, sourceRef: 'probe', observedAtMs: 1 });
+    put(tx, { domain: 'budget.limit', id: ledgerId(scope) }, { scope, limit: 19 });
+  });
+}
+
 it('records an adopted turn past the limits with no hold, keeping its subscription windows at zero', () => {
   const f = ended();
-  // The account ran out of ordinary usage; an ordinary admission is refused.
-  f.write(tx => put(tx, { domain: 'occupancy.accountStatus', id: f.frame.permit.binding.accountRef }, { accountRef: f.frame.permit.binding.accountRef,
-    state: 'exhausted', ordinaryUsageAllowed: false, sourceRef: 'probe', observedAtMs: 1 }));
+  setPaidBudgetBelowEstimate(f);
   f.turn('started');
   const plan = f.adopt();
   if (typeof plan !== 'object') throw Error('No adoption');
   const reservation = f.row('budget.reservation', plan.intent.intentId) as Record<string, any>;
   expect(reservation).toMatchObject({ state: 'reserved', startedByVendor: true, reservedMicros: 0 });
   expect(reservation.windows).toEqual([expect.objectContaining({ windowId: 'w', reservedBps: 0 })]);
-  expect(reservation).not.toHaveProperty('creditsHold');
+  expect(reservation.accountMoney).toBe(true);
 });
 
 it('releases a recorded adoption that cannot reach its CLI after an engine restart, declines the turn and frees the seat', () => {
@@ -331,9 +339,7 @@ it('posts window readings and limit alerts on an adopted round that held nothing
   const f = ended();
   const window = { kind: 'accountWindow' as const, scopeId: f.frame.permit.binding.accountRef, windowId: 'w' };
   f.write(tx => put(tx, { domain: 'budget.limit', id: ledgerId(window) }, { scope: window, limit: 10_000 }));
-  // Out of ordinary usage: the turn is recorded with nothing held.
-  f.write(tx => put(tx, { domain: 'occupancy.accountStatus', id: window.scopeId }, { accountRef: window.scopeId,
-    state: 'exhausted', ordinaryUsageAllowed: false, sourceRef: 'probe', observedAtMs: 1 }));
+  setPaidBudgetBelowEstimate(f);
   f.turn('started');
   const plan = f.adopt();
   if (typeof plan !== 'object') throw Error('No adoption');

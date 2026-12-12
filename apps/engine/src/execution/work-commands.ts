@@ -27,6 +27,7 @@ import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { BrokerNotConnected, broker, failure, holder, type deliveryStore } from './broker.js';
 import type { LiveControl } from './round-control.js';
+import { dispatchReceipt } from './dispatch-retry.js';
 import { put } from './wake.js';
 import { fault } from '@rawdesk/diagnostics/log';
 
@@ -160,6 +161,8 @@ export function workCommands(deps: {
     }
     if (!('error' in receipt)) {
       committed.postMessage(receipt.commitSequence);
+      if ((command.method === 'assignments.dispatch' || command.method === 'assignments.delegate') && 'result' in receipt && receipt.result)
+        receipt = { ...receipt, result: dispatchReceipt(db, receipt.result) };
       if (command.method === 'occupancy.interrupt') {
         const { round } = (command as WorkRequest<'occupancy.interrupt'>).params;
         const controls = liveControls.get(round.role.roleId);

@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createBudgetPort, settleRound } from '@rawdesk/command-runtime/admit-round';
-import type { PeerMailServices } from '@rawdesk/command-runtime/assignment-commands';
+import { watermark } from '@rawdesk/sqlite-store/world-db';
+import { workViews, type PeerMailServices } from '@rawdesk/command-runtime/assignment-commands';
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import { checkSessionWrite, issueSessionToken, sessionDigest, type sessionCaller } from '@rawdesk/command-runtime/session-caller';
@@ -21,6 +22,8 @@ import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { refreshExecutionConfig } from '../../src/execution/account-config.js';
 import { observeDiscoveredLogin, recordDriverAccountState, recordTerminalAccountState } from '../../src/execution/account-recovery.js';
 import { consumeOpenPermit, confirmTree, takeOpen } from '../../src/execution/dispatch.js';
+import { worldAgentProfiles } from '../../src/execution/agent-commands.js';
+import { scanSchedules, scheduledWakeWork } from '../../src/execution/triggers.js';
 import { ingestInterventionReport } from '../../src/execution/intervene.js';
 import { worldPlacement } from '../../src/execution/placement.js';
 import { worldPeerMail } from '../../src/execution/peer-receive.js';
@@ -138,6 +141,7 @@ function setupHarness(options?: { withPeerMailStub?: boolean }) {
 
   let executionJson: {
     accounts: Record<string, typeof ceoProfile>;
+    loginCompletedAt?: Record<string, number>;
     localAgents: LocalAgent[];
     agentSubjects?: Record<string, { subjectId: string; sourceRef: string }>;
   } = {
@@ -340,6 +344,19 @@ function setupHarness(options?: { withPeerMailStub?: boolean }) {
     );
   }
 
+  mcpHandlers.set('assignments.read', async request => {
+    const id = String((request.params as { assignmentId?: string }).assignmentId);
+    const snapshotRows = db.prepare('SELECT domain, id, version, value_json FROM current_rows ORDER BY commit_sequence, id').all()
+      .map(row => ({
+        ref: { domain: String(row.domain), id: String(row.id) },
+        row: { version: Number(row.version), value: JSON.parse(String(row.value_json)) },
+      }));
+    return workViews({ watermark: watermark(db), rows: snapshotRows }, () => undefined)['assignments.read']({
+      ...request,
+      params: { assignmentId: id },
+    } as Parameters<ReturnType<typeof workViews>['assignments.read']>[0]);
+  });
+
   const tools = createSessionTools(groups, mcpHandlers);
   const sessions = worldSessions(db);
   let seq = 0;
@@ -476,14 +493,14 @@ function setupHarness(options?: { withPeerMailStub?: boolean }) {
           refreshWake(db, tx, targetRole);
         });
       },
-      failTerminal(code: 'ACCOUNT_QUOTA_EXHAUSTED' | 'ACCOUNT_LOGIN_REQUIRED', atMs = nowMs + 1, src = 'fail/' + round.attemptId) {
+      failTerminal(code: D.TerminalFailure['code'], atMs = nowMs + 1, src = 'fail/' + round.attemptId, retryAtMs?: number) {
         const data: D.RoundTerminal = {
           kind: 'driver.terminal',
           header: header('term/' + round.attemptId + '/' + src),
           target,
           state: 'failed',
           sourceRef: src,
-          error: { code, evidenceLevel: 'direct', vendorReason: 'mock ' + code },
+          error: { code, evidenceLevel: 'direct', vendorReason: code === 'VENDOR_ERROR' ? 'HTTP 429' : 'mock ' + code, ...(retryAtMs && { retryAtMs }) },
         };
         commit('test.failTerminal', tx => {
           ingestInterventionReport(db, tx, budget, link, tree, data, atMs);
@@ -640,6 +657,82 @@ describe('role readiness at dispatch and deliveryStatus', () => {
     expect('reasonCode' in second).toBe(false);
     expect('reason' in second).toBe(false);
     expect('retryAtMs' in second).toBe(false);
+  });
+
+  it.each([
+    ['ACCOUNT_LOGIN_REQUIRED', 'loginRequired', '这个岗位的 Agent 还没登录，老板登录后自动开工。', false, true],
+    ['ACCOUNT_LOGIN_REQUIRED', 'loginRequired', '这个岗位的 Agent 还没登录，老板登录后自动开工。', false, false],
+    ['ACCOUNT_QUOTA_EXHAUSTED', 'quotaExhausted', '这个岗位的 Agent 额度用完了，恢复后自动开工。', false],
+    ['ACCOUNT_QUOTA_EXHAUSTED', 'quotaExhausted', '这个岗位的 Agent 额度用完了，预计 13点5分恢复，恢复后自动开工。', true],
+    ['VENDOR_ERROR', 'rateLimited', '这个岗位的 Agent 暂时被限流，稍后自动重试。', true],
+    ['VENDOR_ERROR', 'rateLimited', '这个岗位的 Agent 暂时被限流，稍后自动重试。', false],
+  ] as const)('queues only the failed dispatch after %s (%s: %s, deadline=%s, app login=%s) and resumes it once', async (code, reasonCode, reason, timed, appLogin = false) => {
+    const harness = setupHarness();
+    await harness.selectAgent(editor, scopeA, 'codex');
+    const failureTime = new Date(2026, 11, 12, 13, 0).getTime();
+    const deadline = timed ? failureTime + 300000 : undefined;
+    const receipt = await harness.dispatchLocal({ ...scopeA, messageId: 'retry', offeredTo: editor, body: '整理笔记', workspace: repo });
+    const status = async () => (await harness.deliveryStatus(receipt.result.assignment.origin.conversationId)).messages[0];
+    const scan = (now: number) => harness.commit('test.scan', tx => scanSchedules(harness.db, tx, now, now, 'retry'));
+    expect(receipt.result).not.toHaveProperty('reasonCode');
+    const opened = harness.prepare(editor)!;
+    expect(harness.row('occupancy.accountStatus', opened.config.accountRef)?.value.state).toBe('available');
+    const attempt = harness.runAndCompleteRound(editor, opened, { nowMs: failureTime - 1 });
+    attempt.failTerminal(code, failureTime, 'vendor-failed', deadline);
+    const issue = { reasonCode, reason, ...(timed && reasonCode === 'quotaExhausted' && { retryAtMs: deadline }) };
+    expect(await status()).toMatchObject({ state: 'queued', ...issue });
+    const view = await harness.callMcp<AssignmentView>('assignments_read', {
+      target: ceo, params: { assignmentId: receipt.result.assignment.assignmentId },
+    });
+    expect(view).toMatchObject(issue);
+    expect(harness.prepare(editor)).toBeUndefined();
+    const retryAt = deadline ?? (reasonCode === 'rateLimited' ? failureTime + 60000 : undefined);
+    if (retryAt) {
+      expect(scheduledWakeWork(harness.db, failureTime).nextSchedule).toBe(retryAt);
+      scan(retryAt - 1);
+      expect(harness.prepare(editor)).toBeUndefined();
+      scan(retryAt);
+    } else if (appLogin) {
+      const profiles = worldAgentProfiles(harness.engineOptions, harness.db, harness.commit, () => true, () => {});
+      try {
+        harness.writeExecutionJson({ ...harness.executionJson, loginCompletedAt: { 'editor-codex': failureTime + 1000 } });
+        profiles.rescanned();
+      } finally { profiles.close(); }
+    } else {
+      scan(failureTime + 1000);
+      expect(harness.prepare(editor)).toBeUndefined();
+      const profile = harness.executionJson.localAgents.find(agent => agent.registration.configRef === 'editor-codex')!;
+      harness.writeExecutionJson({ ...harness.executionJson, localAgents: [{ ...profile, authenticated: true,
+        observation: { ...profile.observation!, state: 'available', observedAtMs: failureTime + 2000, sourceRef: 'fresh-login' } }] });
+      harness.commit('test.refresh', tx => observeDiscoveredLogin(tx, harness.root, opened.config.account!, editor, scopeA));
+      scan(failureTime + 2000);
+    }
+    expect(await status()).not.toHaveProperty('reasonCode');
+    expect(harness.prepare(editor)?.intent.messageIds).toEqual(['retry']);
+    expect(harness.prepare(editor)).toBeUndefined();
+  });
+
+  it('backs off repeated 429s for only the failed assignment and caps the delay at fifteen minutes', async () => {
+    const harness = setupHarness();
+    await harness.selectAgent(editor, scopeA, 'codex');
+    const dispatch = (messageId: string) => harness.dispatchLocal({ ...scopeA, messageId, offeredTo: editor, body: messageId, workspace: repo });
+    await dispatch('limited');
+    let now = Date.now();
+    for (const minutes of [1, 2, 4, 8, 15, 15]) {
+      const opened = harness.prepare(editor)!;
+      expect(opened.intent.messageIds).toEqual(['limited']);
+      harness.runAndCompleteRound(editor, opened, { nowMs: now }).failTerminal('VENDOR_ERROR', now + 1);
+      if (minutes === 1) {
+        await dispatch('independent');
+        const other = harness.prepare(editor)!;
+        expect(other.intent.messageIds).toEqual(['independent']);
+        harness.runAndCompleteRound(editor, other, { nowMs: now + 2 }).complete();
+      }
+      now += minutes * 60000 + 1;
+      expect(scheduledWakeWork(harness.db, now - 1).nextSchedule).toBe(now);
+      harness.commit('test.scan', tx => scanSchedules(harness.db, tx, now, now, 'scan/' + now));
+    }
+    expect(harness.prepare(editor)?.intent.messageIds).toEqual(['limited']);
   });
 
   it('agentUnavailable: reports missing/unavailable installation and accepts an updated login', async () => {

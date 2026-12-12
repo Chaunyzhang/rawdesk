@@ -212,10 +212,10 @@ function canCarryScopeCredentials(tx: TransactionReader, scope: ExecutionScope) 
   return scopeCarriesCredentials(tx, scope);
 }
 
-function moneyLedgers(tx: TransactionReader, scope: ExecutionScope | undefined, accountRef: string, apiKey: boolean) {
+function moneyLedgers(tx: TransactionReader, scope: ExecutionScope | undefined, accountRef: string, accountMoney: boolean) {
   const scopes: LedgerScope[] = [{ kind: 'world', scopeId: tx.world.worldId }];
   if (scope?.scope === 'node' && canCarryNodeBudget(tx, scope)) scopes.push({ kind: 'node', scopeId: scope.scopeId });
-  if (apiKey) scopes.push({ kind: 'accountMoney', scopeId: accountRef });
+  if (accountMoney) scopes.push({ kind: 'accountMoney', scopeId: accountRef });
   let currency = 'USD';
   for (const ledgerScope of scopes) {
     const id = ledgerId(ledgerScope);
@@ -232,21 +232,13 @@ function knownPeerBrake(tx: TransactionReader, db: DatabaseSync, seat: Occupant,
   if (!registered || registered.suspectedIdentitySourceRef) return true;
   const apiKey = registered.account.registration.authMode === 'apiKey';
   const status = tx.readRow({ domain: 'occupancy.accountStatus', id: seat.accountRef })?.value as AccountBudgetState | undefined;
-  const credits = !apiKey && status?.ordinaryUsageAllowed === false;
-  const { scopes, currency } = moneyLedgers(tx, scope, seat.accountRef, apiKey);
+  const { scopes, currency } = moneyLedgers(tx, scope, seat.accountRef, apiKey || status?.ordinaryUsageAllowed === false);
   const stopped = (scope: LedgerScope, observedAt?: number) => {
     const balance = readLedger(tx, scope).value;
-    const recordedAt = scope.kind === 'accountWindow' ? balance.windowObservedAtMs : balance.creditsBalance?.observedAtMs;
-    if (observedAt !== undefined && observedAt > (recordedAt ?? -1)) return false;
-    return (balance.notified === 100 && atLimit(balance)) || (scope.kind === 'accountCredits' &&
-      balance.creditsBalance !== undefined && balance.creditsBalance.amount <= balance.reserved);
+    if (observedAt !== undefined && observedAt > (balance.windowObservedAtMs ?? -1)) return false;
+    return balance.notified === 100 && atLimit(balance);
   };
   if (scopes.some(scope => stopped({ ...scope, currency }))) return true;
-  if (credits) {
-    const id = ledgerId({ kind: 'accountCredits', scopeId: seat.accountRef });
-    const limit = tx.readRow({ domain: 'budget.limit', id })?.value;
-    return !limit?.creditsEnabled || stopped(limit.scope as LedgerScope, status?.credits?.basis.observedAtMs);
-  }
   const windowIds = apiKey ? [] : windowsForAccount(tx, db, seat.accountRef, windowsForIds(seat.accountWindowIds),
     registered.account.registration.authMode).map(w => w.windowId);
   return windowIds.some(windowId => stopped({ kind: 'accountWindow', scopeId: seat.accountRef, windowId },
@@ -304,7 +296,7 @@ function prepareRemote(deps: PeerWake, tx: WriteTransaction, role: RoleAddress, 
     ...(summary ? { summary: { handoffId: summary.handoffId, nowMs: (deps.now ?? Date.now)() } } : { roleInput: input }),
     ...(mailWake && { mailSelection: mailWake }), ...(trigger && { occurrence: trigger }), estimate: {
       intentId: unsent?.intentId ?? orderedUuid(), estimatedMicros: estimate.estimatedMicros, currency,
-      ...(estimate.tokens && { tokens: estimate.tokens }), ...(estimate.estimatedCredits && { estimatedCredits: estimate.estimatedCredits }), windows: windows.map(w => w!),
+      ...(estimate.tokens && { tokens: estimate.tokens }), windows: windows.map(w => w!),
       basis: { kind: 'estimated', observedAtMs: Date.now(), confidence: 'low',
         sourceRef: profile.accountRef, reason: '执行机轮前用量预估' } } });
   if (!intent) return;

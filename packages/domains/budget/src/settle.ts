@@ -7,7 +7,7 @@ import {
   budgetConflict, estimated, isPriorWindow, ledgerId, quantity, readLedger, resetWindow, rowChange, saveLedger, updateWindowReading,
   type BudgetChanges, type BudgetReader,
 } from './limits.js';
-import { budgetSource, closeCreditHold, latestWindowReadings, moneyHold, moneyScopes, releaseReservationHolds, reservationFor,
+import { budgetSource, latestWindowReadings, moneyHold, moneyScopes, releaseReservationHolds, reservationFor,
   settlementEstimate, windowScope, type StoredReservation } from './reserve.js';
 import { amendedPrice, chargeModelId, effectiveEvidence, isZeroUsage, priceUsage,
   type Evidence, type ModelCharge, type PriceLookup, type Quote } from './prices.js';
@@ -288,7 +288,6 @@ function account(
   accountMoney(tx, changes, reservation, prices, reading, terminal?.sourceRef, undefined, meter, rawTokens);
   accountWindows(tx, changes, reservation, reading, terminal?.sourceRef);
   if (terminal) {
-    if (!alreadySettled) closeCreditHold(tx, changes, reservation, terminal.sourceRef, reading?.basis.observedAtMs ?? Date.now());
     reservation.state = 'settled';
     reservation.terminalSourceId = terminal.sourceRef;
   }
@@ -317,7 +316,6 @@ export function reconcileReservation(tx: BudgetReader, consumptionId: string, so
     const reason = cause === 'abandoned' ? '老板已放弃原请求，按已知用量和原预估结清' : '驱动回报未通过校验';
     accountMoney(tx, changes, reservation, () => undefined, undefined, sourceRef, reason);
     accountWindows(tx, changes, reservation, undefined, sourceRef, reason);
-    closeCreditHold(tx, changes, reservation, sourceRef, Date.now());
     reservation.reconciliationSource = sourceRef;
     reservation.state = 'settled';
   } else {
@@ -364,16 +362,6 @@ export function correctUnsentSettlement(tx: BudgetReader, permit: RoundPermit, r
     const original = tx.readRow({ domain: 'budget.posting',
       id: JSON.stringify([permit.consumptionId, ledger.id, reservation.reconciliationSource]) });
     if (original) reverse(ledger, Number(original.value.amount));
-  }
-  const hold = reservation.creditsHold;
-  if (hold?.throughMs !== undefined) {
-    const ledger = readLedger(tx, hold.scope);
-    const pending = ledger.value.pendingCredits ?? [];
-    if (pending.some(entry => entry.consumptionId === permit.consumptionId)) {
-      ledger.value.pendingCredits = pending.filter(entry => entry.consumptionId !== permit.consumptionId);
-      ledger.value.reserved -= hold.amount;
-      saveLedger(changes, ledger, source);
-    } else if ((ledger.value.creditsFirstObservedAtMs ?? -1) >= hold.throughMs) reverse(ledger, hold.amount);
   }
   changes.rows.push(rowChange('budget.reservation', permit.intentId, version, { ...reservation, netMicros: 0, rejectedRequestId: requestId }));
   changes.events.push({ eventId: JSON.stringify(['budget.corrected', permit.consumptionId, sourceId]), kind: 'budget.corrected',

@@ -1,3 +1,4 @@
+import { retryHintRef } from './dispatch-retry.js';
 import { discoveredLogin, type LaunchProfile } from './account-config.js';
 import type { BudgetSource } from '@rawdesk/budget/limits';
 import type { AccountBudgetState } from '@rawdesk/budget/reserve';
@@ -92,7 +93,7 @@ export function observeDiscoveredLogin(tx: WriteTransaction, root: string, accou
   const origin = role && scope ? { role, scope, conversationId: 'owner/' + role.roleId } : undefined;
   const status = writeObservation(tx, observed, origin, found.agent.authenticated);
   if (found.balance && status.sourceRef === observed.sourceRef)
-    applyAccountBalance(tx, account.accountRef, { ...found.balance, state: observed }, createBudgetPort());
+    applyAccountBalance(tx, account.accountRef, { ...found.balance, state: observed });
   return status.state;
 }
 
@@ -167,6 +168,8 @@ export function recordDriverAccountState(tx: WriteTransaction, link: Authenticat
       { role, attemptId, scope: snapshot.scope, conversationId: intent.conversationId }, undefined, budget);
     return readAccountStatus(tx, report.account.accountRef);
   }
+  if (!attempt.terminalSourceId && (report.account.state === 'cooldown' || report.account.state === 'exhausted'))
+    put(tx, retryHintRef(attemptId), report.account);
   return writeObservation(tx, report.account, { role, attemptId, scope: snapshot.scope, conversationId: intent.conversationId },
     undefined, budget, true);
 }
@@ -221,15 +224,13 @@ function recoverySession(db: DatabaseSync, tx: TransactionReader, role: RoleAddr
   return session;
 }
 
-function applyAccountBalance(tx: WriteTransaction, accountRef: string, observed: Pick<OfficialObservation, 'state' | 'ordinaryUsageAllowed' | 'credits'>,
-  budget: Pick<ReturnType<typeof createBudgetPort>, 'observeCredits'>) {
+function applyAccountBalance(tx: WriteTransaction, accountRef: string, observed: Pick<OfficialObservation, 'state' | 'ordinaryUsageAllowed' | 'credits'>) {
   const { ordinaryUsageAllowed, credits, state } = observed;
   const ref = accountStatusRef(accountRef);
   const row = tx.readRow(ref)?.value;
   if (!row || row.sourceRef !== state.sourceRef || (ordinaryUsageAllowed == null && !credits)) return;
   const next = { ...row, ...(ordinaryUsageAllowed != null && { ordinaryUsageAllowed }), ...(credits && { credits }) };
   if (equal(row, next)) return;
-  if (credits) tx.apply(budget.observeCredits(tx, accountRef, credits));
   put(tx, ref, next);
 }
 
@@ -304,7 +305,7 @@ export function captureAccountSample(tx: WriteTransaction, intent: MailIntent, o
   if (!originalLoginIsCurrent(tx, originalRound)) return;
   const origin = { attemptId: intent.round.attemptId, role: intent.round.role, scope: originalRound.scope, conversationId: originalRound.intent.conversationId };
   writeObservation(tx, observed.state, origin, observed.authenticated, budget);
-  applyAccountBalance(tx, account.accountRef, observed, budget);
+  applyAccountBalance(tx, account.accountRef, observed);
 }
 
 // The supervisor supplies the host allocation after challenging the actual

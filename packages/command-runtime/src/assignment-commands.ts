@@ -1,3 +1,4 @@
+import type { MessageDelivery } from '@rawdesk/contracts/intervention';
 import type { HarnessSelection } from '@rawdesk/contracts/harness';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -10,7 +11,7 @@ import type { RemoteDeliveryLink, PeerSendParams } from '@rawdesk/contracts/coll
 import { asMember, closedRecipientHint, directConversation, memberKey, sameWorld } from '@rawdesk/conversations/members';
 import * as work from '@rawdesk/assignments/work';
 import { followUpDispatches, graphOriginRef, graphRef, todoDispatchRef, todoRef, updateTodo } from '@rawdesk/assignments/todos';
-import { queuedDelivery, recordDelivery } from '@rawdesk/conversations/delivery';
+import { queuedDelivery, recordDelivery, roundDeliveryRef } from '@rawdesk/conversations/delivery';
 import { membershipRef, replyRoute, sendMessage, withinWorkspace, type ConversationMembership } from '@rawdesk/conversations/mailbox';
 import { seatExecutionScope } from '@rawdesk/occupancy/accounts';
 import { assignOccupant, type OccupantSettings } from '@rawdesk/occupancy/attempt';
@@ -717,7 +718,7 @@ export const workReadDomains = {
   'organization.listWorkers': ['organization.role', 'organization.worker', 'occupancy.current', 'occupancy.attempt', 'occupancy.dispatch'],
   'occupancy.dispatchStatus': ['organization.role', 'occupancy.dispatch'],
   'assignments.read': ['assignments.assignment', 'assignments.claim', 'assignments.state', 'assignments.action', 'assignments.todo',
-    'assignments.graph', 'assignments.delivery', 'assignments.remoteDelivery', 'artifacts.version', 'workspaces.worktree', 'conversations.message'],
+    'assignments.graph', 'assignments.delivery', 'assignments.remoteDelivery', 'artifacts.version', 'workspaces.worktree', 'conversations.message', 'conversations.roundDelivery'],
 } satisfies Record<WorkRead, string[]>;
 
 type Snapshot = { watermark: number; rows: readonly { ref: RowRef; row: VersionedRow }[] };
@@ -786,7 +787,11 @@ export function workViews(snapshot: Snapshot, recordId: (source: Assignment | De
         deliveredTrees.has(tree.worktreeId) || (!tree.assignmentId && isDeepStrictEqual(tree.checkout.workspace, assignment.workspace) &&
           workers.some(worker => isDeepStrictEqual(tree.worker, worker))));
       const original = recordId(assignment);
-      return { assignment, version, worktrees, deliveries, ...(claim && { claim }), ...(original && { recordId: original }),
+      const queued = assignment.offeredTo && reader.readRow(roundDeliveryRef(assignment.origin.messageId, assignment.offeredTo))?.value as MessageDelivery | undefined;
+      const issue = queued?.state === 'queued' && queued.reasonCode && queued.reason
+        ? { reasonCode: queued.reasonCode, reason: queued.reason, ...(queued.retryAtMs !== undefined && { retryAtMs: queued.retryAtMs }) }
+        : undefined;
+      return { assignment, version, worktrees, deliveries, ...issue, ...(claim && { claim }), ...(original && { recordId: original }),
         ...(state && { state }), ...(actions.length && { actions }), ...(todos.length && { todos }), ...(graph && { graph }) };
     },
   };

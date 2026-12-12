@@ -33,7 +33,6 @@ export interface ExecutionConfig {
   // Installed profile for this model, and optional per-model capacities for this Agent installation.
   contextCapacity?: ModelCapacitySpec & { model: string };
   contextCapacities?: Record<string, ModelCapacitySpec>;
-  estimatedCredits?: { currency: string; amount: number };
   // References to the injection port and their destination environment names.
   credentials?: Record<string, Record<string, string>>;
 }
@@ -41,6 +40,7 @@ export interface ExecutionConfig {
 type ExecutionDocument = Record<string, unknown> & {
   localAgents?: LocalAgent[];
   alternateAgents?: LocalAgent[];
+  loginCompletedAt?: Record<string, number>;
   agentBalances?: Record<string, Pick<AccountBudgetState, 'ordinaryUsageAllowed' | 'credits'>>;
   accounts?: Record<string, Partial<ExecutionConfig> & { driverId?: string; authMode?: string; sharedRoot?: string; discovered?: boolean }>;
 };
@@ -127,7 +127,7 @@ export function discoveredLogin(root: string, login: RegisteredAccount, fresh = 
     sameAgent(candidate.registration, login.registration) && candidate.registration.configRef === login.registration.configRef);
   if (!agent || agent.registration.authMode !== login.registration.authMode || agent.registration.configRef !== login.registration.configRef) return;
   const key = agent.registration.configRef;
-  return { agent, balance: document?.agentBalances?.[key] };
+  return { agent, loginCompletedAt: document?.loginCompletedAt?.[key], balance: document?.agentBalances?.[key] };
 }
 
 export function registeredLogin(tx: TransactionReader, agent: AgentRef, loginRef: string) {
@@ -162,17 +162,15 @@ export function selectLocalLogin(root: string, tx: TransactionReader, ref: Agent
 
 function parseProfile(document: object): ExecutionConfig | undefined {
   const { executable, configDir, model, accountRef, accountConfigVersion, driverVersion, currency, estimatedMicros,
-    estimateSource, windows, credentials, contextCapacity, contextCapacities, estimatedCredits } = document as ExecutionConfig;
+    estimateSource, windows, credentials, contextCapacity, contextCapacities } = document as ExecutionConfig;
   if (![executable, configDir, model, accountRef, accountConfigVersion, driverVersion, currency, estimateSource]
     .every(value => typeof value === 'string' && value.length > 0) ||
     !Number.isSafeInteger(estimatedMicros) || estimatedMicros < 0 || !Array.isArray(windows)) return;
-  if (estimatedCredits !== undefined && (!estimatedCredits || typeof estimatedCredits.currency !== 'string' || !estimatedCredits.currency ||
-      !Number.isSafeInteger(estimatedCredits.amount) || estimatedCredits.amount < 0)) return;
   const capacities = contextCapacities && typeof contextCapacities === 'object' && !Array.isArray(contextCapacities)
     ? contextCapacities : undefined;
   return { executable, configDir, model, accountRef, accountConfigVersion, driverVersion, currency, estimatedMicros,
     estimateSource, windows, ...(contextCapacity && { contextCapacity }), ...(capacities && { contextCapacities: capacities }),
-    ...(estimatedCredits && { estimatedCredits }), ...(credentials !== undefined && { credentials }) };
+    ...(credentials !== undefined && { credentials }) };
 }
 
 export type LaunchProfile = ExecutionConfig & { authMode?: RegisteredAccount['registration']['authMode'];

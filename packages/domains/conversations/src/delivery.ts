@@ -129,6 +129,10 @@ export function consumedTransport(tx: Reader, world: WorldAddress, mail: Message
     const input = tx.readRow(inputRef);
     const { attemptId, promptId } = (input?.value ?? {}) as { attemptId?: string | null; promptId?: string };
     if (typeof attemptId === 'string') {
+      if (owed && origin) {
+        const attempt = tx.readRow({ domain: 'occupancy.attempt', id: attemptId })?.value;
+        if (attempt && !attempt.terminalSourceId && attempt.state !== 'released' && attempt.state !== 'terminated') return;
+      }
       const batch = tx.readRow(promptId === undefined ? { domain: 'execution.openInput', id: attemptId }
         : { domain: 'execution.mailBatch', id: promptId });
       const batchState = (batch?.value.letters as FrozenLetters | undefined)?.[mail.messageId]?.state;

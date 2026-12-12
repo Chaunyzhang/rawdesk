@@ -86,7 +86,7 @@ it('keeps TS, Windows/Linux review-source.h, and Swift EmbeddedSettingsReview id
   const nodeScope = { kind: 'node', scopeId: 'news', currency: 'USD' } as const;
   const worldScope = { kind: 'world', scopeId: target.worldId, currency: 'USD' } as const;
   const windowScope = { kind: 'accountWindow', scopeId: 'agent-1', windowId: 'weekly' } as const;
-  const creditsScope = { kind: 'accountCredits', scopeId: 'agent-1', currency: 'CREDIT' } as const;
+
   const laptopA = { deviceId: 'laptop-a', instanceId: 'worker-1' };
   const edgeB = { deviceId: 'edge-b', instanceId: 'worker-2' };
   const grantA = { scope: 'node' as const, worldId: target.worldId, scopeId: 'news', execution: laptopA, credentialRef: 'api-key', granted: true };
@@ -191,15 +191,6 @@ it('keeps TS, Windows/Linux review-source.h, and Swift EmbeddedSettingsReview id
           challenge: canonicalJson({ world: target, controlId, challengeId: 'n1', expiresAtMs: Number.MAX_SAFE_INTEGER,
             request: { operation: 'budget.setLimit', targetId: 'budget.limit:node:news', targetVersion: 4, operationDigest: hash(d) } }),
           prompt: '世界「studio」的预算设置（实例「test」，版本 4）\n节点「news」预算上限改为不限' };
-      })() },
-    { label: 'standalone accountCredits toggle',
-      ...(() => {
-        const d = ownerOperationBytes({ method: 'budget.setLimit', target, expectedVersion: 2,
-          params: { limit: { scope: creditsScope, limit: 2_500_000, creditsEnabled: true } } });
-        return { details: d, binding: '', trust: false,
-          challenge: canonicalJson({ world: target, controlId, challengeId: 'n2', expiresAtMs: Number.MAX_SAFE_INTEGER,
-            request: { operation: 'budget.setLimit', targetId: 'budget.limit:accountCredits:agent-1', targetVersion: 2, operationDigest: hash(d) } }),
-          prompt: '世界「studio」的预算设置（实例「test」，版本 2）\nAgent「agent-1」的点数预算上限改为2.5 CREDIT\n允许动用 credits：开启' };
       })() },
     { label: 'standalone node credential grant',
       ...(() => {

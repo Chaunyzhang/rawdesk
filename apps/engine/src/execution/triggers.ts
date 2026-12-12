@@ -19,6 +19,7 @@ import { readLocalSource } from '@rawdesk/system-integrations/sources/local-comm
 import { advanceSchedule, scheduleRef, scheduleTimes, type ExpandRecurrence } from '@rawdesk/wakeups/schedules';
 import { loopOccurrence, loopRef, observedSource, sourceRef } from '@rawdesk/wakeups/sources';
 import type { Commit } from '../runtime/writer-commands.js';
+import { releaseDispatchRetries } from './dispatch-retry.js';
 import { vendorTurnWork } from './vendor-turn.js';
 
 type Registration = ScheduleRegistration | SourceRegistration | LoopRegistration;
@@ -112,6 +113,7 @@ export function triggerHandlers(now: () => number, expand?: ExpandRecurrence) {
 
 export function scanSchedules(db: DatabaseSync, tx: WriteTransaction, nowMs: number, onTimeSinceMs: number,
   commandId: string, expand?: ExpandRecurrence, includeRole?: (role: RoleAddress) => boolean) {
+  releaseDispatchRetries(db, tx, nowMs);
   const due = db.prepare(`SELECT value_json FROM current_rows WHERE domain='wakeups.schedule'
     AND value_json ->> '$.active'=1 AND value_json ->> '$.nextDueAtMs' <= ?
     ORDER BY value_json ->> '$.nextDueAtMs', id`).all(nowMs);
@@ -283,7 +285,9 @@ export function recoverWakeWork(db: DatabaseSync, nowMs: number) {
     const earlyByDispatch = !!dispatchRow && !paused && Number(dispatchRow.seq) > streakSeq;
     held.set(roleId, { nextRetryAtMs: value.nextRetryAtMs, seq: streakSeq, earlyByDispatch, paused });
   }
-  const due: (number | unknown)[] = [nextSchedule, future];
+  const retry = db.prepare(`SELECT min(value_json ->> '$.dueAtMs') AS due FROM current_rows
+    WHERE domain='execution.dispatchRetry'`).get()?.due;
+  const due: (number | unknown)[] = [nextSchedule, future, retry];
   let occurrences = rawOccurrences;
   let mail = rawMail.map(entry => entry.role);
   if (held.size > 0) {

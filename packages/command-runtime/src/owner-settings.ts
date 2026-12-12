@@ -34,9 +34,7 @@ function applyItem(tx: TransactionReader, command: Save, item: SettingsChange, d
     case 'budget.setLimit': {
       const limit = params.limit!;
       const previous = readLedger(tx, limit.scope).value;
-      const before = { scope: limit.scope, limit: previous.limit ?? (item.before.limit?.limit === 'unlimited' ? 'unlimited' : null),
-        ...(limit.scope.kind === 'accountCredits' && (previous.creditsEnabled || item.before.limit?.creditsEnabled !== undefined) &&
-          { creditsEnabled: previous.creditsEnabled ?? false }) };
+      const before = { scope: limit.scope, limit: previous.limit ?? (item.before.limit?.limit === 'unlimited' ? 'unlimited' : null) };
       checkPrevious(item, previous.limitVersion, { limit: before });
       return { version: expectedVersion + 1,
         changes: accountingLimitChanges(tx, limit, decision(limitTarget(limit.scope).targetId), budget, units) };

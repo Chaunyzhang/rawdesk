@@ -66,8 +66,8 @@ pub struct TokenRates {
 }
 
 /// Only an explicit consumptionId requests consumption detail. With accountRef,
-/// includeAccountLimits requests the money and credits balances and rule versions. Other
-/// requests retain the original snapshot shape.
+/// includeAccountLimits requests the money balance and rule version. Other requests retain
+/// the original snapshot shape.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadAccountingParams {
@@ -120,11 +120,7 @@ pub struct DesktopBudgetAuth {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct BudgetLimitEdit {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub credits_enabled: Option<bool>,
-
     pub limit: Option<BudgetLimitValue>,
 
     pub scope: LedgerScope,
@@ -146,8 +142,7 @@ pub enum BudgetLimitValueEnum {
 }
 
 /// scopeId is the node, world or verified account reference. All money uses millionths of
-/// the world currency. Account credits use millionths of the official balance unit (CREDIT
-/// for pure credits). Only subscription windows have a windowId and use basis points.
+/// the world currency. Only subscription windows have a windowId and use basis points.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LedgerScope {
@@ -165,9 +160,6 @@ pub struct LedgerScope {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LedgerScopeKind {
-    #[serde(rename = "accountCredits")]
-    AccountCredits,
-
     #[serde(rename = "accountMoney")]
     AccountMoney,
 
@@ -236,9 +228,8 @@ pub struct ChallengeRequest {
     pub settings_bytes: Option<String>,
 
     /// For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
-    /// accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
-    /// operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a
-    /// credential grant use
+    /// accountWindow. accountMoney uses the accountRef as scopeId. The operation digest binds
+    /// the limit, unit and expectedVersion. For a credential grant use
     /// privacy.grant:world:<worldId>:<deviceId>:<instanceId>:<credentialRef> or
     /// privacy.grant:node:<worldId>:<scopeId>:<deviceId>:<instanceId>:<credentialRef>. For a
     /// browser identity use privacy.browserIdentityGrant: followed by the compact JSON array
@@ -268,9 +259,6 @@ pub struct WorldAddress {
 #[serde(rename_all = "camelCase")]
 pub struct AccountingSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub account_credits: Option<LedgerBalance>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub account_money: Option<LedgerBalance>,
 
     pub account_windows: Vec<LedgerBalance>,
@@ -295,10 +283,6 @@ pub struct LedgerBalance {
     pub basis: Option<UsageBasis>,
 
     pub correction: i64,
-
-    /// Read projection of the accountCredits limit rule at limitVersion. Absent means disabled.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub credits_enabled: Option<bool>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<i64>,
@@ -491,8 +475,7 @@ pub struct WindowReading {
 /// previousNetMicros is the sum of all signed posting amounts for this consumption ID in
 /// this ledger. The signed price correction equals recalculatedMicros minus
 /// previousNetMicros. Each price version applies once to each applicable node, world or
-/// accountMoney ledger. Account credits track official balance changes and subscription
-/// windows track basis points.
+/// accountMoney ledger. Subscription windows track basis points.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Repricing {

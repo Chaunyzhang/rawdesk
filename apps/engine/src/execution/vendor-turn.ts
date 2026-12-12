@@ -241,7 +241,6 @@ export function prepareAdoption({ db, idle, prepareWake, now = Date.now }: Adopt
       commandId: parent.intent.commandId },
     estimate: {
       intentId: unsent?.intentId ?? orderedUuid(), currency: profile.currency, estimatedMicros: profile.estimatedMicros,
-      ...(profile.estimatedCredits && { estimatedCredits: profile.estimatedCredits }),
       windows: windowsForIds(seat.accountWindowIds, profile.windows),
       basis: { kind: 'estimated', observedAtMs: now(), confidence: 'low', reason: '本机 Agent 的轮前用量预估', sourceRef: profile.estimateSource },
     },

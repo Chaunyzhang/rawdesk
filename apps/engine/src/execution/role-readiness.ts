@@ -25,6 +25,23 @@ export type RoleReadiness =
   | { ready: true; account: ReturnType<typeof roleAgent>; profile?: LaunchProfile }
   | (RoleReadinessIssue & { ready: false; account: ReturnType<typeof roleAgent> });
 
+const MESSAGES = {
+  notConnected: '这个岗位没连 Agent，连上后自动开工。',
+  agentUnavailable: '这个岗位选的 Agent 现在用不了，换一个或装好后自动开工。',
+  loginRequired: '这个岗位的 Agent 还没登录，老板登录后自动开工。',
+  quotaExhaustedTimed: (clock: string) => `这个岗位的 Agent 额度用完了，预计 ${clock}恢复，恢复后自动开工。`,
+  quotaExhaustedNoTime: '这个岗位的 Agent 额度用完了，恢复后自动开工。',
+  rateLimited: '这个岗位的 Agent 暂时被限流，稍后自动重试。',
+} as const;
+
+export function dispatchIssue(reasonCode: 'loginRequired' | 'quotaExhausted' | 'rateLimited', retryAtMs?: number): RoleReadinessIssue {
+  if (reasonCode !== 'quotaExhausted') return { reasonCode, reason: MESSAGES[reasonCode] };
+  if (retryAtMs === undefined) return { reasonCode, reason: MESSAGES.quotaExhaustedNoTime };
+  const date = new Date(retryAtMs);
+  const clock = `${date.getHours()}点${date.getMinutes()}分`;
+  return { reasonCode, reason: MESSAGES.quotaExhaustedTimed(clock), retryAtMs };
+}
+
 function asReader(tx: Pick<TransactionReader, 'world' | 'readRow'>): TransactionReader {
   if ('commitSequence' in tx && 'findReceipt' in tx) return tx as TransactionReader;
   return { ...tx, commitSequence: 0, findReceipt: () => undefined };
@@ -43,7 +60,7 @@ export function checkRoleReadiness(
   const reader = asReader(tx);
   const account = roleAgent(reader, role, scope, true);
   if (account.source === 'missing') {
-    return { ready: false, account, reasonCode: 'notConnected', reason: '这个岗位没连 Agent，连上后自动开工。' };
+    return { ready: false, account, reasonCode: 'notConnected', reason: MESSAGES.notConnected };
   }
   if (account.source === 'explicit') {
     if (!isDeepStrictEqual(account.execution, options.instance)) {
@@ -53,7 +70,7 @@ export function checkRoleReadiness(
       if (profile) return { ready: true, account, profile };
     }
   }
-  return { ready: false, account, reasonCode: 'agentUnavailable', reason: '这个岗位选的 Agent 现在用不了，换一个或装好后自动开工。' };
+  return { ready: false, account, reasonCode: 'agentUnavailable', reason: MESSAGES.agentUnavailable };
 }
 
 export function toReadinessIssue(readiness: RoleReadiness): RoleReadinessIssue | undefined {

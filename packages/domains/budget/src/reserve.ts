@@ -6,14 +6,14 @@ import type {
   BudgetLimit, BudgetReservation, LedgerScope, PermitUse, RoundBinding, RoundPermit, TokenUsage, UsageBasis, WindowReading, WindowReservation,
 } from '@rawdesk/contracts/round';
 import {
-  atLimit, budgetConflict, estimated, isPriorWindow, ledgerId, quantity, readLedger, resetWindow, rowChange, saveLedger, updateWindowReading,
+  atLimit, budgetConflict, estimated, isPriorWindow, quantity, readLedger, resetWindow, rowChange, saveLedger, updateWindowReading,
   type BudgetChanges, type BudgetReader, type BudgetSource,
 } from './limits.js';
 
 export type ReservationInput = {
   intentId: string; binding: RoundBinding; currency: string; estimatedMicros: number;
   windows: WindowReservation[]; basis: UsageBasis; pricingVersion?: string; tokens?: TokenUsage; pricedModel?: string;
-  estimatedCredits?: { currency: string; amount: number }; nodeBudget?: boolean;
+  nodeBudget?: boolean;
   permitId?: string; reservationId?: string;
 };
 
@@ -31,7 +31,6 @@ export type StoredReservation = Omit<BudgetReservation, 'windows'> & {
   // Recorded for a turn the vendor had already started: nothing was held in advance.
   startedByVendor?: true;
   nodeBudget?: boolean;
-  creditsHold?: { scope: LedgerScope; amount: number; baselineObservedAtMs?: number; throughMs?: number };
   repricedEstimate?: { amount: number; basis: UsageBasis; pricingVersion?: string; pricedModel?: string };
   repricedVersions?: string[];
   independentMicros?: number;
@@ -87,33 +86,6 @@ export function reservationFor(tx: BudgetReader, consumptionId: string) {
   return { version: row.version, value: { ...reservation, windows: reservation.windows.map(w => ({ ...w })) } };
 }
 
-// Official credits are account-wide. The first balance is a baseline. Later
-// decreases count once, including external use; a top-up only resets the baseline.
-function applyCreditsBalance(ledger: ReturnType<typeof readLedger>, sample: CreditBalance) {
-  const balance = ledger.value;
-  const previous = balance.creditsBalance;
-  if (previous && previous.observedAtMs >= sample.basis.observedAtMs) return false;
-  const current = quantity(sample.balanceMicros);
-  const pending = balance.pendingCredits ?? [];
-  const covered = pending.filter(hold => hold.throughMs <= sample.basis.observedAtMs);
-  const released = covered.reduce((sum, hold) => sum + hold.amount, 0);
-  balance.reserved -= released;
-  balance.pendingCredits = pending.filter(hold => hold.throughMs > sample.basis.observedAtMs);
-  // Without an opening balance, keep the covered local estimate identifiable.
-  balance.used += previous ? Math.max(0, previous.amount - current) : released;
-  balance.basis = !previous && released ? estimated(sample.basis, '首次余额前的消费按原 credits 预留估算') : sample.basis;
-  if (!previous) balance.creditsFirstObservedAtMs = sample.basis.observedAtMs;
-  balance.creditsBalance = { amount: current, observedAtMs: sample.basis.observedAtMs };
-  return true;
-}
-
-export function observeCreditsBalance(tx: BudgetReader, accountRef: string, sample: CreditBalance) {
-  const changes: BudgetChanges = { rows: [], events: [] };
-  const ledger = readLedger(tx, { kind: 'accountCredits', scopeId: accountRef, currency: sample.currency });
-  if (applyCreditsBalance(ledger, sample)) saveLedger(changes, ledger);
-  return changes;
-}
-
 export function latestWindowReadings(accountRef: string, windows: readonly WindowReading[]): Map<string, WindowReading> {
   const readings = new Map<string, WindowReading>();
   for (const sample of windows) {
@@ -139,7 +111,7 @@ export function observeAccountWindows(
   const rawReservation = reservationRow?.value as StoredReservation | undefined;
   const activeReservation = rawReservation && rawReservation.state === 'reserved' &&
       rawReservation.permit.binding.accountRef === accountRef &&
-      !rawReservation.accountMoney && !rawReservation.creditsHold &&
+      !rawReservation.accountMoney &&
       tx.readRow({ domain: 'budget.permitUse', id: rawReservation.permit.permitId })
     ? { version: reservationRow!.version, value: { ...rawReservation, windows: rawReservation.windows.map(w => ({ ...w })) } }
     : undefined;
@@ -168,20 +140,6 @@ export function observeAccountWindows(
   return changes;
 }
 
-export function closeCreditHold(tx: BudgetReader, changes: BudgetChanges, reservation: StoredReservation, sourceId: string, throughMs: number) {
-  const hold = reservation.creditsHold;
-  if (!hold) return;
-  const ledger = readLedger(tx, hold.scope);
-  if (hold.baselineObservedAtMs !== undefined) throughMs = Math.max(throughMs, hold.baselineObservedAtMs + 1);
-  if (ledger.value.creditsBalance && ledger.value.creditsBalance.observedAtMs >= throughMs) ledger.value.reserved -= hold.amount;
-  else {
-    hold.throughMs = throughMs;
-    ledger.value.pendingCredits = [...ledger.value.pendingCredits ?? [], { consumptionId: reservation.permit.consumptionId,
-      amount: hold.amount, throughMs }];
-  }
-  saveLedger(changes, ledger, budgetSource(reservation.permit, sourceId));
-}
-
 export function reserve(tx: BudgetReader, input: ReservationInput, account: AdmissionAccount = {}, mode: 'admit' | 'running' = 'admit') {
   const { binding, intentId, basis, currency, windows } = input;
   // A turn already running is recorded, not admitted: no limit, account state or credits decide it, and it holds nothing.
@@ -203,41 +161,15 @@ export function reserve(tx: BudgetReader, input: ReservationInput, account: Admi
   if (tx.readRow({ domain: 'budget.consumption', id: consumptionId })) throw budgetConflict('budget.reservation.attemptId');
   const status = account.status;
   if (status && status.accountRef !== binding.accountRef) throw budgetConflict('budget.accountRef');
-  const useCredits = !running && account.authMode !== 'apiKey' && status?.ordinaryUsageAllowed === false;
   const ids = new Set(windows.map(w => w.windowId));
   if (ids.size !== windows.length || !isDeepStrictEqual([...ids].sort(), [...binding.accountWindowIds].sort())) {
     throw budgetConflict('budget.reservation.accountWindows');
   }
   const reservedMicros = running ? 0 : quantity(input.estimatedMicros);
-  const accountMoney = account.authMode === 'apiKey';
+  const apiKey = account.authMode === 'apiKey';
+  const accountMoney = apiKey || status?.ordinaryUsageAllowed === false;
   const source = budgetSource({ binding, intentId, consumptionId }, intentId);
-  let creditsHold: StoredReservation['creditsHold'];
-  let creditCommitment;
-  if (useCredits) {
-    const scope: LedgerScope = { kind: 'accountCredits', scopeId: binding.accountRef };
-    const rule = tx.readRow({ domain: 'budget.limit', id: ledgerId(scope) })?.value as BudgetLimit | undefined;
-    if (!rule?.creditsEnabled) return { admitted: false as const, exhausted: rule ? [rule.scope] : [], accountState: status, changes };
-    const ledger = readLedger(tx, rule.scope);
-    const sample = status.credits;
-    if ((sample && sample.currency !== rule.scope.currency) || (input.estimatedCredits && input.estimatedCredits.currency !== rule.scope.currency)) {
-      throw budgetConflict('budget.accountCredits.currency');
-    }
-    const observed = sample ? applyCreditsBalance(ledger, sample) : false;
-    const remaining = Math.max(0, rule.limit - ledger.value.used - ledger.value.reserved);
-    const available = ledger.value.creditsBalance?.amount;
-    // Without a quote in the authorized unit, hold the available allowance until
-    // the next official balance. Token prices never convert money to credits.
-    const availableAfterHolds = available === undefined ? undefined : Math.max(0, available - ledger.value.reserved);
-    const amount = quantity(input.estimatedCredits?.amount ?? Math.min(remaining, availableAfterHolds ?? remaining));
-    if (availableAfterHolds !== undefined && (availableAfterHolds === 0 || amount > availableAfterHolds)) {
-      if (observed) saveLedger(changes, ledger, source);
-      return { admitted: false as const, exhausted: [rule.scope], changes };
-    }
-    creditsHold = { scope: rule.scope, amount, ...(ledger.value.creditsBalance && { baselineObservedAtMs: ledger.value.creditsBalance.observedAtMs }) };
-    creditCommitment = { ledger, scope: rule.scope, amount, observed, basis: estimated(basis, '按独立 credits 限额及本轮估值预留') };
-  }
-  // A subscription account keeps its window items at zero, so the round's window readings and settlement still post to them.
-  const reservedWindows = accountMoney || useCredits ? [] : running ? windows.map(w => ({ ...w, reservedBps: 0 })) : windows;
+  const reservedWindows = apiKey ? [] : running ? windows.map(window => ({ ...window, reservedBps: 0 })) : windows;
   const commitments = [
     ...moneyScopes(binding, currency, accountMoney, input.nodeBudget ?? true).map(scope => ({ scope, amount: reservedMicros, basis })),
     ...reservedWindows.map(w => ({ scope: windowScope(binding, w.windowId), amount: quantity(w.reservedBps),
@@ -250,7 +182,6 @@ export function reserve(tx: BudgetReader, input: ReservationInput, account: Admi
     if (observed && updateWindowReading(ledger.value, sample)) resetWindow(ledger.value);
     return { ...entry, ledger, observed };
   });
-  if (creditCommitment) commitments.push(creditCommitment);
   const exhausted = running ? [] : commitments.filter(({ ledger, amount }) => atLimit(ledger.value, amount)).map(c => c.scope);
   if (exhausted.length) {
     // A zero limit can precede the first attempt. Attribute the existing brake to its source chat.
@@ -271,7 +202,7 @@ export function reserve(tx: BudgetReader, input: ReservationInput, account: Admi
       const cycle = commitments.find(c => c.scope.windowId === w.windowId)?.ledger.value.windowCycle;
       return { ...w, cycle: cycle ?? 0 };
     }),
-    ...(account.vendor && { vendor: account.vendor }), ...(accountMoney && { accountMoney }), ...(creditsHold && { creditsHold }),
+    ...(account.vendor && { vendor: account.vendor }), ...(accountMoney && { accountMoney }),
     ...(running && { startedByVendor: true as const }),
     ...(input.pricingVersion !== undefined && { pricingVersion: input.pricingVersion }),
     ...(input.pricedModel !== undefined && { pricedModel: input.pricedModel }),
@@ -285,7 +216,7 @@ export function reserve(tx: BudgetReader, input: ReservationInput, account: Admi
   }
   changes.events.push({ eventId: JSON.stringify(['budget.reserved', consumptionId]), kind: 'budget.reserved',
     target: role, commandId: intentId, data: { consumptionId, reservationId: permit.reservationId, reservedMicros, currency,
-      windows: reservedWindows, ...(creditsHold && { creditsHold: { scope: creditsHold.scope, amount: creditsHold.amount } }) } });
+      windows: reservedWindows } });
   return { admitted: true as const, permit, changes };
 }
 
@@ -308,8 +239,7 @@ export function releaseReservationHolds(tx: BudgetReader, changes: BudgetChanges
   const { permit } = value;
   const holds: { scope: LedgerScope; amount: number; cycle?: number }[] = [
     ...moneyScopes(permit.binding, value.currency, value.accountMoney, value.nodeBudget ?? true).map(scope => ({ scope, amount: moneyHold(value) })),
-    ...value.windows.map(w => ({ scope: windowScope(permit.binding, w.windowId), cycle: w.cycle, amount: w.remainingBps ?? w.reservedBps })),
-    ...(value.creditsHold ? [value.creditsHold] : [])];
+    ...value.windows.map(w => ({ scope: windowScope(permit.binding, w.windowId), cycle: w.cycle, amount: w.remainingBps ?? w.reservedBps }))];
   for (const window of value.windows) window.remainingBps = 0;
   for (const hold of holds) {
     const { scope, amount } = hold;

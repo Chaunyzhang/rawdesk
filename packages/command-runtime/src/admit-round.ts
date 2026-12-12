@@ -4,8 +4,8 @@ import type { OpenRoundRejected, OpenRoundV2, RoundTerminal } from '@rawdesk/con
 import type { ChallengeRequest, SetLimitParams } from '@rawdesk/contracts/owner';
 import type { RoundPermit, RoundRef, WindowReading } from '@rawdesk/contracts/round';
 import { budgetConflict, limitTarget, setLimit, type BudgetSource } from '@rawdesk/budget/limits';
-import { consumePermit, observeAccountWindows, observeCreditsBalance, recordRunningConsumption, releaseUnsent, reservationFor, reserve,
-  type AccountBudgetState, type CreditBalance, type ReservationInput } from '@rawdesk/budget/reserve';
+import { consumePermit, observeAccountWindows, recordRunningConsumption, releaseUnsent, reservationFor, reserve,
+  type AccountBudgetState, type ReservationInput } from '@rawdesk/budget/reserve';
 import { localPrices } from '@rawdesk/budget/prices';
 import { correct, correctUnsentSettlement, priceUsage, recordMeter, settle, type BudgetMeter, type PriceLookup } from '@rawdesk/budget/settle';
 import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
@@ -79,13 +79,11 @@ export function createBudgetPort(readState: ReadBudgetAccountState = committedAc
     settle(tx, consumptionId, terminal) { return withBudgetAlerts(tx, settle(tx, consumptionId, terminal, transactionPrices(tx))); },
     correct(tx, reading) { return withBudgetAlerts(tx, correct(tx, reading, transactionPrices(tx))); },
     recordMeter(tx, meter: BudgetMeter, rawTokens) { return withBudgetAlerts(tx, recordMeter(tx, meter, transactionPrices(tx), rawTokens)); },
-    observeCredits(tx, accountRef, balance) { return withBudgetAlerts(tx, observeCreditsBalance(tx, accountRef, balance)); },
     observeWindows(tx, accountRef, windows: readonly WindowReading[], source?: BudgetSource) {
       return withBudgetAlerts(tx, observeAccountWindows(tx, accountRef, windows, source));
     },
     setLimit(tx, limit, decision) { return withBudgetAlerts(tx, setLimit(tx, limit, decision)); },
   } satisfies BudgetPort & Pick<PricingPort, 'recordMeter'> & {
-    observeCredits(tx: TransactionReader, accountRef: string, balance: CreditBalance): DomainChanges;
     observeWindows(tx: TransactionReader, accountRef: string, windows: readonly WindowReading[], source?: BudgetSource): DomainChanges;
   };
 }

@@ -217,7 +217,7 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
           const reason = String(failure.message);
           const code = failure.code === 401 || /unauthenticated|not (?:logged|signed) in|(?:login|authentication) required/i.test(reason) ? 'ACCOUNT_LOGIN_REQUIRED' :
             /quota[ _-](?:exhausted|exceeded)|insufficient[ _-]quota/i.test(reason) ? 'ACCOUNT_QUOTA_EXHAUSTED' : 'VENDOR_ERROR';
-          error = { code, evidenceLevel: 'direct', vendorRequestId: String(event.requestId), vendorReason: JSON.stringify(failure) };
+          error = { code, ...(failure.code === 429 && { rateLimited: true }), evidenceLevel: 'direct', vendorRequestId: String(event.requestId), vendorReason: JSON.stringify(failure) };
         }
         report({ kind: 'driver.terminal', ...(error && { error }), target: event.target, header, sourceRef: event.sourceRef, activityVersion: 1,
           ...(event.usage && { reading: { sourceId: event.usage.sourceId, tokens: event.usage.tokens, consumptionId: event.usage.consumptionId, model: actualModel ?? 'unknown', basis: { kind: 'reported', sourceRef: event.sourceRef,

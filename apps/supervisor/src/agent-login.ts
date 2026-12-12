@@ -11,7 +11,7 @@ import { probeOutput } from './probe-process.js';
 type Request = { login: AccountRegistration; flowId?: string; deviceCode?: boolean };
 type Profile = { executable: string; configDir: string; driverId: string; authMode?: string };
 
-export function agentLogin(root: string, versionRoot: string, shutdown: AbortSignal, refresh: () => Promise<unknown>) {
+export function agentLogin(root: string, versionRoot: string, shutdown: AbortSignal, refresh: (configRef: string) => Promise<unknown>) {
   const flows = new Map<string, AgentLoginFlow>();
   return async ({ login, flowId, deviceCode }: Request, agents: LocalAgent[]): Promise<AgentLoginFlow> => {
     const { driverId, configRef, execution } = login;
@@ -47,7 +47,7 @@ export function agentLogin(root: string, versionRoot: string, shutdown: AbortSig
       },
     }).then(() => {
       flow.status = 'completed';
-      void refresh().catch(() => {});
+      void refresh(configRef).catch(() => {});
     }, () => { flow.status = 'failed'; }).finally(() => {
       clearTimeout(timer);
       challenge.reject(localFailure('EXTERNAL_UNAVAILABLE'));

@@ -7,7 +7,6 @@ import type { PricingHistory } from '@rawdesk/budget/prices';
 import { pricingHandlers } from '@rawdesk/command-runtime/pricing-commands';
 import { ledgerId } from '@rawdesk/budget/limits';
 import { checkSelection, inheritedBindingChange, readRegisteredAccount, seatExecutionScope, selectAccount } from '@rawdesk/occupancy/accounts';
-import type { AccountBudgetState } from '@rawdesk/budget/reserve';
 import { createBudgetPort } from '@rawdesk/command-runtime/admit-round';
 import type { CreatorAgent } from '@rawdesk/command-runtime/organization-commands';
 import { sameInstance } from '@rawdesk/command-runtime/session-caller';
@@ -124,12 +123,10 @@ export function budgetCommands(root: string, writer: TransactionPort, schedule: 
   decisionsChanged: () => void): Record<string, WorldCommand> {
   function services() {
     const units: AccountUnits = (tx, id) => {
-      const state = tx.readRow({ domain: 'occupancy.accountStatus', id })?.value as AccountBudgetState | undefined;
       const ledger = tx.readRow({ domain: 'budget.ledger', id: ledgerId({ kind: 'world', scopeId: tx.world.worldId }) })?.value.scope;
       const account = readRegisteredAccount(tx, id)?.account;
       const profile = account && explicitProfile(root, account, { accountRef: id });
-      return { worldCurrency: (ledger as { currency?: string } | undefined)?.currency ?? profile?.currency ?? 'USD',
-        ...(state?.credits && { creditsCurrency: state.credits.currency }) };
+      return { worldCurrency: (ledger as { currency?: string } | undefined)?.currency ?? profile?.currency ?? 'USD' };
     };
     return [budgetFor(), units] as const;
   }
