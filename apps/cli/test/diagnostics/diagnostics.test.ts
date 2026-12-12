@@ -23,6 +23,11 @@ beforeAll(async () => {
   engine.op({ method: 'agents.loginStatus', commandId: 'read-1', kind: 'query', result: 'read', durationMs: 4_200 });
   engine.fault(Object.assign(new Error('x'), { code: 'ECONNREFUSED' }), { commandId: 'read-2', segment: 'engine.query' });
   engine.span('driver-host.open', { commandId: 'send-9' });
+  engine.mark('received', { commandId: 'send-9', attemptId: 'attempt-9' });
+  for (const toolName of ['templates.list', 'templates.addRole']) {
+    engine.op({ method: 'tools.call', toolName, commandId: 'call-' + toolName, attemptId: 'attempt-9',
+      kind: 'command', result: 'applied', durationMs: 10 });
+  }
   const series = startMetrics(engine, { now: () => clock, intervalMs: 3_600_000 });
   await series.sample();
   await series.stop();
@@ -50,6 +55,16 @@ it('lists the slowest operations first', async () => {
 
 it('lists segments that started and never ended', async () => {
   expect((await run('lost')).lines).toEqual([expect.objectContaining({ component: 'engine', segment: 'driver-host.open', commandId: 'send-9' })]);
+});
+
+it('filters slow operations by tool name before applying the limit', async () => {
+  const { lines } = await run('slow', '--tool', 'templates.addRole', '--limit', '1');
+  expect(lines.map(line => line.toolName)).toEqual(['templates.addRole']);
+});
+
+it('filters trace operations by tool name across the linked attempt', async () => {
+  const [trace] = (await run('trace', 'send-9', '--tool', 'templates.list')).lines;
+  expect(trace.lines.map((line: { toolName: string }) => line.toolName)).toEqual(['templates.list']);
 });
 
 it('shows every segment of one command', async () => {

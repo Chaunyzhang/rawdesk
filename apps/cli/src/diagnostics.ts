@@ -26,22 +26,32 @@ export async function runDiagnosticsCli(argv: string[], options: { home?: string
     instance: { type: 'string' }, component: { type: 'string' }, since: { type: 'string' }, until: { type: 'string' },
     method: { type: 'string' }, 'command-id': { type: 'string' }, code: { type: 'string' }, limit: { type: 'string' },
     actor: { type: 'string' }, target: { type: 'string' }, out: { type: 'string' }, yes: { type: 'boolean' },
+    tool: { type: 'string' }, help: { type: 'boolean', short: 'h' },
   } });
   const [, command, argument] = positionals;
+  const write = options.write ?? (text => { process.stdout.write(text); });
+  if (values.help) {
+    write(`rawdesk diagnostics <${diagnosticsCommands.join('|')}> --instance <id>\n` +
+      'rawdesk diagnostics slow --instance <id> [--tool <工具名>] [--since 24h] [--limit 10]\n' +
+      'rawdesk diagnostics trace <命令号> --instance <id> [--tool <工具名>] [--since 24h]\n');
+    return 0;
+  }
+  if (values.tool !== undefined && (!values.tool || (command !== 'slow' && command !== 'trace'))) throw localFailure('INVALID_ARGUMENT');
   const instanceId = values.instance;
   if (!instanceId || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(instanceId)) throw localFailure('INSTANCE_MISMATCH');
   if (!diagnosticsCommands.includes(command as typeof diagnosticsCommands[number])) throw localFailure('INVALID_ARGUMENT');
   const root = options.root ?? process.env.RAWDESK_INSTANCE_ROOT ?? localInstanceRoot(options.home ?? homedir(), instanceId);
   const now = options.now ?? Date.now();
-  const write = options.write ?? (text => { process.stdout.write(text); });
   const emit = (value: unknown) => write(JSON.stringify(value) + '\n');
   const limit = values.limit === undefined ? undefined : Number(values.limit);
   if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) throw localFailure('INVALID_ARGUMENT');
   const defaultSince = command === 'export' ? '7d' : command === 'metrics' ? '6h' : '24h';
   const since = parseSince(values.since ?? defaultSince, now);
   const until = parseSince(values.until, now);
+  const traceFilter = { ...(since !== undefined && { since }), ...(until !== undefined && { until }),
+    ...(values.tool && { toolName: values.tool }) };
   const filter = {
-    ...(since !== undefined && { since }), ...(until !== undefined && { until }),
+    ...traceFilter,
     ...(values.component && { components: values.component.split(',') }),
     ...(values.method && { method: values.method }), ...(values['command-id'] && { commandId: values['command-id'] }),
     ...(values.code && { code: values.code }), ...(limit !== undefined && { limit }),
@@ -59,7 +69,7 @@ export async function runDiagnosticsCli(argv: string[], options: { home?: string
     case 'trace': {
       const commandId = argument ?? values['command-id'];
       if (!commandId) throw localFailure('INVALID_ARGUMENT');
-      const trace = await traceOf(root, commandId, { ...(since !== undefined && { since }), ...(until !== undefined && { until }) });
+      const trace = await traceOf(root, commandId, traceFilter);
       emit({ commandId, segments: trace.segments, marks: trace.marks, open: trace.open, lines: trace.lines.map(present) });
       return 0;
     }
