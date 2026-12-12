@@ -46,6 +46,7 @@ const worldErrors: Partial<Record<CommandError['code'], string>> = {
 };
 
 const pollMs = 1500;
+const windowHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
 
 /** 驳回不问理由（老板 2026-12-04 定），接口要求理由不能为空，先写明是老板没写理由（Spec §3 接口缺） */
 const noReason = '老板直接驳回，没写理由';
@@ -264,7 +265,7 @@ export class RealDesk {
     try {
       // 窗口藏起来（最小化、被别的窗口整个挡住、在别的桌面）时谁也看不见界面，只读弹系统通知要用的：收件箱、通知开关，
       // 和通知里写的岗位名、业务名（组织、临时 Worker）。新来的事照样 1.5 秒内提醒；对话、状态、设置这些不读，引擎和主进程不空转
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      if (windowHidden()) {
         await Promise.all([this.readOrganization(company), this.readWorkers(company), this.readInbox(company), this.readNotifications(company)]);
         this.world.now = Date.now();
         this.changed();
@@ -275,14 +276,14 @@ export class RealDesk {
         t('inbox', this.readInbox(company)), t('chat', this.readChat(this.route.roleId)), t('assignment', this.readAssignment(company, this.route.roleId)),
         t('manage', this.readManage(company)), t('notifications', this.readNotifications(company))]);
       const latest = this.company ?? company;
-      await Promise.all([t('occupancy', this.readOccupancy(latest)), t('pluginsAndTemplates', this.readPluginsAndTemplates(latest))]);
+      if (!windowHidden()) await Promise.all([t('occupancy', this.readOccupancy(latest)), t('pluginsAndTemplates', this.readPluginsAndTemplates(latest))]);
       this.world.now = Date.now();
       this.changed();
       if (this.firstRound) {
         reportTiming(this.firstRound.segment, performance.now() - this.firstRound.clicked);
         this.firstRound = undefined;
       }
-      void this.prefetch();
+      if (!windowHidden()) void this.prefetch();
     } catch (error) {
       reportFault(error, 'refresh');
     } finally {
@@ -360,6 +361,8 @@ export class RealDesk {
     try {
       do {
         this.pullAgain = false;
+        // 订阅在窗口隐藏时仍会推送。通知由 refresh 更新，对话和岗位状态等露出时再读。
+        if (windowHidden()) return;
         const roleId = this.route.roleId;
         const role = this.address(roleId);
         await Promise.all([this.readChat(roleId), role ? this.readStatus([role]) : undefined]);
@@ -554,7 +557,7 @@ export class RealDesk {
     const chat = this.chats.get(roleId);
     const role = this.address(roleId);
     const cursor = chat?.timeline.position.nextCursor;
-    if (!chat || !role || !cursor || chat.paging) return;
+    if (!chat || !role || !cursor || chat.paging || windowHidden()) return;
     chat.paging = true;
     this.changed();
     try {
@@ -586,7 +589,8 @@ export class RealDesk {
     let cursor: string | undefined;
     do {
       const result = await desk.originals().timeline(role, cursor ? { cursor } : {});
-      if (!result.ok) return;
+      // 等待上页时可能已切到后台，停止沿游标补读，露出后重取完整窗口。
+      if (!result.ok || windowHidden()) return;
       const page = result.value as Timeline;
       pages.push(page);
       cursor = page.position.nextCursor;
@@ -649,7 +653,7 @@ export class RealDesk {
     const company = this.company;
     const known = this.world.dispatches ?? new Map();
     this.world.dispatches = known;
-    if (!company) return;
+    if (!company || windowHidden()) return;
     const settled = (id: string) => {
       const existing = known.get(id);
       if (!existing) return false;
