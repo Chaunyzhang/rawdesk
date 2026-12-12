@@ -11,6 +11,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { BroadcastChannel } from 'node:worker_threads';
 import { accountingReadDomains } from '@rawdesk/command-runtime/pricing-commands';
 import { readBudget } from '@rawdesk/budget/limits';
+import { readUsageHistory, usageHistoryReadDomains } from '@rawdesk/budget/history';
 import { workReadDomains, workViews } from '@rawdesk/command-runtime/assignment-commands';
 import { approvalReadDomains, readApprovalRules } from '@rawdesk/command-runtime/managed-action';
 import { readOwnerCredentials, readOwnerGrants } from '@rawdesk/command-runtime/owner-authorize';
@@ -374,6 +375,14 @@ export function worldReaders(options: Start, control: ReturnType<typeof controls
         .find(scope => (scope.kind === 'world' && scope.scopeId === world.worldId) ||
           (params.scope === 'node' && scope.kind === 'node' && scope.scopeId === params.scopeId))?.currency ?? 'USD';
       yield readBudget(world, currency, params, snapshot, undefined, carryNodeBudget);
+    },
+    async *'budget.usageHistory'(wire, context) {
+      // Owner only: the whole world's spending by role, for the statistics page.
+      if (context.caller.principal !== 'owner') throw localFailure('ACCESS_DENIED', wire.commandId);
+      const world = wire.target as WorldAddress;
+      const params = wire.params as Parameters<typeof readUsageHistory>[1];
+      const snapshot = await context.world(world.worldId).read({ domains: usageHistoryReadDomains });
+      yield readUsageHistory(world, params, snapshot);
     },
     async *'privacy.listGrants'(wire, context) {
       const request = wire as OwnerCommand<'privacy.listGrants'>;

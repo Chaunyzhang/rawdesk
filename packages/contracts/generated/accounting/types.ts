@@ -335,3 +335,62 @@ export type UsageEvidence = {
 }
 
 export type ParentInclusion = "included" | "independent" | "unknown";
+
+/**
+ * Rounds whose startedAtMs falls in [fromMs, untilMs), in Unix milliseconds. An omitted
+ * bound is open. Callers group by day or hour in their own time zone.
+ */
+export type ReadUsageHistoryParams = {
+    fromMs?:  number;
+    untilMs?: number;
+}
+
+/**
+ * Rounds in start order, all from this commit sequence.
+ */
+export type UsageHistory = {
+    commitSequence: number;
+    rounds:         UsageRound[];
+}
+
+/**
+ * One round's consumption. amount is in currency millionths: the settled net charge, or the
+ * metered amount while the round is still running. startedAtMs is when the round reserved
+ * its budget; endedAtMs is the latest usage or terminal reading, absent before any.
+ * estimated is true when any part of the amount rests on an estimate rather than reported
+ * usage.
+ */
+export type UsageRound = {
+    accountRef:    string;
+    amount:        number;
+    consumptionId: string;
+    currency:      string;
+    endedAtMs?:    number;
+    estimated:     boolean;
+    model:         string;
+    models:        ModelUsage[];
+    roleId:        string;
+    scope:         ScopeKind;
+    scopeId?:      string;
+    startedAtMs:   number;
+    state:         State;
+    vendor?:       string;
+}
+
+/**
+ * Reconciled tokens and amount for one model in a round. independent marks a subagent the
+ * vendor billed separately from its parent. unpriced is true when some of these tokens had
+ * no comparable price. cacheSaved, in currency millionths, is what the cache-read tokens
+ * would have cost more at the input rate of the price each reading was charged at; absent
+ * when no counted reading has a price.
+ */
+export type ModelUsage = {
+    amount:      number;
+    cacheSaved?: number;
+    independent: boolean;
+    model:       string;
+    tokens:      TokenUsage;
+    unpriced:    boolean;
+}
+
+export type State = "reserved" | "settled" | "released";
