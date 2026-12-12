@@ -26,6 +26,9 @@ import {
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
+import { repairArchivedOrganizations } from '../../src/execution/archive-worker.js';
+import { placementExecution } from '../../src/execution/handoff-worker.js';
+import { worldCommit } from '../../src/runtime/writer-commands.js';
 import { mailHandlers } from '../../src/runtime/mail-routes.js';
 import { readRoster } from '../../src/runtime/world-runtime.js';
 import { readWorldActivity, readWorldView } from '../../src/runtime/world-views.js';
@@ -147,7 +150,7 @@ function createWorldHarness(commandId = 'create-world') {
       request: { protocolMajor: 1, commandId: 'q-act', method: 'activity.query', target: world, params } as never,
     }, { connectionGeneration: 1 });
 
-  const readRevision = (subject: { kind: 'world' | 'node' | 'role'; id: string }, version: number) =>
+  const readRevision = (subject: { kind: 'world' | 'org' | 'node' | 'role'; id: string }, version: number) =>
     organizationRevisionReaders['revisions.read'](txReader(), {
       protocolMajor: 1, commandId: 'rev', method: 'revisions.read', target: world, params: { subject, version },
     }, owner);
@@ -175,7 +178,87 @@ function createWorldHarness(commandId = 'create-world') {
   };
 }
 
+function organizationTree() {
+  const harness = createWorldHarness();
+  expect(harness.run('create-world', 'organization.create', instance, harness.createRequest.params).status).toBe('applied');
+  const org = { key: 'company' };
+  const department = { op: 'node', org, kind: 'department', carriesBudget: false, carriesCredentials: false, executionScope: 'world' };
+  const applied = harness.run('tree', 'organization.apply', harness.world, { requestId: 'tree', steps: [
+    ...companyLikeApplySteps({ includeRawLink: true }),
+    { ...department, key: 'dept', displayName: '部门', parent: { key: 'main' } },
+    { ...department, key: 'team', displayName: '小组', parent: { key: 'dept' } },
+    { op: 'role', org, key: 'staff', displayName: '组员', node: { key: 'team' }, executionScope: 'world',
+      responsibility: '组内工作', prompt: '处理任务' },
+  ] });
+  if ('error' in applied) throw Error(JSON.stringify(applied.error));
+  return { harness, keys: (applied.result as OrganizationApplyResult).keys };
+}
+
 describe('world creation to live roster', () => {
+  it('archives a node subtree by membership, then the whole org including direct roles, without revising archived children twice', async () => {
+    const { harness, keys } = organizationTree();
+    const archive = (kind: string, id: string) => harness.run('archive-' + kind, 'organization.archive', harness.world,
+      { subject: { kind, id } }, 1);
+    const nodeReceipt = archive('node', keys.main!);
+    if ('error' in nodeReceipt) throw Error(JSON.stringify(nodeReceipt.error));
+    const changes = snapshotReader(harness.db)({ eventsAfter: 0 }).events.filter(event =>
+      event.kind === 'organization.changed' && event.commandId === nodeReceipt.commandId);
+    expect(changes.map(event => event.commitSequence)).toEqual(Array(4).fill(nodeReceipt.commitSequence));
+    expect(changes.map(event => (event.data.revisions as RevisionSummary[])[0]!.subject.id).sort())
+      .toEqual([keys.main, keys.dept, keys.team, keys.staff].sort());
+    const partial = await harness.readCurrentRoster();
+    expect(partial.structure!.objects.filter(obj => obj.archived).map(obj => obj.subject.id).sort())
+      .toEqual([keys.main, keys.dept, keys.team, keys.staff].sort());
+    expect(partial.roles.map(role => role.address.roleId).sort()).toEqual(['raw', keys.lead, keys.executor, keys.coordinator].sort());
+    expect(harness.run('restore-staff', 'organization.update', harness.world,
+      { subject: { kind: 'role', id: keys.staff }, restoreVersion: 1 }, 2)).toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
+    const receipt = archive('org', keys.company!);
+    expect(receipt.status).toBe('applied');
+    expect(archive('org', keys.company!)).toEqual(receipt);
+    harness.reopen();
+    const roster = await harness.readCurrentRoster();
+    expect(roster.roles.map(role => role.address.roleId)).toEqual(['raw']);
+    expect(roster.structure!.orgs).toMatchObject([{ archived: true, revision: 2 }]);
+    for (const object of roster.structure!.objects.filter(obj => obj.orgId === keys.company)) {
+      expect(object).toMatchObject({ archived: true, version: 2 });
+      expect(harness.readRevision(object.subject, 2).summary).toMatchObject({ previousVersion: 1, changedFields: ['archived'] });
+    }
+    const restore = (kind: string, id: string, version: number, restoreVersion: number) => {
+      const restored = harness.run('restore-' + id + version, 'organization.update', harness.world,
+        { subject: { kind, id }, restoreVersion }, version);
+      if ('error' in restored) throw Error(JSON.stringify(restored.error));
+      expect(restored.status).toBe('applied');
+    };
+    restore('org', keys.company!, 2, 1);
+    restore('node', keys.main!, 2, 1);
+    restore('org', keys.company!, 3, 2);
+    expect(harness.readRevision({ kind: 'node', id: keys.main! }, 4).state.archived).toBe(true);
+  });
+
+  it('repairs live members below archived organizations and nodes once on writer recovery', async () => {
+    const { harness, keys } = organizationTree();
+    const other = harness.run('other', 'organization.apply', harness.world, { requestId: 'other', steps: companyLikeApplySteps() });
+    expect(other.status).toBe('applied');
+    const { orgId } = companyLikeIds(harness.world.worldId, 'other');
+    harness.db.prepare(`UPDATE current_rows SET value_json=json_set(value_json, '$.organization.archived', json('true'))
+      WHERE (domain='organization.org' AND id=?) OR (domain='organization.node' AND id=?)`).run(orgId, keys.main!);
+    harness.reopen();
+    const commit = worldCommit(harness.writer, harness.world, owner);
+    const placement = placementExecution(harness.db, harness.writer, commit, {
+      closeWorker: { decide() { throw Error('Unexpected Worker'); } }, resolveTarget: () => undefined, canReadArtifact: () => false,
+    }, async () => {});
+    const repair = () => repairArchivedOrganizations(commit, owner, placement.handlers);
+    expect(repair()).toBeUndefined();
+    const fixed = await harness.readCurrentRoster();
+    expect(fixed.roles.map(role => role.address.roleId).sort()).toEqual(['raw', keys.lead, keys.executor, keys.coordinator].sort());
+    expect(fixed.structure!.objects.filter(obj => obj.orgId === orgId && obj.archived)).toHaveLength(4);
+    expect(harness.readRevision({ kind: 'role', id: keys.staff! }, 2).state.archived).toBe(true);
+    const read = snapshotReader(harness.db);
+    const before = read({ eventsAfter: 0 });
+    expect(repair()).toBeUndefined();
+    expect(read({ eventsAfter: 0 })).toEqual(before);
+  });
+
   it('creates empty world with RAW only, applies orgs atomically, preserves structure across reopen, and replays world creation identically', async () => {
     const worldHarness = createWorldHarness('create-default');
     const createdEmpty = worldHarness.run('create-default', 'organization.create', instance, worldHarness.createRequest.params);

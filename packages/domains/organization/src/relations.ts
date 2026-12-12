@@ -50,7 +50,8 @@ export function roleRelations(relations: readonly OrganizationRelation[], roleId
     (from.kind === 'role' && from.id === roleId) || (to.kind === 'role' && to.id === roleId));
 }
 
-export function validateOrganizationValues(tx: OrganizationReader, subject: OrganizationSubject, values: OrganizationChanges) {
+export function validateOrganizationValues(tx: OrganizationReader, subject: OrganizationSubject, values: OrganizationChanges,
+  restoring = false) {
   const { executionScope, office, roots, defaultRoot, relations, responsibility, permissionTags } = values;
   if (subject.kind === 'org') {
     if (executionScope) return 'executionScope';
@@ -76,7 +77,7 @@ export function validateOrganizationValues(tx: OrganizationReader, subject: Orga
   if (roots && !roots.roots.some(root => sameWorkspace(root.workspace, roots.preferredRoot))) return 'roots.preferredRoot';
   if (relations && new Set(relations.map(edge => edge.relationId)).size !== relations.length) return 'relations.relationId';
   for (const { from, to, orgId } of relations ?? []) {
-    if (orgId !== undefined) {
+    if (orgId !== undefined && !(restoring && subject.kind === 'org' && subject.id === orgId)) {
       const org = organizationObject(tx, { kind: 'org', id: orgId });
       if (!org || org.archived) return 'relations.orgId';
     }

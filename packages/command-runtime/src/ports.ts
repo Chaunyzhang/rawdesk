@@ -105,6 +105,10 @@ export type WaitSourceRef =
   | { kind: 'message'; messageId: string };
 
 export interface TransactionReader {
+  organizationMembers?(): Array<{
+    kind: 'org' | 'node' | 'role'; id: string; orgId: string | null; parentNode: string | null; archived: boolean;
+  }>;
+  pendingRoleWork?(roleIds: string[]): { assignments: string[]; questions: string[] };
   roleRelationNodes?(roleId: string): string[];
   relationRoles?(relationId: string): string[];
   pendingBlindReply?(conversationId: string, replyId: string): boolean;
