@@ -8,6 +8,7 @@ import * as driverDeclarationMod from '../../src/driver-declaration.js';
 import * as probeProcess from '../../src/probe-process.js';
 import { agentPaths, discoverAgents } from '../../src/agent-discovery.js';
 import { startAgentInventory } from '../../src/agent-inventory.js';
+import { resetDiagnosticsForTest } from '@rawdesk/diagnostics/log';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -35,6 +36,8 @@ it('retries an unsuccessful initial scan on the next list and logs its original 
   const error = Error('test discovery failure');
   const discover = vi.fn().mockRejectedValueOnce(error).mockResolvedValueOnce([]);
   // With no log installed, a fault comes out as one allowlisted JSON line on stderr.
+  // A supervisor started by another file in the same worker may have installed its log; this test reads stderr.
+  resetDiagnosticsForTest();
   const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
   const faults = () => stderr.mock.calls.flatMap(([chunk]) => { try { return [JSON.parse(String(chunk))]; } catch { return []; } });
   try {
