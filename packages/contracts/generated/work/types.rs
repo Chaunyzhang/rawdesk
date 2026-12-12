@@ -155,6 +155,9 @@ pub struct DeliverParams {
     pub message_id: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to_message_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reported: Option<ReportedWork>,
 }
 
@@ -1292,6 +1295,9 @@ pub struct Delivery {
 #[serde(rename_all = "camelCase")]
 pub struct Message {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub ask_status: Option<AskStatus>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<MessageAttachment>>,
 
     pub body: String,
@@ -1328,6 +1334,12 @@ pub struct Message {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relation_id: Option<String>,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to_message_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round: Option<RoundRef>,
+
     pub scope: ScopeKind,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1336,9 +1348,22 @@ pub struct Message {
     pub sender: MessageAuthor,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceRef>,
 
     pub world_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AskStatus {
+    Answered,
+
+    Closed,
+
+    Pending,
 }
 
 /// A file the owner attached to a message. Read it with artifacts.read under the message's

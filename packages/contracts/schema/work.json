@@ -689,6 +689,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "replyToMessageId": {"type": "string", "minLength": 1},
         "assignmentId": {"type": "string", "minLength": 1},
         "claimVersion": {"$ref": "#/definitions/AssignmentClaim/properties/claimVersion"},
         "messageId": {"type": "string", "minLength": 1},

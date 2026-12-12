@@ -48,7 +48,6 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
   const pending = new Map<string | number, PromiseWithResolvers<Answer>>();
   let codex: CodexAppServer | undefined;
   let actualModel: string | undefined;
-  const speech = new Map<string, string[]>();
   let paragraph: { target: VendorRoundRef; segmentId: string; messageId?: string; chunks: string[] } | undefined;
   // Antigravity streams thinking as agent_thought_chunk; a run of them becomes one thinking record when anything else arrives.
   // Keyed by ACP sessionId so parent and subagent thoughts stay independent.
@@ -195,10 +194,6 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
         const text = content?.type === 'text' && typeof content.text === 'string' ? content.text : undefined;
         if (text !== undefined) {
           if (!text) break;
-          const id = target.round.attemptId;
-          const chunks = speech.get(id) ?? [];
-          chunks.push(text);
-          speech.set(id, chunks);
           const messageId = nonEmptyString(update.messageId) ? update.messageId : undefined;
           if (messageId && paragraph?.messageId !== messageId) finishParagraph(target);
           paragraph ??= { target, segmentId: sourceRef, ...(messageId && { messageId }), chunks: [] };
@@ -216,8 +211,6 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
         if (event.outcome === 'outcome_unknown') throw Error('Unconfirmed ACP prompt outcome: ' + event.sourceRef);
         finishThought(event.target);
         finishParagraph(event.target);
-        const chunks = speech.get(event.target.round.attemptId);
-        speech.delete(event.target.round.attemptId);
         let error: TerminalFailure | undefined;
         if (event.outcome === 'provider_error') {
           const failure = fields(event.rawResponse.error);
@@ -227,7 +220,6 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
           error = { code, evidenceLevel: 'direct', vendorRequestId: String(event.requestId), vendorReason: JSON.stringify(failure) };
         }
         report({ kind: 'driver.terminal', ...(error && { error }), target: event.target, header, sourceRef: event.sourceRef, activityVersion: 1,
-          ...(event.reason === 'end_turn' && chunks?.length && { finalText: chunks.join('') }),
           ...(event.usage && { reading: { sourceId: event.usage.sourceId, tokens: event.usage.tokens, consumptionId: event.usage.consumptionId, model: actualModel ?? 'unknown', basis: { kind: 'reported', sourceRef: event.sourceRef,
             observedAtMs: e.observedAtMs } } }),
           state: event.outcome === 'provider_error' ? 'failed' : event.reason === 'cancelled' ? 'interrupted' : 'completed' });

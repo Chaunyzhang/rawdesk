@@ -84,6 +84,10 @@ pub struct WorldAddress {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SendMessageParams {
+    /// Ask one local role for a reply.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ask: Option<bool>,
+
     /// Owner uploads from artifacts.upload. Only the owner may attach; sending binds each one to
     /// this message's scope.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -560,6 +564,9 @@ pub struct VersionedDeliveryParams {
     pub message_id: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to_message_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reported: Option<ReportedWork>,
 
     pub state_version: i64,
@@ -787,6 +794,30 @@ pub struct DecideItemParams {
 #[serde(rename_all = "snake_case")]
 pub enum DecideItemParamsKind {
     Decision,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkipItemParams {
+    pub cause_id: String,
+
+    pub cause_kind: CauseKind,
+
+    pub item_id: String,
+
+    pub kind: SkipItemParamsKind,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CauseKind {
+    Message,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkipItemParamsKind {
+    Skip,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1394,6 +1425,9 @@ pub struct InboxItem {
     pub permission_request: Option<PermissionRequestRef>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub question_state: Option<QuestionState>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub receipt: Option<ReceiptRef>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1403,10 +1437,16 @@ pub struct InboxItem {
     pub record_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub released_sequence: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub resolution: Option<Resolution>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub responses: Option<Vec<ItemResponse>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round: Option<RoundRef>,
 
     pub scope: ScopeKind,
 
@@ -1430,6 +1470,9 @@ pub struct InboxItem {
     pub version: Option<i64>,
 
     pub visibility: Visibility,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub withdrawal_reason: Option<String>,
 
     pub world_id: String,
 }
@@ -1521,6 +1564,22 @@ pub enum OptionKind {
 
     #[serde(rename = "reject_once")]
     RejectOnce,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestionState {
+    Answered,
+
+    Held,
+
+    Pending,
+
+    Skipped,
+
+    Stopped,
+
+    Withdrawn,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1696,6 +1755,7 @@ pub struct TreeRef {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ReplyItemParams {
+    SkipItemParams(SkipItemParams),
     ForwardItemParams(ForwardItemParams),
     OpinionParams(OpinionParams),
     AnswerItemParams(AnswerItemParams),

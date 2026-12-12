@@ -318,7 +318,9 @@ it('retires occupied members together, withdraws pending work and retries only t
   });
   const query = (method: string, params: Record<string, unknown>) => commit('test.read', tx => readWorldView(studioWorld.f.db, tx,
     { caller: owner, trustedOwner: true, request: { ...request, method, params } as never }));
-  expect(query('inbox.list', {})).toMatchObject({ items: [expect.objectContaining({ itemId: 'question', status: 'resolved', resolution: 'withdrawn' })] });
+  expect(query('inbox.list', {})).toMatchObject({ items: [
+    { itemId: 'question', status: 'resolved', questionState: 'stopped', version: 2 },
+  ] });
   expect(query('conversation.members', { conversationId: 'group/proof' })).toMatchObject({ members: [asMember(editor), asMember(ceo)] });
 });
 

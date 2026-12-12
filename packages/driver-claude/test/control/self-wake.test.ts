@@ -53,7 +53,7 @@ it('records a turn the CLI starts on its own after the round ended on that ended
   h.open();
   h.output(say('c-1', 'Working on C.'));
   expect(terminals(h.output(result('r-2', 'Working on C.')))).toEqual([
-    expect.objectContaining({ target: C, state: 'completed', finalText: 'Working on C.' })]);
+    expect.objectContaining({ target: C, state: 'completed' })]);
 });
 
 it('counts a notification once when the CLI shows both its task event and its origin frame', () => {
@@ -69,7 +69,7 @@ it('counts a notification once when the CLI shows both its task event and its or
   h.open();
   h.output(say('c-1', 'Working on C.'));
   expect(terminals(h.output(result('r-2', 'Working on C.')))).toEqual([
-    expect.objectContaining({ target: C, state: 'completed', finalText: 'Working on C.' })]);
+    expect.objectContaining({ target: C, state: 'completed' })]);
 });
 
 it('keeps round C open past the result of a self turn it joined, then ends C on its own result', () => {
@@ -83,7 +83,8 @@ it('keeps round C open past the result of a self turn it joined, then ends C on 
   h.output({ type: 'user', uuid: promptId, isReplay: true, message: { role: 'user', content: 'C input' } });
   h.output(say('c-1', 'C answer.'));
   const end = terminals(h.output(result('r-2', 'C answer.', { user_message_uuid: promptId })));
-  expect(end).toEqual([expect.objectContaining({ target: C, state: 'completed', finalText: expect.stringContaining('C answer.') })]);
+  expect(end).toEqual([expect.objectContaining({ target: C, state: 'completed' })]);
+  expect(end[0]).not.toHaveProperty('finalText');
   // After C ends, subsequent background turns attach to C rather than A.
   expect(h.output(say('w-2', 'Follow-up after C.'))).toEqual([
     expect.objectContaining({ kind: 'driver.activity', target: C, body: 'Follow-up after C.' })]);

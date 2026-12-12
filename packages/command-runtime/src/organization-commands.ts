@@ -264,8 +264,8 @@ function withdrawRoleWork(tx: WriteReader, commandId: string, caller: Organizati
     const ref = inboxItemRef(id);
     const current = tx.readRow(ref);
     const item = current?.value as InboxItem | undefined;
-    if (!current || !item?.receipt || !isQuestion(item)) continue;
-    const next = withdrawQuestion(item);
+    if (!current || !item?.receipt || !isQuestion(item) || item.questionState) continue;
+    const next = withdrawQuestion(item, '岗位归档');
     rows.push({ ref, expectedVersion: current.version, next: { version: next.version, value: next } });
   }
   return rows;

@@ -335,15 +335,17 @@ async function createDeletedWorld() {
   reconcileAll();
 
   const letters = letterCompletion(db, realWorld);
+  expect(db.prepare("SELECT 1 FROM current_rows WHERE domain='conversations.message' AND id='ask-msg'").get()).toBeUndefined();
+  expect(db.prepare("SELECT 1 FROM memory_message_map WHERE message_id='ask-msg'").get()).toBeUndefined();
   const completed: { messageId: string }[] = [];
   while (letters.queued()) completed.push(...letters.complete(writer, realOwner).completed);
   expect(completed.map(c => c.messageId).sort()).toEqual([
-    'approval.mail/act-pending', 'ask-msg', 'msg-deliver', 'msg-direct', 'msg-fix',
+    'approval.mail/act-pending', 'msg-deliver', 'msg-direct', 'msg-fix',
     'msg-group-reply', 'msg-group-root', 'msg-offer', 'msg-ping-out', 'msg-reveal-1',
   ]);
   const count = (sql: string) => Number((db!.prepare(sql).get() as { n: number }).n);
   expect(count("SELECT count(*) n FROM current_rows WHERE domain='conversations.message'")).toBe(0);
-  expect(count('SELECT count(*) n FROM memory_message_completions')).toBe(10);
+  expect(count('SELECT count(*) n FROM memory_message_completions')).toBe(9);
 
   db.close();
   db = openRuntimeDatabase({ path: dbPath, world: realWorld });
@@ -486,7 +488,7 @@ it('serves reply, dispatchDelivery, corrections and revealed blind edges from me
 });
 
 it('preserves pending approval cards, owner inbox items, revisions and system message deltas after deletion', async () => {
-  const { finalReader, readAs, realOwner, realWorld, raw, outsiderCaller, seqBeforeRevise } = fixture;
+  const { finalReader, readDb, readAs, realOwner, realWorld, host, raw, leader, outsiderCaller, seqBeforeRevise } = fixture;
   const approvalCard = await finalReader.request({
     kind: 'approval', caller: realOwner, trustedOwner: true, stored: true,
     request: { protocolMajor: 1, commandId: 'app-read', method: 'approvals.read', target: realWorld, params: { actionId: 'act-pending' } },
@@ -508,9 +510,14 @@ it('preserves pending approval cards, owner inbox items, revisions and system me
     state: { settings: { prompt: 'Updated RAW prompt' } },
   });
   expect((readAs(realOwner, true, 'inbox.list', realWorld, {}) as InboxSnapshot).items.map(i => i.itemId)).toEqual(['q-leader', 'approval.item/act-pending']);
-  expect(readAs(realOwner, true, 'inbox.read', realWorld, { itemId: 'q-leader' })).toMatchObject({
-    itemId: 'q-leader', body: '需要老板确认窗口？',
-  });
+  const question = { itemId: 'q-leader', sourceId: 'ask-msg', body: '需要老板确认窗口？', questionState: 'pending' };
+  expect(readAs(realOwner, true, 'inbox.read', realWorld, { itemId: 'q-leader' })).toMatchObject(question);
+  const chat = readAs(realOwner, true, 'conversation.read', leader, { conversationId: 'owner/' + leader.roleId }) as ConversationSnapshot;
+  expect(chat.entries.filter(entry => entry.kind === 'ownerItem' && entry.key.itemId === question.itemId))
+    .toMatchObject([{ value: question }]);
+  expect(chat.entries.some(entry => entry.kind === 'message' && entry.value.messageId === question.sourceId)).toBe(false);
+  expect(readMailOriginal(readDb, { author: { ...realWorld, kind: 'owner', subjectId: 'owner' }, trustedOwner: true },
+    originalId({ holder: host, sourceId: question.sourceId }))).toMatchObject({ body: question.body, role: leader });
   const sysAll = readAs(realOwner, true, 'system.messages', realWorld, {}) as SystemMessagePage;
   expect(sysAll.messages.some(m => m.kind === 'organization.changed')).toBe(true);
   expect((readAs(realOwner, true, 'system.subscribe', realWorld, {}, 0) as SystemMessagePage).messages.length).toBeGreaterThan(0);
