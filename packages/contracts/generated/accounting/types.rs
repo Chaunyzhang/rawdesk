@@ -547,3 +547,96 @@ pub enum ParentInclusion {
 
     Unknown,
 }
+
+/// Rounds whose startedAtMs falls in [fromMs, untilMs), in Unix milliseconds. An omitted
+/// bound is open. Callers group by day or hour in their own time zone.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadUsageHistoryParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from_ms: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until_ms: Option<i64>,
+}
+
+/// Rounds in start order, all from this commit sequence.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageHistory {
+    pub commit_sequence: i64,
+
+    pub rounds: Vec<UsageRound>,
+}
+
+/// One round's consumption. amount is in currency millionths: the settled net charge, or the
+/// metered amount while the round is still running. startedAtMs is when the round reserved
+/// its budget; endedAtMs is the latest usage or terminal reading, absent before any.
+/// estimated is true when any part of the amount rests on an estimate rather than reported
+/// usage.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageRound {
+    pub account_ref: String,
+
+    pub amount: i64,
+
+    pub consumption_id: String,
+
+    pub currency: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended_at_ms: Option<i64>,
+
+    pub estimated: bool,
+
+    pub model: String,
+
+    pub models: Vec<ModelUsage>,
+
+    pub role_id: String,
+
+    pub scope: ScopeKind,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_id: Option<String>,
+
+    pub started_at_ms: i64,
+
+    pub state: State,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vendor: Option<String>,
+}
+
+/// Reconciled tokens and amount for one model in a round. independent marks a subagent the
+/// vendor billed separately from its parent. unpriced is true when some of these tokens had
+/// no comparable price. cacheSaved, in currency millionths, is what the cache-read tokens
+/// would have cost more at the input rate of the price each reading was charged at; absent
+/// when no counted reading has a price.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelUsage {
+    pub amount: i64,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_saved: Option<i64>,
+
+    pub independent: bool,
+
+    pub model: String,
+
+    pub tokens: TokenUsage,
+
+    pub unpriced: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Released,
+
+    Reserved,
+
+    Settled,
+}

@@ -19,6 +19,10 @@
     "./prices": {
       "types": "./target/src/prices.d.ts",
       "default": "./target/src/prices.js"
+    },
+    "./history": {
+      "types": "./target/src/history.d.ts",
+      "default": "./target/src/history.js"
     }
   },
   "dependencies": {

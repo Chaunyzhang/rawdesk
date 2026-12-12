@@ -26,6 +26,16 @@
         "x-result": {"$ref": "#/definitions/AccountingSnapshot"}
       },
       {
+        "description": "Read each round's reconciled usage in a time range for usage statistics: tokens per model, the charged amount, when it ran, and which role and scope it belongs to. Tokens follow settlement: a model's definitive subtotal replaces its request reports.",
+        "properties": {
+          "method": {"const": "budget.usageHistory"},
+          "target": {"$ref": "base.json#/definitions/WorldAddress"},
+          "params": {"$ref": "#/definitions/ReadUsageHistoryParams"}
+        },
+        "x-kind": "query", "x-owner": "budget", "x-callers": ["owner"],
+        "x-result": {"$ref": "#/definitions/UsageHistory"}
+      },
+      {
         "description": "Set a budget rule through the registered owner control, including the account unit and independent credits limit.",
         "properties": {
           "method": {"const": "budget.setLimit"},
@@ -181,6 +191,57 @@
         "priceTables": {"type": "array", "items": {"$ref": "#/definitions/PublishedPriceTable"}}
       },
       "required": ["consumptionId", "model", "accountRef", "currency", "originalEstimate", "usage", "postings", "priceTables"]
+    },
+    "ReadUsageHistoryParams": {
+      "description": "Rounds whose startedAtMs falls in [fromMs, untilMs), in Unix milliseconds. An omitted bound is open. Callers group by day or hour in their own time zone.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "fromMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "untilMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      }
+    },
+    "UsageHistory": {
+      "description": "Rounds in start order, all from this commit sequence.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "rounds": {"type": "array", "items": {"$ref": "#/definitions/UsageRound"}},
+        "commitSequence": {"$ref": "round.json#/definitions/BudgetSnapshot/properties/commitSequence"}
+      },
+      "required": ["rounds", "commitSequence"]
+    },
+    "UsageRound": {
+      "description": "One round's consumption. amount is in currency millionths: the settled net charge, or the metered amount while the round is still running. startedAtMs is when the round reserved its budget; endedAtMs is the latest usage or terminal reading, absent before any. estimated is true when any part of the amount rests on an estimate rather than reported usage.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "consumptionId": {"$ref": "round.json#/definitions/UsageReading/properties/consumptionId"},
+        "roleId": {"$ref": "base.json#/definitions/RoleAddress/properties/roleId"},
+        "scope": {"$ref": "base.json#/definitions/ScopeKind"},
+        "scopeId": {"$ref": "round.json#/definitions/RoundBinding/properties/scopeId"},
+        "accountRef": {"$ref": "round.json#/definitions/RoundBinding/properties/accountRef"},
+        "model": {"$ref": "round.json#/definitions/UsageReading/properties/model"},
+        "vendor": {"type": "string", "minLength": 1},
+        "state": {"$ref": "round.json#/definitions/BudgetReservation/properties/state"},
+        "currency": {"$ref": "#/definitions/PriceVersionRef/properties/currency"},
+        "amount": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "estimated": {"type": "boolean"},
+        "startedAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "endedAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "models": {"type": "array", "items": {"$ref": "#/definitions/ModelUsage"}}
+      },
+      "required": ["consumptionId", "roleId", "scope", "accountRef", "model", "state", "currency", "amount", "estimated", "startedAtMs", "models"]
+    },
+    "ModelUsage": {
+      "description": "Reconciled tokens and amount for one model in a round. independent marks a subagent the vendor billed separately from its parent. unpriced is true when some of these tokens had no comparable price. cacheSaved, in currency millionths, is what the cache-read tokens would have cost more at the input rate of the price each reading was charged at; absent when no counted reading has a price.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "model": {"$ref": "round.json#/definitions/UsageReading/properties/model"},
+        "independent": {"type": "boolean"},
+        "tokens": {"$ref": "round.json#/definitions/TokenUsage"},
+        "amount": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "unpriced": {"type": "boolean"},
+        "cacheSaved": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      },
+      "required": ["model", "independent", "tokens", "amount", "unpriced"]
     }
   }
 }

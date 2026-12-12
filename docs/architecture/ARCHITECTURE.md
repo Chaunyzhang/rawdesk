@@ -196,7 +196,7 @@ macOS 桌面主进程展示操作、目标和影响，把同一操作摘要和�
 | A-16 | 版本留存、兼容读取 | 各领域与版本化存储 | `revisions.list`、`revisions.read` | 可查 | 可查 | 可查 |
 | A-17 | 轮间空闲释放与按需恢复 | 在岗运行、守护程序 | `occupancy.status` | 可查释放或恢复状态 | 可查释放或恢复状态 | 可查释放或恢复状态 |
 | — | 岗位干活时不让电脑进入空闲睡眠（默认关，可按世界打开；当前仅 macOS 支持，macOS 用 `caffeinate` 绑引擎进程） | 唤醒 | `power.configure`、`power.status` | 可设置、查 | 可设置、查 | 可设置、查 |
-| B-1 | 预算准入、提醒、提额 | 预算 | `budget.read`、`budget.setLimit` | 只读 | 只读 | 可查、改额度 |
+| B-1 | 预算准入、提醒、提额；按时间看每轮用量（统计页） | 预算 | `budget.read`、`budget.setLimit`、`budget.usageHistory` | 只读，不含用量历史 | 只读，不含用量历史 | 可查、改额度、看统计 |
 | B-2 | 隐私与凭据授权、设备配对 | 隐私、设备 | `privacy.setGrant`（执行机授权含设备号、业务号及具体凭据或浏览身份引用）、`privacy.setCredential`（登记、换值、删除凭据，引擎只记名字和值版本，删除时关掉它的授权）、`privacy.listCredentials`、`devices.pair`、`devices.unpair` | 不可 | 不可 | 仅老板 |
 | B-3 | 不可逆清单、一次性批准或驳回 | 审批 | `approvals.setRules`、`approvals.approve`、`approvals.reject` | 不可 | 不可 | 仅老板 |
 
