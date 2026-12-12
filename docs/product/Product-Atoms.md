@@ -1274,7 +1274,7 @@ Kind: Rule
 Belongs To: Product Core
 Status: Confirmed
 Related: Atom-105, Atom-118
-Rationale: 2026-12-12 定。新实例把本机已登录的 Codex 显示成未登录，老板推翻了 2026-12-06「单独目录登一次」和岗位不加载老板个人规则、记忆、插件和全局 MCP 的隔离方案。T3 Code 和 Orca 默认沿用本机登录和配置，另选账号才指定目录，Claude 正式会话加载用户、项目和本地设置。老板自己的 MCP 照常加载，RawDesk 在上面叠加 `rawdesk` 工具服务和岗位选用的 MCP，同名由 Agent 自己合并。权限分两层。Agent 自带的权限模式按官方参数透传，参数与个人设置的优先级由 Agent 决定，RawDesk 不改它的规则。引擎在给 Agent 发消息前独立检查预算等约束，超限就停止派送。登录只经官方程序，RawDesk 仍不读、不复制、不存登录凭据（Atom-105）。
+Rationale: 2026-12-12 定。新实例把本机已登录的 Codex 显示成未登录，老板推翻了 2026-12-06「单独目录登一次」和岗位不加载老板个人规则、记忆、插件和全局 MCP 的隔离方案。T3 Code 和 Orca 默认沿用本机登录和配置，另选账号才指定目录，Claude 正式会话加载用户、项目和本地设置。老板自己的 MCP 照常加载，RawDesk 在上面叠加 `rawdesk` 工具服务和岗位选用的 MCP，同名由 Agent 自己合并。权限分两层。Agent 自带的权限模式按官方参数透传，参数与个人设置的优先级由 Agent 决定，RawDesk 不改它的规则。引擎在给 Agent 发消息前独立检查预算等约束，超限就停止派送。
 
 ## Requirement-3 — 链接关系和 RAW（续）
 
