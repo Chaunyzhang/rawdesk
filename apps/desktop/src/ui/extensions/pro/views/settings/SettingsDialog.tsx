@@ -235,7 +235,7 @@ function Accounts({ view }: { view: SettingsView }) {
       </Block>
       <Block title="自动换账号">
         {view.autoSwitch === undefined ? (
-          <Problem text={view.errors.accounts ?? '无法读取账号'} />
+          view.errors.accounts ? <Problem text={view.errors.accounts} /> : null
         ) : (
           <Entry
             end={
