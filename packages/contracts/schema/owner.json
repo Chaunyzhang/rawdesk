@@ -563,7 +563,7 @@
           "minLength": 1,
           "examples": [
             "approval", "budget.alert", "decision", "execution.ACCOUNT_LOGIN_REQUIRED",
-            "execution.ACCOUNT_QUOTA_EXHAUSTED", "execution.VENDOR_ERROR", "execution.accountMissing",
+            "execution.ACCOUNT_QUOTA_EXHAUSTED", "execution.accountSwitched", "execution.VENDOR_ERROR", "execution.accountMissing",
             "execution.formPending", "execution.invalidReport", "execution.permissionPending", "execution.processStopFailed", "execution.unsent", "material", "organization.changed",
             "question", "runtime.failed"
           ]
@@ -683,7 +683,7 @@
     },
     "SystemMessageKind": {
       "type": "string", "enum": ["runtime.failed", "runtime.buildFailed", "execution.VENDOR_ERROR", "execution.invalidReport",
-        "execution.processStopFailed", "execution.unsent", "execution.accountMissing", "execution.ACCOUNT_LOGIN_REQUIRED", "execution.ACCOUNT_QUOTA_EXHAUSTED", "budget.alert", "organization.changed"]
+        "execution.processStopFailed", "execution.unsent", "execution.accountMissing", "execution.ACCOUNT_LOGIN_REQUIRED", "execution.ACCOUNT_QUOTA_EXHAUSTED", "execution.accountSwitched", "budget.alert", "organization.changed"]
     },
     "SystemMessage": {
       "type": "object", "additionalProperties": false,

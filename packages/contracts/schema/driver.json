@@ -356,6 +356,7 @@
         "code": {"type": "string", "enum": ["ACCOUNT_LOGIN_REQUIRED", "ACCOUNT_QUOTA_EXHAUSTED", "VENDOR_ERROR"]},
         "vendorReason": {"type": "string", "minLength": 1},
         "rateLimited": {"type": "boolean"},
+        "quotaConfirmed": {"type": "boolean", "description": "Whether a billing failure includes an explicit subscription limit rejection."},
         "retryAtMs": {"type": "integer", "minimum": 0, "maximum": 8640000000000000},
         "vendorRequestId": {"type": "string", "minLength": 1},
         "evidenceLevel": {"type": "string", "enum": ["direct", "indirect"]}

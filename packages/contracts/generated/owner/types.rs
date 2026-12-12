@@ -1168,6 +1168,9 @@ pub enum SystemMessageKind {
     #[serde(rename = "execution.ACCOUNT_QUOTA_EXHAUSTED")]
     ExecutionAccountQuotaExhausted,
 
+    #[serde(rename = "execution.accountSwitched")]
+    ExecutionAccountSwitched,
+
     #[serde(rename = "execution.invalidReport")]
     ExecutionInvalidReport,
 

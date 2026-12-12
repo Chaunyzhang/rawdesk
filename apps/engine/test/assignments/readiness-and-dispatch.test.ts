@@ -1,3 +1,10 @@
+import { accountStorage, configureAccounts } from '../../src/execution/account-settings.js';
+import { switchAfterQuota } from '../../src/execution/automatic-account-switch.js';
+import { nativeLogin } from '../../src/execution/agy-login.js';
+import { loginLock } from '@rawdesk/process-platform/login-lock';
+import { markUnconfirmed } from '../../src/execution/dispatch.js';
+import type { SystemMessagePage } from '@rawdesk/contracts/owner';
+import type { AccountSettingsChange } from '@rawdesk/contracts/harness';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -143,6 +150,7 @@ function setupHarness(options?: { withPeerMailStub?: boolean }) {
     accounts: Record<string, typeof ceoProfile>;
     loginCompletedAt?: Record<string, number>;
     localAgents: LocalAgent[];
+    alternateAgents?: LocalAgent[];
     agentSubjects?: Record<string, { subjectId: string; sourceRef: string }>;
   } = {
     accounts: {
@@ -452,7 +460,7 @@ function setupHarness(options?: { withPeerMailStub?: boolean }) {
         target,
         runtime: {
           execution: host,
-          driverId: 'codex',
+          driverId: 'intent' in opened ? opened.config.account!.registration.driverId : 'codex',
           platform: process.platform,
           authMode: 'subscription',
           accountRef: opened.config.accountRef,
@@ -493,18 +501,19 @@ function setupHarness(options?: { withPeerMailStub?: boolean }) {
           refreshWake(db, tx, targetRole);
         });
       },
-      failTerminal(code: D.TerminalFailure['code'], atMs = nowMs + 1, src = 'fail/' + round.attemptId, retryAtMs?: number) {
+      failTerminal(code: D.TerminalFailure['code'], atMs = nowMs + 1, src = 'fail/' + round.attemptId, retryAtMs?: number,
+        evidence?: Partial<D.TerminalFailure>) {
         const data: D.RoundTerminal = {
           kind: 'driver.terminal',
           header: header('term/' + round.attemptId + '/' + src),
           target,
           state: 'failed',
           sourceRef: src,
-          error: { code, evidenceLevel: 'direct', vendorReason: code === 'VENDOR_ERROR' ? 'HTTP 429' : 'mock ' + code, ...(retryAtMs && { retryAtMs }) },
+          error: { code, evidenceLevel: 'direct', vendorReason: code === 'VENDOR_ERROR' ? 'HTTP 429' : 'mock ' + code, ...(retryAtMs && { retryAtMs }), ...evidence },
         };
         commit('test.failTerminal', tx => {
           ingestInterventionReport(db, tx, budget, link, tree, data, atMs);
-          recordTerminalAccountState(tx, data);
+          recordTerminalAccountState(tx, data, root);
         });
       },
       driverState(obs: Omit<D.AccountState, 'accountRef'>) {
@@ -525,7 +534,7 @@ function setupHarness(options?: { withPeerMailStub?: boolean }) {
     reader,
     commit,
     budget,
-    engineOptions,
+    engineOptions, writer,
     ceoProfile,
     editorCodexProfile,
     editorAgyProfile,
@@ -949,4 +958,152 @@ describe('role readiness at dispatch and deliveryStatus', () => {
     expect(msgRev.state).toBe('queued');
     expect(msgRev).not.toHaveProperty('reasonCode');
   });
+});
+
+function switching(driver: 'codex' | 'claude' | 'agy') {
+  const h = setupHarness();
+  const { root, engineOptions, commit, writer, db } = h;
+  let raw: string | undefined;
+  const native = nativeLogin(root, {}, 'darwin', {
+    async read() { return raw; }, async write(value) { raw = value; },
+  });
+  const store = accountStorage(engineOptions, native, root);
+  store.probe = async () => ({ authenticated: true, state: { state: 'available', accountRef: 'agy', sourceRef: randomUUID(), observedAtMs: Date.now() } });
+  const change = configureAccounts(engineOptions, writer, commit, () => {}, store);
+  const configure = async (params: AccountSettingsChange) => {
+    const receipt = await change({ commandId: randomUUID(), protocolMajor: 1, target: world, method: 'agents.configureAccounts', params }, owner);
+    if ('error' in receipt) throw receipt.error;
+    return receipt.result;
+  };
+  const profile = driver === 'codex' ? h.editorCodexProfile : driver === 'claude' ? h.ceoProfile : h.editorAgyProfile;
+  const primary: LocalAgent = { name: driver, configDir: profile.configDir, executable: profile.executable, authenticated: true,
+    registration: { execution: host, driverId: driver, configRef: 'first', authMode: 'subscription' }, state: 'available' };
+  const accounts = { ...h.executionJson.accounts, first: profile } as typeof h.executionJson.accounts;
+  const alternateAgents = (driver === 'agy' ? [] : ['second', 'paused', 'logout', 'spent', 'last']).map((id): LocalAgent => {
+    const configDir = join(root, id);
+    accounts[id] = { ...profile, configDir };
+    return { ...primary, registration: { ...primary.registration, configRef: id }, configDir,
+      authenticated: id !== 'logout', state: id === 'logout' ? 'loginRequired' : id === 'spent' ? 'exhausted' : 'available' };
+  });
+  h.writeExecutionJson({ accounts, localAgents: [primary], alternateAgents });
+  async function start() {
+    await h.selectAgent(editor, scopeA, driver);
+    const mail = await h.dispatchLocal({ ...scopeA, messageId: 'retry', offeredTo: editor, body: '整理笔记', workspace: repo });
+    const opened = h.prepare(editor)!;
+    const round = h.runAndCompleteRound(editor, opened);
+    const status = async () => (await h.deliveryStatus(mail.result.assignment.origin.conversationId)).messages[0];
+    return { opened, round, status };
+  }
+  const messages = () => commit('test.system', tx => (readWorldView(db, tx, {
+    request: { protocolMajor: 1, commandId: 'sys', target: world, method: 'system.messages', params: {} },
+    caller: owner, trustedOwner: true,
+  }) as SystemMessagePage).messages.filter(m => m.kind === 'execution.accountSwitched'));
+  return { ...h, configure, start, messages, native, save: (name: string) => {
+    raw = JSON.stringify({ access_token: name });
+    return configure({ action: 'saveAgy' });
+  }, drain: () => switchAfterQuota(engineOptions, db, commit, () => true, Date.now(), store) };
+}
+
+it.each(['codex', 'claude'] as const)('retries the original assignment on the next eligible %s login and reports the switch once', async driver => {
+  const h = switching(driver);
+  const { accounts } = await h.configure({ action: 'automatic', enabled: true });
+  const ids = accounts.map(a => a.id);
+  await h.configure({ action: 'order', driverId: driver, ids: [ids[1]!, ids[0]!, ...ids.slice(2)] });
+  await h.configure({ action: 'pause', driverId: driver, id: ids[2]!, paused: true });
+  const { opened, round, status } = await h.start();
+  round.driverState({ state: 'exhausted', observedAtMs: Date.now(), sourceRef: 'estimate',
+    windows: [{ accountRef: opened.config.accountRef, windowId: 'w', usedBps: 10000, basis: { kind: 'estimated', observedAtMs: Date.now(), sourceRef: 'estimate',
+      reason: 'estimate', confidence: 'low' } }] });
+  await h.drain();
+  expect(h.messages()).toEqual([]);
+  round.failTerminal('ACCOUNT_QUOTA_EXHAUSTED', undefined, undefined, undefined, { quotaConfirmed: true });
+  await h.drain();
+  await h.drain();
+  expect(h.messages()).toMatchObject([{ sourceRole: editor, category: 'notification',
+    details: { from: ids[0], to: ids[5], driverId: driver, reason: 'quotaExhausted' } }]);
+  expect(await status()).not.toHaveProperty('reasonCode');
+  const retry = h.prepare(editor)!;
+  expect(retry.config.configDir).toBe(join(h.root, 'last'));
+  expect(retry.intent.resume?.vendorSessionId).toBe(opened.intent.round.sessionId);
+  expect(retry.intent.messageIds).toEqual(['retry']);
+  const { round: { attemptId }, tree } = retry.intent;
+  h.commit('test.resume', tx => {
+    takeOpen(tx, attemptId, link, { kind: 'tree.challenge', tree, challenge: 'nonce', header: header(attemptId) }, 'build');
+    markUnconfirmed(tx, { attemptId, reason: 'missingSession', resumeRefused: {
+      location: 'execution.resume.sessionMissing', code: 'NOT_FOUND', retry: 'none', correlationId: attemptId } });
+  });
+  const fresh = h.prepare(editor)!;
+  expect(fresh.intent.resume).toBeUndefined();
+  expect(fresh.intent.round.sessionId).not.toBe(opened.intent.round.sessionId);
+  expect(h.messages()).toMatchObject([{ details: { newSession: true } }]);
+});
+
+it.each(['off', 'throttled', '429', 'billing', 'none'] as const)('keeps the dispatch receipt without switching when %s', async reason => {
+  const driver = reason === 'billing' ? 'claude' : 'codex';
+  const h = switching(driver);
+  if (reason !== 'off') {
+    const { accounts } = await h.configure({ action: 'automatic', enabled: true });
+    if (reason === 'none') for (const { id } of accounts.slice(1)) await h.configure({ action: 'pause', driverId: 'codex', id, paused: true });
+  }
+  const { round, status } = await h.start();
+  round.failTerminal(reason === 'throttled' ? 'VENDOR_ERROR' : 'ACCOUNT_QUOTA_EXHAUSTED', undefined, undefined, undefined,
+    reason === '429' ? { vendorReason: 'HTTP 429 quota exceeded' } : reason === 'billing' ? { quotaConfirmed: false } : {});
+  await h.drain();
+  expect(await status()).toMatchObject({ state: 'queued', reasonCode: reason === 'throttled' ? 'rateLimited' : 'quotaExhausted' });
+  expect(h.messages()).toEqual([]);
+  expect(h.prepare(editor)).toBeUndefined();
+});
+
+it('waits for every agy turn before moving the shared login and retrying', async () => {
+  const h = switching('agy');
+  await h.save('B');
+  await h.save('A');
+  const { accounts } = await h.configure({ action: 'automatic', enabled: true });
+  const { round, status } = await h.start();
+  const a = loginLock('round', h.root)!, b = loginLock('round', h.root)!;
+  round.failTerminal('ACCOUNT_QUOTA_EXHAUSTED');
+  try { expect(await h.drain()).toBe(true); } finally { a(); }
+  try {
+    expect(await h.drain()).toBe(true);
+    expect((await h.native.snapshot()).contents).toContain('"A"');
+    expect(await status()).toMatchObject({ reasonCode: 'quotaExhausted' });
+  } finally { b(); }
+  expect(await h.drain()).toBe(false);
+  expect((await h.native.snapshot()).contents).toContain('"B"');
+  expect(h.messages()).toMatchObject([{ details: { from: accounts[1]!.id, to: accounts[0]!.id } }]);
+  expect(h.prepare(editor)?.intent.messageIds).toEqual(['retry']);
+});
+
+it('keeps a new manual agy selection when an old process reports exhaustion', async () => {
+  const h = switching('agy');
+  await h.save('B');
+  await h.save('A');
+  const { accounts } = await h.configure({ action: 'automatic', enabled: true });
+  const { round } = await h.start();
+  await h.configure({ action: 'selectAgy', id: accounts[0]!.id });
+  round.failTerminal('ACCOUNT_QUOTA_EXHAUSTED', Date.now() + 1);
+  await h.drain();
+  expect((await h.native.snapshot()).contents).toContain('"B"');
+  expect(h.messages()).toEqual([]);
+});
+
+it('restarts both failed agy roles on the same replacement without rotating twice', async () => {
+  const h = switching('agy');
+  await h.save('A');
+  await h.save('B');
+  await h.save('C');
+  const { accounts } = await h.configure({ action: 'automatic', enabled: true });
+  const { round } = await h.start();
+  await h.selectAgent(reviewer, scopeB, 'agy');
+  await h.dispatchLocal({ ...scopeB, messageId: 'review', offeredTo: reviewer, body: '审稿', workspace: shop });
+  const other = h.runAndCompleteRound(reviewer, h.prepare(reviewer)!);
+  round.failTerminal('ACCOUNT_QUOTA_EXHAUSTED');
+  other.failTerminal('ACCOUNT_QUOTA_EXHAUSTED');
+  await h.drain();
+  expect((await h.native.snapshot()).contents).toContain('"A"');
+  expect(h.messages().map(item => item.details)).toMatchObject([editor, reviewer].map(() => ({
+    from: accounts[2]!.id, to: accounts[0]!.id,
+  })));
+  expect(h.prepare(editor)?.intent.messageIds).toEqual(['retry']);
+  expect(h.prepare(reviewer)?.intent.messageIds).toEqual(['review']);
 });

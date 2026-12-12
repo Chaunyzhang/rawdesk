@@ -158,7 +158,7 @@ export const roundReportMessages: Record<string, RoundMessageHandler> = {
     if (finishing) await context.sealArchive();
     const result = commit('execution.report', tx => report.kind === 'driver.controlResponse'
       ? ingestControlResponse(db, tx, budget, link, intent.tree, intent.round.attemptId, report)
-      : reportWithApprovals(db, tx, budget, link, intent.tree, report));
+      : reportWithApprovals(db, tx, budget, link, intent.tree, report, context.root));
     committed.postMessage(result);
     if (report.kind === 'driver.openRejected' && report.attemptId === intent.round.attemptId && !context.terminalHandled) {
       const current = liveControls.get(roleId);

@@ -65,6 +65,7 @@ export async function officialEnvironment(driver: string, configDir: string, ins
   for (const key of ['PATH', 'SystemRoot', 'ComSpec', 'PATHEXT', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA',
     'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'DISPLAY', 'WAYLAND_DISPLAY', 'LANG', 'TERM',
     'XDG_CONFIG_HOME', 'XDG_CONFIG_DIRS', 'XDG_DATA_HOME', 'XDG_DATA_DIRS', 'XDG_CACHE_HOME', 'XDG_STATE_HOME',
+    ...(driver === 'agy' ? ['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'] : []),
     ...(login ? ['XDG_CURRENT_DESKTOP', 'XDG_SESSION_DESKTOP', 'XDG_SESSION_TYPE', 'BROWSER'] : [])]) {
     const value = readEnv(key);
     if (value !== undefined) env[key] = value;

@@ -168,7 +168,7 @@ macOS 桌面主进程展示操作、目标和影响，把同一操作摘要和�
 | H-36 | 安装、更新、分享 Skill | 扩展 | `extensions.installSkill`、`extensions.updateSkill`、`extensions.shareSkill` | 可 | 可 | 可 |
 | H-37 | 建、改、删自动化提示词日程 | 唤醒 | `wakeups.schedule`、`wakeups.update`、`wakeups.remove` | 可 | 可 | 可 |
 | H-38 | 查账号窗口、岗位费用、业务与世界金额余额，补充模型价格表 | 预算 | `budget.read`、`pricing.publish` | 可，按来源授权补价 | 同 MCP | 可 |
-| H-39 | 查看本机 Agent、给岗位选择 Agent 和模型 | 在岗运行 | `agents.list`、`agents.rescan`、`agents.bindings`、`occupancy.selectAgent` | 可 | 可 | 可，另可用 `agents.login` 打开官方登录 |
+| H-39 | 查看本机 Agent、给岗位选择 Agent 和模型 | 在岗运行 | `agents.list`、`agents.rescan`、`agents.bindings`、`occupancy.selectAgent` | 可 | 可 | 可，另可用 `agents.login` 打开官方登录、`agents.accountSettings` 和 `agents.configureAccounts` 管理账号和自动换号 |
 | H-40 | 轮中插话，沿用统一信箱 | 对话 | `conversation.send` | 可 | 可 | 可 |
 | H-41 | 打断当前一轮，或单独停止支持的厂商子代理 | 在岗运行 | `occupancy.interrupt`、`occupancy.stopSubagent` | 可，单停须有上级控制权 | 同 MCP | 可，按实测能力显示 |
 | H-42 | 查完成、返工、等待与模型消耗 | 工作清单、在岗运行及预算的查询投影 | `activity.query` | 可 | 可 | 可 |

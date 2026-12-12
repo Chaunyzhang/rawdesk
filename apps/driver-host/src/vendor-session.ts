@@ -1,3 +1,5 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import { loginLock } from '@rawdesk/process-platform/login-lock';
 import { prepareAttachments } from './attachments.js';
 import { prepareSpeechDrafts } from '@rawdesk/contracts/harness';
 import { sameInstance } from '@rawdesk/contracts/devices';
@@ -102,6 +104,20 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
   const executions = new Map<string, LiveExecution>();
   let buffered: SessionObservation[] | undefined;
   const permissionChildren = new Map<string, string>();
+  // This process owns the vendor session even while its supervisor reconnects.
+  // The automatic selector must wait for every active agy turn on this host.
+  let turn: { attemptId: string; release: () => void } | undefined;
+  function leaveTurn() { turn?.release(); turn = undefined; }
+  async function enterTurn(attemptId: string, current: () => void) {
+    while (!closed) {
+      current();
+      if (turn) throw Error('Antigravity turn still active');
+      const release = loginLock('round');
+      if (release) { turn = { attemptId, release }; return; }
+      await delay(100);
+    }
+    throw Error('Vendor session closed');
+  }
   let sampling: Promise<unknown> | undefined;
   const fail = (error: unknown) => {
     adapter?.fail(error);
@@ -157,6 +173,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
       void sampling.catch(fail);
     }
     if (report.kind === 'driver.terminal') {
+      if (turn?.attemptId === report.target.round.attemptId) leaveTurn();
       if (opening?.attemptId === report.target.round.attemptId) opening = undefined;
       sampling = Promise.resolve(sampling).then(() => sample('finished'));
       void sampling.catch(fail);
@@ -301,7 +318,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     sessionId: binding.round.sessionId, occupancyGeneration: binding.round.occupancyGeneration, driverId: driver,
     driverVersion: config.driverVersion }, 1, {
     engine, accountProbe: config.account.registration.authMode === 'subscription', identityAnchor: driver === 'codex',
-    io, async releaseAtSafePoint() { input?.destroy(); output?.destroy(); },
+    io, async releaseAtSafePoint() { input?.destroy(); output?.destroy(); leaveTurn(); },
     encoders: { ...(driver === 'agy' && { stopSubagent: frame => adapter!.execute(frame) }), ...(driver === 'codex' && { intervene: async frame => adapter!.execute(frame, frame.intent.kind === 'intervene' ?
         await prepareAttachments(initial.checkpoint, frame.intent.inputs, adapter!.acceptsImages() ? 'path' : 'none', {
           expected: { instance: frame.permit.binding.execution, worldId: frame.permit.binding.round.role.worldId },
@@ -319,6 +336,8 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     async prepareOpen(frame, current) {
       if (config.permissionMode !== frame.permit.binding.permissionMode)
         throw Error('Resolved launch configuration does not match the permit');
+      if (driver === 'agy' && config.account.registration.authMode === 'subscription')
+        await enterTurn(frame.permit.binding.round.attemptId, current);
       if (!adapter) await start();
       else { await sampling; await call('resume'); }
       sampling = undefined;
@@ -378,7 +397,12 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
       await endpoint.handshake(connection, { ...next.challenge, kind: 'driver.handshake' });
       const agreed: HarnessOpen | undefined = negotiated as HarnessOpen | undefined;
       if (!agreed) throw Error('Vendor requires negotiated driver open');
-      return endpoint.open(connection, agreed);
+      try { return await endpoint.open(connection, agreed); }
+      finally {
+        const saved = store.snapshot().admission;
+        if (turn?.attemptId === agreed.permit.binding.round.attemptId &&
+            (saved?.requestId !== agreed.header.requestId || saved.receipt.state === 'notSent')) leaveTurn();
+      }
     },
     async reattach(registration: EngineEndpointRegistration, challenge: DriverHandshake) {
       endpoint.disconnect(connection);

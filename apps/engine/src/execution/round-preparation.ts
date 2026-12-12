@@ -12,7 +12,7 @@ import { claimHandoffInput, type SummaryHandoff } from '@rawdesk/occupancy/hando
 import { scopeCarriesCredentials } from '@rawdesk/organization/world';
 import { clearAgentMissing } from '@rawdesk/owner-inbox/system-messages';
 import { grantRef } from '@rawdesk/privacy/grant';
-import { explicitProfile, missingAccountNotice, windowsForAccount, windowsForIds, type LaunchProfile } from './account-config.js';
+import { automaticSince, explicitProfile, missingAccountNotice, windowsForAccount, windowsForIds, type LaunchProfile } from './account-config.js';
 import { accountProfileSnapshotRef, latestVendorRound, observeDiscoveredLogin, readOriginalAccountSnapshot } from './account-recovery.js';
 import { resumeRefusedRef } from './dispatch.js';
 import { handoffPrompt } from './handoff-material.js';
@@ -166,13 +166,18 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
   const resolvedWindows = unsent
     ? windowsForIds(seat?.accountWindowIds ?? config.windows.map(window => window.windowId), config.windows)
     : windowsForAccount(tx, db, config.accountRef, config.windows, accountAuthMode);
+  const switchRef = { domain: 'execution.switchResume', id: role.roleId };
+  const change = !unsent ? tx.readRow(switchRef)?.value : undefined;
+  const switching = change && change.accountRef === config.accountRef && change.bindingVersion === account?.version &&
+    change.sessionId === tx.readRow(currentRef(role))?.value.sessionId ? change : undefined;
   const holder = unsent ? unsent.round : prepareRoleSession(db, tx, role, input, {
     execution: options.instance, accountRef: config.accountRef, accountConfigVersion: config.accountConfigVersion,
     accountWindowIds: resolvedWindows.map(window => window.windowId), model,
     ...(config.reasoningEffort && { reasoningEffort: config.reasoningEffort }),
     ...(config.permissionMode && { permissionMode: config.permissionMode }),
     driverVersion: config.driverVersion, grantVersion: 0, ruleVersion: 0,
-  }, { hotReload: true, explicitSelection: true, ...(appointed && !config.officialDefaultModel && { selectedModel: model }) });
+  }, { hotReload: true, explicitSelection: true,
+    ...(switching && { automaticAccountChange: true, resumeRefused: switching.refused === true }), ...(appointed && !config.officialDefaultModel && { selectedModel: model }) });
   if (!holder) return;
   const round = unsent?.round ?? { role, attemptId: orderedUuid(), roundId: orderedUuid(),
     sessionId: holder.sessionId, occupancyGeneration: holder.occupancyGeneration };
@@ -198,7 +203,7 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
   const releasedResume = sameSession && wait?.disposition === 'released' ? wait.resume as MailIntent['resume'] :
     sameSession && typeof currentId === 'string' && tx.readRow(attemptRef(currentId))?.value.state === 'released' ? priorIntent?.resume : undefined;
   const waitRetained = sameSession && wait?.disposition === 'retained' && !previous;
-  const reuse = !unsent?.resume && !releasedResume && previous?.configuration === configuration ? previous : undefined;
+  const reuse = !switching && !unsent?.resume && !releasedResume && previous?.configuration === configuration ? previous : undefined;
   const last = unsent?.resume || releasedResume || reuse || waitRetained ? undefined : latestVendorRound(db, role, round.sessionId, round.occupancyGeneration);
   const lastSource = last && (tx.readRow(intentRef(last.round.attemptId))?.value as MailIntent | undefined);
   const resume = unsent?.resume ?? releasedResume ?? (last && {
@@ -239,6 +244,11 @@ export function prepareLocalInput({ options, db, idle, now }: Pick<LocalRoundDep
   const budget = budgetFor();
   const finish = (intent: MailIntent) => {
     verifyResume?.();
+    if (!reuse && !unsent && config.account?.registration.driverId === 'agy' &&
+        automaticSince(options.endpoint.instanceRoot) !== undefined) {
+      put(tx, { domain: 'execution.agyProcess', id: role.roleId }, { launchId: intent.tree.launchId, startedAt: Date.now() });
+    }
+    if (switching) put(tx, switchRef, { ...switching, opening: round.attemptId });
     const ref = accountProfileSnapshotRef(config);
     if (!tx.readRow(ref)) tx.apply({ rows: [{ ref, expectedVersion: 0, next: { version: 1,
       value: { contents: canonicalOwnerJSON(config) } } }] });

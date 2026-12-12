@@ -62,7 +62,7 @@ export function finishDispatches(tx: WriteTransaction, report: RoundTerminal, me
   }
 }
 
-export function releaseDispatchRetries(db: DatabaseSync, tx: WriteTransaction, nowMs: number, root?: string) {
+export function releaseDispatchRetries(db: DatabaseSync, tx: WriteTransaction, nowMs: number, root?: string, switchedRole?: string) {
   for (const row of db.prepare("SELECT id FROM current_rows WHERE domain='execution.dispatchRetry'").all()) {
     const ref = { domain: 'execution.dispatchRetry', id: String(row.id) };
     const stored = tx.readRow(ref)!;
@@ -73,7 +73,8 @@ export function releaseDispatchRetries(db: DatabaseSync, tx: WriteTransaction, n
     const active = mail && pending?.waiting && !isClosedWorker(tx, role);
     if (active && (dueAtMs === undefined || nowMs < dueAtMs)) {
       const account = roleAgent(tx, role, undefined, true);
-      const changed = account.source === 'explicit' && account.account.accountRef !== accountRef;
+      const changed = account.source === 'explicit' && (account.account.accountRef !== accountRef ||
+        role.roleId === switchedRole && issue.reasonCode === 'quotaExhausted' && account.agent?.driverId === 'agy');
       const status = tx.readRow({ domain: 'occupancy.accountStatus', id: accountRef })?.value;
       const recovered = Number(status?.observedAtMs) > failedAtMs && (issue.reasonCode === 'loginRequired'
         ? status?.authenticated === true || status?.state === 'available'

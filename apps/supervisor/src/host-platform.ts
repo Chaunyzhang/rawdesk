@@ -11,6 +11,8 @@ export function hostSystemEnvironment(platform: NodeJS.Platform = process.platfo
     ? ['SystemRoot', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'TEMP', 'TMP', 'ComSpec', 'PATHEXT']
     : platform === 'linux' ? ['XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'] : [];
   const environment: NodeJS.ProcessEnv = {};
+  if (['SSH_TTY', 'SSH_CLIENT', 'SSH_CONNECTION', 'WSL_DISTRO_NAME', 'WSL_INTEROP'].some(key => inherited[key]) ||
+      /^(1|true)$/i.test(inherited.AGY_CLI_FORCE_FILE_TOKEN_STORAGE ?? '')) environment.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1';
   for (const name of names) {
     const value = inherited[name];
     if (value !== undefined) environment[name] = value;

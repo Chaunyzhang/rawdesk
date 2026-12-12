@@ -8,7 +8,7 @@ import { resolveProfileCapacity } from '@rawdesk/contracts/harness';
 import { getValidator } from '@rawdesk/contracts/harness/validate';
 import { agentLogin } from './agent-login.js';
 import { refreshLoginShell } from './login-shell.js';
-import { installedModels } from './account-probe.js';
+import { installedAccountStatus, installedModels } from './account-probe.js';
 import { discoverAgents } from './agent-discovery.js';
 import type { DeclaredModelCapacity } from './driver-declaration.js';
 import type { DispatchHandler } from './host-dispatch.js';
@@ -353,6 +353,15 @@ export function startAgentInventory(root: string, versionRoot: string, instance:
   });
   const dispatch: DispatchHandler = async (request, socket) => {
     try {
+      if (request === 'verifyAgy') {
+        // Never join an inventory scan started before a credential write.
+        const agy = (await list()).agents.find(agent => agent.registration.driverId === 'agy');
+        if (!agy?.version) throw localFailure('NOT_FOUND');
+        const value = await installedAccountStatus(root, versionRoot, { driverId: 'agy', version: agy.version,
+          configDir: agy.configDir, executable: agy.executable, accountRef: agy.registration.configRef }, signal);
+        socket.end(JSON.stringify({ value }) + '\n');
+        return;
+      }
       if (request?.login) {
         const value = await login(request, (await list()).agents);
         socket.end(JSON.stringify({ value }) + '\n');

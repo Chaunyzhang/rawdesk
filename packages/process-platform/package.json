@@ -12,6 +12,10 @@
       "types": "./target/src/process-identity.d.ts",
       "default": "./target/src/process-identity.js"
     },
+    "./login-lock": {
+      "types": "./target/src/login-lock.d.ts",
+      "default": "./target/src/login-lock.js"
+    },
     "./files": {
       "types": "./target/src/files.d.ts",
       "default": "./target/src/files.js"
