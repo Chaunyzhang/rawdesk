@@ -175,10 +175,27 @@ it('routes replies by authenticated recipient and preserves the first message th
   } finally { desk.db.close(); }
 });
 
+it('closes a pending ask when its recipient is archived and leaves ordinary mail unmarked', async () => {
+  const desk = setupMcpWorld();
+  try {
+    const { rawSecret } = await desk.seedNodeAndRoles();
+    const mail = { recipients: [desk.pm], body: '进度？' };
+    await desk.callMcp(rawSecret, 'conversation_send', { params: { ...mail, ask: true, messageId: 'question' } });
+    await desk.callMcp(rawSecret, 'conversation_send', { params: { ...mail, messageId: 'note' } });
+    await desk.callMcp(rawSecret, 'organization_archive', { target: desk.world, expectedVersion: 1,
+      params: { subject: { kind: 'role', id: desk.pm.roleId } } });
+    const page = await desk.callMcp(rawSecret, 'conversation_read', { target: desk.raw, params: {} });
+    expect(page.entries[0].value).toMatchObject({ messageId: 'question', askStatus: 'closed' });
+    expect(page.entries[1].value).not.toHaveProperty('askStatus');
+  } finally { desk.db.close(); }
+});
+
 it('closes an outstanding assignment question on delivery without treating an unrelated delivery as its answer', async () => {
   const desk = setupMcpWorld();
   try {
     const { rawSecret, pmSecret } = await desk.seedNodeAndRoles();
+    expect(await desk.callMcp(rawSecret, 'conversation_send', { params: { messageId: 'orphan', body: '进度？', recipients: [desk.pm],
+      ask: true, causeKind: 'assignment', causeId: 'unknown' } }, true)).toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
     const dispatch = await desk.callMcp(rawSecret, 'assignments_dispatch', {
       params: { offeredTo: desk.pm, messageId: 'order', body: '核对', workspace: desk.workspace },
     });

@@ -95,7 +95,8 @@ export function mailHandlers(world: WorldAddress, worldDirectory?: string,
         requestedAttachments as Parameters<typeof bindAttachments>[4]);
       const plain = { ...plainParams, ...owner, conversationId };
       if (plain.ask && (plain.recipients.some(role => !canAppointRole(tx, role)) ||
-          (plain.causeKind === 'assignment' && tx.readRow({ domain: 'assignments.state', id: plain.causeId! })?.value.status === 'withdrawn'))) {
+          (plain.causeKind === 'assignment' && (!plain.causeId || !tx.readRow({ domain: 'assignments.assignment', id: plain.causeId }) ||
+            tx.readRow({ domain: 'assignments.state', id: plain.causeId })?.value.status === 'withdrawn')))) {
         throw Object.assign(new Error('Invalid ask'), { code: 'INVALID_ARGUMENT', location: 'params.ask' });
       }
       const decision = sendMessage({ ...request, params: plain }, {
