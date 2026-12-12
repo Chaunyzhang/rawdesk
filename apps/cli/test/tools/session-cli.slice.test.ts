@@ -383,6 +383,16 @@ describe('real-engine session CLI parity with MCP and exit codes', () => {
 
     const { sessionEnv, mcp } = await waitForSession();
 
+    // CLI discovery only needs the scoped session, even when MCP isn't reachable.
+    const search = await runCli(['tools', 'search', 'assignments_delegate', '--instance', instance.instanceId], home, root, sessionEnv);
+    expect(search.code, search.stderr).toBe(0);
+    expect(JSON.parse(search.stdout).tools[0]).toMatchObject({ name: 'assignments_delegate' });
+    expect(search.stdout).not.toContain('inputSchema');
+    const describeTool = await runCli(['tools', 'describe', 'assignments_delegate', '--instance', instance.instanceId], home, root, sessionEnv);
+    expect(describeTool.code, describeTool.stderr).toBe(0);
+    expect(JSON.parse(describeTool.stdout)).toMatchObject({ defaultTarget: 'role', command: 'rawdesk assignments delegate',
+      inputSchema: { properties: { params: { type: 'object' } } } });
+
     // 1. Scoped self-inspection succeeds without --target.
     const orgRead = await runCli(['organization', 'read', '--instance', instance.instanceId], home, root, sessionEnv);
     expect(orgRead.code, orgRead.stderr).toBe(0);

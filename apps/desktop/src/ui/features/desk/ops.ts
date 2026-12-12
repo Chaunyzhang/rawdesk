@@ -36,6 +36,7 @@ export interface Subject {
  * 页面只说做什么，真引擎（real.ts）翻成接口调用，模拟引擎（live.ts）只出一条提示。
  */
 export type EngineOp =
+  | { kind: 'agents.retry' }
   // 岗位设置
   | { kind: 'role.basics'; roleId: string; displayName: string; responsibility: string }
   /** 换上级：supervisorId 空 = 没有上级 */
@@ -65,7 +66,7 @@ export type EngineOp =
   | { kind: 'role.scope'; roleId: string; businessId?: string }
   | { kind: 'role.tags'; roleId: string; tags: string[] }
   /** 换个账号接手：带着上下文（carry）或从头开始（clear） */
-  | { kind: 'role.replace'; roleId: string; accountRef: string; driverId: string; model?: string; mode: 'carry' | 'clear' }
+  | { kind: 'role.replace'; roleId: string; accountRef: string; driverId: string; model?: string; mode: 'carry' | 'summary' }
   | { kind: 'role.stopSubagent'; roleId: string; subagentId: string }
   | { kind: 'wake.add'; roleId: string; localTime: string; repeat: Repeat; prompt: string }
   | { kind: 'wake.edit'; roleId: string; ruleId: string; localTime: string; repeat: Repeat; prompt: string; active: boolean }

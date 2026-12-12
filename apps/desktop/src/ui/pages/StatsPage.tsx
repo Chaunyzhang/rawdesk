@@ -9,8 +9,34 @@ const rangeWords: Record<StatsRange, string> = { today: '今天', '7d': '近 7 �
 /** 1234567 → “1.2M” */
 const compact = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}K` : `${Math.round(n)}`);
 const usd = (n: number) => `$${n.toFixed(2)}`;
+const pct = (n: number | null) => (n === null ? '—' : `${Math.round(n * 100)}%`);
+const dayLabel = (key: string) => {
+  const [, m, d] = key.split('-');
+  return `${Number(m)}/${Number(d)}`;
+};
+
+/** 近一年：到今天连续有活动的天数（今天还没动就到昨天）、最长连续、有活动的天数、峰值那天 */
+function streaks(days: StatsView['activity']) {
+  let i = days.length - 1;
+  if ((days[i]?.totalTokens ?? 0) <= 0) i--;
+  let current = 0;
+  while (i >= 0 && (days[i]?.totalTokens ?? 0) > 0) {
+    current++;
+    i--;
+  }
+  let longest = 0;
+  let run = 0;
+  for (const d of days) {
+    run = d.totalTokens > 0 ? run + 1 : 0;
+    longest = Math.max(longest, run);
+  }
+  const peak = days.reduce<StatsView['activity'][number] | undefined>((p, d) => (d.totalTokens > (p?.totalTokens ?? 0) ? d : p), undefined);
+  return { current, longest, peak, active: days.filter((d) => d.totalTokens > 0).length };
+}
 const duration = (ms: number) => {
   const minutes = Math.round(ms / 60_000);
+  // 有活但不满半分钟：写“不到 1 分”，不写 0（0 是没干活）
+  if (minutes === 0 && ms > 0) return '不到 1 分';
   return minutes >= 60 ? `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分` : `${minutes} 分`;
 };
 
@@ -58,7 +84,8 @@ function Dots({ columns, rows, className }: { columns: number; rows: number; cla
 /**
  * 统计（Spec §3 统计 · 小组件网格）：花了多少 Token、钱和时间，花在哪个业务、哪个模型、哪个岗位。只读，不放任何设置（上限在设置 › 公司 › 用量）。
  * 照本项目 UI 实验的统计页：四列网格、行高 176、间距 16；页头右边选时间范围。
- * 引擎还没有按时间汇总的读取：数字写“—”，趋势、点阵、流向、排行画灰色骨架，不写 0（不是没花，是读不到）。
+ * 数从引擎 budget.usageHistory 来（statsView 按本机时区汇总）；读不到时数字写“—”、排行画灰色骨架，不写 0（不是没花，是读不到）。
+ * 趋势、点阵、流向这一版还是骨架（Pro 版画了图）。
  */
 export function StatsPage({ sidebar, stats, modal }: { sidebar: SidebarView; stats: StatsView; modal?: ReactNode }) {
   const act = useActions();
@@ -66,6 +93,8 @@ export function StatsPage({ sidebar, stats, modal }: { sidebar: SidebarView; sta
   const none = stats.missing !== undefined;
   const show = (text: string) => (none ? '—' : text);
   const range = rangeWords[stats.range];
+  const s = streaks(stats.activity);
+  const perDay = stats.daily.length ? t.workMs / stats.daily.length : 0;
   return (
     <Shell
       sidebar={sidebar}
@@ -95,7 +124,7 @@ export function StatsPage({ sidebar, stats, modal }: { sidebar: SidebarView; sta
           </Widget>
           <Widget size="s" title="缓存命中率" frame="stats-cache">
             <div className={styles['row']}>
-              <Placeholder shape="circle" chars={5} />
+              {none ? <Placeholder shape="circle" chars={5} /> : <Text role="figure" numeric>{pct(t.cacheShare)}</Text>}
               <Pairs
                 rows={[
                   ['估算节省', show(usd(t.cacheSaved))],
@@ -108,8 +137,7 @@ export function StatsPage({ sidebar, stats, modal }: { sidebar: SidebarView; sta
             <div className={styles['row']}>
               <div className={styles['column']}>
                 <Text role="figure" numeric>{show(duration(t.workMs))}</Text>
-                <Text role="caption" tone="tertiary">日均 —</Text>
-                <Placeholder chars={8} />
+                <Text role="caption" tone="tertiary">日均 {show(duration(perDay))}</Text>
               </div>
               <Dots columns={24} rows={7} className={styles['hourly'] ?? ''} />
             </div>
@@ -117,12 +145,12 @@ export function StatsPage({ sidebar, stats, modal }: { sidebar: SidebarView; sta
           <Widget size="w" title="活动" aside="近一年" frame="stats-activity">
             <div className={styles['row']}>
               <div className={styles['column']}>
-                <Text role="figure" numeric>—</Text>
+                <Text role="figure" numeric>{show(`${s.current} 天连续`)}</Text>
                 <Pairs
                   rows={[
-                    ['最长连续', '—'],
-                    ['有活动', '—'],
-                    ['峰值单日', '—'],
+                    ['最长连续', show(`${s.longest} 天`)],
+                    ['有活动', show(`${s.active} 天`)],
+                    ['峰值单日', show(s.peak ? `${dayLabel(s.peak.day)} · ${compact(s.peak.totalTokens)}` : '—')],
                   ]}
                 />
               </div>
@@ -144,7 +172,11 @@ export function StatsPage({ sidebar, stats, modal }: { sidebar: SidebarView; sta
               </div>
               <div className={styles['ranking']}>
                 <Text role="secondary" tone="secondary">岗位排行</Text>
-                {Array.from({ length: 6 }, (_, i) => (
+                {!none && stats.ranking.length === 0 && <Text role="caption" tone="tertiary">{range}没有用量</Text>}
+                {!none && stats.ranking.length > 0 && (
+                  <Pairs rows={stats.ranking.map((x): [string, string] => [x.name, `${compact(x.tokens)} · ${pct(x.share)}`])} />
+                )}
+                {none && Array.from({ length: 6 }, (_, i) => (
                   <div key={i} className={styles['rank']} aria-hidden="true">
                     <div className={styles['row']}>
                       <Placeholder chars={4 + (i % 3)} />

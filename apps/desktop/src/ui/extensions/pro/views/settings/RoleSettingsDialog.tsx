@@ -271,7 +271,7 @@ function Agent({ view }: { view: RolePanelView }) {
   );
 }
 
-/** 更换 Agent 登录接手（occupancy.replace）：开过会话才有；上下文 保留 / 清空 */
+/** 更换 Agent 登录接手（occupancy.replace）：开过会话才有；上下文 保留 / 摘要 */
 function Replace({ view }: { view: RolePanelView }) {
   const run = useActions()?.engine;
   const harness = view.agent?.driverId ?? 'claude';
@@ -279,7 +279,7 @@ function Replace({ view }: { view: RolePanelView }) {
   const [picked, setAccountRef] = useState('');
   // 没挑过或挑的那个已经不在了，就用第一个：下拉里永远是真登录
   const accountRef = accounts.some((a) => a.accountRef === picked) ? picked : (accounts[0]?.accountRef ?? '');
-  const [mode, setMode] = useState<'carry' | 'clear'>('carry');
+  const [mode, setMode] = useState<'carry' | 'summary'>('carry');
   // 本机还没添加这家 Agent 的别的登录：不摆表单，只写一行（老板 2026-12-06：设置里不能摆死东西）
   if (!accounts.length)
     return (
@@ -302,11 +302,11 @@ function Replace({ view }: { view: RolePanelView }) {
           </Select>
         </Field>
         <Field label="上下文">
-          <Select value={mode} onChange={(e) => setMode(e.target.value as 'carry' | 'clear')}>
+          <Select value={mode} onChange={(e) => setMode(e.target.value as 'carry' | 'summary')}>
             <Options
               list={[
                 { value: 'carry', label: '保留' },
-                { value: 'clear', label: '清空' },
+                { value: 'summary', label: '只交接摘要' },
               ]}
             />
           </Select>

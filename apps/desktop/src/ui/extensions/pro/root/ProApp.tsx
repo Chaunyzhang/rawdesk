@@ -14,7 +14,6 @@ import {
   globalReminders,
   harnesses,
   inboxView,
-  LiveDesk,
   modelsOf,
   orgView,
   pageNodeOf,
@@ -154,7 +153,6 @@ export default function ProApp() {
   const roleNode = roleOrg && (roleOrg.nodes.find((n) => n.roles.some((x) => x.id === r.roleId))?.id ?? roleOrg.primaryNodeId);
   const rolePath = [toCompany, ...(roleOrg && roleNode ? [{ label: roleOrg.name ?? '未命名组织', go: () => act.business({ id: roleNode, section: 'basics' }) }] : [])];
   const range = r.statsRange ?? '7d';
-  const live = desk instanceof LiveDesk;
   const inbox = inboxView(w);
   const alerts = w.manage?.notifications?.settings;
   // ⌘K（Windows 上 Ctrl+K）开关搜索，哪一页都行（和 CSS 版同一个路由开关 route.jump）
@@ -179,16 +177,16 @@ export default function ProApp() {
   const demoStats_ = localStorage.getItem('rawdesk.pro.demoStats') === '1';
   const stats = useMemo<StatsView>(() => {
     const view = statsView(w, range);
-    // 模拟引擎的数据层还不出统计：用模拟公司自己的名字出一份示例，只在浏览器预览里看效果；真引擎照数据层给的画（读不到就是骨架 + 原因）。
-    // 调效果时（老板 2026-12-06：“统计页加点假数据，我们调效果”）真窗口也能换成示例数据：localStorage rawdesk.pro.demoStats = 1，页上写明“示例数据”
-    if (!(live ? view.missing : demoStats_)) return withSkeleton(view);
+    // 照数据层给的画（读不到就是骨架 + 原因）。调效果时（老板 2026-12-06：“统计页加点假数据，我们调效果”）浏览器预览和真窗口都能换成
+    // 示例数据：localStorage rawdesk.pro.demoStats = 1，用公司自己的名字出一份，页上写明“示例数据”
+    if (!demoStats_) return withSkeleton(view);
     let [businesses, roles] = JSON.parse(names) as [string[], string[]];
     // 真公司往往只有一两个业务、三四个岗位，图画不满：太少时换一组示例名字
     if (businesses.length < 3) businesses = ['网站', '电商', '自媒体', 'RawDesk 迭代'];
     if (roles.length < 6) roles = ['RAW', '网站 Leader', '电商 Leader', '自媒体 Leader', 'PM', '设计', '运营', '客服', '内容'];
     const models = harnesses.flatMap((h) => (modelsOf[h.value]?.length ? (modelsOf[h.value] ?? []) : [h.label]).map((m): [string, string] => [m, h.label]));
     return demoStats(range, { businesses, roles: [...new Set(roles)].map((name) => ({ name })), models });
-  }, [w, live, range, names, demoStats_]);
+  }, [w, range, names, demoStats_]);
   const kind = r.page === 'inbox' || r.page === 'org' || r.page === 'stats' || r.page === 'business' ? r.page : 'chat';
   // 换页、换岗位、换业务才算换页（见上面 turnMotion）；同一页里换内容（收件箱换一张卡）不算
   const turn = phase !== 'ready' ? phase : kind === 'chat' ? `chat:${r.roleId}` : kind === 'business' ? `business:${r.node}` : kind;
@@ -203,7 +201,7 @@ export default function ProApp() {
       case 'org':
         return <OrgPage sidebar={sidebar} view={orgView(w)} />;
       case 'stats':
-        return <StatsPage sidebar={sidebar} view={stats} range={range} onRange={act.statsRange} demo={!live && demoStats_} />;
+        return <StatsPage sidebar={sidebar} view={stats} range={range} onRange={act.statsRange} demo={demoStats_} />;
       case 'business':
         return <BusinessPage sidebar={sidebar} view={businessSettingsView(w, pageNodeOf(w, r.node ?? ''))} />;
       default:

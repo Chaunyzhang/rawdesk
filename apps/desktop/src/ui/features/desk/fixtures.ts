@@ -5,6 +5,7 @@ import type { MessageDeliveryState } from '@rawdesk/contracts/intervention';
 import type { Entry, Timeline } from './timeline.js';
 import type { RoundActivityItem, RoundActivityView } from '@rawdesk/contracts/original';
 import type { GrantSnapshot, InboxItem, InboxSnapshot, SystemMessage } from '@rawdesk/contracts/owner';
+import type { UsageRound } from '@rawdesk/contracts/accounting';
 import type { BudgetSnapshot, OccupancyStatus, RoundAttemptState, RoundRef } from '@rawdesk/contracts/round';
 import type { NotificationStatus, WakeStatus } from '@rawdesk/contracts/collaboration';
 import type { LiveResource } from '@rawdesk/contracts/driver';
@@ -449,9 +450,10 @@ export interface World {
    * 没读到（模拟引擎、旧数据）就没有这一项
    */
   agents?: Map<string, AgentSource>;
+  bindingFailed?: boolean;
   /** 每个岗位的 Agent 绑定（agents.bindings）：换 Agent、换账号的命令要带 bindingVersion（契约要求 expectedVersion），在岗代次、范围也以它为准 */
   seats?: Map<string, AgentSeat>;
-  /** 每家 Agent 能选的权限模式（agents.list），按 driverId；引擎不报（没扫到、这家没有）就没有，界面不出权限模式 */
+  /** 每家 Agent 能选的权限模式（agents.list），按 driverId；目录未返回时显示绑定值，暂不开放切换 */
   permissionModes?: Map<string, PermissionMode[]>;
   workers: WorkerList;
   inbox: InboxSnapshot;
@@ -599,6 +601,8 @@ export interface ManageData {
   /** budget.read：世界一份，节点各一份 */
   budget?: BudgetSnapshot;
   businessBudgets: Map<string, BudgetSnapshot>;
+  /** budget.usageHistory：统计页开着时读，近一年（“全部”不设起点）每一轮的用量；fromMs 是这次读的起点 */
+  usage?: { rounds: UsageRound[]; fromMs?: number };
   /** 这次登记过的账号（接口查不到已登记的账号，Chaunyzhang/rawdesk#7） */
   accounts: { accountRef: string; driverId: string; configRef: string; authMode: string }[];
   /** agents.accountSettings：额度用完自动换账号的开关和各家账号（agy 是存下来的多个登录）；设置开着 Agent 登录时读 */
@@ -614,7 +618,7 @@ export interface ManageData {
   /** 各组织的组织图（tools.call templates.orgChart），按 orgId */
   orgCharts: Map<string, OrgChartData>;
   /** 读不出来的原因（一句人话），按区块 */
-  errors: Partial<Record<'accounts' | 'rules' | 'grants' | 'budget' | 'runtime' | 'notifications' | 'wakes' | 'revisions' | 'plugins' | 'templates', string>>;
+  errors: Partial<Record<'accounts' | 'rules' | 'grants' | 'budget' | 'usage' | 'runtime' | 'notifications' | 'wakes' | 'revisions' | 'plugins' | 'templates', string>>;
 }
 
 /** 引擎 agents.accountSettings 的结果（引擎 #73） */

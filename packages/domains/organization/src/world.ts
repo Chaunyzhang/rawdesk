@@ -42,31 +42,19 @@ export const BUILTIN_RAW_EMPTY_WORLD_PROMPT =
   '世界里还没有组织时，先告诉老板这个世界现在只有你；老板可以点「＋」选模板建组织，也可以直接告诉你想建什么，你用模板工具来建。';
 
 // Engine-defined upfront MCP tool lists (discovery tools are added at the MCP session layer).
-export const BUILTIN_COMMON_UPFRONT_TOOLS = [
-  'conversation_send',
-  'conversation_read',
-  'inbox_ask',
-  'assignments_deliver',
-  'assignments_read',
-  'memory_graph',
-  'activity_query',
+export const BUILTIN_COMMON_UPFRONT_TOOLS = ['conversation_read'] as const;
+export const BUILTIN_RAW_UPFRONT_TOOLS = [
+  ...BUILTIN_COMMON_UPFRONT_TOOLS, 'organization_read', 'assignments_delegate',
 ] as const;
 
-export const BUILTIN_RAW_UPFRONT_TOOLS = [
-  ...BUILTIN_COMMON_UPFRONT_TOOLS,
-  'organization_read',
-  'organization_create',
-  'organization_update',
-  'occupancy_select_agent',
-  'occupancy_replace',
-  'occupancy_reset',
-  'agents_list',
-  'budget_read',
-  'inbox_list',
-  'inbox_read',
-  'assignments_dispatch',
-  'assignments_delegate',
-] as const;
+// Existing worlds stored the original RAW preset verbatim. Leave edits and explicit empty lists alone.
+const originalRawTools = [
+  'conversation_send', 'conversation_read', 'inbox_ask', 'assignments_deliver', 'assignments_read', 'memory_graph', 'activity_query', 'organization_read', 'organization_create', 'organization_update', 'occupancy_select_agent', 'occupancy_replace', 'occupancy_reset', 'agents_list', 'budget_read', 'inbox_list', 'inbox_read', 'assignments_dispatch', 'assignments_delegate',
+];
+export function rawPresetTools(names: readonly string[]) {
+  return names.length === originalRawTools.length && names.every((name, i) => name === originalRawTools[i])
+    ? BUILTIN_RAW_UPFRONT_TOOLS : names;
+}
 
 export function resolveRoleUpfrontTools(settings?: Pick<RoleSettings, 'upfrontTools'>): string[] {
   if (settings?.upfrontTools !== undefined) return [...new Set(settings.upfrontTools)];

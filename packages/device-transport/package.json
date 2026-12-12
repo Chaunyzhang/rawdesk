@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./tool-schema": {
+      "types": "./target/src/tool-schema.d.ts",
+      "default": "./target/src/tool-schema.js"
+    },
     "./local": {
       "types": "./target/src/local.d.ts",
       "default": "./target/src/local.js"

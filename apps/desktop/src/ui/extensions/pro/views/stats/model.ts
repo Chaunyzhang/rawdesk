@@ -39,6 +39,8 @@ export const pct = (v: number) => `${Math.round(v * 100)}%`;
 export const usd = (v: number) => `$${v.toFixed(2)}`;
 export function duration(ms: number): string {
   const m = Math.round(ms / 60000);
+  // 有活但不满半分钟：写“不到 1 分钟”，不写 0（0 是没干活）
+  if (m === 0 && ms > 0) return '不到 1 分钟';
   if (m < 60) return `${m} 分钟`;
   const h = Math.floor(m / 60);
   return h < 100 ? `${h} 小时 ${m % 60} 分` : `${h} 小时`;

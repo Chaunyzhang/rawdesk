@@ -178,7 +178,10 @@ export async function runToolCli(connect: ConnectSessionCli, argv = process.argv
     throw presentToolError(reason, commandIdArg(argv) ?? randomUUID());
   }
   const id = values['command-id'] ?? randomUUID();
-  const method = Object.entries(catalog).find(([, entry]) => entry.cli?.length === positionals.length &&
+  const discovery = positionals[0] === 'tools' && ['search', 'describe'].includes(positionals[1] ?? '');
+  if (discovery && (positionals.length !== 3 || !positionals[2]?.trim() || values.params || values.target))
+    throw localFailure('INVALID_ARGUMENT', id);
+  const method = discovery ? 'tools.list' : Object.entries(catalog).find(([, entry]) => entry.cli?.length === positionals.length &&
     entry.cli.every((part, index) => part === positionals[index]))?.[0];
   if (!method) throw localFailure('INVALID_ARGUMENT', id);
   const op = catalog[method as keyof typeof catalog];
@@ -210,8 +213,11 @@ export async function runToolCli(connect: ConnectSessionCli, argv = process.argv
     throw localFailure('INSTANCE_MISMATCH', id);
   }
   process.stderr.write(`RawDesk · ${instance}\n`);
-  const result = await client.call({ protocolMajor: 1, method, commandId: id, target, params,
+  const response = await client.call({ protocolMajor: 1, method, commandId: id, target, params,
     ...(expected !== undefined && { expectedVersion: Number(expected) }) });
+  const result = method === 'tools.list' && !params.pluginId
+    ? (await import('./discovery.js')).discover(response, positionals[1]!, positionals[2], id)
+    : response;
   process.stdout.write(JSON.stringify(result) + '\n');
   return result;
 }

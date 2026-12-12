@@ -9,7 +9,7 @@ import { permissionMode } from './permission-modes.js';
 import { rolePlacements } from './placement.js';
 import { effortName, harnessName } from './agents.js';
 import { errorText, repeats, type EngineOp, type Notice, type Repeat, type Subject } from './ops.js';
-import { DEFAULT_NODE_KIND_LABEL, hierarchyEdges, permissionAnswers, permissionAsk } from './view.js';
+import { DEFAULT_NODE_KIND_LABEL, hierarchyEdges, permissionAnswers, permissionAsk, statsYearDays, type StatsRange } from './view.js';
 import { dispatchedIn } from './dispatch.js';
 import { staleDraft, type SeenDraft } from './draft-gate.js';
 import { latestItems, roundIndex, type Timeline } from './timeline.js';
@@ -231,6 +231,14 @@ export class RealDesk {
   }
 
   private take(company: CreatedOrganization | undefined) {
+    if (this.company?.world.worldId !== company?.world.worldId) {
+      ++this.bindingRead;
+      delete this.world.bindingFailed;
+      this.catalogRefreshAt = 0;
+      delete this.world.seats;
+      delete this.world.agents;
+      delete this.world.permissionModes;
+    }
     this.company = company;
     if (!company) {
       this.phase = { kind: 'setup' };
@@ -425,17 +433,31 @@ export class RealDesk {
    * 用哪家、模型、思考强度、权限模式按 Agent 看（view: agents）才有；用的哪个登录只在默认看法的 selection 里，两种一起读。
    * 各家能选的权限模式在 agents.list 里
    */
+  private catalogPending = false;
+  private catalogRefreshAt = 0;
+  private bindingRead = 0;
+
   private async readAgents(company: CreatedOrganization) {
     type Row = { role: RoleAddress; source: AgentSource; bindingVersion: number; occupancyGeneration: number; scope: ExecutionScope };
     type Chosen = { agent?: { driverId: string }; model?: string | null; reasoningEffort?: string | null; permissionMode?: string | null };
-    const [plain, chosen, listed] = await Promise.all([
+    // 目录探测可能等待厂商超时，不让它挡住已绑定的模型、权限或整页刷新。
+    if (!this.catalogPending && Date.now() >= this.catalogRefreshAt) {
+      this.catalogPending = true;
+      void this.readPermissionCatalog(company).catch(error => console.error('读取权限模式失败', error))
+        .finally(() => { this.catalogPending = false; });
+    }
+    const read = ++this.bindingRead;
+    const [plain, chosen] = await Promise.all([
       desk.harness().query({ method: 'agents.bindings', target: company.world, params: {} }),
       desk.harness().query({ method: 'agents.bindings', target: company.world, params: { view: 'agents' } }),
-      desk.harness().query({ method: 'agents.list', target: company.world, params: { view: 'agents' } }),
     ]);
-    if (plain.ok) {
+    if (read !== this.bindingRead || company.world.worldId !== this.company?.world.worldId) return;
+    if (plain.ok && chosen.ok) {
       const { roles } = plain.value as { roles: (Row & { selection?: { accountRef: string } })[] };
-      const agents = new Map(chosen.ok ? (chosen.value as { roles: (Row & Chosen)[] }).roles.map((r) => [r.role.roleId, r] as const) : []);
+      const agents = new Map((chosen.value as { roles: (Row & Chosen)[] }).roles.map((r) => [r.role.roleId, r] as const));
+      // Do not combine an older login with a newer model if the two snapshots straddle a write.
+      if (roles.some(r => agents.get(r.role.roleId)?.bindingVersion !== r.bindingVersion)) return;
+      delete this.world.bindingFailed;
       this.world.agents = new Map(roles.map((r) => [r.role.roleId, r.source]));
       this.world.seats = new Map(
         roles.map((r) => {
@@ -453,15 +475,28 @@ export class RealDesk {
           return [r.role.roleId, seat];
         }),
       );
+      this.changed();
+    } else if (!this.world.seats) {
+      this.world.bindingFailed = true;
+      this.changed();
     }
-    if (listed.ok) {
+  }
+
+  private async readPermissionCatalog(company: CreatedOrganization) {
+    const listed = await desk.harness().query({ method: 'agents.list', target: company.world, params: { view: 'agents' } });
+    if (listed.ok && company.world.worldId === this.company?.world.worldId) {
       const { catalog = [] } = listed.value as { catalog?: { agent: { driverId: string }; models?: { permissionModes?: AgentPermissionMode[] } }[] };
-      this.world.permissionModes = new Map(
+      const available = new Map(
         catalog.flatMap((c) => {
           const modes = (c.models?.permissionModes ?? []).map((mode) => permissionMode(c.agent.driverId, mode));
           return modes.length ? [[c.agent.driverId, modes] as const] : [];
         }),
       );
+      if (available.size) {
+        this.world.permissionModes = new Map([...(this.world.permissionModes ?? []), ...available]);
+        this.catalogRefreshAt = Date.now() + 30_000;
+        this.changed();
+      }
     }
   }
 
@@ -705,7 +740,8 @@ export class RealDesk {
         permissionMode: pick.permissionMode || null,
         scope,
         occupancyGeneration,
-        ...(occupancyGeneration > 0 ? { mode: 'carry' } : {}),
+        ...(occupancyGeneration > 0 && (seat?.driverId !== pick.driverId || (pick.loginRef && pick.loginRef !== seat?.loginRef))
+          ? { carryContext: true } : {}),
       },
       seat?.bindingVersion ?? 0,
     );
@@ -943,6 +979,8 @@ export class RealDesk {
       if (r.company === 'usage') jobs.push(this.readBudget(company));
       if (r.company === 'history') jobs.push(this.readRevisions(company, { kind: 'company', id: company.world.worldId }));
     }
+    // 统计页：读每一轮的用量，按本机时区在 statsView 里汇总
+    if (r.page === 'stats') jobs.push(this.readUsage(company, r.statsRange ?? '7d'));
     // 业务页（老板 2026-12-08）：基本信息里有本业务的预算和工作目录
     if (r.page === 'business' && r.node) jobs.push(this.readBudget(company), desk.organization().folders().then((x) => (m.folders = x)));
     if (r.business) {
@@ -976,6 +1014,21 @@ export class RealDesk {
         m.revisions.set(`${subject.kind}:${subject.id}`, (x.value as { revisions: RevisionSummary[] }).revisions);
         delete m.errors.revisions;
       } else m.errors.revisions = `${subject.kind === 'role' ? '无法读取历史版本' : '无法读取修改记录'}：${errorText(x.error)}`;
+    });
+  }
+
+  /** budget.usageHistory：“全部”读全部；其余读近一年（活动墙要一年，上一段对比最多 60 天），从本机零点算起 */
+  private readUsage(company: CreatedOrganization, range: StatsRange) {
+    const m = this.manage;
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    start.setDate(start.getDate() - (statsYearDays - 1));
+    const fromMs = range === 'all' ? undefined : start.getTime();
+    return desk.owner().usageHistory(company.world, fromMs === undefined ? {} : { fromMs }).then((x) => {
+      if (x.ok) {
+        m.usage = { rounds: x.value.rounds, ...(fromMs === undefined ? {} : { fromMs }) };
+        delete m.errors.usage;
+      } else m.errors.usage = `无法读取用量：${errorText(x.error)}`;
     });
   }
 
@@ -1264,6 +1317,13 @@ export class RealDesk {
   }
 
   private async execute(op: EngineOp) {
+    if (op.kind === 'agents.retry') {
+      this.catalogRefreshAt = 0;
+      delete this.world.bindingFailed;
+      this.changed();
+      void this.refresh();
+      return;
+    }
     const company = this.company;
     if (!company) return;
     let outcome: { ok: boolean; error?: CommandError | undefined; hint?: string | undefined; cancelled?: boolean };
@@ -1461,8 +1521,8 @@ export class RealDesk {
           ...(same && seat.reasoningEffort ? { reasoningEffort: seat.reasoningEffort } : {}),
           ...(same && seat.permissionMode ? { permissionMode: seat.permissionMode } : {}),
         };
-        outcome = await this.command('harness', 'occupancy.replace', role, { occupancyGeneration: generation, selection, mode: op.mode });
-        done = op.mode === 'carry' ? '已更换 Agent，保留上下文' : '已更换 Agent，清空上下文';
+        outcome = await this.command('harness', 'occupancy.replace', role, { occupancyGeneration: generation, selection, carryContext: op.mode === 'carry' });
+        done = op.mode === 'carry' ? '已更换 Agent，保留上下文' : '已更换 Agent，交接上下文摘要';
         break;
       }
       case 'role.stopSubagent': {
@@ -1749,7 +1809,14 @@ export class RealDesk {
         break;
       }
     }
-    if (outcome.cancelled) this.say({ tone: 'error', text: '已取消，未更改' });
+    if (outcome.ok && (op.kind === 'role.model' || op.kind === 'role.permission' || op.kind === 'role.connect' || op.kind === 'role.agent')) {
+      // 写入后的绑定优先于仍在途的旧快照。
+      await this.readAgents(company).catch(error => console.error('刷新岗位设置失败', error));
+    }
+    if (!outcome.ok && outcome.error?.code === 'INVALID_ARGUMENT' && outcome.error.location === 'local' &&
+        (op.kind === 'role.model' || op.kind === 'role.permission')) {
+      this.say({ tone: 'error', text: '引擎未接受这次设置，原设置已保留。请检查桌面端与引擎版本是否匹配。' });
+    } else if (outcome.cancelled) this.say({ tone: 'error', text: '已取消，未更改' });
     else this.say(outcome.ok ? { tone: 'ok', text: done } : { tone: 'error', text: errorText(outcome.error, outcome.hint) });
     void this.refresh();
   }

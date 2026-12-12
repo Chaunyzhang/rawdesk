@@ -1,21 +1,15 @@
 ---
 name: rawdesk-batch
-description: 批量操作。一次要查或改很多条、要连着做好几步、或者结果很长只要其中几项时，用 rawdesk 命令写个小脚本跑完，只把结论带回来。只调一两次的，直接用 RawDesk 的工具，不用这个。
+description: 批量操作或原生工具不可用时，用 rawdesk tools search 查命令，按需取参数。
 ---
 
 # 批量操作
 
-## 什么时候用
-- 一次要查或改很多条，比如几十封信、好几个岗位、一串单子。
-- 要连着做几步，后一步要用前一步的结果。
-- 结果很长，你只需要其中几项。
-
-只调一两次的，直接用 RawDesk 的工具，更简单。
-
-## 怎么调
-- 在终端里打 `rawdesk <领域> <动作> --params '<JSON>'`，结果是一行 JSON。
-- 命令和 RawDesk 工具一一对应：工具 `conversation_read` 就是 `rawdesk conversation read`，参数一样。不清楚参数，先用 tools_describe 查。需要指定目标对象时（如读单子 `assignments read`、读会话 `conversation read`），加上 `--target "$RAWDESK_ROLE"`。
-- 找不到 `rawdesk` 命令时，用 `"$RAWDESK_CLI"` 代替。
+## 查找与调用
+- 单次操作优先用原生工具。未预载的工具用 tools_search 查名、tools_describe 查参数、tools_call 调用。
+- 原生工具不可用时，运行 `rawdesk tools search assignments`，再执行 `rawdesk tools describe assignments_read`。只查需要的工具。
+- 按返回的 command 调用。内建命令用 `--params '<JSON>'`，没有默认目标时传 `--target`，需要版本时传 `--expected-version`。插件用 `rawdesk tools call --params '<JSON>'`，把参数填进返回的 params.input。
+- 找不到 rawdesk 时改用 `"$RAWDESK_CLI"`。
 
 ## 写成脚本
 - 用 shell 或 node 写一个小脚本：循环调用、筛选、汇总，只打印最后要的结论。

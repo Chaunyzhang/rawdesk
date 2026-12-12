@@ -281,22 +281,20 @@ describe('Role upfront tool sets, all-tool discovery, and handoff capacity align
     ]));
     for (const t of plainListed) expect(t._meta).toEqual({ 'anthropic/alwaysLoad': true });
 
-    // Worker gets Common + 3 worker tools + 3 discovery = 13.
+    // Worker gets Common + 2 worker tools + discovery.
     const workerMcp = env.issueMcpFor(workerRoleId);
     const workerListed = ((await workerMcp.rpc('tools/list', {})).result.tools as Array<{ name: string; _meta?: object }>);
     expect(new Set(workerListed.map(t => t.name))).toEqual(new Set([
-      ...BUILTIN_COMMON_UPFRONT_TOOLS, 'assignments_claim', 'artifacts_register', 'artifacts_read',
+      ...BUILTIN_COMMON_UPFRONT_TOOLS, 'assignments_claim', 'artifacts_read',
       'tools_search', 'tools_describe', 'tools_call',
     ]));
 
-    // PM and Leader get Common + 8 PM/Leader tools + 3 discovery = 18.
+    // PM and Leader get Common + 2 manager tools + discovery.
     const pmListed = ((await env.issueMcpFor(pmRoleId).rpc('tools/list', {})).result.tools as Array<{ name: string }>);
     const leaderListed = ((await env.issueMcpFor(leaderRoleId).rpc('tools/list', {})).result.tools as Array<{ name: string }>);
     const expectedMgr = new Set([
       ...BUILTIN_COMMON_UPFRONT_TOOLS,
-      'assignments_dispatch', 'assignments_delegate', 'assignments_return_for_rework',
-      'organization_spawn_worker', 'occupancy_close', 'occupancy_status',
-      'organization_read', 'conversation_read_rounds',
+      'assignments_delegate', 'organization_read',
       'tools_search', 'tools_describe', 'tools_call',
     ]);
     expect(new Set(pmListed.map(t => t.name))).toEqual(expectedMgr);
@@ -315,6 +313,10 @@ describe('Role upfront tool sets, all-tool discovery, and handoff capacity align
     // RAW gets built-in RAW list + discovery (NO templates_* tools upfront).
     const rawMcp = env.issueMcpFor(BUILTIN_RAW_ROLE_ID);
     const rawListed = ((await rawMcp.rpc('tools/list', {})).result.tools as Array<{ name: string; _meta?: object }>);
+    // Guard the actual serialized list, including schema growth and descriptions.
+    for (const listed of [rawListed, plainListed, workerListed, pmListed, leaderListed]) {
+      expect(Buffer.byteLength(JSON.stringify(listed))).toBeLessThan(8000);
+    }
     const rawNames = new Set(rawListed.map(t => t.name));
     expect(rawNames).toEqual(new Set([...BUILTIN_RAW_UPFRONT_TOOLS, 'tools_search', 'tools_describe', 'tools_call']));
     expect([...rawNames].some(n => n.startsWith('templates_'))).toBe(false);
@@ -537,8 +539,8 @@ describe('Role upfront tool sets, all-tool discovery, and handoff capacity align
       worlds: Array<{ structure: { objects: Array<{ subject: { kind: string; id: string }; version: number; settings?: { prompt?: string; terminal?: boolean; upfrontTools?: string[] } }> } }>;
     }).worlds[0]!.structure.objects.find(o => o.subject.kind === 'role' && o.subject.id === workerRoleId)!;
 
-    // Remove a Common tool (activity_query) and a role tool (artifacts_read) via organization.reviseSettings.
-    const nextUpfront = beforeObj.settings!.upfrontTools!.filter(n => n !== 'activity_query' && n !== 'artifacts_read');
+    // Remove a Common tool (conversation_read) and a role tool (artifacts_read) via organization.reviseSettings.
+    const nextUpfront = beforeObj.settings!.upfrontTools!.filter(n => n !== 'conversation_read' && n !== 'artifacts_read');
     expect((await env.runOwner('organization.reviseSettings', env.world, {
       subject: { kind: 'role', id: workerRoleId },
       settings: { ...beforeObj.settings, upfrontTools: nextUpfront },
@@ -548,12 +550,12 @@ describe('Role upfront tool sets, all-tool discovery, and handoff capacity align
       worlds: Array<{ structure: { objects: Array<{ subject: { kind: string; id: string }; settings?: { upfrontTools?: string[] } }> } }>;
     }).worlds[0]!.structure.objects.find(o => o.subject.kind === 'role' && o.subject.id === workerRoleId)!;
     expect(afterObj.settings?.upfrontTools).toEqual(nextUpfront);
-    expect(afterObj.settings?.upfrontTools).not.toContain('activity_query');
+    expect(afterObj.settings?.upfrontTools).not.toContain('conversation_read');
 
     const nextRoundMcp = env.issueMcpFor(workerRoleId, 'r2');
     const listedNames = ((await nextRoundMcp.rpc('tools/list', {})).result.tools as Array<{ name: string }>).map(t => t.name);
     expect(new Set(listedNames)).toEqual(new Set([...nextUpfront, 'tools_search', 'tools_describe', 'tools_call']));
-    expect(listedNames).not.toContain('activity_query');
+    expect(listedNames).not.toContain('conversation_read');
     expect(listedNames).not.toContain('artifacts_read');
   });
 
@@ -572,7 +574,7 @@ describe('Role upfront tool sets, all-tool discovery, and handoff capacity align
     const mail = mailHandlers(world, root);
     expect(execute(writer, createCmd, owner, mail('organization.create')).status).toBe('applied');
 
-    // Create a narrow role (common defaults only) alongside builtin RAW (22 upfront tools).
+    // Create a narrow role (common defaults only) alongside builtin RAW.
     expect(execute(writer, {
       protocolMajor: 1, commandId: 'mk-narrow', expectedVersion: 0, method: 'organization.create', target: world,
       params: { kind: 'role', id: 'narrow-role', displayName: '窄清单岗', executionScope: { scope: 'world', worldId: world.worldId } },
@@ -584,7 +586,7 @@ describe('Role upfront tool sets, all-tool discovery, and handoff capacity align
           discovered: true, driverId: 'codex', authMode: 'subscription', configDir: root,
           executable: '/bin/codex', driverVersion: '0.1.0', model: 'codex-test', currency: 'USD', estimatedMicros: 1,
           estimateSource: 'test', windows: [],
-          contextCapacity: { model: 'codex-test', contextTokens: 45_000, outputReserveTokens: 2_000, estimateMarginTokens: 500 },
+          contextCapacity: { model: 'codex-test', contextTokens: 8_000, outputReserveTokens: 2_000, estimateMarginTokens: 500 },
         },
       },
       localAgents: [{
@@ -641,13 +643,13 @@ describe('Role upfront tool sets, all-tool discovery, and handoff capacity align
       }, 'start-' + tag)).toMatchObject({ status: 'applied' });
     }
 
-    // 45KB window leaves room for narrow-role (~28KB upfront tools) -> pendingHandoff succeeds.
+    // A small window fits a narrow role and its discovery tools.
     const narrowHandoff = await runPlacement('occupancy.replace', narrowRole, {
       occupancyGeneration: 1, carryContext: false, selection: { accountRef, model: 'codex-test' },
     }, 'rep-narrow');
     expect(narrowHandoff).toMatchObject({ status: 'received', result: { state: 'pendingHandoff' } });
 
-    // Same 45KB window exceeds capacity for RAW (~58KB upfront tools) -> rejected as inputTooLarge before acceptance!
+    // The same window must still reject the larger RAW prompt before acceptance.
     const rawHandoff = await runPlacement('occupancy.replace', rawRole, {
       occupancyGeneration: 1, carryContext: false, selection: { accountRef, model: 'codex-test' },
     }, 'rep-raw');

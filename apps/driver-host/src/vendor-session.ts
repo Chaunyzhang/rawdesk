@@ -29,7 +29,7 @@ import { EngineLink, type EngineConnection } from './engine-link.js';
 import { rootCredentialReader } from './session.js';
 import { HostedSessions, type SessionAuthority } from './sessions.js';
 import { vendorAdapter } from './vendor-adapter.js';
-import { mcpReport, roleMcpPlan, type RoleMcpConfig, type RoleMcpPlan } from './role-mcp.js';
+import { mcpReport, withLoopback, roleMcpPlan, type RoleMcpConfig, type RoleMcpPlan } from './role-mcp.js';
 import { fault } from '@rawdesk/diagnostics/log';
 
 export interface VendorBoot {
@@ -197,7 +197,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     const args = driver === 'codex' ? [...codexLaunchArgs] :
       [...agyLaunchArguments(config.permissionMode ?? 'full-access'), ...agyDataArguments(env, config.configDir)];
     const url = await call<string>('launch', { command: config.executable, args, cwd: boot.cwd,
-      env: { ...credentials, ...env } });
+      env: driver === 'codex' ? withLoopback({ ...credentials, ...env }) : { ...credentials, ...env } });
     input = createConnection(localIpcPath(boot.sockets, 'input-ack.sock'));
     input.on('error', fail);
     await once(input, 'connect');
@@ -216,6 +216,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
       ...(codexShellEnv && { shellEnv: codexShellEnv }),
       ...(!config.officialDefaultModel && { model: config.model }), ...(config.reasoningEffort && { reasoningEffort: config.reasoningEffort }),
       ...(config.permissionMode && { permissionMode: config.permissionMode }),
+      rawdeskFault: reason => fault(new Error(reason), { segment: 'rawdesk-mcp', callId: tree.launchId, category: 'vendor' }),
       milestone: step => call('resource', { milestone: step }),
       // Recording the list never holds up the session.
       observedModels: observed => void call('resource', { models: { ...observed, observedAtMs: Date.now() } })

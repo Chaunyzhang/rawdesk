@@ -34,6 +34,7 @@ interface Ports {
   childTarget?(sessionId: string, callId: string): VendorRoundRef | undefined;
   write(message: Fields): Promise<void>; report(report: SessionObservation, modelActivity?: boolean, childTaskId?: string): void;
   permissionsClosed?(): 'cancelled' | 'disconnected' | undefined;
+  rawdeskFault?(reason: 'connectionFailed' | 'missingDiscoveryTools' | 'statusUnavailable'): void;
   milestone(step: object): Promise<void>;
   // The model list agy reported while opening. Called before a model is set, so a wrong name still leaves the list.
   observedModels?(observed: { models: AgentModel[]; permissionModes?: AgentPermissionMode[]; sourceRef: string; executableVersion?: string }): void;
@@ -291,7 +292,7 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
       const handed = p.mcpServers ?? [];
       if (agy) return [...handed.map(({ name }): MCPConnection => ({ name, source: 'role', state: 'submitted' })),
         { name: '*', source: 'vendorGlobal', state: 'unknown', reason: 'cannotDisable' }];
-      if (!handed.length || !codex) return [];
+      if (!codex) return [];
       const listed: Fields[] = [];
       try {
         let cursor: unknown;
@@ -301,6 +302,12 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
           cursor = result.nextCursor;
         } while (typeof cursor === 'string');
       } catch { /* The vendor gave no state: each server reads unknown. */ }
+      // Internal MCP is separate from the role's configurable servers. Never log vendor error text.
+      const own = listed.find(entry => entry.name === 'rawdesk');
+      if (!own) p.rawdeskFault?.('statusUnavailable');
+      else if (own.toolsError || own.runtimeStatus === 'failed') p.rawdeskFault?.('connectionFailed');
+      else if (own.runtimeStatus === 'connected' && !['tools_search', 'tools_describe', 'tools_call']
+        .every(name => own.tools && Object.hasOwn(own.tools, name))) p.rawdeskFault?.('missingDiscoveryTools');
       return codexMcpStates(handed.map(server => server.name), listed);
     },
     execute(frame: ExecutionFrame, media?: PreparedInputs) { return (agy ?? codex!).execute(frame, media); },
@@ -327,6 +334,8 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
         if (message.method === undefined) complete(message.id, message, evidence);
         else if (codex) {
           const params = message.params as Fields | undefined;
+          if (message.method === 'mcpServer/startupStatus/updated' && params?.threadId === codex.threadId &&
+              params.name === 'rawdesk' && params.status === 'failed') p.rawdeskFault?.('connectionFailed');
           const child = typeof params?.threadId === 'string' && params.threadId !== codex.threadId ? p.childSession?.(params.threadId) : undefined;
           if (message.method === 'serverRequest/resolved') {
             for (const item of codex.observe(message, evidence, child || undefined)) report(item);

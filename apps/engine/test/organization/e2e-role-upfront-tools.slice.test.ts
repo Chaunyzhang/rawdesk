@@ -455,10 +455,10 @@ describe('Live engine upfront tool enforcement via public commands', () => {
     ]));
     for (const t of plainList) expect(t._meta).toEqual({ 'anthropic/alwaysLoad': true });
 
-    // Check Company Worker: gets ONLY 13 Worker tools + discovery; discovers out-of-list revisions_list and calls it with error & success parity.
+    // Check Company Worker: gets only the Worker preset + discovery; discovers out-of-list revisions_list and calls it with error & success parity.
     const workerListR1 = (await workerSess.call('tools/list', {})).result!.tools as Array<{ name: string; _meta?: object }>;
     expect(new Set(workerListR1.map(t => t.name))).toEqual(new Set([
-      ...BUILTIN_COMMON_UPFRONT_TOOLS, 'assignments_claim', 'artifacts_register', 'artifacts_read',
+      ...BUILTIN_COMMON_UPFRONT_TOOLS, 'assignments_claim', 'artifacts_read',
       'tools_search', 'tools_describe', 'tools_call',
     ]));
     for (const t of workerListR1) expect(t._meta).toEqual({ 'anthropic/alwaysLoad': true });
@@ -508,7 +508,7 @@ describe('Live engine upfront tool enforcement via public commands', () => {
       worlds: Array<{ structure: { objects: Array<{ subject: { kind: string; id: string }; version: number; settings?: { prompt?: string; terminal?: boolean; upfrontTools?: string[] } }> } }>;
     };
     const workerObj = rosterBefore.worlds[0]!.structure.objects.find(o => o.subject.kind === 'role' && o.subject.id === workerId)!;
-    const nextUpfront = [...(workerObj.settings?.upfrontTools ?? []).filter(n => n !== 'artifacts_read' && n !== 'activity_query'), 'revisions_list'];
+    const nextUpfront = [...(workerObj.settings?.upfrontTools ?? []).filter(n => n !== 'artifacts_read' && n !== 'conversation_read'), 'revisions_list'];
 
     expect((await c.command({
       protocolMajor: 1, commandId: 'rev-worker-upfront', method: 'organization.reviseSettings', target: world,
@@ -539,7 +539,7 @@ describe('Live engine upfront tool enforcement via public commands', () => {
     const r2Names = new Set(workerListR2.map(t => t.name));
     expect(r2Names.has('revisions_list')).toBe(true);
     expect(r2Names.has('artifacts_read')).toBe(false);
-    expect(r2Names.has('activity_query')).toBe(false);
+    expect(r2Names.has('conversation_read')).toBe(false);
 
     // Revising settings while Round 2 is still running must NOT mutate Round 2's frozen tools/list mid-session.
     expect((await c.command({

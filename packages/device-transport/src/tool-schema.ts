@@ -1,7 +1,7 @@
 import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { getValidator as baseValidator } from '@rawdesk/contracts/base/validate';
 import { createValidators } from '@rawdesk/contracts/validation';
-import { isWorkspaceTool, localFailure, targetDefaultKind, type TargetDefault } from '@rawdesk/device-transport/local';
+import { isWorkspaceTool, localFailure, targetDefaultKind, type TargetDefault } from './local.js';
 export type { TargetDefault };
 
 type Get = (ref: string) => ReturnType<typeof baseValidator>;
@@ -319,6 +319,10 @@ function targetDefault(method: string, ref: unknown): TargetDefault | undefined 
   return targetDefaultKind(method, ref);
 }
 
+export function toolDescription(method: string, fallback: string) {
+  return descriptions[method] ?? fallback;
+}
+
 const descriptions: Record<string, string> = {
   'assignments.delegate': '把一件事交给临时岗，一次调用完成：不填 to 就在你的执行范围内新建一个临时岗（名字取 task），派单并替它领好单；' +
     '它做完交货时会作为一封信叫醒你。params 示例 {"task":"查配置文件在哪调","prompt":"只读调查，交回文件位置和改法"}。' +
@@ -537,7 +541,7 @@ function buildTool(branch: MethodBranch, get: Get, file: string, fallback: strin
   const id = method + '.json';
   const validate = createValidators(id, [{ ...inputSchema, $id: id }]);
   const check = validate('#');
-  return { inputSchema, description: descriptions[method] ?? fallback, ...(target && { target }), check(command: WireCommandEnvelope) {
+  return { inputSchema, description: toolDescription(method, fallback), ...(target && { target }), check(command: WireCommandEnvelope) {
     // Validate selfTarget RoleAddress separately before stripping target for the standalone schema check.
     const { protocolMajor: _major, method: _method, ...rest } = command;
     let input: Record<string, unknown> = rest;
@@ -559,4 +563,92 @@ export function sessionTool(branch: MethodBranch, get: Get, file: string, fallba
     cached.set(branch, tool);
   }
   return tool;
+}
+
+// Search aliases live in the host only. They never enter the prompt or tool schema.
+const searchAliases: Record<string, string> = {
+  organization_read: '组织 组织架构 岗位 成员 查询',
+  organization_create: '创建组织 新增岗位',
+  organization_update: '修改组织 修改岗位',
+  assignments_delegate: '派单 派活 委派 转派',
+  assignments_list: '任务列表 查单',
+  conversation_read: '会话 对话 消息 读取',
+  conversation_send: '发信 发消息',
+  agents_list: '模型 权限 账号',
+};
+
+const GENERIC_SEARCH_TERMS = new Set(['tool', 'tools', '工具']);
+
+function buildSearchTerms(query: string): { terms: string[]; bonusTerms: string[]; normalized: string } {
+  const normalized = query.trim().toLowerCase();
+  const coreTerms = new Set<string>();
+  const bonusTerms = new Set<string>();
+  const singleCjk = new Set<string>();
+
+  for (const part of normalized.split(/[\s/,，。、!！?？:：;；"'()（）【】[\]]+/).filter(Boolean)) {
+    for (const rawWord of part.match(/[a-z0-9_.]+/g) ?? []) {
+      const word = rawWord.replace(/^[_.]+|[_.]+$/g, '');
+      if (!word) continue;
+      if (GENERIC_SEARCH_TERMS.has(word)) bonusTerms.add(word);
+      else coreTerms.add(word);
+    }
+    for (const cjk of part.match(/[\u4e00-\u9fff]+/g) ?? []) {
+      if (cjk.includes('工具')) bonusTerms.add('工具');
+      for (const run of cjk.split('工具').filter(Boolean)) {
+        if (run.length === 1) singleCjk.add(run);
+        else for (let i = 0; i < run.length - 1; i++) coreTerms.add(run.slice(i, i + 2));
+      }
+    }
+  }
+
+  const terms = coreTerms.size > 0
+    ? [...coreTerms]
+    : singleCjk.size > 0
+      ? [...singleCjk]
+      : [...bonusTerms];
+  return { terms, bonusTerms: [...bonusTerms], normalized };
+}
+
+export function rankTools<T extends { rawName: string; tool: { name: string; description: string } }>(
+  entries: readonly T[], query: string,
+) {
+  const { terms, bonusTerms, normalized } = buildSearchTerms(query);
+  const ranked = terms.length === 0
+    ? []
+    : entries
+        .map(entry => {
+          const mcpLower = entry.tool.name.toLowerCase();
+          const rawLower = entry.rawName.toLowerCase();
+          const nameHay = `${searchAliases[mcpLower] ?? ''} ${mcpLower} ${mcpLower.replaceAll('_', ' ')} ${rawLower} ${rawLower.replaceAll('.', ' ')}`;
+          const fullHay = `${nameHay} ${entry.tool.description.toLowerCase()}`;
+          let matchedCount = 0;
+          let nameHits = 0;
+          for (const term of terms) {
+            if (!fullHay.includes(term)) continue;
+            matchedCount++;
+            if (nameHay.includes(term)) nameHits++;
+          }
+          if (matchedCount === 0) return undefined;
+          let bonusHits = 0;
+          for (const bonus of bonusTerms) {
+            if (fullHay.includes(bonus)) bonusHits++;
+          }
+          const exactTier = mcpLower === normalized || rawLower === normalized ? 3
+            : searchAliases[mcpLower]?.split(' ').includes(normalized) ? 2
+            : mcpLower.startsWith(normalized) || rawLower.startsWith(normalized) ? 2
+            : nameHay.includes(normalized) ? 1 : 0;
+          const allMatched = matchedCount === terms.length ? 1 : 0;
+          const coverage = matchedCount / terms.length;
+          return { entry, exactTier, allMatched, coverage, nameHits, bonusHits };
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== undefined)
+        .sort((a, b) =>
+          (b.exactTier - a.exactTier) ||
+          (b.allMatched - a.allMatched) ||
+          (b.coverage - a.coverage) ||
+          (b.nameHits - a.nameHits) ||
+          (b.bonusHits - a.bonusHits) ||
+          a.entry.tool.name.localeCompare(b.entry.tool.name),
+        );
+  return ranked;
 }

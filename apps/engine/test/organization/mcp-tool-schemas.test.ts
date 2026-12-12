@@ -168,7 +168,7 @@ function createMcpHarness() {
 
 async function catalogToolsViaDiscovery(h: ReturnType<typeof createMcpHarness>): Promise<ListedTool[]> {
   const listed = (await h.rpc('tools/list', {})).result.tools as ListedTool[];
-  expect(listed.map(t => t.name)).toEqual(expect.arrayContaining(['tools_search', 'tools_describe', 'tools_call', 'conversation_send']));
+  expect(listed.map(t => t.name)).toEqual(expect.arrayContaining(['tools_search', 'tools_describe', 'tools_call', 'conversation_read']));
   const allCatalogTools: ListedTool[] = [...listed];
   const seenNames = new Set(listed.map(t => t.name));
   const missingNames = h.tools.tools.map(t => t.name).filter(name => !seenNames.has(name));

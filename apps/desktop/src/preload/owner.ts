@@ -3,15 +3,17 @@ import type { WorldAddress, Receipt, RoleAddress } from '@rawdesk/contracts/base
 import type {
   GrantSnapshot, InboxItem, InboxSnapshot, ListGrantsParams, ListInboxParams, SetGrantParams, SetLimitParams, SystemMessagePage,
 } from '@rawdesk/contracts/owner';
+import type { ReadUsageHistoryParams, UsageHistory } from '@rawdesk/contracts/accounting';
 import type { BudgetSnapshot, ReadBudgetParams, RoundBinding } from '@rawdesk/contracts/round';
 import type { Outcome } from './mail.js';
 
-// The only channels for owner items, budget and grant reads and owner-confirmed changes. No channel signs.
+// The only channels for owner items, budget, usage and grant reads and owner-confirmed changes. No channel signs.
 export const ownerChannels = {
   inboxList: 'owner:inbox-list',
   systemMessages: 'owner:system-messages',
   inboxRead: 'owner:inbox-read',
   budget: 'owner:budget',
+  usageHistory: 'owner:usage-history',
   grants: 'owner:grants',
   prepare: 'owner:prepare',
   confirm: 'owner:confirm',
@@ -63,6 +65,8 @@ export interface OwnerApi {
   systemMessages(company: WorldAddress, params: ListInboxParams): Promise<Outcome<SystemMessagePage>>;
   inboxRead(company: WorldAddress, itemId: string): Promise<Outcome<InboxItem>>;
   budget(source: BudgetSource): Promise<Outcome<BudgetView>>;
+  // Each round's reconciled usage in a time range, for the statistics page.
+  usageHistory(company: WorldAddress, params: ReadUsageHistoryParams): Promise<Outcome<UsageHistory>>;
   // One page of a business's grants with their row versions.
   grants(company: WorldAddress, params: ListGrantsParams): Promise<Outcome<GrantSnapshot>>;
   prepare(change: OwnerChange): Promise<Outcome<OwnerPreview>>;
@@ -82,6 +86,7 @@ export function createOwnerApi(ipc: Pick<IpcRenderer, 'invoke'>): OwnerApi {
     systemMessages: (company, params) => ipc.invoke(ownerChannels.systemMessages, company, params),
     inboxRead: (company, itemId) => ipc.invoke(ownerChannels.inboxRead, company, itemId),
     budget: source => ipc.invoke(ownerChannels.budget, source),
+    usageHistory: (company, params) => ipc.invoke(ownerChannels.usageHistory, company, params),
     grants: (company, params) => ipc.invoke(ownerChannels.grants, company, params),
     prepare: change => ipc.invoke(ownerChannels.prepare, change),
     confirm: (change, digest) => ipc.invoke(ownerChannels.confirm, change, digest),

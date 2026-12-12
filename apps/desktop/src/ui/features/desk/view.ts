@@ -1,14 +1,17 @@
+import { permissionMode as boundMode } from './permission-modes.js';
 import type { ApprovalCard, ApprovalState } from '@rawdesk/contracts/approval';
 import type { MessageAttachment, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { PendingFile } from '../../shared/api/index.js';
 import type { RoundActivityItem, RoundActivityView } from '@rawdesk/contracts/original';
 import type { InboxItem, SystemMessage } from '@rawdesk/contracts/owner';
+import type { UsageRound } from '@rawdesk/contracts/accounting';
 import type { BudgetSnapshot, OccupancyStatus } from '@rawdesk/contracts/round';
 import type { OrganizationRelation, PluginScanError, RoleSettings } from '@rawdesk/contracts/organization';
 import type { Stage } from '@rawdesk/contracts/update';
 import type { AssignmentView } from '@rawdesk/contracts/work';
-import type { AgentSeat, AgentSource, OrgChartRoleNode, PermissionMode, TemplateInfo, TemplateNodeKindInfo, TemplatePluginItem, TemplateRoleKindInfo, World } from './fixtures.js';
+import type { AgentSeat, AgentSource, ChatWorld, OrgChartRoleNode, PermissionMode, TemplateInfo, TemplateNodeKindInfo, TemplatePluginItem, TemplateRoleKindInfo, World } from './fixtures.js';
 import { latestItems, roundIndex, timelineBlocks } from './timeline.js';
+import { harnesses } from './agents.js';
 import { repeats, type Repeat } from './ops.js';
 import { nodeOf } from './scope.js';
 import { rolePlacements } from './placement.js';
@@ -854,7 +857,7 @@ export interface AskView {
    * inject 进行中这一轮里后插的话还没插进去（待插入）；afterRound 岗位正忙着别的轮，这轮做完再看（排队中）；
    * unread 引擎说等它下次开工再给它（nextRound）、它现在又没在忙（未读）：多半是群里没 @ 它的话，按规矩不叫醒它（引擎 requestsWake），
    * 它下次因为别的事开工时一起读到（老板 2026-12-08：RAW 发的群公告下面写“排队中”，“明明都已经发过来了”）；
-   * waitStart 还没进任何一轮、岗位没在忙（未开始）；unconfirmed 没确认送到（未确认送达）；failed 发送回执报错、引擎没收到（未发送，旁边“重试”）。
+   * waitStart 还没进任何一轮、岗位没在忙（未开始）；unconfirmed 没确认送到（送达待核实）；failed 发送回执报错、引擎没收到（未发送，旁边“重试”）。
    * 开轮那句话、已经送到的、刚发出去还在等回执的都不写。
    */
   delivery?: 'inject' | 'afterRound' | 'unread' | 'waitStart' | 'unconfirmed' | 'failed';
@@ -1001,7 +1004,7 @@ export interface ChatView {
   /** 下一轮用的 Agent 和模型（agents.bindings）；还没选 Agent 和临时 Worker 没有，输入框旁不显示（Spec §3 对话 · 切模型） */
   model?: { harness: string; model: string; effort: string };
   /** 岗位选的那家 Agent 能选的权限模式和现在选的哪种（current 空 = 没选，Agent 照它原来的设置跑）；那家没报就没有 */
-  permission?: { modes: PermissionMode[]; current: string };
+  permission?: { modes: PermissionMode[]; current: string; pendingLabel?: string };
   /** 就地连接 Agent 的进度（见 ChatWorld.connect）：pending = 正在连；done = 这个窗口里刚连上，引擎的“缺账号”提醒还开着也不算没连上 */
   connect?: 'pending' | 'done';
   /** 在卡上点了登录：pending = 等终端里登录完；done = 登录完了（重读本机 Agent） */
@@ -1010,6 +1013,7 @@ export interface ChatView {
   scans?: number;
   /** 这个岗位选的 Agent 从哪来（World.agents）：missing = 还没选，unavailable = 选的那家这台机器上用不了；没读到和临时 Worker 没有 */
   agent?: AgentSource;
+  bindingStatus?: 'loading' | 'failed';
 }
 
 /** 读文件、写文件、改文件的工具（Claude Code、Codex 自带的） */
@@ -1642,6 +1646,7 @@ export function chatView(w: World): ChatView {
     ...(correcting ? { correcting } : {}),
     asks,
     reminders,
+    ...(!isWorker && !w.seats && c.roleId ? { bindingStatus: w.bindingFailed ? 'failed' as const : 'loading' as const } : {}),
     ...modelOf(w, c.roleId),
     ...permissionOf(w, c.roleId),
     ...(c.connect ? { connect: c.connect } : {}),
@@ -1661,12 +1666,16 @@ function modelOf(w: World, roleId: string): { model: NonNullable<ChatView['model
   return { model: { harness: used.driverId, model: used.model ?? '', effort: used.reasoningEffort ?? '' } };
 }
 
-/** 岗位选的那家 Agent 能选的权限模式和现在选的哪种；那家没报（或还没选 Agent）就没有，界面不出。临时 Worker 不显示 */
+/** 目录未到时仍显示绑定上的权限，等可选项到达再开放切换。 */
 function permissionOf(w: World, roleId: string): { permission: NonNullable<ChatView['permission']> } | Record<string, never> {
   if (w.workers.workers.some((x) => x.worker.role.roleId === roleId)) return {};
   const seat = w.seats?.get(roleId);
   const modes = seat?.driverId ? w.permissionModes?.get(seat.driverId) : undefined;
-  return seat && modes?.length ? { permission: { modes, current: seat.permissionMode ?? '' } } : {};
+  if (!seat?.driverId) return {};
+  const current = seat.permissionMode ?? '';
+  if (modes?.length) return { permission: { modes, current } };
+  const pendingLabel = current ? boundMode(seat.driverId, { mode: current, asks: false }).name : '默认权限';
+  return { permission: { modes: [], current, pendingLabel } };
 }
 
 // ---------- 停靠栏：派单与交货 ----------
@@ -2343,18 +2352,19 @@ const line = (b: Balance, name: string, scope: MoneyLine['scope']): MoneyLine =>
   currency: b.scope.currency ?? 'USD',
 });
 
+/** 业务（节点）的名字：组织和节点不同名时写“组织 · 节点” */
+function nodeLabel(w: World, id: string): string {
+  const structure = w.organization.worlds[0]?.structure;
+  const node = structure?.objects.find((o) => o.subject.kind === 'node' && o.subject.id === id);
+  const org = node?.orgId ? structure?.orgs?.find((o) => o.id === node.orgId && !o.archived) : undefined;
+  const nodeName = node?.values.displayName;
+  if (org?.displayName && nodeName && org.displayName !== nodeName) return `${org.displayName} · ${nodeName}`;
+  return nodeName ?? org?.displayName ?? `未命名${kindLabelOf(w, org?.plugin?.id, node?.kind)}`;
+}
+
 export function usageView(w: World): UsageView {
   const m = w.manage;
-  const structure = w.organization.worlds[0]?.structure;
-  const objects = structure?.objects ?? [];
-  const orgs = structure?.orgs ?? [];
-  const name = (id: string) => {
-    const node = objects.find((o) => o.subject.kind === 'node' && o.subject.id === id);
-    const org = node?.orgId ? orgs.find((o) => o.id === node.orgId && !o.archived) : undefined;
-    const nodeName = node?.values.displayName;
-    if (org?.displayName && nodeName && org.displayName !== nodeName) return `${org.displayName} · ${nodeName}`;
-    return nodeName ?? org?.displayName ?? `未命名${kindLabelOf(w, org?.plugin?.id, node?.kind)}`;
-  };
+  const name = (id: string) => nodeLabel(w, id);
   const company = m?.budget?.world;
   return {
     ...(company ? { company: line(company, '整个世界', 'company') } : {}),
@@ -2411,26 +2421,180 @@ export interface StatsView {
   };
   /** 上一段同样长的时间（“全部”没有） */
   prev: { totalTokens: number; cost: number; workMs: number; cacheShare: number | null } | null;
-  /** 读不到的原因：引擎还没有汇总读取时界面画骨架、数字写“—”，不写 0（不是没花，是读不到） */
+  /** 读不到的原因（还在读、读失败）：界面画骨架、数字写“—”，不写 0（不是没花，是读不到） */
   missing?: string;
 }
 
+/** 统计读多久：活动墙一年（52 周 × 7 天），上一段对比最多 60 天，都在里面 */
+export const statsYearDays = 364;
+
+const rangeDays: Record<Exclude<StatsRange, 'all'>, number> = { today: 1, '7d': 7, '30d': 30 };
+const dayMs = 86_400_000;
+
+/** 本机时区的那一天零点 */
+function midnight(at: number, plusDays = 0): number {
+  const d = new Date(at);
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() + plusDays);
+  return d.getTime();
+}
+
+const dayKeyOf = (at: number) => {
+  const d = new Date(at);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+/** 一轮的数：Token 按模型加起来（引擎已按结算口径对过账），钱只算美元 */
+function roundFigures(round: UsageRound) {
+  let input = 0;
+  let output = 0;
+  let cacheRead = 0;
+  let cacheCreation = 0;
+  let saved = 0;
+  for (const m of round.models) {
+    input += m.tokens.input ?? 0;
+    output += m.tokens.output ?? 0;
+    cacheRead += m.tokens.cacheRead ?? 0;
+    cacheCreation += m.tokens.cacheCreation ?? 0;
+    saved += m.cacheSaved ?? 0;
+  }
+  const usd = round.currency === 'USD';
+  return {
+    input,
+    output,
+    cacheRead,
+    cache: cacheRead + cacheCreation,
+    total: input + output + cacheRead + cacheCreation,
+    cost: usd ? round.amount / 1e6 : 0,
+    saved: usd ? saved / 1e6 : 0,
+    workMs: round.endedAtMs !== undefined ? Math.max(0, round.endedAtMs - round.startedAtMs) : 0,
+  };
+}
+
+const emptyDay = (day: string): StatsDay => ({ day, cacheTokens: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, workMs: 0, cost: 0 });
+
+/** 缓存命中率：读缓存的 Token 占所有输入（含读写缓存）的多少 */
+const hitRate = (input: number, cacheRead: number, cache: number) => (input + cache > 0 ? cacheRead / (input + cache) : null);
+
 /**
- * 统计页要的数。引擎每轮记了 Token、模型、账号、时间（accounting），但还没有按时间范围汇总的读取（Spec §3 接口对照“统计”），
- * 先回一份空的、带 missing 的，页面照它画骨架；接上以后在这里换算。
+ * 统计页要的数（Spec §3 统计）。引擎 budget.usageHistory 给每一轮的用量（Token 按模型、结算金额、开始结束时间、岗位、业务），
+ * 这里按本机时区汇总成按天、星期 × 小时、业务 → 模型、厂商、岗位排行。读不到时带 missing，页面数字写“—”。
  */
-export function statsView(_w: World, range: StatsRange): StatsView {
+export function statsView(w: World, range: StatsRange, now = Date.now()): StatsView {
+  const m = w.manage;
+  const usage = m?.usage;
+  const today = midnight(now);
+  const tomorrow = midnight(now, 1);
+  const rounds = usage?.rounds ?? [];
+  const first = rounds.reduce((a, r) => Math.min(a, r.startedAtMs), today);
+  const from = range === 'all' ? midnight(first) : midnight(now, 1 - rangeDays[range]);
+  const days = Math.max(1, Math.round((tomorrow - from) / dayMs));
+  const inRange = rounds.filter((r) => r.startedAtMs >= from && r.startedAtMs < tomorrow);
+
+  // 按天：统计范围、近一年活动墙、排行里的近 14 天都从这里取
+  const byDay = new Map<string, StatsDay>();
+  for (const r of rounds) {
+    const f = roundFigures(r);
+    const key = dayKeyOf(r.startedAtMs);
+    const d = byDay.get(key) ?? emptyDay(key);
+    d.cacheTokens += f.cache;
+    d.inputTokens += f.input;
+    d.outputTokens += f.output;
+    d.totalTokens += f.total;
+    d.workMs += f.workMs;
+    d.cost += f.cost;
+    byDay.set(key, d);
+  }
+  const series = (count: number, last = today) =>
+    Array.from({ length: count }, (_, i) => {
+      const key = dayKeyOf(midnight(last, i - (count - 1)));
+      return byDay.get(key) ?? emptyDay(key);
+    });
+
+  const totals = { totalTokens: 0, cacheTokens: 0, inputTokens: 0, outputTokens: 0, sessions: 0, turns: inRange.length, workMs: 0, cost: 0, cacheShare: null as number | null, cacheSaved: 0 };
+  let cacheRead = 0;
+  const hourly = Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => 0));
+  const flows = new Map<string, { source: string; model: string; tokens: number }>();
+  const providers = new Map<string, number>();
+  const roles = new Map<string, number>();
+  for (const r of inRange) {
+    const f = roundFigures(r);
+    totals.totalTokens += f.total;
+    totals.cacheTokens += f.cache;
+    totals.inputTokens += f.input;
+    totals.outputTokens += f.output;
+    totals.workMs += f.workMs;
+    totals.cost += f.cost;
+    totals.cacheSaved += f.saved;
+    cacheRead += f.cacheRead;
+    const at = new Date(r.startedAtMs);
+    const row = hourly[(at.getDay() + 6) % 7];
+    if (row) row[at.getHours()] = (row[at.getHours()] ?? 0) + f.total;
+    const source = r.scope === 'node' && r.scopeId ? nodeLabel(w, r.scopeId) : '世界级岗位';
+    for (const x of r.models) {
+      const tokens = (x.tokens.input ?? 0) + (x.tokens.output ?? 0) + (x.tokens.cacheRead ?? 0) + (x.tokens.cacheCreation ?? 0);
+      const key = JSON.stringify([source, x.model]);
+      const flow = flows.get(key) ?? { source, model: x.model, tokens: 0 };
+      flow.tokens += tokens;
+      flows.set(key, flow);
+    }
+    const vendor = r.vendor ? (harnesses.find((h) => h.value === r.vendor)?.label ?? r.vendor) : '未知';
+    providers.set(vendor, (providers.get(vendor) ?? 0) + f.cost);
+    roles.set(r.roleId, (roles.get(r.roleId) ?? 0) + f.total);
+  }
+  totals.sessions = roles.size;
+  totals.cacheShare = hitRate(totals.inputTokens, cacheRead, totals.cacheTokens);
+
+  // 岗位排行：近 14 天每天的 Token 画小走势
+  const last14 = new Map<string, number[]>();
+  const since14 = midnight(now, -13);
+  for (const r of rounds) {
+    if (r.startedAtMs < since14 || r.startedAtMs >= tomorrow || !roles.has(r.roleId)) continue;
+    const line = last14.get(r.roleId) ?? Array.from({ length: 14 }, () => 0);
+    const i = Math.round((midnight(r.startedAtMs) - since14) / dayMs);
+    line[i] = (line[i] ?? 0) + roundFigures(r).total;
+    last14.set(r.roleId, line);
+  }
+  const ranking = [...roles.entries()]
+    .map(([id, tokens]) => ({
+      name: w.organization.worlds[0]?.roles.some((x) => x.address.roleId === id) || w.workers.workers.some((x) => x.worker.role.roleId === id) ? roleName(w, id) : '已收回的临时 Worker',
+      tokens,
+      share: totals.totalTokens ? tokens / totals.totalTokens : 0,
+      last14: last14.get(id) ?? Array.from({ length: 14 }, () => 0),
+    }))
+    .sort((a, b) => b.tokens - a.tokens)
+    .slice(0, 8);
+
+  // 上一段同样长的时间（“全部”没有）；“全部”以外读的是近一年，60 天以内都在
+  let prev: StatsView['prev'] = null;
+  if (range !== 'all') {
+    const prevFrom = midnight(from, -days);
+    const before = rounds.filter((r) => r.startedAtMs >= prevFrom && r.startedAtMs < from);
+    const sum = { totalTokens: 0, cost: 0, workMs: 0, input: 0, cacheRead: 0, cache: 0 };
+    for (const r of before) {
+      const f = roundFigures(r);
+      sum.totalTokens += f.total;
+      sum.cost += f.cost;
+      sum.workMs += f.workMs;
+      sum.input += f.input;
+      sum.cacheRead += f.cacheRead;
+      sum.cache += f.cache;
+    }
+    prev = { totalTokens: sum.totalTokens, cost: sum.cost, workMs: sum.workMs, cacheShare: hitRate(sum.input, sum.cacheRead, sum.cache) };
+  }
+
+  const missing = m?.errors.usage ?? (usage ? undefined : '正在读取用量…');
   return {
     range,
-    daily: [],
-    activity: [],
-    flows: [],
-    byProvider: [],
-    hourly: Array.from({ length: 7 }, () => Array.from({ length: 24 }, () => 0)),
-    ranking: [],
-    totals: { totalTokens: 0, cacheTokens: 0, inputTokens: 0, outputTokens: 0, sessions: 0, turns: 0, workMs: 0, cost: 0, cacheShare: null, cacheSaved: 0 },
-    prev: null,
-    missing: '暂无数据',
+    daily: series(days),
+    activity: series(statsYearDays),
+    flows: [...flows.values()].filter((f) => f.tokens > 0).sort((a, b) => b.tokens - a.tokens),
+    byProvider: [...providers.entries()].map(([provider, cost]) => ({ provider, cost })).sort((a, b) => b.cost - a.cost),
+    hourly,
+    ranking,
+    totals,
+    prev,
+    ...(missing ? { missing } : {}),
   };
 }
 

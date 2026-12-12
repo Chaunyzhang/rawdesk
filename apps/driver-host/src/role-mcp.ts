@@ -66,3 +66,10 @@ export function roleMcpPlan(config: RoleMcpConfig, credentials: Credentials, sea
 export function mcpReport(plan: RoleMcpPlan, handed: readonly MCPConnection[]) {
   return [...plan.withheld, ...handed].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : a.source < b.source ? -1 : 1);
 }
+
+// Only the provider child needs the loopback exception. Keep existing bypass rules.
+export function withLoopback(env: NodeJS.ProcessEnv) {
+  const rules = [env.NO_PROXY, env.no_proxy, 'localhost,127.0.0.1,::1'].flatMap(value => value?.split(',') ?? []);
+  const bypass = [...new Set(rules.map(rule => rule.trim()).filter(Boolean))].join(',');
+  return { ...env, NO_PROXY: bypass, no_proxy: bypass };
+}

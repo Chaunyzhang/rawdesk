@@ -138,3 +138,28 @@ describe('scoped CLI exit codes, structured errors, and target defaults', () => 
     }
   });
 });
+
+it('discovers role commands and plugins through authenticated CLI without loading other schemas in output', async () => {
+  const instance = { deviceId: 'dev-1', instanceId: 'inst-1' };
+  const env = { RAWDESK_SESSION_TOKEN: 'tok', RAWDESK_INSTANCE_ID: instance.instanceId,
+    RAWDESK_ROLE: JSON.stringify({ ...instance, worldId: 'w', roleId: 'raw' }) };
+  const plugin = { name: 'create', pluginId: 'templates', mcpName: 'templates_create', description: 'create template', inputSchema: { type: 'object' } };
+  const call = vi.fn(async (_cmd: WireCommandEnvelope) => ({ tools: [plugin] }));
+  const run = (...args: string[]) => runToolCli(async () => ({ instance, call }), ['tools', ...args], env);
+  const out = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+  const err = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+  try {
+    expect(await run('list')).toMatchObject({ tools: [plugin], builtins: expect.arrayContaining(['organization_read', 'assignments_delegate', 'conversation_read']) });
+    for (const [query, name] of [['组织', 'organization_read'], ['会话', 'conversation_read'], ['派单', 'assignments_delegate']] as const) {
+      expect(await run('search', query)).toMatchObject({ tools: expect.arrayContaining([expect.objectContaining({ name })]) });
+    }
+    const result = await run('search', 'assignments');
+    expect(JSON.stringify(result)).not.toContain('inputSchema');
+    expect(await run('describe', 'assignments_delegate')).toMatchObject({ command: 'rawdesk assignments delegate',
+      defaultTarget: 'role', inputSchema: { properties: { params: { type: 'object' } } } });
+    expect(await run('describe', 'templates_create')).toMatchObject({ command: 'rawdesk tools call', inputSchema: plugin.inputSchema });
+    expect(JSON.stringify(await run('describe', 'occupancy_select_agent'))).not.toContain('"permissionMode"');
+    await expect(run('describe', 'missing')).rejects.toMatchObject({ error: { code: 'NOT_FOUND' } });
+    for (const [cmd] of call.mock.calls) expect(cmd).toMatchObject({ method: 'tools.list', params: {}, target: instance });
+  } finally { out.mockRestore(); err.mockRestore(); }
+});

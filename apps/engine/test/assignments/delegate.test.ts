@@ -1,3 +1,4 @@
+import { put } from '../../src/execution/wake.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -66,7 +67,7 @@ function studioWorld(options?: { nowMs?: number }) {
       { source: host, subjectId: editor.roleId, principal: 'role', sourceGeneration: 1 }, handlers['occupancy.close']);
   const rows = (domain: string) => (f.db.prepare('SELECT id, value_json FROM current_rows WHERE domain = ?').all(domain) as
     { id: string; value_json: string }[]).map(row => ({ id: row.id, value: JSON.parse(row.value_json) }));
-  return { f, delegate, closeWorker, rows, template, workerBase, accountRef };
+  return { f, handlers, delegate, closeWorker, rows, template, workerBase, accountRef };
 }
 
 it('creates a worker in the caller’s business, dispatches to it and records its claim in one commit', () => {
@@ -298,7 +299,7 @@ it('defaults unset role upfront tools to common defaults with alwaysLoad aligned
   const listed = new Map(((await rpc('tools/list', {})).tools as Tool[]).map(tool => [tool.name, tool]));
   // Role without custom preload list gets only common tools + discovery tools, all with anthropic/alwaysLoad.
   expect(new Set(listed.keys())).toEqual(new Set([
-    'conversation_send', 'conversation_read', 'assignments_deliver',
+    'conversation_read',
     'tools_search', 'tools_describe', 'tools_call',
   ]));
   for (const tool of listed.values()) {
@@ -307,7 +308,7 @@ it('defaults unset role upfront tools to common defaults with alwaysLoad aligned
   // Inspect out-of-list tool schemas via tools_describe (and verify direct tools/call keeps target/validation rules).
   const describedReply = await rpc('tools/call', {
     name: 'tools_describe',
-    arguments: { names: ['assignments_delegate', 'organization_read', 'workspaces_read'] },
+    arguments: { names: ['assignments_delegate', 'organization_read', 'workspaces_read', 'assignments_deliver', 'conversation_send'] },
   });
   const described = new Map((JSON.parse(describedReply.content[0].text).tools as Tool[]).map(t => [t.name, t]));
 
@@ -318,7 +319,7 @@ it('defaults unset role upfront tools to common defaults with alwaysLoad aligned
   expect(delegateDesc).toContain('retryAtMs');
 
   // target optional for self-role, world, and non-workspace instance tools; required for reading others or workspaces.*.
-  for (const tool of [described.get('assignments_delegate'), listed.get('assignments_deliver'), listed.get('conversation_send'), described.get('organization_read')]) {
+  for (const tool of [described.get('assignments_delegate'), described.get('assignments_deliver'), described.get('conversation_send'), described.get('organization_read')]) {
     expect(tool?.inputSchema.required).not.toContain('target');
   }
   for (const tool of [listed.get('conversation_read'), described.get('workspaces_read')]) {
@@ -379,4 +380,34 @@ it('defaults unset role upfront tools to common defaults with alwaysLoad aligned
   } as unknown as WireCommandEnvelope)).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: '/target' } });
 
   expect(seen).toHaveLength(3);
+});
+
+it('lets a lead delegate, request rework and return the second delivery on its original assignment', () => {
+  const { f, handlers, delegate, rows } = studioWorld();
+  const parent = delegate(ceo, { task: '核验', prompt: '核验签到表', to: editor.roleId }, 'parent');
+  if ('error' in parent) throw Error(JSON.stringify(parent.error));
+  const parentId = (parent.result as DelegateResult).assignmentId;
+  function occupy(role: RoleAddress) {
+    f.write(tx => put(tx, { domain: 'occupancy.current', id: role.roleId },
+      { role, sessionId: 'seat/' + role.roleId, occupancyGeneration: 1 }));
+  }
+  function act(target: RoleAddress, method: 'assignments.claim' | 'assignments.returnForRework' | 'assignments.deliver',
+    commandId: string, params: Record<string, unknown>) {
+    const result = execute(f.writer, { protocolMajor: 1, commandId, target, method, params,
+      ...(method === 'assignments.claim' && { expectedVersion: 1 }) },
+      { source: host, principal: 'role', subjectId: target.roleId, sourceGeneration: 1 }, handlers[method]);
+    expect(result).toMatchObject({ status: 'applied' });
+  }
+  occupy(editor);
+  act(editor, 'assignments.claim', 'lead-claim', { assignmentId: parentId });
+  const child = delegate(editor, { task: '报名核验员', prompt: '制作签到表' }, 'child');
+  if ('error' in child) throw Error(JSON.stringify(child.error));
+  const { worker, assignmentId } = child.result as DelegateResult;
+  occupy(worker);
+  const delivery = { assignmentId, artifacts: [], claimVersion: 2, stateVersion: 2 };
+  act(worker, 'assignments.deliver', 'first', { ...delivery, messageId: 'draft', body: '11人' });
+  act(editor, 'assignments.returnForRework', 'rework', { assignmentId, messageId: 'revise', body: '核对退订与递补' });
+  act(worker, 'assignments.deliver', 'second', { ...delivery, messageId: 'final', body: '9人' });
+  act(editor, 'assignments.deliver', 'report', { ...delivery, assignmentId: parentId, messageId: 'report', body: '核验通过，9人' });
+  expect(rows('assignments.delivery').filter(row => row.value.assignmentId === assignmentId)).toHaveLength(2);
 });

@@ -438,3 +438,20 @@ it('advertises approval as observed only for the measured reference runtime', ()
     .toEqual({ state: 'observedOnly', sourceRef: 'fixtures/provider-streams/codex/README.md' });
   expect(codexCapabilities({ ...runtime, actualExecutableVersion: 'unmeasured' }, 'init').features.preExecutionApproval).toBeUndefined();
 });
+
+it('only confirms the exact completed user input on the original turn, once', async () => {
+  const { driver, io, grant } = rig('t');
+  const steer = frame(target('t', 'one'), { kind: 'intervene', inputs: [mail] });
+  grant(steer);
+  vi.mocked(io.request).mockResolvedValue({ result: { turnId: 'one' }, evidence });
+  await driver.execute(steer);
+  const input = vi.mocked(io.request).mock.calls[0]![1].input as { text: string }[];
+  const echo = (turnId: string, text: string) => driver.observe({ method: 'item/completed', params: {
+    threadId: 't', turnId, item: { id: 'echo', type: 'userMessage', content: [{ type: 'text', text }] },
+  } }, evidence).filter(r => r.kind === 'driver.consumed');
+  const text = input[0]!.text;
+  expect(echo('other', text)).toEqual([]);
+  expect(echo('one', text + 'x')).toEqual([]);
+  expect(echo('one', text)).toMatchObject([{ messageIds: [mail.messageId], vendorRequestId: header.requestId }]);
+  expect(echo('one', text)).toEqual([]);
+});

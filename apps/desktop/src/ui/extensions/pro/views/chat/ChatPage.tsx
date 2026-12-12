@@ -30,7 +30,7 @@ const roundWindow = 20;
  * waitStart = 没进任何一轮、它也没在干活；unconfirmed = 没有送达的证据。指到那行字上有说明（数据层的 deliveryHint）。
  * 岗位没连上 Agent 时（AgentGate，这时它一定没在忙）waitStart、afterRound、unread 都写“等待连接”：哪一句都要连上才处理，原因在消息流中间那张卡上。
  */
-const deliveries = { inject: '待插入', afterRound: '排队中', unread: '未读', waitStart: '未开始', unconfirmed: '未确认送达', failed: '未发送' } as const;
+const deliveries = { inject: '待插入', afterRound: '排队中', unread: '未读', waitStart: '未开始', unconfirmed: '送达待核实', failed: '未发送' } as const;
 const waiting = new Set<AskView['delivery']>(['waitStart', 'afterRound', 'unread']);
 
 const ends = { terminated: '已中止', needsReconciliation: '待核对' } as const;

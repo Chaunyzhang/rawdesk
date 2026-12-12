@@ -234,6 +234,12 @@ export class CodexAppServer implements TrustedExecutionPort {
   private readonly interrupts = new Map<string, Promise<SendEvidence>>();
   private readonly speechDrafts = new Map<string, Map<string, string>>();
   private readonly reasoningStarts = new Map<string, Map<string, number>>();
+  // Only an exact userMessage echo on the bound turn proves input consumption.
+  // Keep a digest instead of retaining message bodies or injecting an extra nonce.
+  private readonly echoes = new Map<string, { turnId: string; vendorRequestId: string; messageIds: [string, ...string[]] }>();
+  private echoKey(turnId: string, text: string) {
+    return createHash('sha256').update(turnId).update('\0').update(text).digest('hex');
+  }
   private starting = 0;
   private readonly awaitingBinding: { frame: Fields; evidence: Evidence }[] = [];
   account?: AccountSnapshot;
@@ -386,6 +392,19 @@ export class CodexAppServer implements TrustedExecutionPort {
     }
     const observed = { ...binding, ...(drafts && { speechDrafts: drafts }), ...(starts && { reasoningStarts: starts }) };
     const reports = turnObservations(method, p, observed, this.meter, this.host.session, evidence, frame);
+    const echoed = method === 'item/completed' ? fields(p.item) : undefined;
+    if (echoed?.type === 'userMessage' && Array.isArray(echoed.content)) {
+      const text = echoed.content[0];
+      if (text?.type === 'text' && typeof text.text === 'string') {
+        const key = this.echoKey(turnId, text.text);
+        const sent = this.echoes.get(key);
+        if (sent && sent.turnId === turnId) {
+          this.echoes.delete(key);
+          reports.push({ kind: 'driver.consumed', target, vendorRequestId: sent.vendorRequestId, messageIds: sent.messageIds,
+            evidenceRef: evidence.sourceRef, header: { ...evidence.header, requestId: JSON.stringify([evidence.header.requestId, 'driver.consumed']) } });
+        }
+      }
+    }
     if (observed.hasSpeech) binding.hasSpeech = true;
     for (const report of reports) {
       if (report.kind !== 'driver.terminal' || report.error?.code !== 'ACCOUNT_QUOTA_EXHAUSTED' ||
@@ -396,6 +415,7 @@ export class CodexAppServer implements TrustedExecutionPort {
       if (resets.length) report.error.retryAtMs = Math.max(...resets);
     }
     if (reports.some(report => report.kind === 'driver.terminal')) {
+      for (const [key, sent] of this.echoes) if (sent.turnId === turnId) this.echoes.delete(key);
       this.interrupts.delete(turnId);
       this.speechDrafts.delete(turnId);
       this.reasoningStarts.delete(turnId);
@@ -468,6 +488,8 @@ export class CodexAppServer implements TrustedExecutionPort {
         this.host.bindTurn({ target: opened, consumptionId: frame.permit.consumptionId,
           ...(this.threadModel && { model: this.threadModel }) });
         const [first, ...rest] = intent.inputs.flatMap(i => 'messageId' in i ? [i.messageId] : []);
+        if (first) this.echoes.set(this.echoKey(opened.vendorRoundId, text), {
+          turnId: opened.vendorRoundId, vendorRequestId: requestId, messageIds: [first, ...rest] });
         if (first) this.host.report({ kind: 'driver.accepted', target: opened, header: evidence.header,
           evidenceRef: evidence.sourceRef, vendorRequestId: requestId, messageIds: [first, ...rest] });
         this.host.report({ kind: 'driver.cancelReady', target: opened, evidenceRef: evidence.sourceRef, header: evidence.header });
@@ -480,8 +502,12 @@ export class CodexAppServer implements TrustedExecutionPort {
         }
       }
     }
-    const { evidence } = await this.io.request('turn/steer', { threadId, expectedTurnId: target.vendorRoundId, input }, requestId);
     const [first, ...rest] = intent.inputs;
+    const turnId = target.vendorRoundId!;
+    const key = this.echoKey(turnId, text);
+    this.echoes.set(key, { turnId, vendorRequestId: requestId, messageIds: [first.messageId, ...rest.map(i => i.messageId)] });
+    const { evidence } = await this.io.request('turn/steer', { threadId, expectedTurnId: turnId, input }, requestId)
+      .catch(error => { this.echoes.delete(key); throw error; });
     this.host.report({ kind: 'driver.accepted', target, header: evidence.header, evidenceRef: evidence.sourceRef,
       vendorRequestId: requestId, messageIds: [first.messageId, ...rest.map(i => i.messageId)] });
     return { state: 'vendorAccepted', sourceRef: evidence.sourceRef };

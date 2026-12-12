@@ -418,10 +418,10 @@ it('reads grant versions over the trusted connection with privacy.listGrants', a
     .toMatchObject({ ok: false, error: { code: 'INSTANCE_MISMATCH' } });
 });
 
-it('gives the renderer seven fixed channels and no way to sign', async () => {
+it('gives the renderer eight fixed channels and no way to sign', async () => {
   const calls: unknown[][] = [];
   const api = createOwnerApi({ invoke: async (...args: unknown[]) => calls.push(args) });
-  expect(Object.keys(api).sort()).toEqual(['budget', 'confirm', 'grants', 'inboxList', 'inboxRead', 'prepare', 'systemMessages']);
+  expect(Object.keys(api).sort()).toEqual(['budget', 'confirm', 'grants', 'inboxList', 'inboxRead', 'prepare', 'systemMessages', 'usageHistory']);
   await api.confirm(limitChange, 'f'.repeat(64));
   expect(calls).toEqual([[ownerChannels.confirm, limitChange, 'f'.repeat(64)]]);
   exposeOwnerApi();

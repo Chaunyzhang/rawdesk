@@ -22,7 +22,7 @@ export const roundWindow = 20;
  * 用简短的标准产品用语（老板 2026-12-06）：排队中只在真的排队时出——岗位正忙着上一轮；等它下次开工、它又没在忙的写“未读”（2026-12-08）。
  * 指到上面有说明（deliveryHint）。
  */
-const deliveries = { inject: '待插入', afterRound: '排队中', unread: '未读', waitStart: '未开始', unconfirmed: '未确认送达', failed: '未发送' } as const;
+const deliveries = { inject: '待插入', afterRound: '排队中', unread: '未读', waitStart: '未开始', unconfirmed: '送达待核实', failed: '未发送' } as const;
 
 /**
  * 岗位之间的传话默认收起，只露 3 行（老板 2026-12-10「像这种长气泡，默认折叠，就露个3行就行」）。
@@ -326,6 +326,7 @@ function ModelButton({ model, roleId }: { model: NonNullable<ChatView['model']>;
 function PermissionButton({ permission, roleId }: { permission: NonNullable<ChatView['permission']>; roleId: string }) {
   const act = useActions();
   const [at, setAt] = useState<MenuAnchor & { up?: boolean }>();
+  if (permission.pendingLabel) return <span title="正在获取权限选项">{permission.pendingLabel}</span>;
   const current = permission.modes.find((m) => m.mode === permission.current) ?? autoMode;
   return (
     <>
@@ -562,6 +563,8 @@ export function ChatPage({ sidebar, chat, detail, role, modal, focus = 0 }: { si
             )}
             <span className={styles['grow']} />
             {chat.permission && chat.roleId && <PermissionButton permission={chat.permission} roleId={chat.roleId} />}
+            {chat.bindingStatus === 'loading' && <span role="status">正在读取模型和权限…</span>}
+            {chat.bindingStatus === 'failed' && <Button onClick={() => act?.engine({ kind: 'agents.retry' })}>重新读取模型和权限</Button>}
             {chat.model && chat.roleId ? (
               <ModelButton model={chat.model} roleId={chat.roleId} />
             ) : (

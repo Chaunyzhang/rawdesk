@@ -7,6 +7,8 @@ import {
   scopeGrantKeys, type ChallengeRequest, type GrantSnapshot, type InboxItem, type InboxSnapshot, type ListGrantsParams, type ListInboxParams,
   type OwnerChallenge, type SignedProof, type SystemMessagePage,
 } from '@rawdesk/contracts/owner';
+import type { ReadUsageHistoryParams, UsageHistory } from '@rawdesk/contracts/accounting';
+import type { OperationTypes as AccountingOperationTypes, operations as accountingOperations } from '@rawdesk/contracts/accounting/operations';
 import type { OperationTypes as OwnerOperationTypes, operations as ownerOperations } from '@rawdesk/contracts/owner/operations';
 import type { OperationTypes as RoundOperationTypes, operations as roundOperations } from '@rawdesk/contracts/round/operations';
 import type { OwnerControlPort } from '@rawdesk/system-integrations/darwin/owner-port';
@@ -19,9 +21,9 @@ import {
 import { protocolMajor, type DesktopInstance, type Shell } from './shell.js';
 import { carriedHint } from '../shared/hint.js';
 
-type Operations = OwnerOperationTypes & RoundOperationTypes;
+type Operations = OwnerOperationTypes & RoundOperationTypes & AccountingOperationTypes;
 type OwnerMethod = keyof Operations;
-type Catalog = typeof ownerOperations & typeof roundOperations;
+type Catalog = typeof ownerOperations & typeof roundOperations & typeof accountingOperations;
 type OwnerMethodOfKind<Kind extends string> = {
   [M in OwnerMethod]: Catalog[M]['kind'] extends Kind ? M : never;
 }[OwnerMethod];
@@ -135,6 +137,7 @@ export interface OwnerControl {
   systemMessages(company: WorldAddress, params: ListInboxParams): Promise<Outcome<SystemMessagePage>>;
   inboxRead(company: WorldAddress, itemId: string): Promise<Outcome<InboxItem>>;
   budget(source: BudgetSource): Promise<Outcome<BudgetView>>;
+  usageHistory(company: WorldAddress, params: ReadUsageHistoryParams): Promise<Outcome<UsageHistory>>;
   grants(company: WorldAddress, params: ListGrantsParams): Promise<Outcome<GrantSnapshot>>;
   prepare(change: OwnerChange): Outcome<OwnerPreview>;
   confirm(change: OwnerChange, shownDigest: string): Promise<OwnerResult>;
@@ -281,6 +284,7 @@ export function createOwnerControl(
     systemMessages: (company, params) => query<'system.messages'>(company, { method: 'system.messages', target: company, params }),
     inboxRead: (company, itemId) => query<'inbox.read'>(company, { method: 'inbox.read', target: company, params: { itemId } }),
     budget,
+    usageHistory: (company, params) => query<'budget.usageHistory'>(company, { method: 'budget.usageHistory', target: company, params }),
     grants: (company, params) => query<'privacy.listGrants'>(company, { method: 'privacy.listGrants', target: company, params }),
     prepare: preview,
     confirm,
@@ -298,6 +302,7 @@ export function mountOwnerControl(
   shell.handle(ownerChannels.systemMessages, (_, company: WorldAddress, params: ListInboxParams) => control.systemMessages(company, params));
   shell.handle(ownerChannels.inboxRead, (_, company: WorldAddress, itemId: string) => control.inboxRead(company, itemId));
   shell.handle(ownerChannels.budget, (_, source: BudgetSource) => control.budget(source));
+  shell.handle(ownerChannels.usageHistory, (_, company: WorldAddress, params: ReadUsageHistoryParams) => control.usageHistory(company, params));
   shell.handle(ownerChannels.grants, (_, company: WorldAddress, params: ListGrantsParams) => control.grants(company, params));
   shell.handle(ownerChannels.prepare, (_, change: OwnerChange) => control.prepare(change));
   shell.handle(ownerChannels.confirm, (_, change: OwnerChange, digest: string) => control.confirm(change, digest));

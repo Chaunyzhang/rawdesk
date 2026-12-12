@@ -98,7 +98,7 @@ async function flush(n = 40) {
 const ok = (value: unknown) => ({ ok: true, value });
 const applied = async () => ({ commandId: 'c', status: 'applied', result: {} });
 
-async function mount(inbox: InboxItem[] = []) {
+async function mount(inbox: InboxItem[] = [], listing = Promise.resolve(ok(catalog))) {
   vi.useFakeTimers();
   const sent: Sent[] = [];
   const capture = (view: string) => async (req: Omit<Sent, 'view'>) => {
@@ -146,7 +146,7 @@ async function mount(inbox: InboxItem[] = []) {
     rawdeskHarness: {
       query: async (req: { method: string; params: { view?: string } }) => {
         if (req.method === 'agents.bindings') return ok(req.params.view === 'agents' ? bindings.agents : bindings.plain);
-        if (req.method === 'agents.list') return ok(catalog);
+        if (req.method === 'agents.list') return listing;
         return ok({});
       },
       command: capture('harness'),
@@ -217,7 +217,6 @@ it('changing only the model or effort sends the whole selection again, keeping t
         permissionMode: 'plan',
         scope: worldScope,
         occupancyGeneration: 2,
-        mode: 'carry',
       },
     },
   ]);
@@ -228,6 +227,8 @@ it('changing only the permission mode keeps the model and effort; an empty mode 
   const { desk, selections } = await mount();
   await desk.engine({ kind: 'role.permission', roleId: 'raw', mode: '' });
   expect(selections()[0]?.params).toMatchObject({ agent: claude, loginRef: 'login-raw', model: 'claude-opus-5-5', reasoningEffort: 'high', permissionMode: null });
+  expect(selections()[0]?.params).not.toHaveProperty('mode');
+  expect(selections()[0]?.params).not.toHaveProperty('carryContext');
   expect(desk.notice?.text).toBe('已切换到 自动批准，下一轮生效');
 });
 
@@ -242,7 +243,7 @@ it('role settings choose the Agent in one selectAgent; an empty login is left to
     permissionMode: 'auto',
     scope: nodeScope,
     occupancyGeneration: 2,
-    mode: 'carry',
+    carryContext: true,
   });
   expect(selections()[0]?.expectedVersion).toBe(3);
   // 岗位设置里不再写 Agent
@@ -349,4 +350,15 @@ it('an answered permission card shows the chosen answer and no longer waits at t
   expect(card.report).toBe('请求执行 `Bash`：`src/app.ts`');
   expect(card.answer).toBe('允许');
   expect(chatView(w).asks).toEqual([]);
+});
+
+it('shows the saved model and permission while the vendor catalog is pending', async () => {
+  let finish!: (value: ReturnType<typeof ok>) => void;
+  const { desk } = await mount([], new Promise(resolve => { finish = resolve; }));
+  const chat = () => chatView(desk.worldFor('raw'));
+  expect(chat().model?.effort).toBe('high');
+  expect(chat().permission).toMatchObject({ current: 'plan', pendingLabel: '计划模式', modes: [] });
+  finish(ok(catalog));
+  await flush();
+  expect(chat().permission?.modes.length).toBeGreaterThan(0);
 });

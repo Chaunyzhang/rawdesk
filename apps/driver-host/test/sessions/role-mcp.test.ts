@@ -4,7 +4,7 @@ import { join, relative } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import type { RoleMcpServer } from '@rawdesk/contracts/harness';
 import type { ToolServer } from '@rawdesk/contracts/organization';
-import { findCommand, mcpLauncher, mcpReport, roleMcpPlan } from '../../src/role-mcp.js';
+import { withLoopback, findCommand, mcpLauncher, mcpReport, roleMcpPlan } from '../../src/role-mcp.js';
 import { vendorAdapter } from '../../src/vendor-adapter.js';
 import { header, setup } from './fixtures.js';
 
@@ -21,10 +21,11 @@ const chosen: RoleMcpServer[] = [
 function fakeVendor(driver: 'codex' | 'agy', mcpServers: readonly RoleMcpServer[]) {
   const { tree, permit } = setup('editor', 'fixture');
   const session = { tree, vendorInstanceId: 'instance', driverLaunchId: 'host' };
+  const faults: string[] = [];
   const outgoing: Message[] = [];
   let next = Promise.withResolvers<Message>();
   let sequence = 0;
-  const adapter = vendorAdapter(driver, { session, accountRef: permit.binding.accountRef, cwd: '/fixture', systemPrompt: '',
+  const adapter = vendorAdapter(driver, { rawdeskFault: reason => faults.push(reason), session, accountRef: permit.binding.accountRef, cwd: '/fixture', systemPrompt: '',
     url: 'http://localhost/rawdesk', milestone: async () => {}, report: () => {}, mcpServers,
     live() { throw Error('No execution in this test'); },
     async write(frame) { outgoing.push(frame); next.resolve(frame); next = Promise.withResolvers<Message>(); } });
@@ -38,7 +39,7 @@ function fakeVendor(driver: 'codex' | 'agy', mcpServers: readonly RoleMcpServer[
     while (outgoing.length <= index) await next.promise;
     return outgoing[index]!;
   };
-  return { adapter, outgoing, receive, written };
+  return { adapter, outgoing, receive, written, faults };
 }
 
 async function openAgy(mcpServers: readonly RoleMcpServer[]) {
@@ -200,4 +201,24 @@ it('leaves out a server whose settings or credential value hold ${, naming the s
   const args = roleMcpPlan({ mcpServers: [{ ...configured[0]!, args: ['--to=${HOME}'], env: [] }] }, { environment: {}, names: {} },
     { path: join(dir, 'bin'), cwd: dir });
   expect(args.withheld).toEqual([{ name: 'notes', source: 'role', state: 'notConnected', reason: 'unsafeValue', detail: 'args[0]' }]);
+});
+
+it('checks the internal MCP even with no role servers, without reporting private failure text', async () => {
+  const { adapter, receive, outgoing, written, faults } = await openCodex([]);
+  for (const tools of [{}, { tools_search: {}, tools_describe: {}, tools_call: {} }]) {
+    const index = outgoing.length;
+    const status = adapter.mcpStatus();
+    const request = await written(index);
+    receive({ id: request.id, result: { data: [{ name: 'rawdesk', runtimeStatus: 'connected', tools }] } });
+    expect(await status).toEqual([]);
+  }
+  receive({ method: 'mcpServer/startupStatus/updated', params: {
+    threadId: 'thread-A', name: 'rawdesk', status: 'failed', error: 'secret' } });
+  expect(faults).toEqual(['missingDiscoveryTools', 'connectionFailed']);
+});
+
+it('retains both sets of proxy exceptions for the child process', () => {
+  const env = { NO_PROXY: 'a,localhost', no_proxy: 'b', HTTPS_PROXY: 'proxy' };
+  expect(withLoopback(env)).toEqual({ HTTPS_PROXY: 'proxy', NO_PROXY: 'a,localhost,b,127.0.0.1,::1', no_proxy: 'a,localhost,b,127.0.0.1,::1' });
+  expect(env.NO_PROXY).toBe('a,localhost');
 });

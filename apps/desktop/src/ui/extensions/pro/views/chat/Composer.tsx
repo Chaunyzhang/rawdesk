@@ -83,6 +83,7 @@ function ModelButton({ model, roleId }: { model: NonNullable<ChatView['model']>;
 function PermissionButton({ permission, roleId }: { permission: NonNullable<ChatView['permission']>; roleId: string }) {
   const act = useActions();
   const [at, setAt] = useState<Anchor>();
+  if (permission.pendingLabel) return <Button disabled title="正在获取权限选项"><Shield size={14} aria-hidden />{permission.pendingLabel}</Button>;
   const current = permission.modes.find((m) => m.mode === permission.current) ?? autoMode;
   return (
     <>
@@ -258,6 +259,8 @@ export function Composer({ chat, focus, intakeRef }: { chat: ChatView; focus: nu
             disabled={!canPickFiles()}
             onClick={() => void attach()}
           />
+          {chat.bindingStatus === 'loading' && <span role="status">正在读取模型和权限…</span>}
+          {chat.bindingStatus === 'failed' && <Button onClick={() => act?.engine({ kind: 'agents.retry' })}>重新读取模型和权限</Button>}
           {chat.model && chat.roleId && <ModelButton model={chat.model} roleId={chat.roleId} />}
           {correcting ? (
             <span className={styles['target']}>
