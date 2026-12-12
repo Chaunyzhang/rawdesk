@@ -150,7 +150,8 @@ export function createDiagnostics(options: DiagnosticsOptions): Diagnostics {
   };
 }
 
-const safeBuild = (build: string) => cleanFields({ result: build }).result ?? 'unknown';
+// A version directory ends in the artifact digest; a short prefix of it is enough to tell builds apart.
+const safeBuild = (build: string) => cleanFields({ result: build.replace(/-([0-9a-f]{12})[0-9a-f]{28,}$/, '-$1') }).result ?? 'unknown';
 
 // Code deep inside a process reports faults without threading a logger through
 // every call. Entry points install the process instance once.

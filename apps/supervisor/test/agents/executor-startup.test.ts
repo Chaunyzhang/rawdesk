@@ -5,6 +5,8 @@ vi.mock('../../src/start.js', () => ({ startSupervisor: async () => ({
   config: { mode: 'executor' }, exited: Promise.resolve(),
 }) }));
 vi.mock('../../src/agent-inventory.js', () => ({ startAgentInventory: vi.fn() }));
+vi.mock('@rawdesk/diagnostics/crash', () => ({ installCrashCapture: vi.fn() }));
+vi.mock('@rawdesk/diagnostics/metrics', () => ({ startMetrics: vi.fn() }));
 
 it('boots the executor entry without starting local discovery', async () => {
   const argv = process.argv;

@@ -1,3 +1,4 @@
+import { digest } from '@rawdesk/diagnostics/fields';
 import { expect, it, vi, onTestFinished } from 'vitest';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { interruptHandler } from '../../src/execution/intervene.js';
@@ -50,8 +51,10 @@ it.each([true, false])('keeps a surviving child callback after parent interrupt 
 
 it('continues scheduling the next child after one record fails before the parent terminal arrives', () => {
   const { f, actions } = children(true, ['first', 'second']);
-  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-  onTestFinished(() => { error.mockRestore(); });
+  // With no log installed, a fault comes out as one allowlisted JSON line on stderr.
+  const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+  const faults = () => stderr.mock.calls.flatMap(([chunk]) => { try { return [JSON.parse(String(chunk))]; } catch { return []; } });
+  onTestFinished(() => { stderr.mockRestore(); });
   const commit = worldCommit(f.writer, world, owner);
   let visits = 0;
   const scheduler = mailSchedule({ options: {} as never, world, db: f.db, state: { active: true, relinquished: false, closing: false },
@@ -61,11 +64,12 @@ it('continues scheduling the next child after one record fails before the parent
     }, committed: { postMessage() {} }, forget() {}, liveControls: new Map(), async wake() {} });
   try {
     scheduler.schedule(f.round.attemptId);
-    expect(error).toHaveBeenCalledOnce();
+    expect(faults()).toEqual([expect.objectContaining({ kind: 'fault', segment: 'wake-scheduler' })]);
     expect(visits).toBe(2);
-    const failed = error.mock.calls[0]![1];
-    expect(actions).toContain(failed);
-    const other = actions.find(action => action !== failed)!;
+    const failed = faults()[0].callId;
+    // Ids outside the id alphabet are logged as their digest.
+    expect(actions.map(digest)).toContain(failed);
+    const other = actions.find(action => digest(action) !== failed)!;
     expect(f.row('approvals.approval', 'approval/' + other)?.state).toBe('pending');
   } finally { scheduler.close(); }
 });

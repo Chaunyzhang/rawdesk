@@ -98,6 +98,8 @@ export interface MarkView { component: string; segment: string; at: number; comm
 // Every segment one command went through, in start order, with what is still open.
 // Message marks recorded without the command id are joined through the
 // correlation ids that the command's own marks carry.
+// Rounds the message opened are joined the same way, through their attempt ids:
+// the driver host and the vendor process only know the attempt.
 export async function traceOf(root: string, commandId: string, filter: LineFilter = {}) {
   const correlations = new Set<string>([commandId]);
   for await (const line of readLines(root, 'trace', { ...filter, commandId })) {
@@ -114,9 +116,13 @@ export async function traceOf(root: string, commandId: string, filter: LineFilte
       ...(typeof line.correlationId === 'string' && { correlationId: line.correlationId }),
       ...(typeof line.attemptId === 'string' && { attemptId: line.attemptId }) });
   }
-  const segments = all.filter(span => span.commandId === commandId || (span.correlationId && correlations.has(span.correlationId)));
+  const attempts = new Set(marks.flatMap(mark => mark.attemptId ? [mark.attemptId] : []));
+  const segments = all.filter(span => span.commandId === commandId || (span.correlationId && correlations.has(span.correlationId)) ||
+    (span.attemptId && attempts.has(span.attemptId)));
   const opLines = [] as Line[];
-  for await (const line of readLines(root, 'ops', { ...filter, commandId })) opLines.push(line);
+  for await (const line of readLines(root, 'ops', filter)) {
+    if (line.commandId === commandId || (typeof line.attemptId === 'string' && attempts.has(line.attemptId))) opLines.push(line);
+  }
   const first = Math.min(segments[0]?.startAt ?? Infinity, ...marks.map(mark => mark.at));
   marks.sort((a, b) => a.at - b.at);
   return {
@@ -124,7 +130,7 @@ export async function traceOf(root: string, commandId: string, filter: LineFilte
     segments: segments.map(span => ({ ...span, offsetMs: Number.isFinite(first) ? span.startAt - first : 0 })),
     marks: marks.map(mark => ({ ...mark, offsetMs: Number.isFinite(first) ? mark.at - first : 0 })),
     open: segments.filter(span => span.endAt === undefined).map(span => span.component + '/' + span.segment),
-    lines: opLines,
+    lines: opLines.sort((a, b) => a.time.localeCompare(b.time)),
   };
 }
 

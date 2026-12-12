@@ -59,11 +59,12 @@ export function finalScan(text: string, names = userNames()) {
   return looksSecret(out) ? out.replace(/[A-Za-z0-9+/_-]{32,}/g, '[redacted]') : out;
 }
 
+// Every line carries its own build, so the header names one only when the caller knows it.
 async function* bundleLines(root: string, options: BundleOptions) {
   const names = userNames();
   const emit = (value: unknown) => finalScan(JSON.stringify(value), names) + '\n';
   yield emit({ bundle: 'rawdesk-diagnostics', version: 1, createdAt: new Date().toISOString(), since: new Date(options.since).toISOString(),
-    until: new Date(options.until).toISOString(), build: options.build ?? 'unknown', platform: platform(), release: release(), arch: arch(),
+    until: new Date(options.until).toISOString(), ...(options.build && { build: options.build }), platform: platform(), release: release(), arch: arch(),
     node: process.versions.node });
   for (const { stream, low } of included) {
     for await (const line of readLines(root, stream, { since: options.since, until: options.until }, low)) {

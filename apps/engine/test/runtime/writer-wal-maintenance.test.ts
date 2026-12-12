@@ -71,8 +71,10 @@ it('closes committed and db cleanly when the maintenance worker throws inside se
   dirs.push(dir);
   let errorSeen = () => {};
   const logged = new Promise<void>(resolve => { errorSeen = resolve; });
-  const spy = vi.spyOn(console, 'error').mockImplementation((...args) => {
-    if (args[0] === 'WAL maintenance stopped') errorSeen();
+  // With no log installed, the fault comes out as one allowlisted JSON line on stderr.
+  const spy = vi.spyOn(process.stderr, 'write').mockImplementation(chunk => {
+    if (String(chunk).includes('"segment":"wal-maintenance"')) errorSeen();
+    return true;
   });
   const maintenance = startWalMaintenance(join(dir, 'bad\0world.sqlite'), { testSkipFullfsync: true });
   const db = new DatabaseSync(':memory:');

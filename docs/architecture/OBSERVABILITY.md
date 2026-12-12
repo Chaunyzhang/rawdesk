@@ -56,7 +56,7 @@
 rawdesk diagnostics logs     --instance <id> [--component engine,supervisor] [--since 2h] [--method m] [--command-id c] [--code E]
 rawdesk diagnostics slow     --instance <id> [--since 24h] [--limit 10]
 rawdesk diagnostics lost     --instance <id>               # 只有开始、没有结束的段
-rawdesk diagnostics trace    <命令号> --instance <id>      # 这一笔经过的每一段和各段耗时
+rawdesk diagnostics trace    <命令号> --instance <id>      # 这一笔经过的每一段和各段耗时，含它开出的轮次在驱动宿主和厂商进程里的段与失败
 rawdesk diagnostics metrics  --instance <id> [--since 6h]  # 当前读数、每小时趋势、各操作名耗时分布
 rawdesk diagnostics audit    --instance <id> [--actor a] [--target t]
 rawdesk diagnostics crashes  --instance <id>
