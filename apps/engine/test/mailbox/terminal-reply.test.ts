@@ -21,7 +21,7 @@ import { mailWakeupRef } from '@rawdesk/wakeups/mail';
 import { confirmTree, consumeOpenPermit, takeOpen } from '../../src/execution/dispatch.js';
 import { ingestInterventionReport, interventionMailHandler, takeInterventionMail } from '../../src/execution/intervene.js';
 import { deliveryRef, prepareMailWake, put, roleWorkspace } from '../../src/execution/wake.js';
-import { readWorldView } from '../../src/runtime/world-views.js';
+import { readWorldActivity, readWorldView } from '../../src/runtime/world-views.js';
 import { mailHandlers } from '../../src/server.js';
 import { borrowDiskWorldDb, drainDbPools } from '../support/db-pool.js';
 
@@ -292,11 +292,16 @@ it('pages the role timeline without repeating letters or losing vendor-only repl
 
 it('keeps a question out of the inbox until the interrupted round stops without an answer', () => {
   const engine = fixture();
+  const activity = () => readWorldActivity(engine.db, world, { caller: owner, trustedOwner: true,
+    request: { protocolMajor: 1, commandId: 'activity', method: 'activity.query', target: world,
+      params: { kinds: ['inbox.held', 'inbox.opened', 'inbox.stopped'] } } }, { connectionGeneration: 1 });
   const round = engine.startPm();
   expect(engine.card(round)).toMatchObject({ status: 'applied', result: { round, questionState: 'held' } });
   expect(engine.questions()).toMatchObject({ items: [] });
+  expect(activity()).toMatchObject({ events: [] });
   engine.interrupt(round);
   expect(engine.questions()).toMatchObject({ items: [{ round, status: 'resolved', questionState: 'stopped' }] });
+  expect(activity()).toMatchObject({ events: [{ kind: 'inbox.stopped', data: { itemId: 'choose', source: { sourceId: 'card' } } }] });
 });
 
 it('stops held cards, withdraws legacy questions and closes assignment asks once on organization archive', () => {

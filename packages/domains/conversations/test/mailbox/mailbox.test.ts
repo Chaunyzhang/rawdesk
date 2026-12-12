@@ -17,7 +17,7 @@ it('keeps the complete first letter, sender and frozen delivery for its role', (
   };
   const mail = sendMessage(command, { sender, workspace, commitSequence: 2, hasRole: role => role.roleId === recipient.roleId });
   expect(mail.changes.rows.find(row => row.ref.domain === 'conversations.message')?.next.value).toEqual({
-    ...command.params, sender, memberVersion: 1, commandId: 'post', commitSequence: 2,
+    ...command.params, threadId: 'letter', sender, memberVersion: 1, commandId: 'post', commitSequence: 2,
   });
   expect(mail.result.deliveries).toEqual([{
     messageId: 'letter', recipient, memberVersion: 1, status: 'pending', commitSequence: 2,
