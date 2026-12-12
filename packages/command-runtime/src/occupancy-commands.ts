@@ -75,7 +75,7 @@ function previousSelection(tx: TransactionReader, role: RoleAddress, scope: Exec
     ...(driverId && { driverId }) };
 }
 
-export function occupancyHandlers(services: OccupancyCommandPorts) {
+export function occupancyHandlers(services: OccupancyCommandPorts, archiveClose = false) {
   function decide(tx: TransactionReader, request: Request, caller: AuthenticatedCaller, accountIntent?: AccountBinding) {
     const { target: role, commandId, method, params } = request;
     const fail = (code: ErrorCode, location: string, hint?: string) => placementFailure(commandId, code, location, hint);
@@ -102,6 +102,7 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
     const record: PlacementHandoff = { handoffId, commandId, role, sourceWatermark,
       generation: Number(current?.occupancyGeneration ?? 0), state: occupied ? 'pendingHandoff' : 'active',
       operation: legacyClose ? 'retireWorker' : operations[method],
+      ...(archiveClose && method === 'occupancy.close' && { archive: true }),
       operator: { principal: caller.principal, subjectId: caller.subjectId, sourceGeneration: caller.sourceGeneration, source: caller.source } };
     let input: FirstInput | SummaryRequest | undefined;
     let settingsChanges: DomainChanges = {};

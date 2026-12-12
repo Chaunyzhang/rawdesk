@@ -30,11 +30,16 @@ export function isQuestion(item: InboxItem): item is Question {
     !!item.origin && !!item.recipient && item.version !== undefined;
 }
 
+export function withdrawQuestion(item: Question): Question {
+  return { ...item, version: item.version + 1, status: 'resolved', resolution: 'withdrawn' };
+}
+
 export function appendResponse(item: Question, response: ItemResponse): Question {
-  const resolution = response.kind === 'withdraw' ? 'withdrawn'
-    : response.kind === 'answer' || response.kind === 'decision' ? 'answered' : undefined;
+  const responses = [...item.responses ?? [], response];
+  if (response.kind === 'withdraw') return { ...withdrawQuestion(item), responses };
+  const resolution = response.kind === 'answer' || response.kind === 'decision' ? 'answered' : undefined;
   return {
-    ...item, version: item.version + 1, responses: [...item.responses ?? [], response],
+    ...item, version: item.version + 1, responses,
     ...(resolution && { status: 'resolved', resolution }),
   };
 }

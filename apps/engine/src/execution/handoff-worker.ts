@@ -138,7 +138,7 @@ function outgoingSeat(db: DatabaseSync, tx: TransactionReader, current: Occupant
     rows: [...unsent?.rows ?? [], ...revokeAuthority(db, tx, role, occupancyGeneration, !retiringWorker)] } };
 }
 
-export function placementCommands(db: DatabaseSync, services: PlacementServices) {
+export function placementCommands(db: DatabaseSync, services: PlacementServices, archiveClose = false) {
   const now = services.now ?? Date.now;
   return occupancyHandlers({ ...services,
     prepare(tx, target) {
@@ -187,7 +187,7 @@ export function placementCommands(db: DatabaseSync, services: PlacementServices)
       return { settings, changes, input };
     },
     outgoing: (tx, current, commandId, retiringWorker) => outgoingSeat(db, tx, current, commandId, retiringWorker),
-  });
+  }, archiveClose);
 }
 
 function retireInputs(db: DatabaseSync, tx: WriteTransaction, attempt: RoundAttempt, intent: MailIntent) {
@@ -334,13 +334,11 @@ export function placementWorker(db: DatabaseSync, commit: Commit, release: (seat
       tx.apply(published.changes);
       const summary = readSummary(tx, role);
       if (summary?.summary.handoffId === id) tx.apply({ deletes: [{ ref: summaryRef(role), expectedVersion: summary.version }] });
-      // A legacy Worker retirement answered with its archive in the command itself. Every other handoff command
-      // was only accepted, and its receipt now becomes the terminal.
-      if (latest.operation !== 'retireWorker') closeReceipt(tx, latest, stored => {
+      if (!latest.archive && latest.operation !== 'retireWorker') closeReceipt(tx, latest, stored => {
         if (!('result' in stored)) throw new Error('Handoff command did not commit');
         return { ...stored, status: 'applied', commitSequence: tx.commitSequence, result: published.result };
       });
-      if (latest.operation === 'retireWorker') clearRetiredWorkerWakes(db, tx, role);
+      if (latest.archive || latest.operation === 'retireWorker') clearRetiredWorkerWakes(db, tx, role);
       else refreshWake(db, tx, role);
       return published.result;
     });
@@ -456,6 +454,12 @@ export function placementExecution(db: DatabaseSync, writer: TransactionPort, co
   async function perform(handler: CommandHandler, command: WireCommandEnvelope, caller: AuthenticatedCaller): Promise<Receipt> {
     const receipt = execute(writer, command, caller, handler);
     if ('error' in receipt) return receipt;
+    if ((command.method === 'organization.archive' || command.method === 'organization.update') && receipt.actionId) {
+      const pending = db.prepare(`SELECT id FROM current_rows WHERE domain='occupancy.handoff'
+        AND commit_sequence=? AND value_json ->> '$.commandId'=? ORDER BY id`).all(receipt.commitSequence, command.commandId);
+      await Promise.all(pending.map(({ id }) => worker.resume(String(id)).catch(error => console.error('Occupancy handoff', id, error))));
+      return receipt;
+    }
     const id = receipt.actionId ?? receipt.result.handoffId;
     // A summary handoff answers with its ID at once. A closed handoff already has its terminal receipt.
     if (typeof id !== 'string' || command.method === 'occupancy.start' || !open.get(id)) return receipt;
@@ -473,6 +477,6 @@ export function placementExecution(db: DatabaseSync, writer: TransactionPort, co
   const commands = placementCommands(db, services);
   for (const [method, handler] of Object.entries(commands))
     handlers.set(method, (command, caller) => perform(handler, command, caller));
-  placementRunners.set(handlers, { closeHandler: commands['occupancy.close'], perform });
+  placementRunners.set(handlers, { closeHandler: placementCommands(db, services, true)['occupancy.close'], perform });
   return { handlers, pending: worker.pending, resume: worker.resume, advance: summaries.advance };
 }

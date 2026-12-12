@@ -57,6 +57,8 @@ flowchart TB
 | 岗位 Role | 新增 `orgId`（可空）、`kind`（可空，模板给的种类标签，引擎不校验取值，同节点的 `kind`）、`nodeId`（可空，放在同一组织的哪一层；引擎只校验同组织、未归档）；岗位设置新增 `defaultHelperRoleId`（派临时 Worker 不指定底板时用它）和 `terminal`（是否末端，建时可给，老板可改）。删 `presetId`、`presetVersion`、`presetRoleKey`。 |
 | 链接 Relation | 新增 `orgId`（可空）；`kind` 仍是任意字符串，引擎不解释。 |
 
+归档组织或节点时，同一次提交连带归档全部下级节点和岗位，逐个记录版本和变更事件。组织按 `orgId` 收齐成员，节点沿 `parentId` 和岗位的 `nodeId` 向下查找，不按执行范围或链接推断归属。恢复时先恢复上级。
+
 新公开操作 `organization.apply`：一次提交一组「建组织、建节点、建岗位、连链接、设默认帮手」步骤（建节点可带 `parent`；建岗位可带 `kind`、`node`、`terminal`；节点和岗位的编号由请求号和局部键派生，同一组织里多次用同一局部键不会撞号；设默认帮手 `{ op: "helper", role, helper }` 改已有岗位设置里的 `defaultHelperRoleId`，两者须是本世界岗位），步骤之间用局部键互相引用，返回局部键到稳定地址的对照；全部成功或零写入；同一请求号重放得到原结果。调用者是插件时，组织的 `plugin` 记为该插件；老板和 Agent 也能调用（`plugin` 为空）。建在某个组织节点里的新岗位、新节点（`organization.create` 带 `orgId`）归入该组织。
 
 派临时 Worker 不指定底板时，用发起岗位的 `defaultHelperRoleId`；没有就返回原有的参数错误。删除 `assignment-commands.ts` 写死的 `'worker'`。
