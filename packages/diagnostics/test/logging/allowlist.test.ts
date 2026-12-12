@@ -30,6 +30,7 @@ it('keeps paths, message bodies and secrets out of logs, traces and the diagnost
       params: { body, path: home + '/Clients/Acme' } };
     diagnostics.op(request);
     diagnostics.op({ ...request, commandId: home + '/not-an-id' });
+    diagnostics.op({ ...request, method: 'tools.call', toolName: home + '/Clients/Acme', pluginId: secret, roleId: body });
     diagnostics.fault(error, { commandId: 'cmd-1', segment: 'engine.command' });
     diagnostics.span('engine.command', { commandId: 'cmd-1', correlationId: secret }).end('received');
     await diagnostics.flush();

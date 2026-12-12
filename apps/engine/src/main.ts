@@ -63,7 +63,7 @@ import { type Start, privateMethod, privateWriterGroup } from './runtime/writer-
 import { PLUGIN_RELOAD_METHOD } from './runtime/world-runtime.js';
 import { worldPluginRuntime } from './runtime/plugins.js';
 import { defaultPreinstalledPluginsDir, startEngine, type EngineAssembly } from './server.js';
-import { fault } from '@rawdesk/diagnostics/log';
+import { diagnosticsFor, fault } from '@rawdesk/diagnostics/log';
 
 const entry = new URL(import.meta.url);
 const binding = workerData?.worldBinding ? await worldBinding(workerData.worldBinding) : workerData;
@@ -96,7 +96,7 @@ async function worldWriter(options: Start, world: WorldAddress) {
     userDir: join(root, 'plugins'),
   });
   await pluginHost.ready;
-  const plugins = worldPluginRuntime({ db, world, pluginHost });
+  const plugins = worldPluginRuntime({ db, world, pluginHost, diagnostics: diagnosticsFor(root) });
   const { constraints } = plugins;
   const mail = mailHandlers(world, dirname(binding.path), creatorAgent(root), plugins.callerPlugin, constraints);
   const idle = new Map<string, IdleRound>();

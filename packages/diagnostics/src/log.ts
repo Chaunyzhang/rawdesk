@@ -13,6 +13,9 @@ export interface Identity { component: Component; build: string; launchId: strin
 
 export interface OpFields {
   method: string;
+  toolName?: string | undefined;
+  pluginId?: string | undefined;
+  roleId?: string | undefined;
   commandId?: string | undefined;
   kind: 'command' | 'query' | 'subscription' | 'internal';
   result: string;
@@ -103,7 +106,7 @@ export function createDiagnostics(options: DiagnosticsOptions): Diagnostics {
     identity: { component, build, launchId },
     root,
     retention: budget,
-    op({ method, commandId, kind, result, durationMs, segment, correlationId, callId, attemptId }) {
+    op({ method, commandId, kind, result, durationMs, segment, correlationId, callId, attemptId, toolName, pluginId, roleId }) {
       const failed = /^[A-Z][A-Z_]+$/.test(result) && !['OK'].includes(result);
       observe(method, durationMs, failed);
       let priority: Priority = 'high';
@@ -113,7 +116,8 @@ export function createDiagnostics(options: DiagnosticsOptions): Diagnostics {
         priority = 'low';
         sampled = FAST_READ_SAMPLE;
       }
-      line(ops, { kind: 'op', method, commandId, correlationId, callId, attemptId, result, durationMs, segment, type: kind,
+      line(ops, { kind: 'op', method, commandId, correlationId, callId, attemptId, toolName, pluginId, roleId,
+        result, durationMs, segment, type: kind,
         ...(sampled && { readings: { sampled } }) }, priority);
     },
     fault(error, context = {}) {
