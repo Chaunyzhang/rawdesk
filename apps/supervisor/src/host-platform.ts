@@ -1,6 +1,9 @@
 import { fork, spawn, type SpawnOptions } from 'node:child_process';
 import type { ProcessIdentity } from '@rawdesk/contracts/tree';
 import { sameProcess } from '@rawdesk/process-platform/process-identity';
+import { basename, dirname } from 'node:path';
+import { collectChildExit } from '@rawdesk/diagnostics/crash';
+import { processDiagnostics } from '@rawdesk/diagnostics/log';
 
 export function hostSystemEnvironment(platform: NodeJS.Platform = process.platform, inherited = process.env): NodeJS.ProcessEnv {
   const names = platform === 'win32'
@@ -15,10 +18,21 @@ export function hostSystemEnvironment(platform: NodeJS.Platform = process.platfo
 }
 
 export function forkDriverHost(file: string, args: string[], environment: NodeJS.ProcessEnv, cwd?: string) {
-  const options: SpawnOptions = { cwd, env: { ...hostSystemEnvironment(), ...environment }, detached: true,
+  // The host writes its own diagnostics under the same instance root; the
+  // supervisor collects its exit if it dies without being asked to.
+  const diagnostics = processDiagnostics();
+  const build = basename(cwd ?? dirname(dirname(file)));
+  const options: SpawnOptions = { cwd, env: { ...hostSystemEnvironment(), ...environment,
+    ...(diagnostics && { RAWDESK_DIAGNOSTICS_ROOT: diagnostics.root, RAWDESK_BUILD: build }) }, detached: true,
     stdio: ['ignore', 'inherit', 'inherit', 'ipc'] };
-  if (process.platform === 'win32') return spawn(process.execPath, [file, ...args], { ...options, windowsHide: true });
-  return fork(file, args, { ...options, execArgv: [] });
+  const child = process.platform === 'win32' ? spawn(process.execPath, [file, ...args], { ...options, windowsHide: true })
+    : fork(file, args, { ...options, execArgv: [] });
+  if (diagnostics) child.once('exit', (code, signal) => {
+    const crashId = collectChildExit(diagnostics.root, { component: 'driver-host', pid: child.pid, build, exitCode: code, signal,
+      collectedBy: 'supervisor', expected: child.killed });
+    if (crashId) diagnostics.note({ kind: 'crash', segment: 'driver-host-exit', code: signal ?? 'exit-' + code, reason: crashId });
+  });
+  return child;
 }
 
 export function directVendorProcess(processes: ReadonlyMap<number, ProcessIdentity>, proxy: ProcessIdentity,

@@ -63,6 +63,7 @@ import { type Start, privateMethod, privateWriterGroup } from './runtime/writer-
 import { PLUGIN_RELOAD_METHOD } from './runtime/world-runtime.js';
 import { worldPluginRuntime } from './runtime/plugins.js';
 import { defaultPreinstalledPluginsDir, startEngine, type EngineAssembly } from './server.js';
+import { diagnosticsFor, fault } from '@rawdesk/diagnostics/log';
 
 const entry = new URL(import.meta.url);
 const binding = workerData?.worldBinding ? await worldBinding(workerData.worldBinding) : workerData;
@@ -95,7 +96,7 @@ async function worldWriter(options: Start, world: WorldAddress) {
     userDir: join(root, 'plugins'),
   });
   await pluginHost.ready;
-  const plugins = worldPluginRuntime({ db, world, pluginHost });
+  const plugins = worldPluginRuntime({ db, world, pluginHost, diagnostics: diagnosticsFor(root) });
   const { constraints } = plugins;
   const mail = mailHandlers(world, dirname(binding.path), creatorAgent(root), plugins.callerPlugin, constraints);
   const idle = new Map<string, IdleRound>();
@@ -133,7 +134,7 @@ async function worldWriter(options: Start, world: WorldAddress) {
     const before = watermark(db);
     const failed = repairArchivedOrganizations(commit, actor, placement.handlers);
     repairPending = failed?.error.code === 'WRITE_CONFLICT';
-    if (failed) console.error('Organization archive repair', world.worldId, failed.error);
+    if (failed) fault(failed.error, { segment: 'archive-repair', commandId: failed.commandId });
     if (watermark(db) === before) return false;
     committed.postMessage(watermark(db));
     return true;
@@ -149,7 +150,7 @@ async function worldWriter(options: Start, world: WorldAddress) {
   const settled = committedRows(db, world);
   const stopKeepAwake = startKeepAwake({ assertion: caffeinate(),
     check: () => state.active && !state.closing && !state.relinquished && keepAwakeStatus(db, settled, Date.now(), keepAwakeSupported).holding,
-    report: error => console.error('Keep awake', world.worldId, error) });
+    report: error => fault(error, { segment: 'keep-awake' }) });
   const recover = peerMail.recover(() => {
     repairArchive();
     mailWork.recover();

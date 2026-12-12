@@ -1286,6 +1286,10 @@ pub struct DeviceChanged {
 
     pub event_id: String,
 
+    /// Shape version of data for this kind. Absent on rows written before versions and read as 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event_version: Option<i64>,
+
     pub kind: DeviceChangedKind,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1295,6 +1299,9 @@ pub struct DeviceChanged {
     pub record_id: Option<String>,
 
     pub target: TargetAddress,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub times: Option<EventTimes>,
 }
 
 /// Omitted capacity and login observations are unavailable. An unknown connectivity
@@ -1343,6 +1350,32 @@ pub enum DeviceChangedKind {
     DevicesChanged,
 }
 
+/// The three times an observed fact has. A time nobody measured is unknown and is never
+/// filled from another clock.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventTimes {
+    pub committed_at_ms: KnownTime,
+
+    pub host_received_at_ms: KnownTime,
+
+    pub vendor_at_ms: KnownTime,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum KnownTime {
+    Enum(KnownTimeEnum),
+
+    Integer(i64),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KnownTimeEnum {
+    Unknown,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeliveryChanged {
@@ -1360,6 +1393,10 @@ pub struct DeliveryChanged {
 
     pub event_id: String,
 
+    /// Shape version of data for this kind. Absent on rows written before versions and read as 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event_version: Option<i64>,
+
     pub kind: DeliveryChangedKind,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1369,6 +1406,9 @@ pub struct DeliveryChanged {
     pub record_id: Option<String>,
 
     pub target: TargetAddress,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub times: Option<EventTimes>,
 }
 
 /// The sender commit, target commit, contiguous acknowledgement, attachment availability and

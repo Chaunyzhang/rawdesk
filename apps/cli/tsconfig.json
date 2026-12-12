@@ -17,6 +17,9 @@
       "path": "../../packages/device-transport"
     },
     {
+      "path": "../../packages/diagnostics"
+    },
+    {
       "path": "../../packages/process-platform"
     },
     {

@@ -5,7 +5,6 @@ import { isDeepStrictEqual as same } from 'node:util';
 import type { InstanceAddress, Receipt, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { BuildRef, ExecutionState, UpdateStatus, UpdateTicket, WriterIdentity } from '@rawdesk/contracts/update';
 import { getValidator } from '@rawdesk/contracts/update/validate';
-import { localLog } from '@rawdesk/diagnostics/local-log';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { launchActivatedDesktop, selectedDirectory, versionDirectory } from './launcher.js';
 import {
@@ -13,6 +12,7 @@ import {
   saveJournal, selectWriter, updateStatus,
   type Attempt, type Journal as RuntimeJournal, type RuntimePorts, type UpdateRecord,
 } from './select.js';
+import { fault, note } from '@rawdesk/diagnostics/log';
 
 const validRequest = getValidator();
 type Caller = { source: InstanceAddress; principal: string; subjectId: string; sourceGeneration: number };
@@ -89,7 +89,7 @@ export class RuntimeSupervisor {
     for (const item of journal.rejected ?? []) {
       if (item.delivered) continue;
       try { await this.ports.notifyFailure(item.observation, item.initiatingRoleId); }
-      catch (error) { console.error('Preparation failure notification', item.observation.updateId, error); continue; }
+      catch (error) { fault(error, { segment: 'preparation-failure-notification', callId: item.observation.updateId }); continue; }
       item.delivered = true;
       await saveJournal(this.root, journal, this.options);
     }
@@ -299,14 +299,15 @@ export class RuntimeSupervisor {
         if (writer) { (command.failedEventWriters ??= []).push(writerLaunch(writer)); changed = true; }
         const failure = error as ReturnType<typeof localFailure> | undefined;
         const attempted = writer ?? original;
-        localLog(this.root, attempted.build.buildId, 'supervisor', attempted.engineLaunchId)({
-          commandId, result: failure?.error?.code ?? 'EFFECT_UNKNOWN', durationMs: performance.now() - started,
-        });
+        fault(error, { code: failure?.error?.code ?? 'EFFECT_UNKNOWN', commandId, callId: attempted.engineLaunchId,
+          segment: 'rollback-event', method: 'runtime.rollback' });
+        note({ kind: 'op', method: 'runtime.rollback', commandId, result: failure?.error?.code ?? 'EFFECT_UNKNOWN',
+          durationMs: performance.now() - started, type: 'internal' });
       }
     }
     if (changed) {
       try { await saveJournal(this.root, journal, this.options); }
-      catch (error) { console.error('Rollback event receipt could not be saved', error); }
+      catch (error) { fault(error, { segment: 'rollback-receipt', category: 'disk' }); }
     }
   }
 

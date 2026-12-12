@@ -939,11 +939,30 @@ export type ActivityEvent = {
     commitSequence: number;
     data:           { [key: string]: unknown };
     eventId:        string;
-    kind:           string;
-    ordinal?:       number;
-    recordId?:      string;
-    target:         TargetAddress;
+    /**
+     * Shape version of data for this kind. Absent on rows written before versions and read as 1.
+     */
+    eventVersion?: number;
+    kind:          string;
+    ordinal?:      number;
+    recordId?:     string;
+    target:        TargetAddress;
+    times?:        EventTimes;
 }
+
+/**
+ * The three times an observed fact has. A time nobody measured is unknown and is never
+ * filled from another clock.
+ */
+export type EventTimes = {
+    committedAtMs:    KnownTime;
+    hostReceivedAtMs: KnownTime;
+    vendorAtMs:       KnownTime;
+}
+
+export type KnownTime = KnownTimeEnum | number;
+
+export type KnownTimeEnum = "unknown";
 
 export type ActivityUpdate = {
     caughtUp: boolean;

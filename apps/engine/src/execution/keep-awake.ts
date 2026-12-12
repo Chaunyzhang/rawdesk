@@ -7,6 +7,7 @@ import type { TransactionReader } from '@rawdesk/command-runtime/ports';
 import type { KeepAwakeSettings, KeepAwakeStatus } from '@rawdesk/contracts/collaboration';
 import { hasRole } from '@rawdesk/organization/workers';
 import { scheduledWakeWork } from './triggers.js';
+import { fault } from '@rawdesk/diagnostics/log';
 
 // A schedule due this soon keeps the computer awake, so the wake is not missed while the computer sleeps.
 export const keepAwakeLeadMs = 5 * 60_000;
@@ -95,7 +96,7 @@ export function caffeinate(pid = process.pid, run: typeof spawn = spawn): SleepA
       if (child) return;
       const started = run('/usr/bin/caffeinate', ['-i', '-w', String(pid)], { stdio: 'ignore' });
       const clear = () => { if (child === started) child = undefined; };
-      started.once('error', error => { clear(); console.error('Keep awake', error); });
+      started.once('error', error => { clear(); fault(error, { segment: 'keep-awake' }); });
       started.once('exit', clear);
       started.unref();
       child = started;

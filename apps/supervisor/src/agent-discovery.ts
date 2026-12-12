@@ -12,6 +12,7 @@ import { loginObservationFor, prepareAgentEnvironment, type LoginObservationCapa
 import * as accountProbe from './account-probe.js';
 import * as driverDeclarationMod from './driver-declaration.js';
 import { hostSystemEnvironment } from './host-platform.js';
+import { fault } from '@rawdesk/diagnostics/log';
 
 type Driver = keyof typeof names;
 export type SearchLocation = { platform: NodeJS.Platform; home: string; arch?: string; env: NodeJS.ProcessEnv };
@@ -100,7 +101,7 @@ export async function discoverAgents(root: string, versionRoot: string, executio
     let environmentError = false;
     const prepared = await prepareAgentEnvironment(driverId, configDir, location.home, root, location.platform).catch(error => {
       environmentError = true;
-      console.error('Agent environment', driverId, error);
+      fault(error, { segment: 'agent-environment', callId: driverId, category: 'vendor' });
       return undefined;
     });
     const env = { ...hostSystemEnvironment(location.platform, location.env), HOME: location.home,
@@ -128,7 +129,7 @@ export async function discoverAgents(root: string, versionRoot: string, executio
     } else {
       const reading = environmentError ? undefined : await accountProbe.installedAccountStatus(root, versionRoot, { driverId, configDir, executable, accountRef: configRef }, signal, location.home)
         .catch(error => {
-          if (!signal.aborted) console.error('Agent account status', driverId, error);
+          if (!signal.aborted) fault(error, { segment: 'agent-account-status', callId: driverId, category: 'login' });
           return undefined;
         });
       if (signal.aborted) return;

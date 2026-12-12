@@ -8,7 +8,7 @@ export function markHostOpen(message: { method?: string; checkpoint?: string; op
   const at = controlClockMs();
   const timing = deliveryTiming(dirname(dirname(dirname(message.checkpoint))));
   const round = message.open.permit?.binding?.round;
-  if (!timing || !round?.role) return;
+  if (!round?.role) return;
   timing(round.role.worldId, message.open.inputs.flatMap(input => input && typeof input === 'object' && 'messageId' in input ? [input.messageId] : []),
     'hostReceived', at, round.attemptId);
 }

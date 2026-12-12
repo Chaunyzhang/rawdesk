@@ -47,6 +47,9 @@ importers:
       '@rawdesk/device-transport':
         specifier: workspace:*
         version: link:../../packages/device-transport
+      '@rawdesk/diagnostics':
+        specifier: workspace:*
+        version: link:../../packages/diagnostics
       '@rawdesk/process-platform':
         specifier: workspace:*
         version: link:../../packages/process-platform
@@ -204,6 +207,9 @@ importers:
       '@rawdesk/conversations':
         specifier: workspace:*
         version: link:../domains/conversations
+      '@rawdesk/diagnostics':
+        specifier: workspace:*
+        version: link:../diagnostics
       '@rawdesk/extensions':
         specifier: workspace:*
         version: link:../domains/extensions
@@ -319,6 +325,9 @@ importers:
       '@rawdesk/contracts':
         specifier: workspace:*
         version: link:../../contracts
+      '@rawdesk/diagnostics':
+        specifier: workspace:*
+        version: link:../../diagnostics
 
   packages/domains/wakeups:
     dependencies:
@@ -385,6 +394,9 @@ importers:
       '@rawdesk/conversations':
         specifier: workspace:*
         version: link:../domains/conversations
+      '@rawdesk/diagnostics':
+        specifier: workspace:*
+        version: link:../diagnostics
       '@rawdesk/process-platform':
         specifier: workspace:*
         version: link:../process-platform

@@ -160,6 +160,9 @@ if (wrapper) {
   if (ownerCommand) {
     const { runOwnerCli } = await import('./owner.js');
     process.exitCode = await presentOwner(() => runOwnerCli(process.argv.slice(2), checkInstance), process.argv.includes('--json'));
+  } else if (runtimeArgs.positionals[0] === 'diagnostics') {
+    const { runDiagnosticsCli } = await import('./diagnostics.js');
+    process.exitCode = await runDiagnosticsCli(process.argv.slice(2));
   } else if (pairingCommand(runtimeArgs.positionals[0], runtimeArgs.positionals[1])) {
     await runPairingCli(process.argv.slice(2));
   } else if (runtimeMethod) {

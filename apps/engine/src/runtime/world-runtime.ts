@@ -22,6 +22,15 @@ import { defaultPreinstalledPluginsDir, type EngineAssembly, type EngineStart } 
 
 export const PLUGIN_RELOAD_METHOD = '__plugins.reload';
 
+export function toolCallFields(host: ReturnType<typeof createPluginHost>, request: WireCommandEnvelope, receipt?: Receipt) {
+  const toolName = request.params?.name;
+  if (typeof toolName !== 'string') return {};
+  const pluginId = receipt && 'result' in receipt ? receipt.result.pluginId : request.params.pluginId;
+  if (typeof pluginId === 'string') return { toolName, pluginId };
+  const matches = host.listTools().filter(tool => tool.name === toolName);
+  return { toolName, pluginId: matches.length === 1 ? matches[0]!.pluginId : undefined };
+}
+
 export function pluginErrorReceipt(commandId: string, reason: unknown): FailedReceipt {
   if (reason instanceof PluginRegistryError) {
     const retry = reason.code === 'WRITE_CONFLICT' ? 'reconcileFirst'
@@ -349,6 +358,7 @@ export function openWorlds(options: EngineStart, assembly: EngineAssembly, defau
   return {
     read,
     write,
+    toolFields: (request: WireCommandEnvelope, receipt?: Receipt) => toolCallFields(pluginHost, request, receipt),
     readers: {
       'organization.read': readInstance,
       'runtime.status': readInstance,

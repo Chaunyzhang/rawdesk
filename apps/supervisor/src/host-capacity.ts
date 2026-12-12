@@ -14,6 +14,7 @@ import { localFailure } from '@rawdesk/device-transport/local';
 import { hostSystemEnvironment } from './host-platform.js';
 import { inventoryKey, processIsLive, publishRecord, readLaunch, readRecord, recordedIdentity } from './inventory.js';
 import * as probeProcess from './probe-process.js';
+import { fault } from '@rawdesk/diagnostics/log';
 
 type Sample = ProcessIdentity & { rssBytes: number | null; threads?: number | null; fileDescriptors?: number | null };
 
@@ -104,7 +105,7 @@ export function holderCapacity(instanceRoot: string, versionRoot: string,
         const sessions = await readHostCapacity(file, build);
         if (sessions !== undefined) return { sessions, cohort: JSON.stringify(build) };
       } catch (error) {
-        console.error('Host capacity measurement unavailable', driverId, String(error));
+        fault(error, { segment: 'host-capacity', callId: driverId });
       }
     },
     async measure(request: HostRequest) {

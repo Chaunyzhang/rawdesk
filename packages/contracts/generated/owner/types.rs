@@ -687,6 +687,11 @@ pub struct OwnerChangeReceipt {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OwnerAudit {
+    /// When the audit was written, in Unix milliseconds. Rows written before this field read as
+    /// unknown time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at_ms: Option<i64>,
+
     pub audit_id: String,
 
     pub authorization_version: i64,
@@ -704,6 +709,11 @@ pub struct OwnerAudit {
     pub operation: String,
 
     pub result: ResultEnum,
+
+    /// The version of the target or rule set the command was checked against, when the command
+    /// named one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule_version: Option<i64>,
 
     pub subject_id: String,
 

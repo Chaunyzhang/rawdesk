@@ -489,7 +489,9 @@
         "operation": {"type": "string", "minLength": 1},
         "targetRef": {"type": "string", "minLength": 1},
         "authorizationVersion": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
-        "result": {"type": "string", "enum": ["applied", "denied"]}
+        "result": {"type": "string", "enum": ["applied", "denied"]},
+        "atMs": {"description": "When the audit was written, in Unix milliseconds. Rows written before this field read as unknown time.", "type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "ruleVersion": {"description": "The version of the target or rule set the command was checked against, when the command named one.", "type": "integer", "minimum": 0, "maximum": 9007199254740991}
       },
       "required": [
         "auditId",

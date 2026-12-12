@@ -28,6 +28,10 @@ import { peerArtifactRoutes, withArtifactRoutes } from './peer-artifacts.js';
 import { peerMailRoutes } from './peer-mail.js';
 import { peerDeliveryRoutes } from './peer-delivery.js';
 import { workspaceFilesHost } from './workspace-files.js';
+import { statfs } from 'node:fs/promises';
+import { installCrashCapture } from '@rawdesk/diagnostics/crash';
+import { fault } from '@rawdesk/diagnostics/log';
+import { startMetrics } from '@rawdesk/diagnostics/metrics';
 
 const { values } = parseArgs({ options: { instance: { type: 'string' } } });
 const instanceId = values.instance;
@@ -64,6 +68,11 @@ const supervisor = await startSupervisor(endpoint, versionRoot, runtimeReady.pro
     }) };
 });
 pair = supervisor.pairing;
+installCrashCapture(supervisor.diagnostics, { interfaceVersion: 'protocol-1' });
+startMetrics(supervisor.diagnostics, { gauges: {
+  disk: async () => { const fs = await statfs(instanceRoot); return { freeBytes: fs.bavail * fs.bsize, totalBytes: fs.blocks * fs.bsize }; },
+  diagnostics: () => { const last = supervisor.diagnostics.retention.last; return last && { bytes: last.totalBytes, limitBytes: last.limitBytes }; },
+} });
 peerRounds.start();
 await runInstanceMode(supervisor.config, startWorld, () => supervisor.exited);
 await peerRounds.close();
@@ -90,7 +99,7 @@ async function startWorld() {
   const resolvingSeats = new Set<WorkerSeat>();
   const gitTools = await resolveGitTools();
   const worktrees = createWorktreeHolder(instanceRoot, local, gitTools, resolveWorkspace);
-  const onError = (error: unknown) => console.error('Runtime handoff', error);
+  const onError = (error: unknown) => fault(error, { segment: 'runtime-handoff' });
   const stopping = () => stoppingDevelopment;
   const control = startEngineControl(endpoint, versionRoot, key, supervisor);
   const { writerCall } = control;

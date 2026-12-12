@@ -25,6 +25,7 @@ import type { Start } from '../runtime/writer-config.js';
 import { explicitProfile, refreshExecutionConfig, registeredLogin, selectLocalLogin, windowsForAccount, type ExecutionConfig } from './account-config.js';
 import { listedModelTable, loginModelFacts } from './agent-models.js';
 import { placementExecution, supervisorPlacementRelease } from './handoff-worker.js';
+import { fault } from '@rawdesk/diagnostics/log';
 
 export function worldPlacement({ db, writer, commit, options, peer, closeWorker, committed, schedule, toolDescriptions, liveControls, idle, profilesChanged, now }: {
   profilesChanged(): void; db: DatabaseSync; writer: TransactionPort; commit: Commit; options: Start; peer?: PeerExecutionPort; closeWorker: CommandHandler;
@@ -188,7 +189,7 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
     const before = watermark(db);
     const next = placement.advance(nowMs);
     if (watermark(db) !== before) committed.postMessage(watermark(db));
-    for (const id of placement.pending()) void placement.resume(id).then(changed, error => console.error('Occupancy handoff', id, error));
+    for (const id of placement.pending()) void placement.resume(id).then(changed, error => fault(error, { segment: 'occupancy-handoff', callId: id }));
     return next;
   } };
 }

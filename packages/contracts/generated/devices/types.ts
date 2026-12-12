@@ -825,10 +825,15 @@ export type DeviceChanged = {
     commitSequence: number;
     data:           DataClass;
     eventId:        string;
-    kind:           DeviceChangedKind;
-    ordinal?:       number;
-    recordId?:      string;
-    target:         TargetAddress;
+    /**
+     * Shape version of data for this kind. Absent on rows written before versions and read as 1.
+     */
+    eventVersion?: number;
+    kind:          DeviceChangedKind;
+    ordinal?:      number;
+    recordId?:     string;
+    target:        TargetAddress;
+    times?:        EventTimes;
 }
 
 /**
@@ -853,6 +858,20 @@ export type DataClass = {
 
 export type DeviceChangedKind = "devices.changed";
 
+/**
+ * The three times an observed fact has. A time nobody measured is unknown and is never
+ * filled from another clock.
+ */
+export type EventTimes = {
+    committedAtMs:    KnownTime;
+    hostReceivedAtMs: KnownTime;
+    vendorAtMs:       KnownTime;
+}
+
+export type KnownTime = KnownTimeEnum | number;
+
+export type KnownTimeEnum = "unknown";
+
 export type DeliveryChanged = {
     causeId?:       string;
     causeKind?:     MessageCauseKind;
@@ -860,10 +879,15 @@ export type DeliveryChanged = {
     commitSequence: number;
     data:           PeerDeliveryEvidence;
     eventId:        string;
-    kind:           DeliveryChangedKind;
-    ordinal?:       number;
-    recordId?:      string;
-    target:         TargetAddress;
+    /**
+     * Shape version of data for this kind. Absent on rows written before versions and read as 1.
+     */
+    eventVersion?: number;
+    kind:          DeliveryChangedKind;
+    ordinal?:      number;
+    recordId?:     string;
+    target:        TargetAddress;
+    times?:        EventTimes;
 }
 
 /**

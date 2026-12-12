@@ -19,6 +19,7 @@ import {
   recordTreeControl, recordMailSend, takeHarnessMail, takeHarnessInterrupt, takeInterrupt, takeInterventionMail,
 } from './intervene.js';
 import type { MailIntent } from './wake.js';
+import { fault } from '@rawdesk/diagnostics/log';
 
 // A closed seat retains the previous attempt ID for history.
 export const heldAttempts = `SELECT attempt.id, attempt.value_json, holder.id AS roleId FROM current_rows holder
@@ -92,7 +93,7 @@ export function roundControls(deps: {
               commit('execution.unconfirmedPermission', tx => settleUnconfirmedAction(tx, actionId, '未能确认原权限答复是否送达。'));
               committed.postMessage(watermark(db));
             }
-            else console.error('Provider permission', round.attemptId, error);
+            else fault(error, { segment: 'provider-permission', attemptId: round.attemptId, category: 'vendor' });
           });
       }
     }
@@ -135,7 +136,7 @@ export function roundControls(deps: {
         }
       }
       const interrupt = driveInterrupt().catch(error => {
-        console.error('Interrupt', round.attemptId, error.message);
+        fault(error, { segment: 'interrupt', attemptId: round.attemptId });
         return undefined;
       });
       if (summary) return interrupt;
@@ -160,7 +161,7 @@ export function roundControls(deps: {
           }
         },
         async batch => { if (!state.closing) commit('execution.mailUnknown', tx => mailUnconfirmed(tx, batch.header.requestId)); }
-      ).catch(error => console.error('Round mail', round.attemptId, error.message));
+      ).catch(error => fault(error, { segment: 'round-mail', attemptId: round.attemptId }));
       return interrupt;
     }
     const control: LiveControl = { attemptId: round.attemptId, drive: driveControl, ...(remote && { remote, closePermissions: () => clearTimeout(expiry) }), permissions };

@@ -2,6 +2,26 @@ import { markHostOpen } from './open-timing.js';
 import { once } from 'node:events';
 import { queryInstalledAccount } from './account-probe.js';
 import { serveSharedHost } from './shared-host.js';
+import { randomUUID } from 'node:crypto';
+import { installCrashCapture } from '@rawdesk/diagnostics/crash';
+import { createDiagnostics, installDiagnostics } from '@rawdesk/diagnostics/log';
+import { startMetrics } from '@rawdesk/diagnostics/metrics';
+
+// Hosts the supervisor starts log under its instance root. The variables are
+// consumed here so vendor programs started below never inherit them.
+const diagnosticsRoot = process.env.RAWDESK_DIAGNOSTICS_ROOT;
+const build = process.env.RAWDESK_BUILD ?? 'unknown';
+delete process.env.RAWDESK_DIAGNOSTICS_ROOT;
+delete process.env.RAWDESK_BUILD;
+const serving = !['--session-environment', '--session-version', '--account-status', '--models'].includes(process.argv[2] ?? '');
+if (diagnosticsRoot && serving) {
+  const diagnostics = installDiagnostics(createDiagnostics({ root: diagnosticsRoot, component: 'driver-host', build,
+    launchId: process.argv[2] === '--shared-host' ? process.argv[3] ?? randomUUID() : randomUUID() }));
+  installCrashCapture(diagnostics, { interfaceVersion: 'driver-1' });
+  startMetrics(diagnostics);
+  diagnostics.note({ kind: 'process', segment: 'driver-host', result: 'started' });
+  process.once('exit', code => { diagnostics.note({ kind: 'process', segment: 'driver-host', result: 'exited', code: 'exit-' + code }); diagnostics.flushSync(); });
+}
 
 if (process.argv[2] === '--session-environment' || process.argv[2] === '--session-version') {
   const { printSessionDeclaration } = await import('./installed-runtime.js');

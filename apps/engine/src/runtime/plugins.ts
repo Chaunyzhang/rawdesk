@@ -1,15 +1,19 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { isDeepStrictEqual } from 'node:util';
 import { createWorldConstraintPort, orgSnapshotFromState } from '@rawdesk/command-runtime/constraint-port';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import type { Receipt, WireCommandEnvelope, WorldAddress } from '@rawdesk/contracts/base';
 import type { OrganizationObject, OrganizationRelation, PluginSource } from '@rawdesk/contracts/organization';
+import type { SessionToken } from '@rawdesk/contracts/work';
+import type { Diagnostics } from '@rawdesk/diagnostics/log';
 import type { createPluginHost } from '@rawdesk/extensions/host';
 import type { ApplyReceipt, OrgSnapshot } from '@rawdesk/extensions/plugin-api';
 import { PluginRegistryError } from '@rawdesk/extensions/registry';
+import { occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { readOrg } from '@rawdesk/organization/org';
 import { organizationObject, type OrganizationReader } from '@rawdesk/organization/relations';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
-import { pluginErrorReceipt } from './world-runtime.js';
+import { pluginErrorReceipt, toolCallFields } from './world-runtime.js';
 
 const ORG_SNAPSHOT_SQL = `
   SELECT domain, id FROM current_rows
@@ -56,8 +60,9 @@ export function worldPluginRuntime(deps: {
   db: DatabaseSync;
   world: WorldAddress;
   pluginHost: PluginHostInstance;
+  diagnostics?: Diagnostics | undefined;
 }) {
-  const { db, world, pluginHost } = deps;
+  const { db, world, pluginHost, diagnostics } = deps;
   const pluginCallers = new WeakMap<AuthenticatedCaller, PluginSource>();
   const dbReader: Pick<OrganizationReader, 'world' | 'readRow'> = {
     world,
@@ -77,8 +82,26 @@ export function worldPluginRuntime(deps: {
     return pluginCallers.get(caller);
   }
 
+  function activeAttemptId(session: SessionToken) {
+    try {
+      const { current, attempt } = occupancyOf(dbReader, session.role);
+      if (!attempt || attempt.terminalSourceId || !['starting', 'inRound', 'waitingOwner'].includes(attempt.state)) return;
+      const round = attempt.binding.round;
+      if (current?.attemptId === round.attemptId && current.sessionId === session.sessionId &&
+          current.occupancyGeneration === session.occupancyGeneration && round.sessionId === session.sessionId &&
+          round.occupancyGeneration === session.occupancyGeneration && isDeepStrictEqual(round.role, session.role) &&
+          isDeepStrictEqual(attempt.tree, session.tree)) return round.attemptId;
+    } catch (reason) {
+      diagnostics?.fault(reason, { method: 'tools.call', segment: 'tool.attempt' });
+    }
+  }
+
   function toolsCallHandler(applyHandler: WorldApplyHandler): WorldApplyHandler {
     return async (command, caller) => {
+      const start = performance.now();
+      const session = (caller as AuthenticatedCaller & { session?: SessionToken }).session;
+      const attemptId = session && diagnostics ? activeAttemptId(session) : undefined;
+      let receipt: Receipt;
       try {
         const params = command.params as { pluginId?: string; name: string; input?: unknown };
         const result = await pluginHost.callTool(params, {
@@ -114,10 +137,14 @@ export function worldPluginRuntime(deps: {
             return snapshot;
           },
         });
-        return { commandId: command.commandId, status: 'applied', commitSequence: watermark(db), result };
+        receipt = { commandId: command.commandId, status: 'applied', commitSequence: watermark(db), result };
       } catch (reason) {
-        return pluginErrorReceipt(command.commandId, reason);
+        receipt = pluginErrorReceipt(command.commandId, reason);
       }
+      if (caller.principal === 'role') diagnostics?.op({ method: command.method, commandId: command.commandId,
+        kind: 'command', result: 'error' in receipt ? receipt.error.code : receipt.status, durationMs: performance.now() - start,
+        roleId: session?.role.roleId, attemptId, ...toolCallFields(pluginHost, command, receipt) });
+      return receipt;
     };
   }
 

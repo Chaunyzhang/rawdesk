@@ -4,6 +4,14 @@ import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { controlClockMs } from './control-timing.js';
+import { diagnosticsFor } from './log.js';
+
+// Each message is followed through the trace store by a digest of world and message
+// id, so the same correlation id appears at every boundary without the id itself.
+export const messageCorrelation = (worldId: string, messageId: string) =>
+  createHash('sha256').update(JSON.stringify([worldId, messageId])).digest('hex').slice(0, 32);
+
+const traceFor = diagnosticsFor;
 
 type Mark = { worldId: string; messageIds: readonly string[]; stage: string; atMs: number; attemptId: string | undefined };
 type Queue = { pending: Mark[]; dropped: number; flushed: Promise<void> };
@@ -33,13 +41,19 @@ async function flush(file: string, queue: Queue) {
   queues.delete(file);
 }
 
-// File presence opts in. Each producer captures the clock inline. One asynchronous
-// appender per file and isolate coalesces marks while the business path continues.
+// Always on: every mark goes to the trace store, joined by command id when the
+// caller has one and by message correlation otherwise. The monotonic experiment
+// file stays opt-in by its presence, for the delivery-latency regressions.
 export function deliveryTiming(root: string) {
+  const trace = traceFor(root);
   const file = join(root, 'logs', 'delivery-timing.jsonl');
-  if (!existsSync(file)) return;
-  return (worldId: string, messageIds: readonly string[], stage: string, atMs = controlClockMs(), attemptId?: string) => {
+  const experiment = existsSync(file);
+  return (worldId: string, messageIds: readonly string[], stage: string, atMs = controlClockMs(), attemptId?: string, commandId?: string) => {
     if (!messageIds.length) return;
+    // Producers capture the monotonic clock inline; the trace store keeps wall time.
+    const wall = Date.now() - Math.max(0, controlClockMs() - atMs);
+    for (const id of messageIds) trace.mark(stage, { correlationId: messageCorrelation(worldId, id), commandId, attemptId }, wall);
+    if (!experiment) return;
     let queue = queues.get(file);
     if (!queue) {
       const next: Queue = { pending: [], dropped: 0, flushed: Promise.resolve() };
