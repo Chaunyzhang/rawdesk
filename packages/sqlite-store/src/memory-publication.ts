@@ -94,7 +94,8 @@ export function publishStagedMemory(ctx: PublishMemoryContext): void {
     } else if (ref.domain === 'owner-inbox.item') {
       const existed = ownerItemExistedBefore.get(ref.id) ?? false;
       const next = entry.next;
-      if (!existed && !stmts.hasEntry().get('ownerItem', world.worldId, ref.id)) {
+      if (next.value.questionState !== 'held' && (!existed || next.value.releasedSequence === commitSequence) &&
+          !stmts.hasEntry().get('ownerItem', world.worldId, ref.id)) {
         ownerItemCreates.push({ sortKey: canonTuple(world.worldId, ref.id), ref, value: next.value });
         continue;
       }

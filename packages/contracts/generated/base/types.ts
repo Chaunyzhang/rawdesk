@@ -679,28 +679,32 @@ export type ConversationOwnerItemEntryKind = "ownerItem";
  * Every scoped record carries an explicit world or node scope in this world.
  */
 export type ConversationOwnerItem = {
-    body:           string;
-    conversationId: string;
-    createdAtMs?:   number;
-    itemId:         string;
-    kind:           string;
-    materials?:     ConversationMaterialRequest[];
-    options?:       string[];
-    origin?:        ConversationMailboxRef;
-    receipt?:       ReceiptRef;
-    recipient?:     MessageAuthor;
-    recordId?:      string;
-    resolution?:    Resolution;
-    responses?:     ConversationItemResponse[];
-    scope:          ScopeKind;
-    scopeId?:       string;
-    sourceId:       string;
-    sourceRole:     RoleAddress;
-    status:         ConversationOwnerItemStatus;
-    updatedAtMs?:   number;
-    version?:       number;
-    visibility:     Visibility;
-    worldId:        string;
+    body:              string;
+    conversationId:    string;
+    createdAtMs?:      number;
+    itemId:            string;
+    kind:              string;
+    materials?:        ConversationMaterialRequest[];
+    options?:          string[];
+    origin?:           ConversationMailboxRef;
+    questionState?:    QuestionState;
+    receipt?:          ReceiptRef;
+    recipient?:        MessageAuthor;
+    recordId?:         string;
+    releasedSequence?: number;
+    resolution?:       Resolution;
+    responses?:        ConversationItemResponse[];
+    round?:            RoundRef;
+    scope:             ScopeKind;
+    scopeId?:          string;
+    sourceId:          string;
+    sourceRole:        RoleAddress;
+    status:            ConversationOwnerItemStatus;
+    updatedAtMs?:      number;
+    version?:          number;
+    visibility:        Visibility;
+    withdrawalReason?: string;
+    worldId:           string;
 }
 
 export type ConversationMaterialRequest = {
@@ -713,6 +717,8 @@ export type ConversationMailboxRef = {
     messageId:      string;
     role:           RoleAddress;
 }
+
+export type QuestionState = "held" | "pending" | "answered" | "withdrawn" | "skipped" | "stopped";
 
 export type Resolution = "answered" | "withdrawn";
 
@@ -819,7 +825,9 @@ export type ValueClass = {
     materials?:        ConversationMaterialRequest[];
     options?:          string[];
     origin?:           ConversationMailboxRef;
+    questionState?:    QuestionState;
     recipient?:        MessageAuthor;
+    releasedSequence?: number;
     resolution?:       Resolution;
     responses?:        ConversationItemResponse[];
     sourceRole?:       RoleAddress;
@@ -827,6 +835,7 @@ export type ValueClass = {
     updatedAtMs?:      number;
     version?:          number;
     visibility?:       Visibility;
+    withdrawalReason?: string;
 }
 
 export type SnapshotPosition = {

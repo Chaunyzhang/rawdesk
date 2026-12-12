@@ -791,6 +791,9 @@ pub struct InboxItem {
     pub permission_request: Option<PermissionRequestRef>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub question_state: Option<QuestionState>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub receipt: Option<ReceiptRef>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -800,10 +803,16 @@ pub struct InboxItem {
     pub record_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub released_sequence: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub resolution: Option<Resolution>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub responses: Option<Vec<ItemResponse>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round: Option<RoundRef>,
 
     pub scope: ScopeKind,
 
@@ -827,6 +836,9 @@ pub struct InboxItem {
     pub version: Option<i64>,
 
     pub visibility: Visibility,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub withdrawal_reason: Option<String>,
 
     pub world_id: String,
 }
@@ -965,6 +977,22 @@ pub struct RoundRef {
     pub round_id: String,
 
     pub session_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestionState {
+    Answered,
+
+    Held,
+
+    Pending,
+
+    Skipped,
+
+    Stopped,
+
+    Withdrawn,
 }
 
 /// The original command receipt on this world writer.

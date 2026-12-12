@@ -6,6 +6,7 @@ import { afterAll, expect, it, onTestFinished } from 'vitest';
 import { createBudgetPort } from '@rawdesk/command-runtime/admit-round';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
+import { inboxHandlers } from '@rawdesk/command-runtime/inbox-commands';
 import type { AuthenticatedCaller, RowRef, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import type { RoleAddress } from '@rawdesk/contracts/base';
 import type { RoundRef } from '@rawdesk/contracts/driver';
@@ -147,8 +148,32 @@ function fixture() {
       messageIds: batch.messageIds, vendorRequestId: batch.promptId, evidenceRef: 'intervention-echo',
     }));
   }
-  return { read, messages, deliveryStatus, sendMail, startPm, workerReply, prepare, open, finish, consumeIntervention };
+  const session = (round: RoundRef) => ({ ...asRole(round.role), session: { role: round.role, tree: treeFor(round) } });
+  function card(round: RoundRef) {
+    const inbox = inboxHandlers({ trustedOwner: caller => caller.principal === 'owner', canReadSource: () => true });
+    return execute(writer, { method: 'inbox.ask', target: round.role, protocolMajor: 1, commandId: 'question',
+      params: { itemId: 'choose', messageId: 'card', conversationId, body: '是否上线？',
+        recipient: { ...world, kind: 'owner', subjectId: 'owner' } } }, session(round), inbox['inbox.ask']);
+  }
+  const questions = () => write(tx => readWorldView(db, tx, { request: { method: 'inbox.list', target: world,
+    protocolMajor: 1, commandId: 'inbox', params: {} }, caller: owner, trustedOwner: true }));
+  function interrupt(round: RoundRef) {
+    write(tx => ingestInterventionReport(db, tx, budget, link, treeFor(round), {
+      kind: 'driver.terminal', header: header('interrupt'), target: vendorTarget(round), sourceRef: 'stop', state: 'interrupted',
+    }));
+  }
+  return { read, messages, deliveryStatus, sendMail, startPm, workerReply, prepare, open, finish, consumeIntervention,
+    card, questions, interrupt };
 }
+
+it('keeps a question out of the inbox until the interrupted round stops without an answer', () => {
+  const engine = fixture();
+  const round = engine.startPm();
+  expect(engine.card(round)).toMatchObject({ status: 'applied', result: { round, questionState: 'held' } });
+  expect(engine.questions()).toMatchObject({ items: [] });
+  engine.interrupt(round);
+  expect(engine.questions()).toMatchObject({ items: [{ round, status: 'resolved', questionState: 'stopped' }] });
+});
 
 // Desktop #18: final reports stay in the reporting role's owner conversation.
 it('keeps the wake cause and delivers only the explicit Worker letter', async () => {

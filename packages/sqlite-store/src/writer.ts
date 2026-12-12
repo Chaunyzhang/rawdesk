@@ -642,6 +642,8 @@ export function createTransactionEngine(
             const serializedNext = JSON.stringify(rawVal);
             let insertedNew = false;
             if (expectedVersion !== undefined) {
+              if (expectedVersion === 0 && ref.domain === 'conversations.message' && readEffective({ domain: 'owner-inbox.source', id: ref.id }))
+                throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
               if (expectedVersion === 0 && !stagedRows.has(key) && !txRowCache.get(key)) {
                 if (ref.domain === 'conversations.message') {
                   const used = stmts.findMappedMessage().get(ref.id) || stmts.findPendingMessage().get(ref.id);

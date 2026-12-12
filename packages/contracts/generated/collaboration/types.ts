@@ -510,6 +510,17 @@ export type DecideItemParams = {
 
 export type DecideItemParamsKind = "decision";
 
+export type SkipItemParams = {
+    causeId:   string;
+    causeKind: CauseKind;
+    itemId:    string;
+    kind:      SkipItemParamsKind;
+}
+
+export type CauseKind = "message";
+
+export type SkipItemParamsKind = "skip";
+
 export type WithdrawItemParams = {
     causeId:   string;
     causeKind: MessageCauseKind;
@@ -866,11 +877,14 @@ export type InboxItem = {
      * the owner can inspect the complete request and jump straight to the round and tool call.
      */
     permissionRequest?: PermissionRequestRef;
+    questionState?:     QuestionState;
     receipt?:           ReceiptRef;
     recipient?:         MessageAuthor;
     recordId?:          string;
+    releasedSequence?:  number;
     resolution?:        Resolution;
     responses?:         ItemResponse[];
+    round?:             RoundRef;
     scope:              ScopeKind;
     scopeId?:           string;
     /**
@@ -884,10 +898,11 @@ export type InboxItem = {
     /**
      * Unix time in milliseconds of the latest committed content or status change, when recorded.
      */
-    updatedAtMs?: number;
-    version?:     number;
-    visibility:   Visibility;
-    worldId:      string;
+    updatedAtMs?:      number;
+    version?:          number;
+    visibility:        Visibility;
+    withdrawalReason?: string;
+    worldId:           string;
 }
 
 /**
@@ -935,6 +950,8 @@ export type ApprovalOption = {
 }
 
 export type OptionKind = "allow_once" | "allow_always" | "reject_once" | "reject_always" | "cancel";
+
+export type QuestionState = "held" | "pending" | "answered" | "withdrawn" | "skipped" | "stopped";
 
 export type Resolution = "answered" | "withdrawn";
 
@@ -1022,7 +1039,7 @@ export type TreeRef = {
     treeId:         string;
 }
 
-export type ReplyItemParams = ForwardItemParams | OpinionParams | AnswerItemParams | DecideItemParams;
+export type ReplyItemParams = SkipItemParams | ForwardItemParams | OpinionParams | AnswerItemParams | DecideItemParams;
 
 export type UpdateWakeParams = UpdateScheduleParams | UpdateSourceParams | UpdateLoopParams;
 

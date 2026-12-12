@@ -636,7 +636,7 @@ it('returns WRITE_CONFLICT via MCP on inbox_ask reusing messageId while keeping 
     const conv = await f.callMcp(rawSecret, 'conversation_read', {
       target: f.raw, params: { conversationId: 'owner/raw' },
     }) as { entries: Array<{ kind: string; value: { messageId?: string } }> };
-    expect(conv.entries.filter(e => e.kind === 'message').map(e => e.value.messageId)).toEqual(['ask-msg-1']);
+    expect(conv.entries).toMatchObject([{ kind: 'ownerItem', value: { sourceId: 'ask-msg-1', questionState: 'pending' } }]);
   } finally {
     f.db.close();
   }
@@ -694,7 +694,8 @@ it('returns WRITE_CONFLICT on owner inbox.reply reusing messageId while keeping 
     const conv = await f.callMcp(rawSecret, 'conversation_read', {
       target: f.raw, params: { conversationId: 'owner/raw' },
     }) as { entries: Array<{ kind: string; value: { messageId?: string } }> };
-    expect(conv.entries.filter(e => e.kind === 'message').map(e => e.value.messageId)).toEqual(['ask-msg-1', 'reply-msg-1', 'ask-msg-3']);
+    expect(conv.entries.filter(e => e.kind === 'message').map(e => e.value.messageId)).toEqual(['reply-msg-1']);
+    expect(item1).toMatchObject({ questionState: 'answered' });
   } finally {
     f.db.close();
   }

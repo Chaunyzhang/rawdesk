@@ -710,6 +710,10 @@
           "items": {"$ref": "#/definitions/ConversationItemResponse"}
         },
         "resolution": {"type": "string", "enum": ["answered", "withdrawn"]},
+        "round": {"$ref": "round.json#/definitions/RoundRef"},
+        "questionState": {"type": "string", "enum": ["held", "pending", "answered", "withdrawn", "skipped", "stopped"]},
+        "withdrawalReason": {"type": "string"},
+        "releasedSequence": {"type": "integer", "minimum": 1},
         "receipt": {"$ref": "#/definitions/ReceiptRef"},
         "scope": {"$ref": "#/definitions/ScopeKind"},
         "worldId": {"type": "string", "minLength": 1},

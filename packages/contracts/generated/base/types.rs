@@ -1231,6 +1231,9 @@ pub struct ConversationOwnerItem {
     pub origin: Option<ConversationMailboxRef>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub question_state: Option<QuestionState>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub receipt: Option<ReceiptRef>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1240,10 +1243,16 @@ pub struct ConversationOwnerItem {
     pub record_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub released_sequence: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub resolution: Option<Resolution>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub responses: Option<Vec<ConversationItemResponse>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round: Option<RoundRef>,
 
     pub scope: ScopeKind,
 
@@ -1264,6 +1273,9 @@ pub struct ConversationOwnerItem {
 
     pub visibility: Visibility,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub withdrawal_reason: Option<String>,
+
     pub world_id: String,
 }
 
@@ -1282,6 +1294,22 @@ pub struct ConversationMailboxRef {
     pub message_id: String,
 
     pub role: RoleAddress,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestionState {
+    Answered,
+
+    Held,
+
+    Pending,
+
+    Skipped,
+
+    Stopped,
+
+    Withdrawn,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1550,7 +1578,13 @@ pub struct ValueClass {
     pub origin: Option<ConversationMailboxRef>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub question_state: Option<QuestionState>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub recipient: Option<MessageAuthor>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub released_sequence: Option<i64>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolution: Option<Resolution>,
@@ -1572,6 +1606,9 @@ pub struct ValueClass {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub visibility: Option<Visibility>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub withdrawal_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

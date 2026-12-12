@@ -95,9 +95,8 @@ export type ActivityDetail = {
     kind:              ActivityKind;
     parentToolCallId?: string;
     /**
-     * In the round view, message identifies an explicit outgoing letter. A reply is the final
-     * text of the round, shown in the reporting role’s owner conversation without mail delivery
-     * or wakeup.
+     * action identifies a speech segment; reply is a whole-turn fallback or historical summary;
+     * message identifies an outgoing letter.
      */
     speechSource?: SpeechSource;
     taskId?:       string;
@@ -109,9 +108,8 @@ export type ActivityDetail = {
 export type ActivityKind = "speech" | "thinking" | "toolCall" | "command" | "toolResult" | "fileChange" | "subagent" | "backgroundTask" | "approval" | "intervention" | "interrupt" | "message" | "terminal" | "vendorEvent";
 
 /**
- * In the round view, message identifies an explicit outgoing letter. A reply is the final
- * text of the round, shown in the reporting role’s owner conversation without mail delivery
- * or wakeup.
+ * action identifies a speech segment; reply is a whole-turn fallback or historical summary;
+ * message identifies an outgoing letter.
  */
 export type SpeechSource = "action" | "reply" | "message";
 

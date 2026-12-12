@@ -10,7 +10,8 @@ import { membershipRef, sendMessage, type ConversationMembership } from '@rawdes
 import { queuedDelivery, recordDelivery } from '@rawdesk/conversations/delivery';
 import { asMember, closedRecipientHint, memberKey, sameWorld } from '@rawdesk/conversations/members';
 import { isTrustedOwner, type ConversationViewer } from '@rawdesk/conversations/visibility';
-import { originalId } from '@rawdesk/memory/originals';
+import { appendOriginal, originalId, originalRecord } from '@rawdesk/memory/originals';
+import { explicitRelation } from '@rawdesk/memory/relations';
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { hasRole, isClosedWorker } from '@rawdesk/organization/workers';
 import { agentItem, systemMessage } from '@rawdesk/owner-inbox/system-messages';
@@ -114,6 +115,8 @@ function originalRef(tx: ReadRows, recordId: string): RecordSourceRef | undefine
 }
 
 function messageOrigin(tx: TransactionReader, id: string): MessageOriginFact | undefined {
+  const source = tx.readRow({ domain: 'owner-inbox.source', id })?.value;
+  if (source) return source as unknown as MessageOriginFact;
   if (tx.readMessageOrigin) return tx.readMessageOrigin(id);
   const live = tx.readRow({ domain: 'conversations.message', id })?.value as Message | undefined;
   if (!live) return undefined;
@@ -174,6 +177,14 @@ function postingMembership(tx: TransactionReader, conversationId: string, to?: R
   return current;
 }
 
+function activeAttempt(tx: TransactionReader, caller: SessionCaller, sender: MessageAuthor, role: RoleAddress) {
+  const session = caller.session;
+  const attempt = session && memberKey(sender) === memberKey(asMember(role)) && isDeepStrictEqual(session.role, role)
+    ? occupancyOf(tx, role).attempt : undefined;
+  if (attempt && !attempt.terminalSourceId && attempt.state !== 'terminated' && attempt.state !== 'released' &&
+      isDeepStrictEqual(attempt.tree, session?.tree) && isDeepStrictEqual(attempt.binding.round.role, role)) return attempt;
+}
+
 function post(tx: TransactionReader, commandId: string, caller: SessionCaller, sender: MessageAuthor, role: RoleAddress, recipient: MessageAuthor,
   params: Pick<Message, 'messageId' | 'conversationId' | 'body' | 'causeKind' | 'causeId'>,
   scope: ExecutionScope, directory: ReturnType<typeof workDirectory>, occurredAtMs: number,
@@ -186,11 +197,8 @@ function post(tx: TransactionReader, commandId: string, caller: SessionCaller, s
     params: { ...params, ...scope, workspace, recipients, mentions: recipients } },
   { sender, workspace, roots, ...(membership && { membership }), commitSequence: tx.commitSequence,
     hasRole: address => hasRole(tx, address), closed: address => isClosedWorker(tx, address) });
-  const session = caller.session;
-  const attempt = session && memberKey(sender) === memberKey(asMember(role)) && isDeepStrictEqual(session.role, role)
-    ? occupancyOf(tx, role).attempt : undefined;
-  const round = attempt && !attempt.terminalSourceId && isDeepStrictEqual(attempt.tree, session?.tree) &&
-    isDeepStrictEqual(attempt.binding.round.role, role) ? attempt.binding.round : undefined;
+  const attempt = activeAttempt(tx, caller, sender, role);
+  const round = attempt?.binding.round;
   tx.noteMemoryContext?.(params.messageId, {
     occurredAtMs,
     ...(round && attempt && { round, settingsVersion: attempt.binding.settingsVersion }),
@@ -203,13 +211,17 @@ function post(tx: TransactionReader, commandId: string, caller: SessionCaller, s
   return { message: sent.message, rows, events: [...sent.changes.events, ...queued.flatMap(change => change.events)] };
 }
 
+const pendingQuestion = (id: string) => ({ domain: 'owner-inbox.pendingQuestion', id });
+
 function itemDecision(tx: TransactionReader, request: Open | Reply, item: InboxItem, version: number,
-  kind: string, recipient: MessageAuthor, mail: ReturnType<typeof post>, itemRows: NonNullable<DomainChanges['rows']>): CommandDecision<InboxItem> {
+  kind: string, recipient: MessageAuthor, mail: Pick<ReturnType<typeof post>, 'rows' | 'events'>, itemRows: NonNullable<DomainChanges['rows']>): CommandDecision<InboxItem> {
+  const held = item.questionState === 'held';
   return { status: 'applied', result: item, changes: {
-    rows: [...itemRows, ...mail.rows, ...registerNotification(tx, item, version, recipient)],
+    rows: [...itemRows, ...mail.rows, ...(held || kind === 'skipped' ? [] : registerNotification(tx, item, version, recipient))],
+    ...(item.status === 'resolved' && item.questionState && { deletes: [{ ref: pendingQuestion(item.itemId), expectedVersion: 1 }] }),
     events: [...mail.events, { eventId: JSON.stringify(['owner-inbox.item', item.itemId, version]),
-      kind: 'inbox.' + kind, target: item.sourceRole, commandId: request.commandId, causeId: item.sourceId,
-      data: { itemId: item.itemId, version, messageId: request.params.messageId } }],
+      kind: held ? 'inbox.held' : 'inbox.' + kind, target: item.sourceRole, commandId: request.commandId, causeId: item.sourceId,
+      data: { itemId: item.itemId, version, messageId: 'messageId' in request.params ? request.params.messageId : item.sourceId } }],
   } };
 }
 
@@ -231,30 +243,77 @@ function open(tx: TransactionReader, request: Open, caller: SessionCaller, actor
   const directory = workDirectory(tx, scope, target);
   const item = openQuestion(params, { role: target, conversationId, messageId }, scope, { commandId, commitSequence: tx.commitSequence });
   if (tx.readRow(inboxItemRef(item.itemId))) fail('WRITE_CONFLICT', 'params.itemId');
-  const mail = post(tx, commandId, caller, actor, target, recipient, {
+  const attempt = activeAttempt(tx, caller, actor, target);
+  const card = request.method === 'inbox.ask' && !to;
+  const occurredAtMs = (services.now ?? Date.now)();
+  if (card && (messageOrigin(tx, messageId) || tx.readRow({ domain: 'memory.original', id: originalId(sourceRef(tx, messageId)) })))
+    fail('WRITE_CONFLICT', 'conversations.message/' + messageId);
+  if (attempt) item.round = attempt.binding.round;
+  const mail = card ? undefined : post(tx, commandId, caller, actor, target, recipient, {
     conversationId, messageId, body, ...(causeKind !== undefined && { causeKind }), ...(causeId !== undefined && { causeId }),
-  }, scope, directory, (services.now ?? Date.now)(), replyTo);
+  }, scope, directory, occurredAtMs, replyTo);
   const originValue: InboxOrigin = {
     messageId,
     conversationId,
     scope: scope.scope,
     worldId: scope.worldId,
     ...(scope.scope === 'node' && { scopeId: scope.scopeId }),
-    workspace: mail.message.workspace ?? directory.workspace,
-    memberVersion: mail.message.memberVersion,
+    workspace: mail?.message.workspace ?? directory.workspace,
+    memberVersion: mail?.message.memberVersion ?? postingMembership(tx, conversationId)?.version ?? 0,
     sender: actor,
     commandId,
     holder: { deviceId: tx.world.deviceId, instanceId: tx.world.instanceId },
     sourceId: messageId,
   };
-  return itemDecision(tx, request, item, item.version, 'opened', recipient, mail, [
+  const extra: NonNullable<DomainChanges['rows']>[number][] = [];
+  if (card) {
+    item.questionState = attempt ? 'held' : 'pending';
+    const source = { ...originValue, recipients: [], commitSequence: tx.commitSequence, occurredAtMs,
+      ...(causeId && { causeId }), ...(causeKind && { causeKind }), ...(replyTo && { replyTo }) };
+    extra.push({ ref: { domain: 'owner-inbox.source', id: messageId }, expectedVersion: 0, next: { version: 1, value: source } },
+      { ref: pendingQuestion(item.itemId), expectedVersion: 0, next: { version: 1, value: {
+        roleId: target.roleId, ...(item.round && { attemptId: item.round.attemptId }),
+      } } });
+    if (!attempt) extra.push(...cardOriginal(tx, item, source));
+  }
+  return itemDecision(tx, request, item, item.version, 'opened', recipient, mail ?? { rows: [], events: [] }, [
+    ...extra,
     ...record(tx, item).rows,
     { ref: inboxOriginRef(item.itemId), expectedVersion: 0, next: { version: 1, value: originValue } },
   ]);
 }
 
+function cardOriginal(tx: TransactionReader, item: InboxItem, source: Record<string, unknown>) {
+  const replyTo = source.replyTo as RecordSourceRef | undefined;
+  const record = originalRecord({ ...sourceRef(tx, item.sourceId), kind: replyTo ? 'reply' : 'message', body: item.body,
+    role: item.sourceRole, author: source.sender as MessageAuthor, commandId: String(source.commandId),
+    occurredAtMs: Number(source.occurredAtMs), conversationId: item.conversationId, scope: item.scope, worldId: item.worldId,
+    ...(item.scopeId && { scopeId: item.scopeId }), ...(item.round && { round: item.round }),
+    ...(typeof source.causeId === 'string' && { causeId: source.causeId }) });
+  return appendOriginal(tx, record, replyTo ? [explicitRelation(record.recordId, 'reply', originalId(replyTo))] : []).rows;
+}
+
+export function finishQuestion(tx: TransactionReader, itemId: string, stopped: boolean): DomainChanges {
+  const ref = inboxItemRef(itemId);
+  const current = tx.readRow(ref)!;
+  const item = current.value as InboxItem;
+  if (!isQuestion(item) || item.status !== 'open' || (!stopped && item.questionState !== 'held')) return {};
+  const version = current.version + 1;
+  const next: InboxItem = { ...item, version, questionState: stopped ? 'stopped' : 'pending',
+    ...(stopped && { status: 'resolved' }), ...(item.questionState === 'held' && { releasedSequence: tx.commitSequence }) };
+  const source = tx.readRow({ domain: 'owner-inbox.source', id: item.sourceId })!.value;
+  return {
+    rows: [{ ref, expectedVersion: current.version, next: { version, value: next } },
+      ...(item.questionState === 'held' ? cardOriginal(tx, next, source) : []),
+      ...(stopped ? [] : registerNotification(tx, next, version, item.recipient))],
+    ...(stopped && { deletes: [{ ref: pendingQuestion(itemId), expectedVersion: 1 }] }),
+    events: [{ eventId: JSON.stringify(['owner-inbox.item', itemId, version]), kind: stopped ? 'inbox.stopped' : 'inbox.opened',
+      target: item.sourceRole, commandId: String(source.commandId), causeId: item.sourceId, data: { itemId, version, messageId: item.sourceId } }],
+  };
+}
+
 function reply(tx: TransactionReader, request: Reply, caller: SessionCaller, viewer: ConversationViewer, services: InboxServices) {
-  const { params, commandId } = request;
+  const { commandId, params } = request;
   const ref = inboxItemRef(params.itemId);
   const current = tx.readRow(ref);
   const item = current?.value as InboxItem | undefined;
@@ -265,7 +324,7 @@ function reply(tx: TransactionReader, request: Reply, caller: SessionCaller, vie
     fail('ACCESS_DENIED', 'params.itemId');
   }
   if (!isQuestion(item)) fail('INVALID_ARGUMENT', 'params.itemId');
-  if (item.status !== 'open') fail('WRITE_CONFLICT', 'params.itemId');
+  if (item.status !== 'open' || item.questionState === 'held') fail('WRITE_CONFLICT', 'params.itemId');
   if (!originRow || !item.origin || originRow.messageId !== item.origin.messageId || originRow.conversationId !== item.conversationId) {
     fail('INVALID_ARGUMENT', 'params.itemId');
   }
@@ -287,6 +346,13 @@ function reply(tx: TransactionReader, request: Reply, caller: SessionCaller, vie
     const reply = request.params;
     const ownerRecipient = item.recipient.kind === 'owner' && memberKey(item.recipient) === memberKey(actor);
     switch (reply.kind) {
+      case 'skip': {
+        if (!ownerRecipient || !isTrustedOwner(viewer)) fail('ACCESS_DENIED', 'params.kind');
+        if (item.questionState !== 'pending' || item.sourceId !== reply.causeId) fail('WRITE_CONFLICT', 'params.itemId');
+        const next: InboxItem = { ...item, version: item.version + 1, status: 'resolved', questionState: 'skipped' };
+        return itemDecision(tx, request, next, item.version + 1, 'skipped', item.recipient, { rows: [], events: [] },
+          [{ ref, expectedVersion: item.version, next: { version: item.version + 1, value: next } }]);
+      }
       case 'forward':
         if (!ownerRecipient) fail('ACCESS_DENIED', 'params.kind');
         if (!hasRole(tx, reply.invitee)) fail('INVALID_ARGUMENT', 'params.invitee');
@@ -321,8 +387,9 @@ function reply(tx: TransactionReader, request: Reply, caller: SessionCaller, vie
     }
   }
 
-  if (params.causeId !== causeId) fail('INVALID_ARGUMENT', 'params.causeId');
+  if (!('messageId' in params) || params.causeId !== causeId) fail('INVALID_ARGUMENT', 'params.causeId');
   const replyTo = checkPublication(tx, params, services);
+  if (request.method === 'inbox.withdraw' && item.questionState && !request.params.reason?.trim()) fail('INVALID_ARGUMENT', 'params.reason');
   const consult = response.kind === 'forward' || response.kind === 'opinion';
   const scope = consult
     ? (authorRole ? seatExecutionScope(tx, authorRole) : { scope: 'world' as const, worldId: tx.world.worldId })
@@ -416,6 +483,7 @@ export function inboxViews(tx: ReadRows, items: readonly InboxItem[], viewer: Co
     return source && canRead(viewer, source) ? source.recordId : undefined;
   }
   function visible(item: InboxItem): InboxItem | undefined {
+    if (item.questionState === 'held') return;
     const savedOrigin = tx.readRow(inboxOriginRef(item.itemId))?.value as InboxOrigin | undefined;
     if (!sameWorld(tx.world, item.sourceRole) ||
         (item.visibility === 'owner' && !isTrustedOwner(viewer)) ||

@@ -699,8 +699,19 @@
       "required": ["kind", "itemId", "messageId", "causeKind", "causeId"],
       "anyOf": [{"required": ["body"]}, {"required": ["option"]}]
     },
+    "SkipItemParams": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["skip"]},
+        "itemId": {"type": "string", "minLength": 1},
+        "causeKind": {"type": "string", "enum": ["message"]},
+        "causeId": {"type": "string", "minLength": 1}
+      },
+      "required": ["kind", "itemId", "causeKind", "causeId"]
+    },
     "ReplyItemParams": {
       "oneOf": [
+        {"$ref": "#/definitions/SkipItemParams"},
         {"$ref": "#/definitions/ForwardItemParams"},
         {"$ref": "#/definitions/OpinionParams"},
         {"$ref": "#/definitions/AnswerItemParams"},
