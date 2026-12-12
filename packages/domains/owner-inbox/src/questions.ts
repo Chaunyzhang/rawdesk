@@ -30,19 +30,22 @@ export function isQuestion(item: InboxItem): item is Question {
     !!item.origin && !!item.recipient && item.version !== undefined;
 }
 
-export function withdrawQuestion(item: Question): Question {
-  return { ...item, version: item.version + 1, status: 'resolved', resolution: 'withdrawn' };
+export function withdrawQuestion(item: Question, reason?: string): Question {
+  return {
+    ...item, version: item.version + 1, status: 'resolved', resolution: 'withdrawn',
+    ...(item.questionState && { questionState: 'withdrawn' }),
+    ...(reason && { withdrawalReason: reason }),
+  };
 }
 
 export function appendResponse(item: Question, response: ItemResponse): Question {
   const responses = [...item.responses ?? [], response];
-  if (response.kind === 'withdraw') return { ...withdrawQuestion(item), responses };
+  if (response.kind === 'withdraw') return { ...withdrawQuestion(item, response.body), responses };
   const resolution = response.kind === 'answer' || response.kind === 'decision' ? 'answered' : undefined;
   return {
     ...item, version: item.version + 1, responses,
     ...(resolution && { status: 'resolved', resolution }),
     ...(resolution && item.questionState && { questionState: resolution }),
-    ...(response.kind === 'withdraw' && response.body && { withdrawalReason: response.body }),
   };
 }
 
