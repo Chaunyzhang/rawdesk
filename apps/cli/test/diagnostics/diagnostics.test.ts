@@ -9,6 +9,8 @@ import { startMetrics } from '@rawdesk/diagnostics/metrics';
 import { runDiagnosticsCli } from '../../src/diagnostics.js';
 
 const now = Date.parse('2026-12-11T08:00:00Z');
+const editorId = '03c88249653468da2b7a1ed79a348a01f715086bd5d49fd3a83816162a595e15';
+const reviewerId = '470b08294413e62e0fdb81c29f2f3eaa3880dac8e2b725888d6b92e5c3a15145';
 let root: string;
 
 // One instance with a little of every record, written the way the processes write it.
@@ -23,9 +25,12 @@ beforeAll(async () => {
   engine.op({ method: 'agents.loginStatus', commandId: 'read-1', kind: 'query', result: 'read', durationMs: 4_200 });
   engine.fault(Object.assign(new Error('x'), { code: 'ECONNREFUSED' }), { commandId: 'read-2', segment: 'engine.query' });
   engine.span('driver-host.open', { commandId: 'send-9' });
-  engine.mark('received', { commandId: 'send-9', attemptId: 'attempt-9' });
-  for (const toolName of ['templates.list', 'templates.addRole']) {
-    engine.op({ method: 'tools.call', toolName, commandId: 'call-' + toolName, attemptId: 'attempt-9',
+  for (const [toolName, roleId, attemptId] of [
+    ['templates.list', editorId, 'attempt-9'],
+    ['templates.addRole', reviewerId, 'attempt-10'],
+  ] as const) {
+    engine.mark('received', { commandId: 'send-9', attemptId });
+    engine.op({ method: 'tools.call', toolName, roleId, commandId: 'call-' + toolName, attemptId,
       kind: 'command', result: 'applied', durationMs: 10 });
   }
   const series = startMetrics(engine, { now: () => clock, intervalMs: 3_600_000 });
@@ -47,6 +52,14 @@ async function run(...args: string[]) {
 it('lists log lines filtered by component, method and error code', async () => {
   expect((await run('logs', '--code', 'ECONNREFUSED')).lines).toEqual([expect.objectContaining({ kind: 'fault', category: 'network', commandId: 'read-2' })]);
   expect((await run('logs', '--method', 'worlds.create', '--component', 'engine')).lines.map(line => line.commandId)).toEqual(['create-1']);
+});
+
+it('matches only the requested role by its full 64-digit hex id in logs, slow and trace', async () => {
+  const expected = [{ commandId: 'call-templates.list', roleId: 'h:d4459dc53ca2' }];
+  expect((await run('logs', '--role', editorId)).lines).toMatchObject(expected);
+  expect((await run('slow', '--role', editorId)).lines).toMatchObject(expected);
+  const [trace] = (await run('trace', 'send-9', '--role', editorId)).lines;
+  expect(trace.lines).toMatchObject(expected);
 });
 
 it('lists the slowest operations first', async () => {

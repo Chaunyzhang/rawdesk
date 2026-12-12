@@ -26,17 +26,20 @@ export async function runDiagnosticsCli(argv: string[], options: { home?: string
     instance: { type: 'string' }, component: { type: 'string' }, since: { type: 'string' }, until: { type: 'string' },
     method: { type: 'string' }, 'command-id': { type: 'string' }, code: { type: 'string' }, limit: { type: 'string' },
     actor: { type: 'string' }, target: { type: 'string' }, out: { type: 'string' }, yes: { type: 'boolean' },
-    tool: { type: 'string' }, help: { type: 'boolean', short: 'h' },
+    tool: { type: 'string' }, role: { type: 'string' }, help: { type: 'boolean', short: 'h' },
   } });
   const [, command, argument] = positionals;
   const write = options.write ?? (text => { process.stdout.write(text); });
   if (values.help) {
     write(`rawdesk diagnostics <${diagnosticsCommands.join('|')}> --instance <id>\n` +
-      'rawdesk diagnostics slow --instance <id> [--tool <工具名>] [--since 24h] [--limit 10]\n' +
-      'rawdesk diagnostics trace <命令号> --instance <id> [--tool <工具名>] [--since 24h]\n');
+      'rawdesk diagnostics logs --instance <id> [--role <岗位编号>] [--method <操作名>] [--since 24h]\n' +
+      'rawdesk diagnostics slow --instance <id> [--role <岗位编号>] [--tool <工具名>] [--since 24h] [--limit 10]\n' +
+      'rawdesk diagnostics trace <命令号> --instance <id> [--role <岗位编号>] [--tool <工具名>] [--since 24h]\n');
     return 0;
   }
-  if (values.tool !== undefined && (!values.tool || (command !== 'slow' && command !== 'trace'))) throw localFailure('INVALID_ARGUMENT');
+  const slowOrTrace = command === 'slow' || command === 'trace';
+  if (values.tool !== undefined && (!values.tool || !slowOrTrace)) throw localFailure('INVALID_ARGUMENT');
+  if (values.role !== undefined && (!values.role || (command !== 'logs' && !slowOrTrace))) throw localFailure('INVALID_ARGUMENT');
   const instanceId = values.instance;
   if (!instanceId || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(instanceId)) throw localFailure('INSTANCE_MISMATCH');
   if (!diagnosticsCommands.includes(command as typeof diagnosticsCommands[number])) throw localFailure('INVALID_ARGUMENT');
@@ -49,7 +52,7 @@ export async function runDiagnosticsCli(argv: string[], options: { home?: string
   const since = parseSince(values.since ?? defaultSince, now);
   const until = parseSince(values.until, now);
   const traceFilter = { ...(since !== undefined && { since }), ...(until !== undefined && { until }),
-    ...(values.tool && { toolName: values.tool }) };
+    ...(values.tool && { toolName: values.tool }), ...(values.role && { roleId: values.role }) };
   const filter = {
     ...traceFilter,
     ...(values.component && { components: values.component.split(',') }),

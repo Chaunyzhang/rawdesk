@@ -14,6 +14,7 @@ export interface LineFilter {
   components?: readonly string[];
   method?: string;
   toolName?: string;
+  roleId?: string;
   commandId?: string;
   code?: string;
   kind?: string;
@@ -37,7 +38,7 @@ async function files(root: string, stream: Stream, filter: LineFilter, low: bool
 }
 
 export async function* readLines(root: string, stream: Stream, filter: LineFilter = {}, low = true): AsyncGenerator<Line> {
-  const toolName = stream === 'ops' && filter.toolName ? cleanFields({ toolName: filter.toolName }).toolName : undefined;
+  const { toolName, roleId } = stream === 'ops' ? cleanFields({ toolName: filter.toolName, roleId: filter.roleId }) : {};
   for (const file of await files(root, stream, filter, low)) {
     const lines = createInterface({ input: createReadStream(file, { encoding: 'utf8' }), crlfDelay: Infinity });
     try {
@@ -50,6 +51,7 @@ export async function* readLines(root: string, stream: Stream, filter: LineFilte
         if (filter.until !== undefined && at > filter.until) continue;
         if (filter.method && line.method !== filter.method) continue;
         if (toolName && line.toolName !== toolName) continue;
+        if (roleId && line.roleId !== roleId) continue;
         if (filter.commandId && line.commandId !== filter.commandId && line.correlationId !== filter.commandId) continue;
         if (filter.code && line.code !== filter.code && line.result !== filter.code) continue;
         if (filter.kind && line.kind !== filter.kind) continue;
