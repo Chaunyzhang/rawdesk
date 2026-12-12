@@ -6,7 +6,7 @@ import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, posix, resolve, win32 } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { app, nativeImage } from 'electron';
+import { app, nativeImage, shell as desktopShell } from 'electron';
 import type { CommandError } from '@rawdesk/contracts/base';
 import type { AgentLoginLaunch } from '@rawdesk/contracts/harness';
 import { agentChannels, type AgentIcons, type AgentLogin, type AgentModel, type AgentState } from '../preload/agents.js';
@@ -329,11 +329,24 @@ export function loginScript(launch: ValidatedLoginLaunch, status: string): strin
 
 type Client = { query(request: never): Promise<unknown>; command(request: never): Promise<unknown> };
 
+type LoginFlow = { flowId: string; status: 'pending' | 'completed' | 'failed'; url?: string };
+
+function loginFlow(value: unknown): LoginFlow | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { flowId, status, url } = value as Record<string, unknown>;
+  if (typeof flowId !== 'string' || !flowId) return undefined;
+  if (status !== 'pending' && status !== 'completed' && status !== 'failed') return undefined;
+  // Only open what is a web page; anything else is left for the agent's own retry.
+  const page = typeof url === 'string' && /^https:\/\//.test(url) ? url : undefined;
+  return { flowId, status, ...(page && { url: page }) };
+}
+
 export type AgentLoginError = CommandError & { command?: string; platform?: NodeJS.Platform };
 
 export interface AgentLoginDeps {
   platform?: NodeJS.Platform;
   openTerminal?: (script: string) => Promise<unknown>;
+  openUrl?: (url: string) => Promise<unknown>;
   pollMs?: number;
   waitMs?: number;
   wait?: (ms: number, signal: AbortSignal) => Promise<unknown>;
@@ -410,6 +423,28 @@ async function runAgentLogin(
       params: { agent: { driverId, execution: local.instance } } } as never);
   } catch (reason) {
     return { ok: false, error: carried(reason) ?? error('HOST_OFFLINE', 'sameCommand') };
+  }
+  // Codex and Claude Code sign in through their own browser flow (engine-started, like T3 Code): open the page,
+  // then ask again with the flowId until the agent reports completed or failed. Only agy still runs in a terminal.
+  const flow = loginFlow(rawLaunch);
+  if (flow) {
+    const pollMs = deps.pollMs ?? 1500;
+    const until = (deps.now ?? Date.now)() + (deps.waitMs ?? loginWait);
+    const wait = deps.wait ?? ((ms: number, signal: AbortSignal) => delay(ms, undefined, { signal }));
+    if (flow.url) await (deps.openUrl ?? ((url: string) => desktopShell.openExternal(url)))(flow.url).catch(() => {});
+    let status = flow.status;
+    while (status === 'pending' && (deps.now ?? Date.now)() < until && !quit.aborted) {
+      await wait(pollMs, quit).catch(() => {});
+      try {
+        const next = loginFlow(await client.query({ protocolMajor, commandId: randomUUID(), method: 'agents.login', target,
+          params: { agent: { driverId, execution: local.instance }, flowId: flow.flowId } } as never));
+        status = next?.status ?? 'failed';
+      } catch {
+        status = 'failed';
+      }
+    }
+    await client.command({ protocolMajor, commandId: randomUUID(), method: 'agents.rescan', target, params: {} } as never).catch(() => {});
+    return status === 'completed' ? { ok: true, value: true } : failed('ACCOUNT_LOGIN_REQUIRED', 'loginAgain');
   }
   const launch = validateLoginLaunch(rawLaunch, platform);
   if (!launch) return failed('INVALID_ARGUMENT', 'correctInput');
