@@ -425,7 +425,7 @@ describe('real-engine session CLI parity with MCP and exit codes', () => {
 
     // 3. Non-defaulted targets still fail cleanly with structured INVALID_ARGUMENT on /target and no Node stack trace.
     const missingReadTarget = await runCli(
-      ['assignments', 'read', '--instance', instance.instanceId, '--params', JSON.stringify({ assignmentId: 'a1' })],
+      ['conversation', 'delivery-status', '--instance', instance.instanceId, '--params', JSON.stringify({ commandId: 'a1' })],
       home, root, sessionEnv,
     );
     expect(missingReadTarget.code).toBe(1);

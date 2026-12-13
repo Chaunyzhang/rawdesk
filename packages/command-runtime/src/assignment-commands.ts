@@ -362,12 +362,27 @@ function returnPeerDelivery(tx: TransactionReader, services: AssignmentServices,
   }) };
 }
 
+// Ownership and review are separate. A review is tied to one delivery and can only
+// be recorded by the dispatching role, never by completing a worker turn.
+const lastDelivery = (id: string) => ({ domain: 'assignments.lastDelivery', id });
+
 function putTodo(tx: TransactionReader, request: CollaborationRequest<'assignments.putTodo'>, caller: AuthenticatedCaller,
   services: AssignmentServices) {
   requireRole(tx, caller, request.target);
   const todo = request.params;
   const { assignmentId } = todo;
-  work.readAssignment(tx, assignmentId);
+  const { assignment, version } = work.readAssignment(tx, assignmentId);
+  if (todo.todoId.startsWith('accept:')) {
+    if (!isDeepStrictEqual(assignment.origin.role, request.target)) {
+      throw Object.assign(new Error('target.roleId'), { code: 'ACCESS_DENIED', location: 'target.roleId', retry: 'none' });
+    }
+    const last = tx.readRow(lastDelivery(assignmentId))?.value;
+    const state = work.readState(tx, assignmentId);
+    if (!last || last.assignmentVersion !== version || state?.status === 'withdrawn' ||
+        last.stateVersion !== (state?.version ?? 0) || todo.todoId !== 'accept:' + last.deliveryId) throw invalid('params.todoId');
+    if (request.expectedVersion !== 0 || todo.status !== 'accepted' || !todo.acceptance?.trim()) throw invalid('params.acceptance');
+    return updateTodo(todoRef(todo), { ...todo, source: assignment.origin }, 0);
+  }
   if (todo.artifacts) registeredArtifacts(tx, services, assignmentId, todo.artifacts);
   const ref = todoRef(todo);
   const saved = updateTodo(ref, todo, request.expectedVersion);
@@ -686,21 +701,31 @@ export function assignmentHandlers(services: AssignmentServices) {
       const initiator = author(tx, caller);
       const delivery = work.deliver(assignment, claim, sender, initiator, request.commandId, request.expectedVersion ?? version,
         request.params, artifacts, state);
+      const ref = lastDelivery(assignmentId);
+      const prior = tx.readRow(ref)?.version ?? 0;
+      const latest = { rows: [{ ref, expectedVersion: prior, next: { version: prior + 1, value: {
+        deliveryId: delivery.result.deliveryId, sender: sender.role, assignmentVersion: version + 1, stateVersion: state?.version ?? 0,
+      } } }] };
       const { messageId, conversationId, role } = delivery.result.mail;
       const letter = mail(tx, request, initiator, assignment, { messageId, conversationId, body: request.params.body }, [role], [role]);
       if (needsExecutionDelivery(tx, request, caller, assignment)) {
         if (!services.executionDelivery) throw invalid('delivery.hostReceipt');
         const received = services.executionDelivery(tx, request, caller, delivery.result);
-        return { result: delivery.result, changes: combine(delivery.changes, letter, received) };
+        return { result: delivery.result, changes: combine(delivery.changes, latest, letter, received) };
       }
-      return { result: delivery.result, changes: combine(delivery.changes, letter) };
+      return { result: delivery.result, changes: combine(delivery.changes, latest, letter) };
     }, request => 'original' in request.params
       ? { domain: 'assignments.peerOriginal', id: remoteAssignmentKey(request.params.original) } : key({ params: request.params })),
     'assignments.returnForRework': handler('assignments.returnForRework', (tx, request, caller) => {
       requireRole(tx, caller, request.target);
       const { assignmentId, body } = request.params;
       const { assignment, version } = work.readAssignment(tx, assignmentId);
-      const recipient = work.assignee(work.readState(tx, assignmentId), work.readClaim(tx, assignmentId));
+      const state = work.readState(tx, assignmentId);
+      const last = tx.readRow(lastDelivery(assignmentId))?.value;
+      // A directed delivery can precede a claim. Never infer a winner for an open offer,
+      // override a transfer or resurrect a withdrawn assignment.
+      const recipient = work.assignee(state, work.readClaim(tx, assignmentId)) ??
+        (!state && last && isDeepStrictEqual(last.sender, assignment.offeredTo) ? assignment.offeredTo : undefined);
       if (!recipient) throw invalid('params.assignmentId');
       const reply = work.returnForRework(assignment, recipient, request.target, request.expectedVersion ?? version, request.params.messageId);
       const { messageId, conversationId, role } = reply.result;

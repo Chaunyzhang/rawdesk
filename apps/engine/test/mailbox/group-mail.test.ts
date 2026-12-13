@@ -1,3 +1,4 @@
+import { letterCompletion } from '../../src/runtime/final-collection.js';
 import { fileURLToPath } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
@@ -617,4 +618,18 @@ it('records messageId and recordId without copying mail body in collectControlEv
     holder: { deviceId: host.deviceId, instanceId: host.instanceId },
     sourceId: 'ctrl-msg-src',
   });
+});
+
+it('retains the sender’s completion by command and conversation without showing it to unrelated roles', () => {
+  const f = groupFixture();
+  expect(sendLegacy(f, 'pair', 'sent', asCaller(reviewer)).status).toBe('received');
+  const { frame, intent } = f.open(editor, business('a'), studio);
+  f.accept(frame);
+  f.finish(frame);
+  const letters = letterCompletion(f.db, world);
+  while (letters.queued()) letters.complete(f.writer, owner);
+  for (const lookup of [{ commandId: 'sent' }, { conversationId: intent.conversationId }]) {
+    expect(readGroupDeliveryStatus(f.db, viewer(reviewer), reviewer, lookup).processed).toMatchObject([{ messageId: 'sent' }]);
+    expect(readGroupDeliveryStatus(f.db, viewer(artist), artist, lookup).processed).toEqual([]);
+  }
 });

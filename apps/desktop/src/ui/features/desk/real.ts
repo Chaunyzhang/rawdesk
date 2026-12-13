@@ -949,6 +949,7 @@ export class RealDesk {
           if (x.status.ok) {
             const s = x.status.value as { stage?: string; updateId?: string; running?: { buildId?: string }; selection?: { previousHealthyBuild?: { buildId?: string } } };
             m.runtime = {
+              instance: company.world.instanceId, desktop: x.desktopBuild ?? '开发环境',
               ...(s.running?.buildId ? { build: s.running.buildId } : x.desktopBuild ? { build: x.desktopBuild } : {}),
               ...(s.stage ? { stage: s.stage } : {}),
               ...(s.updateId ? { updateId: s.updateId } : {}),

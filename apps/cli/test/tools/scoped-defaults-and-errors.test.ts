@@ -108,9 +108,10 @@ describe('scoped CLI exit codes, structured errors, and target defaults', () => 
         { RAWDESK_SESSION_TOKEN: 'secret-tok', RAWDESK_ROLE: JSON.stringify(local) });
       expect(sent.at(-1)?.target).toEqual(local);
 
+      await runToolCli(connect, ['assignments', 'read', '--instance', local.instanceId, '--params', JSON.stringify({ assignmentId: 'a1' })], env);
+      expect(sent.at(-1)?.target).toEqual({ ...local, worldId: role.worldId });
       const callsBefore = connect.mock.calls.length;
       const explicitTargetRequired: string[][] = [
-        ['assignments', 'read', '--params', JSON.stringify({ assignmentId: 'a1' })],
         ['conversation', 'read', '--params', JSON.stringify({ conversationId: 'owner/pm' })],
         ['conversation', 'delivery-status', '--params', JSON.stringify({ conversationId: 'owner/pm' })],
         ['occupancy', 'status'],
@@ -130,8 +131,8 @@ describe('scoped CLI exit codes, structured errors, and target defaults', () => 
         .rejects.toMatchObject({ error: { code: 'INSTANCE_MISMATCH' } });
       expect(connect).toHaveBeenCalledTimes(callsBefore);
 
-      // Verify assignments.read in CLI catalog carries the role target schema rather than work's WorldAddress.
-      expect(targetDefaultKind('assignments.read', catalog['assignments.read'].target)).toBeUndefined();
+      // The default is the local world; qualified peer callers may still specify a role.
+      expect(targetDefaultKind('assignments.read', catalog['assignments.read'].target)).toBe('world');
     } finally {
       stdout.mockRestore();
       stderr.mockRestore();

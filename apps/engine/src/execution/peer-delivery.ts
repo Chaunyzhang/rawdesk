@@ -53,6 +53,38 @@ export function executionDeliveries(options: Start, world: WorldAddress, db: Dat
     const scope = readExecutionScope(world.worldId, assignment);
     const seat = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value;
     const launch = typeof seat?.attemptId === 'string' ? tx.readRow(launchRef(seat.attemptId))?.value as Launch | undefined : undefined;
+    if (sameInstance(caller.source, host) && seat?.execution && sameInstance(seat.execution as typeof host, host) && !launch) {
+      // A local session has no remote launch permit. Pin the live seat, registered assignment
+      // directory and token on both sides of the asynchronous snapshot.
+      const token = caller.session;
+      const state = tx.readRow({ domain: 'assignments.state', id: assignment.assignmentId })?.value as AssignmentState | undefined;
+      if (!seat || !seat.attemptId || caller.principal !== 'role' || !token || token.revoked ||
+          !equal(token.role, role) || caller.subjectId !== role.roleId || !sameInstance(token.execution, host) ||
+          token.sessionId !== seat.sessionId || token.occupancyGeneration !== seat.occupancyGeneration ||
+          caller.sourceGeneration !== token.occupancyGeneration ||
+          !equal(token, tx.readRow({ domain: 'session.token', id: token.tokenDigest })?.value) ||
+          (token.scope !== 'world' && !equal(readExecutionScope(world.worldId, token), scope)) ||
+          assignment.workspace.ownerDeviceId !== host.deviceId ||
+          (state ? state.status !== 'claimed' || !equal(state.assignee, role) : !equal(assignment.offeredTo, role))) return denied();
+      const view = openRoleActivityRead(db, { world }, { author: { ...world, kind: 'role', subjectId: caller.subjectId }, trustedOwner: false });
+      if (!view.canReadId(assignment.assignmentId) || !view.mailIsVisible(assignment.origin.messageId)) return denied();
+      const key = JSON.stringify([seat.attemptId, wire.commandId]);
+      const input = digest([wire, token.sessionId, token.occupancyGeneration, seat.attemptId, assignment.workspace]);
+      const request = { world, localWorkspace: assignment.workspace, scope, assignmentId: p.assignmentId, commandId: wire.commandId };
+      const base = { key, input, remoteSource: undefined, legacy: [] };
+      if ('executionFile' in p) {
+        const asset = { scope, version: { holder: host, artifactId: digest([scope, p.assignmentId, host, p.executionFile]),
+          version: 1, digest: p.executionFile.digest } };
+        return { ...base, request: { ...request, file: p.executionFile }, attachments: [], expectedAsset: asset };
+      }
+      const files = (p.attachments ?? []).map(asset => {
+        const saved = tx.readRow(executionFileRef(asset))?.value as ExecutionFile | undefined;
+        if (!saved || !equal(saved.asset, asset) || !equal(asset.scope, scope) || !sameInstance(asset.version.holder, host) ||
+            saved.assignmentId !== assignment.assignmentId || !view.canReadId(asset.version.artifactId)) return denied();
+        return saved;
+      });
+      return { ...base, request: { ...request, destination: undefined }, attachments: files };
+    }
     if (!launch) return conflict();
     const { permit, tree } = launch, { round, execution } = permit.binding;
     const permitScope = readExecutionScope(world.worldId, permit.binding);
@@ -144,7 +176,7 @@ export function executionDeliveries(options: Start, world: WorldAddress, db: Dat
     if (tx.readRow(original)) return conflict();
     const link = { deliveryId: delivery.deliveryId, assignmentId: delivery.assignmentId, remoteSource: current.remoteSource };
     const attachments = current.attachments.map(f => f.asset);
-    return { rows: [row(original, { deliveryId: delivery.deliveryId }), row({ domain: 'assignments.remoteDelivery', id: delivery.deliveryId }, link),
+    return { rows: [...(current.remoteSource ? [row(original, { deliveryId: delivery.deliveryId }), row({ domain: 'assignments.remoteDelivery', id: delivery.deliveryId }, link)] : []),
       row({ domain: 'artifacts.deliveryReceipt', id: delivery.deliveryId },
         { deliveryId: delivery.deliveryId, assignmentId: delivery.assignmentId, attachments, ...(proof && { received: proof }) })] };
   }
@@ -156,7 +188,7 @@ export function executionDeliveries(options: Start, world: WorldAddress, db: Dat
       if (!current) return;
       const ref = { domain: 'execution.deliveryIntent', id: current.key }, intent = tx.readRow(ref);
       if (intent && (intent.value.input !== current.input || digest(intent.value.request) !== digest(current.request))) return conflict();
-      if (!intent) put(tx, ref, { input: current.input, remoteSource: current.remoteSource, request: current.request });
+      if (!intent) put(tx, ref, { input: current.input, ...(current.remoteSource && { remoteSource: current.remoteSource }), request: current.request });
       const existing = current.expectedAsset && tx.readRow(executionFileRef(current.expectedAsset))?.value as ExecutionFile | undefined;
       if (existing && existing.assignmentId !== current.request.assignmentId) return conflict();
       return { current, existing };
@@ -169,7 +201,7 @@ export function executionDeliveries(options: Start, world: WorldAddress, db: Dat
       if ('file' in r) {
         if (!('asset' in proof) || !equal(proof.asset, current.expectedAsset)) return conflict();
         await verifyFile(proof);
-      } else if (!('commit' in proof) || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(proof.commit) ||
+      } else if (!current.remoteSource || !('commit' in proof) || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(proof.commit) ||
           r.commit && proof.commit !== r.commit || proof.ref !== 'refs/heads/rawdesk-delivery/' +
           digest([world, r.assignmentId, current.remoteSource.origin.round.attemptId, wire.commandId])) return conflict();
     }

@@ -23,6 +23,7 @@ import { hash, manifest, problem } from './workspace-transport.js';
 type Launch = RemoteLaunchPermit;
 type Request = { world: WorldAddress; launch: Launch; assignmentId: string; commandId: string; scope: ExecutionScope;
   file?: RegisterExecutionFileParams['executionFile']; destination?: WorkspaceLocation; commit?: string; pullRequest?: PullRequestRef };
+type LocalFile = Omit<Request, 'launch' | 'file'> & { localWorkspace: Launch['workspace']; file: NonNullable<Request['file']> };
 type Remote = Pick<LanPorts, 'operations' | 'deliver'>;
 type Adapter = ReturnType<ReturnType<typeof workspaceFilesHost>['deliveryAdapter']>;
 type Pair = Awaited<ReturnType<typeof startPairing>>;
@@ -59,8 +60,8 @@ export async function readDeliveryBlock(readAt: ReadAt, offset: number, length: 
 export function peerDeliveryRoutes(instanceRoot: string, adapter: (holder: InstanceAddress) => Adapter, pairing: () => Pair | undefined) {
   const active = new Map<string, Promise<ChunkManifest>>();
   const sourceRoot = join(instanceRoot, 'workspace-files', 'deliveries');
-  const directory = (r: Request) => join(sourceRoot, hash(r));
-  async function snapshot(r: Request, local: InstanceAddress, signal: AbortSignal) {
+  const directory = (r: Request | LocalFile) => join(sourceRoot, hash(r));
+  async function snapshot(r: Request | LocalFile, local: InstanceAddress, signal: AbortSignal) {
     const dir = directory(r);
     const prior = await readRecord<ChunkManifest>(join(dir, 'manifest.json'));
     if (prior) return prior;
@@ -93,7 +94,7 @@ export function peerDeliveryRoutes(instanceRoot: string, adapter: (holder: Insta
           });
         }
       } else {
-        if (!r.commit) throw localFailure('INVALID_ARGUMENT');
+        if (!('launch' in r) || !r.commit) throw localFailure('INVALID_ARGUMENT');
         await copy.exportDelivery({ holder: local, rootId: r.launch.workspace.rootId, relativePath: r.launch.workspace.relativePath }, r.commit, file, signal);
       }
       const result = await manifest(file, hash(r), 0, local, r.world.worldId);
@@ -193,17 +194,40 @@ export function peerDeliveryRoutes(instanceRoot: string, adapter: (holder: Insta
     if (remote) await remote.client.command(wire('execution.deliveryReceived'), signal).catch(() => {});
     return result;
   }
+  async function receiveLocal(r: LocalFile, signal: AbortSignal) {
+    const { world, file, localWorkspace: workspace } = r;
+    const holder = { deviceId: world.deviceId, instanceId: world.instanceId };
+    const source = file.location;
+    const relative = posix.relative(workspace.relativePath, source.relativePath);
+    if (!validScope(r.scope) || r.scope.worldId !== world.worldId || !sameInstance(source.holder, holder) ||
+        workspace.ownerDeviceId !== holder.deviceId || source.rootId !== workspace.rootId ||
+        !relative || posix.isAbsolute(source.relativePath) || source.relativePath.split('/').includes('..') ||
+        relative.split('/').includes('..') || !fileValid({ assignmentId: r.assignmentId, executionFile: file }))
+      throw localFailure('ACCESS_DENIED');
+    const root = join(instanceRoot, 'worlds', 'world-' + encodeURIComponent(world.worldId), 'artifacts', 'chunks');
+    const receiver = createChunkReceiver(root);
+    const m = await snapshot(r, holder, signal);
+    const fd = await open(join(directory(r), 'bytes'), 'r');
+    try {
+      await sendMissingChunks(receiver, m, part => readDeliveryBlock(fd.read.bind(fd), part.offset, part.length), signal);
+    } finally { await fd.close(); }
+    const stored = await receiver.published({ asset: m.asset, byteLength: m.byteLength, uploadId: m.uploadId });
+    if (!stored || m.asset.version.digest !== file.digest) throw localFailure('WRITE_CONFLICT');
+    await rm(directory(r), { recursive: true, force: true });
+    return { asset: { scope: r.scope, version: { holder, artifactId: hash([r.scope, r.assignmentId, holder, file]),
+      version: 1, digest: file.digest } }, byteLength: stored.byteLength, contentRef: posix.join('chunks', stored.contentRef) };
+  }
   function dispatch(endpointFor: (id: string) => { engineLaunchId: string } | undefined): DispatchHandler {
-    return async (r: Request, socket, launch) => {
+    return async (r: Request | LocalFile, socket, launch) => {
       const abort = new AbortController(), close = () => abort.abort();
       socket.once('close', close);
       try {
         if (endpointFor(r.world.worldId)?.engineLaunchId !== launch) throw localFailure('ACCESS_DENIED');
-        const value = await receive(r, abort.signal);
+        const value = await ('localWorkspace' in r ? receiveLocal(r, abort.signal) : receive(r, abort.signal));
         if (!socket.destroyed) socket.end(JSON.stringify({ value }) + '\n');
       } catch (reason) { if (!socket.destroyed) socket.end(JSON.stringify(problem(reason, r.commandId)) + '\n'); }
       finally { socket.off('close', close); }
     };
   }
-  return { remote, receive, dispatch };
+  return { remote, receive, receiveLocal, dispatch };
 }

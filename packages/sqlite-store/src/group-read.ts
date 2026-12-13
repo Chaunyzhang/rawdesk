@@ -1088,8 +1088,10 @@ export function closedDeliveries(db: DatabaseSync, role: RoleAddress, lookup: De
     WHERE mm.${column}=? ORDER BY mc.commit_sequence, mc.ordinal, mm.message_id`);
   for (const row of completed.iterate(role.worldId, key)) {
     const recipients = JSON.parse(String(row.recipients_json)) as RoleAddress[];
-    if (!recipients.some(recipient => isDeepStrictEqual(recipient, role))) continue;
-    processed.push({ sender: JSON.parse(String(row.sender_json)) as MessageAuthor, entry: {
+    const sender = JSON.parse(String(row.sender_json)) as MessageAuthor;
+    const sent = sender.kind === 'role' && sender.subjectId === role.roleId && sameWorld(sender, role);
+    if (!sent && !recipients.some(recipient => isDeepStrictEqual(recipient, role))) continue;
+    processed.push({ sender, entry: {
       messageId: String(row.message_id), conversationId: String(row.conversation_id),
       completedPosition: { commitSequence: Number(row.commit_sequence), ordinal: Number(row.ordinal) } } });
   }

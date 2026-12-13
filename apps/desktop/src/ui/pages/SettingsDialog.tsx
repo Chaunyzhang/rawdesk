@@ -308,6 +308,8 @@ function Versions({ view }: { view: SettingsView }) {
   return (
     <>
       <Block>
+        {r.desktop && <Line name="桌面版本" end={<Text tone="secondary" numeric>{r.desktop}</Text>} />}
+        {r.instance && <Line name="当前实例" end={<Text tone="secondary" numeric>{r.instance.slice(0, 12)}</Text>} />}
         <Line name="引擎版本" line={r.stage} end={<Text tone="secondary" numeric>{r.build ?? '未知'}</Text>} />
         {r.previous && (
           <Line

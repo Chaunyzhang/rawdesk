@@ -345,3 +345,23 @@ it('allows repeated deliveries on an un-transferred claimed assignment before an
   expect(mailbox.entries.filter(entry => entry.kind === 'message').map(entry => entry.value.messageId))
     .toEqual(['offer', 'first-draft', 'rework-note', 'second-draft', 'proxy-draft']);
 }));
+
+it('returns a directed delivery before claim and lets only its issuer accept the latest revision', () => proof(f => {
+  const { assignmentId } = f.offer(editor);
+  const deliver = (id: string) => f.command('assignments.deliver', id, editor,
+    { assignmentId, messageId: id, body: id, artifacts: [] }, undefined, roleCaller(editor));
+  expect(deliver('draft').status).toBe('applied');
+  const review = (role: RoleAddress, id: string, command: string) => f.command('assignments.putTodo', command, role,
+    { assignmentId, todoId: 'accept:' + id, title: '验收', status: 'accepted', acceptance: '复算通过' }, 0, roleCaller(role));
+  const draft = f.view(assignmentId).deliveries[0]!.delivery.deliveryId;
+  expect(review(editor, draft, 'self').status).toBe('failed');
+  expect(f.command('assignments.returnForRework', 'redo', ceo, { assignmentId, messageId: 'again', body: 'revise' }))
+    .toMatchObject({ status: 'applied', result: { role: editor } });
+  expect(review(ceo, draft, 'stale').status).toBe('failed');
+  expect(deliver('final').status).toBe('applied');
+  const final = f.view(assignmentId).deliveries[1]!.delivery.deliveryId;
+  const accepted = review(ceo, final, 'accept');
+  expect(accepted.status).toBe('applied');
+  expect(review(ceo, final, 'accept')).toEqual(accepted);
+  expect(f.view(assignmentId).todos).toMatchObject([{ status: 'accepted', todoId: 'accept:' + final, source: { role: ceo } }]);
+}));

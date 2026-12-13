@@ -11,6 +11,9 @@ description: 批量操作或原生工具不可用时，用 rawdesk tools search 
 - 按返回的 command 调用。内建命令用 `--params '<JSON>'`，没有默认目标时传 `--target`，需要版本时传 `--expected-version`。插件用 `rawdesk tools call --params '<JSON>'`，把参数填进返回的 params.input。
 - 找不到 rawdesk 时改用 `"$RAWDESK_CLI"`。
 
+- 会话内 `rawdesk tools list` 的 builtins 是内建名，tools 是插件。search 默认只列前 5 项，看 totalMatches 后缩小关键词，describe 用完整工具名。原生搜索 limit 最大 50。
+- 打回后原领取人直接重交。验收请搜索“验收”，派单岗按 assignments_put_todo 说明记录最新 deliveryId，在原单 todos 核对。claimed 表示归属。
+
 ## 写成脚本
 - 用 shell 或 node 写一个小脚本：循环调用、筛选、汇总，只打印最后要的结论。
 - 中间结果不要整段打印出来，打印出来就进了你的上下文。

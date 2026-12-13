@@ -383,6 +383,8 @@ function Versions({ view }: { view: SettingsView }) {
   if (!r) return <Problem text={view.errors.runtime ?? '无法读取版本'} />;
   return (
     <Block>
+      {r.desktop && <Entry end={<span className={styles['value']}>{r.desktop}</span>}>桌面版本</Entry>}
+      {r.instance && <Entry end={<span className={styles['value']}>{r.instance.slice(0, 12)}</span>}>当前实例</Entry>}
       <Entry sub={r.stage} end={<span className={styles['value']}>{r.build ?? '未知'}</span>}>
         引擎版本
       </Entry>

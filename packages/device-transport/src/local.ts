@@ -41,7 +41,7 @@ const selfTarget = (method: string) => /^(assignments|wakeups)\./.test(method) |
 
 // Session tokens prove the caller, so omitted targets default to the caller's own world, instance or role where unambiguous.
 export function targetDefaultKind(method: string, ref: unknown): TargetDefault | undefined {
-  if (method === 'organization.create') return 'world';
+  if (method === 'organization.create' || method === 'assignments.read') return 'world';
   if (typeof ref !== 'string') return undefined;
   if (ref.endsWith('#/definitions/WorldAddress')) return 'world';
   if (ref.endsWith('#/definitions/InstanceAddress')) return isWorkspaceTool(method) ? undefined : 'instance';

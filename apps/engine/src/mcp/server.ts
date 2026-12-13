@@ -229,7 +229,10 @@ async function rpc(tools: ReturnType<typeof createSessionTools>, session: Sessio
             })();
         try {
           const result = await callSessionTool(tools, command as WireCommandEnvelope, session, verifyWorkspace);
-          return reply({ content: [{ type: 'text', text: JSON.stringify(result) }],
+          const hint = object(result) && object(result.error) && result.error.code === 'INVALID_ARGUMENT' &&
+              typeof result.error.location === 'string' && result.error.location.includes('executionScope')
+            ? '普通节点用世界范围。只有承载预算或凭据的节点才能作为 node 执行范围。' : undefined;
+          return reply({ content: [{ type: 'text', text: JSON.stringify(hint ? { ...result as object, hint } : result) }],
             isError: object(result) && (result.status === 'failed' || result.status === 'needsReconciliation') });
         } catch (reason) {
           return replyCommandError(reason);

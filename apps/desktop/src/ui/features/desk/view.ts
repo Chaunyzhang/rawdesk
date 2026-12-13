@@ -2042,7 +2042,7 @@ export function rolePanelView(w: World, roleId: string): RolePanelView {
 // ---------- 本机设置（“设置”窗口，⌘,；老板 2026-12-06 按主体分层：换一家公司还在的才放这里） ----------
 
 export interface SettingsView {
-  runtime?: { build?: string; stage?: string; previous?: string };
+  runtime?: { desktop?: string; instance?: string; build?: string; stage?: string; previous?: string };
   notifications?: { enabled: boolean; sound: boolean };
   /** 文件访问：允许 RawDesk 访问的文件夹 */
   folders: FolderView[];
@@ -2088,6 +2088,8 @@ export function settingsView(w: World): SettingsView {
     ...(runtime
       ? {
           runtime: {
+            ...(runtime.instance && { instance: runtime.instance }),
+            ...(runtime.desktop && { desktop: runtime.desktop.slice(0, 7) }),
             ...(runtime.build ? { build: runtime.build.slice(0, 7) } : {}),
             ...(stage ? { stage } : {}),
             ...(runtime.previous ? { previous: runtime.previous.slice(0, 7) } : {}),

@@ -593,7 +593,7 @@ export interface ManageData {
   /** revisions.list：改动历史，按“kind:id” */
   revisions: Map<string, RevisionSummary[]>;
   /** runtime.updateStatus（经主进程） */
-  runtime?: { build?: string; stage?: string; updateId?: string; previous?: string };
+  runtime?: { desktop?: string; instance?: string; build?: string; stage?: string; updateId?: string; previous?: string };
   /** notifications.status */
   notifications?: NotificationStatus;
   /** 这台机器上登记过的工作目录（主进程 organization:folders） */

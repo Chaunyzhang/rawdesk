@@ -193,3 +193,38 @@ it('reads a positioned block through short reads and rejects premature EOF', asy
   expect((await readDeliveryBlock(shortRead, 7, 6)).toString()).toBe('result');
   await expect(readDeliveryBlock(shortRead, 7, 7)).rejects.toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
 });
+
+it('registers and delivers a local task file without a paired executor and rejects mismatched bytes', async () => {
+  const { openedLocal, editor, fixture, host, deliveryCommands } = await import(new URL('../../../engine/test/support/remote-route.ts', import.meta.url).href);
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'rd-local-return-')));
+  const files = root + '-work';
+  mkdirSync(files);
+  writeFileSync(join(root, 'workspace-roots.json'), JSON.stringify([{ rootId: 'repo', ownerDeviceId: host.deviceId, localPath: files }]));
+  const work = workspaceFilesHost({ instanceRoot: root, instanceId: host.instanceId }, join(root, 'version'), () => undefined);
+  const f = fixture();
+  try {
+    const routes = peerDeliveryRoutes(root, work.deliveryAdapter, () => undefined);
+    const { run } = deliveryCommands(f, root, (request: Parameters<typeof routes.receiveLocal>[0]) =>
+      routes.receiveLocal(request, new AbortController().signal));
+    const { caller, assignmentId } = openedLocal(f);
+    const bytes = Buffer.from('data');
+    writeFileSync(join(files, 'result.csv'), bytes);
+    const executionFile = { location: { holder: host, rootId: 'repo', relativePath: 'result.csv' },
+      digest: createHash('sha256').update(bytes).digest('hex') };
+    const register = { protocolMajor: 1, commandId: 'register', method: 'artifacts.register', target: editor, params: { assignmentId, executionFile } };
+    const receipt = await run(register, caller);
+    expect(receipt).toMatchObject({ status: 'applied', result: { version: { digest: executionFile.digest } } });
+    expect(await run(register, caller)).toEqual(receipt);
+    writeFileSync(join(files, 'result.csv'), 'changed');
+    expect(await run({ ...register, commandId: 'tampered', params: { assignmentId, executionFile: {
+      ...executionFile, digest: 'a'.repeat(64) } } }, caller)).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
+    expect(await run({ protocolMajor: 1, commandId: 'submit', method: 'assignments.deliver', target: editor,
+      params: { assignmentId, body: '交付', messageId: 'local-final', artifacts: [], attachments: [receipt.result] } }, caller))
+      .toMatchObject({ status: 'applied' });
+  } finally {
+    await work.close();
+    rmSync(files, { recursive: true, force: true });
+    f.db.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

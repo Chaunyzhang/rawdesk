@@ -38,6 +38,7 @@ function reject(command: WireCommandEnvelope, { path, hint }: ReturnType<typeof 
     }
     if (path === '/params/displayName') hint = '用 displayName 填写节点或岗位的名称（非空字符串）。';
   }
+  if (path === '/target/roleId' && command?.method === 'conversation.deliveryStatus') hint = '请补齐岗位地址 deviceId、instanceId、worldId、roleId。';
   if (command?.method === 'assignments.dispatch' || command?.method === 'conversation.send') {
     if (path === '/target/roleId') hint = command.method === 'assignments.dispatch'
       ? 'target 填派单岗位的完整地址，roleId 用自己的岗位 ID。' : '发信的 target 填世界地址（deviceId、instanceId、worldId）。';
@@ -329,6 +330,9 @@ const descriptions: Record<string, string> = {
     '接着给同一个临时岗派活，to 填上次返回结果里的岗位 roleId；交给已有岗位，to 填它的 roleId。' +
     'baseRoleId 为可选填的底板岗位 ID；不填时使用发起岗位的 defaultHelperRoleId。不用填 target。' +
     '定向派给本世界岗位时，若对方暂时不能开工，单子仍会收下，回执会当场附带 reasonCode、reason（额度用完且知道时间时另带 retryAtMs）。',
+  'assignments.putTodo': '维护待办。验收时由派单岗先用 assignments_read 读取最新交付，再传 expectedVersion=0，params 示例 {"assignmentId":"原单ID","todoId":"accept:交付ID","title":"验收","status":"accepted","acceptance":"验收依据"}。按 deliveryId 核对原单 todos，claimed 仅表示归属。',
+  'assignments.read': '读取派单。当前世界用 params.assignmentId。验收结果在 todos 中按 accept:交付ID 核对，state 表示领取归属。返工沿用领取人，无须重复领取。',
+  'artifacts.register': '登记任务文件。params 传 assignmentId、executionFile（location 和 SHA256 digest），位置相对已登记的根且须在任务目录内。将返回的完整引用填入 assignments_deliver 的 attachments，artifacts 留给工作树版本。',
   'assignments.deliver': '交货回原单。assignmentId 是叫醒你的那封派单信的 causeId；若同时回复派单人的来信，把那封信的 messageId 填入 replyToMessageId。没有登记的成果 artifacts 填 []。不用填 target。',
   'assignments.dispatch': '只是把一件事交给人做，用 assignments_delegate 更省事。target 可不填。给当前世界岗位派活的 params 示例 ' +
     '{"offeredTo":{"deviceId":"设备ID","instanceId":"实例ID","worldId":"世界ID","roleId":"目标岗位ID"},' +
@@ -341,8 +345,8 @@ const descriptions: Record<string, string> = {
   'organization.spawnWorker': '只是要人做一件事，用 assignments_delegate 一步建人加派单。target 可不填。临时岗按创建时的任命、执行机、目录和范围开工，之后独立运行，同世界任何岗位都能管它。params 示例 {"baseRoleId":"底板岗位ID","displayName":"验收员"}。' +
     '默认继承调用岗位的 Agent。要另选已登记的 Agent，params 同时填 deviceId、instanceId 和 selection:{accountRef:"已登记的引用"}。返回 result.role 作为派单的 offeredTo。',
   'organization.create': 'target 用当前世界的地址（deviceId、instanceId、worldId），expectedVersion 填 0。' +
-    '建节点的 params 示例 {"kind":"node","id":"lab","displayName":"实验室","executionScope":{"scope":"node","worldId":"世界ID","scopeId":"lab"}}。' +
-    '新建节点时 id 与 executionScope.scopeId 填同一值。' +
+    '建节点的 params 示例 {"kind":"node","id":"lab","displayName":"实验室","carriesBudget":false,"carriesCredentials":false,"executionScope":{"scope":"world","worldId":"世界ID"}}。' +
+    '普通节点沿用世界范围。只有承载预算或凭据的节点才能作为 node 执行范围，scopeId 填该节点 id。' +
     '在该节点下建岗位时沿用这个 executionScope，每次改用 kind="role"、独立 id 和 displayName。新岗位默认继承调用岗位的 Agent，创建时可传 selection:{accountRef:"已登记的引用"}。',
   'organization.update': 'target 用当前世界的地址，expectedVersion 填 subject 当前版本（刚建好是 1）。' +
     '节点目录示例 params={subject:{kind:"node",id:"lab"},changes:{roots:{preferredRoot:W,roots:[{kind:"folder",workspace:W}]}}}，' +
@@ -366,7 +370,7 @@ const descriptions: Record<string, string> = {
     '可选填 options（字符串数组，每项不能为空，把清晰选项列出来；老板也可自定义回复）和 requestKind（默认 "question" 普通提问；"decision" 为老板拍板，此时 recipient.kind 必须为 "owner"）。' +
     '老板通过 inbox.reply 答复后，回信会回到原 conversationId（causeKind="message"、causeId 为原 messageId）并自动叫醒提问岗位。',
   'inbox.reply': 'Answer a question addressed to you (kind="answer"), or give an invited opinion (kind="opinion").',
-  'conversation.deliveryStatus': 'target 填收件岗位的完整地址。params 按发信命令号 {"commandId":"命令号"} 或会话 {"conversationId":"会话号"} 查；' +
+  'conversation.deliveryStatus': 'target 填收件岗位的完整地址；发件岗也可用自己的地址查已处理的信，mailState=processed 时 deliveries 为空。params 按发信命令号 {"commandId":"命令号"} 或会话 {"conversationId":"会话号"} 查；' +
     '跨世界按原号查用 {"source":{"deviceId":"发端设备ID","instanceId":"发端实例ID","worldId":"发端世界ID"},"sourceGeneration":1,"commandId":"原命令号"}。' +
     'messages 只列还在途的逐岗投递，state="queued" 时若收件岗位暂时不能开工，会同带 reasonCode、reason（额度用完且知道时间时另带 retryAtMs）。processed 每封办完的信列一次，只有 messageId、conversationId 和 completedPosition。' +
     'corrections 列更正和被更正的原动作，信删了也能查到。peerDeliveries 是跨世界投递，state="processed" 时带收端的 completedPosition，不再列逐岗 roles。' +
@@ -572,6 +576,8 @@ const searchAliases: Record<string, string> = {
   organization_update: '修改组织 修改岗位',
   assignments_delegate: '派单 派活 委派 转派',
   assignments_list: '任务列表 查单',
+  assignments_put_todo: '验收 结单 签收 accept acceptance approve 待办',
+  artifacts_register: '附件 登记 文件',
   conversation_read: '会话 对话 消息 读取',
   conversation_send: '发信 发消息',
   agents_list: '模型 权限 账号',

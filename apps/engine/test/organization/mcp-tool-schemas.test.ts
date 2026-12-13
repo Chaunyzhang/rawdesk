@@ -53,6 +53,7 @@ const OTHER_TARGET_TOOLS = [
 ];
 
 const CURATED_DESCRIPTIONS = new Set([
+  'assignments.read', 'assignments.putTodo', 'artifacts.register',
   'assignments.delegate', 'assignments.deliver', 'assignments.dispatch', 'conversation.send',
   'organization.spawnWorker', 'organization.create', 'organization.update', 'occupancy.replace',
   'occupancy.reset', 'occupancy.selectAgent', 'occupancy.close', 'organization.archive',

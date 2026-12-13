@@ -101,3 +101,17 @@ export { world, editor, fixture, host, owner };
 export { createFinalReaders } from '../../src/runtime/final-reader.js';
 export { worldFile } from '../../src/runtime/writer-config.js';
 export { worldReaders } from '../../src/runtime/readers.js';
+
+export function openedLocal(f: ReturnType<typeof fixture>) {
+  const offer = f.offer(scope, 'local-offer', repo);
+  if (!('result' in offer)) throw Error('Local offer failed');
+  const { frame, round } = f.open(editor, scope, repo);
+  f.accept(frame);
+  const caller = f.write(tx => {
+    const issued = issueSessionToken({ ...scope, role: editor, sessionId: round.sessionId,
+      tree: frame.tree, occupancyGeneration: round.occupancyGeneration, execution: host });
+    tx.apply(issued.changes);
+    return sessionCaller(tx.readRow(tokenRef(sessionDigest(issued.secret)))!.value as import('@rawdesk/contracts/work').SessionToken);
+  });
+  return { caller, assignmentId: (offer.result.assignment as { assignmentId: string }).assignmentId };
+}
