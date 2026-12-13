@@ -184,20 +184,35 @@ function workReaders(options: Start, control: ReturnType<typeof controls>, final
     },
     async *'artifacts.read'(wire, ctx) {
       const request = wire as WorkRequest<'artifacts.read'>;
-      if ('asset' in wire.params) {
-        if (!sameInstance(request.target, options.instance)) throw localFailure('INSTANCE_MISMATCH', wire.commandId);
-        ctx.world(request.target.worldId);
-        const { asset } = wire.params as ReadPeerArtifactParams;
-        const { deviceId, instanceId, worldId } = request.target;
-        const target = { deviceId, instanceId, worldId };
-        try { yield await readPeerArtifact(options, target, wire.params as ReadPeerArtifactParams, ctx.caller,
-          () => finalReader(options, worldId).request({ kind: 'peerArtifact', asset, caller: ctx.caller }) as Promise<ReturnType<typeof peerArtifactAccess>>); }
-        catch (error) { throw failure(error, wire.commandId); }
-        return;
+      if (!sameInstance(request.target, options.instance)) throw localFailure('INSTANCE_MISMATCH', wire.commandId);
+      const { deviceId, instanceId, worldId } = request.target;
+      const target = { deviceId, instanceId, worldId };
+      const world = ctx.world(worldId);
+      let params: ReadPeerArtifactParams;
+      let unresolved;
+      if ('asset' in wire.params) params = wire.params as ReadPeerArtifactParams;
+      else {
+        try {
+          yield await deliveryStore(options, worldId, query => world.read(query)).read(request, ctx.caller);
+          return;
+        } catch (error) {
+          const rejected = failure(error, wire.commandId);
+          if (rejected.error.code !== 'WRITE_CONFLICT' || rejected.error.location !== 'params.ref') throw rejected;
+          unresolved = { ...rejected, hint: '请核对工作树版本。读取交付附件时，把 assignments_read 返回的完整 attachments[i]（含 scope 和 version）传给 params.asset。' };
+        }
+        const { ref, ...range } = request.params;
+        const { deliveryAsset } = await world.read({ deliveryVersion: ref });
+        if (!deliveryAsset || deliveryAsset.scope.worldId !== worldId) throw unresolved;
+        params = { asset: deliveryAsset, ...range };
       }
-      const world = ctx.world(request.target.worldId);
-      try { yield await deliveryStore(options, request.target.worldId, query => world.read(query)).read(request, ctx.caller); }
-      catch (error) { throw failure(error, wire.commandId); }
+      try { yield await readPeerArtifact(options, target, params, ctx.caller,
+        () => finalReader(options, worldId).request({ kind: 'peerArtifact', asset: params.asset, caller: ctx.caller }) as Promise<ReturnType<typeof peerArtifactAccess>>); }
+      catch (error) {
+        const rejected = failure(error, wire.commandId);
+        // A version alone must not reveal whether another scope has this file.
+        if (unresolved && ['ACCESS_DENIED', 'NOT_FOUND', 'WRITE_CONFLICT'].includes(rejected.error.code)) throw unresolved;
+        throw rejected;
+      }
     },
   };
 }

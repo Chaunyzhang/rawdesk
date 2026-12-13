@@ -1551,6 +1551,11 @@ pub struct LastDelivery {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review: Option<Review>,
 
+    /// Engine-verified source acceptances at hand-in. All indexes refer to readable parent
+    /// attachments. Registered after a return does not imply file creation time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_reviews: Option<Vec<SourceReview>>,
+
     pub state_version: i64,
 }
 
@@ -1566,6 +1571,38 @@ pub enum Review {
     Returned,
 
     Superseded,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceReview {
+    pub acceptance_id: String,
+
+    pub accepted_attachment_indexes: Vec<i64>,
+
+    pub assignment_id: String,
+
+    pub attachment_indexes: Vec<i64>,
+
+    pub claimed: bool,
+
+    pub delivery_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rework: Option<SourceRework>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceRework {
+    pub assignment_version: i64,
+
+    /// Delivery returned for rework.
+    pub delivery_id: String,
+
+    pub previous_attachment_indexes: Vec<i64>,
+
+    pub registered_after_indexes: Vec<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

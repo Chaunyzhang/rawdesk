@@ -4,6 +4,7 @@ import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import { checkSessionWrite, issueSessionToken, sessionDigest, type sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import type { CreateWorldRequest, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { getValidator as workValidator } from '@rawdesk/contracts/work/validate';
 import { worldAddressFor } from '@rawdesk/organization/world';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
@@ -53,6 +54,7 @@ const OTHER_TARGET_TOOLS = [
 ];
 
 const CURATED_DESCRIPTIONS = new Set([
+  'artifacts.read', 'assignments.returnForRework',
   'agents.bindings', 'assignments.read', 'assignments.claim', 'assignments.putTodo', 'artifacts.register',
   'assignments.delegate', 'assignments.deliver', 'assignments.dispatch', 'conversation.send',
   'organization.spawnWorker', 'organization.create', 'organization.update', 'occupancy.replace',
@@ -421,6 +423,38 @@ it('removes optional target from selfTarget schemas while preserving target on c
   }
 });
 
+it('assigns one message per rework command and preserves explicit message conflicts', async () => {
+  const h = createMcpHarness();
+  try {
+    const name = 'assignments_return_for_rework';
+    const { properties } = h.tools.describe(name)!.inputSchema as ListedTool['inputSchema'];
+    expect(properties!.params!.required).toEqual(['assignmentId', 'body']);
+    const dispatch = await h.callTool('assignments_dispatch', {
+      params: { offeredTo: h.raw, workspace: h.workspace, messageId: 'offer', body: '核对交付' },
+    });
+    const { assignmentId } = (dispatch.payload.result as { assignment: { assignmentId: string } }).assignment;
+    expect((await h.callTool('assignments_claim', { expectedVersion: 1, params: { assignmentId } })).isError).toBe(false);
+    const params = { assignmentId, body: '请补上依据' };
+    expect(workValidator('#/definitions/ReworkParams')(params)).toBe(false);
+    const first = await h.callTool(name, { commandId: 'revise', params });
+    expect(first.payload).toMatchObject({ status: 'applied', result: { messageId: expect.any(String) } });
+    expect(await h.callTool('tools_call', { name, commandId: 'revise', arguments: { params } })).toEqual(first);
+    expect((await h.callTool(name, { commandId: 'revise', params: { ...params, body: '改写' } })).payload)
+      .toMatchObject({ error: { code: 'WRITE_CONFLICT', location: 'commandId' } });
+    expect((await h.callTool(name, { params: { ...params, messageId: 'offer' } })).payload)
+      .toMatchObject({ error: { code: 'WRITE_CONFLICT', location: 'conversations.message/offer' } });
+    expect((await h.callTool(name, { params: { ...params, messageId: '' } })).payload)
+      .toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: '/params/messageId' } });
+    const next = await h.callTool(name, { params }, 'proxy-revise');
+    expect(await h.callTool(name, { params }, 'proxy-revise')).toEqual(next);
+    expect(next.payload).toMatchObject({ status: 'applied', result: { messageId: expect.any(String) } });
+    expect(next.payload.result).not.toEqual(first.payload.result);
+    expect(h.db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='conversations.message'").get()).toMatchObject({ n: 3 });
+  } finally {
+    h.db.close();
+  }
+});
+
 it('returns structured WRITE_CONFLICT instead of -32603 when assignments_deliver reuses a messageId under a new commandId', async () => {
   const h = createMcpHarness();
   try {
@@ -473,6 +507,10 @@ it('preserves all public peer-world branches and passes tool descriptions throug
     const regJson = JSON.stringify(byName.get('artifacts_register')!.inputSchema);
     expect(regJson).toContain('"executionFile"');
     expect(regJson).toContain('"transfer"');
+
+    expect(byName.get('artifacts_read')!.description).toContain('params.asset');
+    expect(byName.get('assignments_return_for_rework')!.description).toContain('省略 messageId');
+    expect(byName.get('assignments_read')!.description).toContain('sourceReviews');
 
     // Every non-overridden tool keeps its exact contract operation description unmodified by schema slimming.
     for (const group of groups) {

@@ -82,8 +82,9 @@ function assignmentView(value: AssignmentView, self: RoleAddress) {
     ...(attachments && { attachments }), ...(compactTasks && { todos: compactTasks }),
     ...(clipped && { truncated: true, totals }) };
   if (Buffer.byteLength(JSON.stringify(view)) <= 16000) return view;
-  const { attachmentIndexes, ...latest } = last ?? {};
-  return { ...core, truncated: true, totals, ...(last && { lastDelivery: { ...latest, readableAttachmentCount: attachmentIndexes?.length } }),
+  const { attachmentIndexes, sourceReviews, ...latest } = last ?? {};
+  return { ...core, truncated: true, totals, ...(last && { lastDelivery: { ...latest, readableAttachmentCount: attachmentIndexes?.length,
+    ...(sourceReviews && { sourceReviewCount: sourceReviews.length }) } }),
     lastRework: value.lastRework, reasonCode: value.reasonCode, retryAtMs: value.retryAtMs,
     next: '附件、正文或历史较长，按需用 fullResult=true 核对原单。' };
 }

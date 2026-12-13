@@ -5,13 +5,14 @@ import { dirname, join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import { fileBlindReply } from '@rawdesk/command-runtime/collaboration-ports';
 import { issueSessionToken, revokeSessionTokens, sessionCaller, sessionDigest, tokenRef } from '@rawdesk/command-runtime/session-caller';
-import { canonicalJson, type Receipt, type RoleAddress } from '@rawdesk/contracts/base';
-import type { Assignment, Delivery, ScopedArtifactRef, SessionToken } from '@rawdesk/contracts/work';
+import { canonicalJson, platformLayout, type Receipt, type RoleAddress } from '@rawdesk/contracts/base';
+import type { Assignment, AssignmentView, Delivery, ScopedArtifactRef, SessionToken } from '@rawdesk/contracts/work';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { executionAttachments, peerArtifactAccess, readPeerArtifact } from '../../src/execution/peer-artifacts.js';
 import { put } from '../../src/execution/wake.js';
 import { applyPendingCollection, readPendingChanges, resolvePendingChange } from '../../src/memory/consume-final.js';
 import { mailEvidence } from '../../src/memory/mail-evidence.js';
-import { deliveryCommands, editor, fixture, host, opened, openedLocal, peer, scope, setExecutionTrust, world } from '../support/remote-route.js';
+import { createFinalReaders, deliveryCommands, editor, fixture, host, opened, openedLocal, peer, scope, setExecutionTrust, world } from '../support/remote-route.js';
 import { ceo, global, office, repo, studio } from '../support/world.js';
 
 const analyst = { ...world, roleId: 'analyst' };
@@ -22,10 +23,16 @@ function applied<T>(receipt: Receipt): T {
   return receipt.result as T;
 }
 
-async function setup(remote = false, explicit = false, workspace = repo) {
-  const f = fixture();
+async function prepare(remote = false, explicit = false, workspace = repo) {
   const root = mkdtempSync(join(tmpdir(), 'rd-return-'));
-  onTestFinished(() => { f.db.close(); rmSync(root, { recursive: true, force: true }); });
+  const dbPath = platformLayout().worldDatabase(root, world.worldId);
+  mkdirSync(dirname(dbPath), { recursive: true });
+  const f = fixture(openWorldDatabase({ path: dbPath, world, testSkipSync: true }));
+  const readers = createFinalReaders(new URL('../../target/src/main.js', import.meta.url));
+  onTestFinished(async () => {
+    try { await readers.closeFinalReaders(); }
+    finally { f.db.close(); rmSync(root, { recursive: true, force: true }); }
+  });
   const { caller, assignmentId } = remote ? opened(f) : openedLocal(f);
   f.write(tx => f.configure(tx, analyst, scope, '数据岗', 1));
   function session(role: RoleAddress) {
@@ -68,16 +75,25 @@ async function setup(remote = false, explicit = false, workspace = repo) {
     return run({ protocolMajor: 1, method: 'assignments.deliver', commandId: messageId, target: data ? analyst : editor,
       params: { assignmentId: id, messageId, body: '交付', artifacts: [], attachments } }, data ? worker : caller);
   }
-  const one = await register('a'), two = await register('b');
-  const first = applied<Delivery>(await submit('one', [one], child));
-  const second = applied<Delivery>(await submit('two', [two], child));
-  const accept = () => run({ ...request, method: 'assignments.putTodo', commandId: 'accept', expectedVersion: 0,
-    params: { assignmentId: child, title: '验收', status: 'accepted', todoId: 'accept:' + second.deliveryId, acceptance: '复算通过' } }, caller);
-  return { f, files, run, path, register, submit, first, second, one, two, accept, assignmentId, child, caller, worker, options, session };
+  function readParent(viewer: ReturnType<typeof sessionCaller>) {
+    return readers.finalReader(options, world.worldId).request({ kind: 'assignment', caller: viewer, trustedOwner: false,
+      request: { protocolMajor: 1, commandId: 'read-parent', method: 'assignments.read', target: world, params: { assignmentId } } }) as Promise<AssignmentView>;
+  }
+  const review = (delivery: Delivery) => run({ ...request, method: 'assignments.putTodo', commandId: 'accept', expectedVersion: 0,
+    params: { assignmentId: child, title: '验收', status: 'accepted', todoId: 'accept:' + delivery.deliveryId, acceptance: '复算通过' } }, caller);
+  return { f, files, run, path, register, submit, review, readParent, assignmentId, child, caller, worker, options, session };
+}
+
+async function setup(remote = false, explicit = false, workspace = repo) {
+  const route = await prepare(remote, explicit, workspace);
+  const one = await route.register('a'), two = await route.register('b');
+  const first = applied<Delivery>(await route.submit('one', [one], route.child));
+  const second = applied<Delivery>(await route.submit('two', [two], route.child));
+  return { ...route, first, second, one, two, accept: () => route.review(second) };
 }
 
 it.each([[false, false], [true, true], [true, false]])('returns two original CSV versions to their requester (remote %s, explicit cause %s)', async (remote, explicit) => {
-  const { f, accept, first, second, one, two, submit, assignmentId, session, files, options } = await setup(remote, explicit);
+  const { f, accept, first, second, one, two, submit, assignmentId, session, files, options, child, readParent } = await setup(remote, explicit);
   applied(await accept());
   if (!explicit) {
     const unexpected = (): never => { throw Error('Unexpected memory source'); };
@@ -94,10 +110,55 @@ it.each([[false, false], [true, true], [true, false]])('returns two original CSV
   expect(applied(await submit('return', [one, two]))).toEqual(returned);
   const reader = session(ceo);
   expect(executionAttachments(f.db, world, reader, assignmentId)).toEqual({ attachments: [one, two] });
+  if (!remote) {
+    const view = await readParent(reader);
+    expect(view.lastDelivery?.sourceReviews).toEqual([{ assignmentId: child, deliveryId: second.deliveryId,
+      acceptanceId: 'accept:' + second.deliveryId, claimed: false, attachmentIndexes: [0, 1], acceptedAttachmentIndexes: [1] }]);
+  }
   for (const asset of [one, two]) {
     const data = await readPeerArtifact(options, world, { asset }, reader, async () => peerArtifactAccess(f.db, world, asset, reader));
     expect(Buffer.from(data.bytesBase64, 'base64')).toEqual(files.get(asset.version.digest));
   }
+});
+
+it.each(['new', 'unchanged', 'registered earlier'])('shows the requester what the child delivered before and after rework (%s)', async scenario => {
+  const { f, run, child, worker, caller, register, submit, review, session, readParent } = await prepare();
+  applied(await run({ protocolMajor: 1, target: analyst, method: 'assignments.claim', commandId: 'claim', expectedVersion: 1,
+    params: { assignmentId: child } }, worker));
+  const one = await register('a');
+  const earlier = scenario === 'new' ? undefined : await register('b');
+  const first = applied<Delivery>(await submit('one', scenario === 'unchanged' && earlier ? [one, earlier] : [one], child));
+  applied(await run({ protocolMajor: 1, method: 'assignments.returnForRework', commandId: 'rework', target: editor,
+    params: { assignmentId: child, messageId: 'revise', body: '重做' } }, caller));
+  const two = earlier ?? await register('b');
+  const second = applied<Delivery>(await submit('two', [one, two], child));
+  applied(await review(second));
+  // Deliberately reverse the child order. Every index is in the requester's parent view.
+  const parent = applied<Delivery>(await submit('return', [two, one]));
+  // A later child delivery cannot change which version the editor accepted at hand-in.
+  applied(await submit('follow-up', [], child));
+  const requester = session(ceo);
+  const view = await readParent(requester);
+  expect(view.attachments).toEqual([two, one]);
+  expect(view.lastDelivery).toMatchObject({ deliveryId: parent.deliveryId, review: 'pending', attachmentIndexes: [0, 1] });
+  expect(view.lastDelivery?.sourceReviews).toEqual([{
+    assignmentId: child, deliveryId: second.deliveryId, acceptanceId: 'accept:' + second.deliveryId,
+    claimed: true, attachmentIndexes: [0, 1], acceptedAttachmentIndexes: [0, 1],
+    rework: { deliveryId: first.deliveryId, assignmentVersion: 4,
+      previousAttachmentIndexes: scenario === 'unchanged' ? [0, 1] : [1],
+      registeredAfterIndexes: scenario === 'new' ? [0] : [] },
+  }]);
+  expect((await readParent(caller)).lastDelivery).not.toHaveProperty('sourceReviews');
+  hide(f, two.version.artifactId);
+  const filtered = await readParent(requester);
+  expect(filtered.attachments).toEqual([one]);
+  expect(filtered.lastDelivery).toMatchObject({ attachmentIndexes: [0], sourceReviews: [{
+    attachmentIndexes: [0], acceptedAttachmentIndexes: [0], rework: { previousAttachmentIndexes: [0], registeredAfterIndexes: [] },
+  }] });
+  f.write(tx => tx.apply(revokeSessionTokens(tx, [requester.session.tokenDigest])));
+  const revoked = await readParent(requester);
+  expect(revoked.attachments).toBeUndefined();
+  expect(revoked.lastDelivery).not.toHaveProperty('sourceReviews');
 });
 
 it('denies a cross-workspace return even when the cause names the target assignment', async () => {
@@ -131,12 +192,15 @@ function hide(f: ReturnType<typeof fixture>, sourceId: string) {
 }
 
 it('rechecks source visibility and also filters a hidden destination letter', async () => {
-  const { f, one, submit, accept, assignmentId, caller } = await setup();
+  const { f, one, submit, accept, assignmentId, caller, session, readParent } = await setup();
   applied(await accept());
   const returned = applied<Delivery>(await submit('return', [one]));
+  const requester = session(ceo);
+  expect((await readParent(requester)).lastDelivery?.sourceReviews).toHaveLength(1);
   expect(executionAttachments(f.db, world, caller, assignmentId)).toEqual({ attachments: [one] });
   hide(f, returned.deliveryId);
   expect(executionAttachments(f.db, world, caller, assignmentId)).toEqual({});
+  expect((await readParent(requester)).lastDelivery).not.toHaveProperty('sourceReviews');
 });
 
 it('refuses an unreviewed, missing, forged, unrelated or corrupt original without a partial return', async () => {

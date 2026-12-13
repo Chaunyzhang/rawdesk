@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { registered } from '@rawdesk/artifact-store/delivery';
-import { readState } from '@rawdesk/assignments/work';
+import { readClaim, readState } from '@rawdesk/assignments/work';
 import { assignmentRevision, needsExecutionDelivery } from '@rawdesk/command-runtime/assignment-commands';
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller, DomainChanges, TransactionPort, TransactionReader } from '@rawdesk/command-runtime/ports';
@@ -14,7 +14,7 @@ import { canonicalJson, readExecutionScope, type WorldAddress, type Receipt, typ
 import { sameWorld, sameInstance } from '@rawdesk/contracts/devices';
 import { getValidator as deviceValidator } from '@rawdesk/contracts/devices/validate';
 import type { RemoteLaunchPermit, RoundRef } from '@rawdesk/contracts/round';
-import type { Assignment, AssignmentState, Delivery, DeliverParams, RegisterExecutionFileParams, ScopedArtifactRef, SessionToken, Worktree } from '@rawdesk/contracts/work';
+import type { Assignment, AssignmentState, Delivery, DeliverParams, LastRework, SourceReview, RegisterExecutionFileParams, ScopedArtifactRef, SessionToken, Worktree } from '@rawdesk/contracts/work';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { openRoleActivityRead } from '@rawdesk/sqlite-store/role-activity-read';
 import type { Commit } from '../runtime/writer-commands.js';
@@ -106,10 +106,52 @@ function returnEvidence(db: DatabaseSync, tx: TransactionReader, caller: Caller,
       equal(mail.sender, d.initiator) && mail.recipients.some(recipient => equal(recipient, role));
   };
   if (!accepted || !delivered(accepted)) return denied();
-  const delivery = executionFileDeliveries(db, tx, view, source, file.asset).find(delivered);
-  if (!delivery) return denied();
-  // Pin review and both ownership versions across the asynchronous digest check.
-  return { from, to, deliveryId: delivery.deliveryId };
+  const matches = executionFileDeliveries(db, tx, view, source, file.asset).filter(delivered);
+  if (!matches[0]) return denied();
+  // Only the writer may attest a return. Pin the exact observations across
+  // file verification, including whether this file was in the earlier version.
+  const id = source.assignmentId;
+  const previous = tx.readRow({ domain: 'assignments.lastRework', id })?.value as LastRework | undefined;
+  let rework;
+  if (previous && previous.assignmentVersion < from.version && previous.deliveryId !== accepted.deliveryId &&
+      view.mailIsVisible(previous.messageId)) {
+    const prior = tx.readRow({ domain: 'assignments.delivery', id: previous.deliveryId })?.value as Delivery | undefined;
+    if (prior && delivered(prior)) {
+      const order = db.prepare(`SELECT file.commit_sequence > r.commit_sequence AS later FROM current_rows r
+        JOIN current_rows file ON file.domain='artifacts.executionFile' AND file.id=?
+        WHERE r.domain='assignments.lastRework' AND r.id=?`).get(executionFileRef(file.asset).id, id);
+      rework = { deliveryId: previous.deliveryId, assignmentVersion: previous.assignmentVersion,
+        included: matches.some(d => d.deliveryId === previous.deliveryId), registeredAfter: order?.later === 1 };
+    }
+  }
+  return { from, to, deliveryId: accepted.deliveryId, proofId: matches[0].deliveryId,
+    claimed: equal(readClaim(tx, id)?.claimant.role, accepted.sender.role),
+    included: matches.some(d => d.deliveryId === accepted.deliveryId), rework };
+}
+
+type ReturnedFile = ExecutionFile & { evidence?: ReturnType<typeof returnEvidence> };
+
+// Store indexes relative to this immutable receipt. Never copy source letters,
+// review text or unrelated child assignments to the recipient.
+function sourceReviews(files: ReturnedFile[]) {
+  const sources = new Map<string, SourceReview>();
+  files.forEach(({ assignmentId, evidence }, index) => {
+    if (!evidence) return;
+    const { deliveryId, rework, claimed } = evidence;
+    let source = sources.get(assignmentId);
+    if (!source) {
+      source = { assignmentId, deliveryId, claimed, acceptanceId: 'accept:' + deliveryId,
+        attachmentIndexes: [], acceptedAttachmentIndexes: [],
+        ...(rework && { rework: { deliveryId: rework.deliveryId, assignmentVersion: rework.assignmentVersion,
+          previousAttachmentIndexes: [], registeredAfterIndexes: [] } }) };
+      sources.set(assignmentId, source);
+    }
+    source.attachmentIndexes.push(index);
+    if (evidence.included) source.acceptedAttachmentIndexes.push(index);
+    if (rework?.included) source.rework?.previousAttachmentIndexes.push(index);
+    if (rework?.registeredAfter) source.rework?.registeredAfterIndexes.push(index);
+  });
+  return [...sources.values()];
 }
 
 export function executionDeliveries(options: Start, world: WorldAddress, db: DatabaseSync, commit: Commit, writer: TransactionPort,
@@ -250,9 +292,11 @@ export function executionDeliveries(options: Start, world: WorldAddress, db: Dat
     if (tx.readRow(original)) return conflict();
     const link = { deliveryId: delivery.deliveryId, assignmentId: delivery.assignmentId, remoteSource: current.remoteSource };
     const attachments = current.attachments.map(f => f.asset);
+    const reviews = sourceReviews(current.attachments);
     return { rows: [...(current.remoteSource ? [row(original, { deliveryId: delivery.deliveryId }), row({ domain: 'assignments.remoteDelivery', id: delivery.deliveryId }, link)] : []),
       row({ domain: 'artifacts.deliveryReceipt', id: delivery.deliveryId },
-        { deliveryId: delivery.deliveryId, assignmentId: delivery.assignmentId, attachments, ...(proof && { received: proof }) })] };
+        { deliveryId: delivery.deliveryId, assignmentId: delivery.assignmentId, attachments,
+          ...(reviews.length && { sourceReviews: reviews }), ...(proof && { received: proof }) })] };
   }
   async function prepare(wire: WireCommandEnvelope, caller: Caller, run: () => Receipt) {
     const admitted = commit('execution.prepareDelivery', tx => {

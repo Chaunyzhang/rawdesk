@@ -2,7 +2,7 @@ import { messageSource } from '../execution/message-source.js';
 import type { firstWorldThreads } from './world-threads.js';
 import { controlRoute } from '../execution/host-control.js';
 import { peerArtifactAccess, assignmentAttachments, executionAttachments } from '../execution/peer-artifacts.js';
-import type { ScopedArtifactRef } from '@rawdesk/contracts/work';
+import type { ScopedArtifactRef, SourceReview } from '@rawdesk/contracts/work';
 import { BroadcastChannel, MessageChannel, Worker, type MessagePort } from 'node:worker_threads';
 import { RoundUpdates, type DraftInput, type RoundCommit } from './round-updates.js';
 import { DatabaseSync } from 'node:sqlite';
@@ -51,6 +51,21 @@ import {
 } from '../memory/consume-final.js';
 import { observedCapabilities } from '../execution/capabilities.js';
 import { type Start, worldFile } from './writer-config.js';
+
+// Receipt positions are private to an immutable delivery. The public array
+// may include earlier deliveries or omit references that are no longer readable.
+function readableReviews(reviews: SourceReview[], positions: Map<number, number>, visible: (id: string) => boolean): SourceReview[] {
+  const translate = (indexes: number[]) => [...new Set(indexes.flatMap(i => positions.get(i) ?? []))];
+  return reviews.flatMap(({ assignmentId, deliveryId, acceptanceId, claimed, attachmentIndexes, acceptedAttachmentIndexes, rework }) => {
+    const indexes = translate(attachmentIndexes);
+    if (!indexes.length || !visible(assignmentId) || !visible(deliveryId) || acceptanceId !== 'accept:' + deliveryId) return [];
+    return [{ assignmentId, deliveryId, acceptanceId, claimed, attachmentIndexes: indexes,
+      acceptedAttachmentIndexes: translate(acceptedAttachmentIndexes),
+      ...(rework && visible(rework.deliveryId) && { rework: { deliveryId: rework.deliveryId, assignmentVersion: rework.assignmentVersion,
+        previousAttachmentIndexes: translate(rework.previousAttachmentIndexes),
+        registeredAfterIndexes: translate(rework.registeredAfterIndexes) } }) }];
+  });
+}
 
 type FinalQuery =
   | { kind: 'speechDraft'; input: DraftInput }
@@ -601,14 +616,29 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string; in
             if (original) return { ...view, remoteOriginal: original, ...assignmentAttachments(db, world, query.caller, original) };
             const files = executionAttachments(db, world, query.caller, id);
             const last = view.lastDelivery;
-            if (last && view.deliveries.some(entry => entry.delivery.deliveryId === last.deliveryId && !entry.remoteSource)) {
-              // Map only references already authorized for this reader. A text-only
-              // revision must never inherit the previous delivery's attachments.
-              const receipt = row<{ assignmentId: string; deliveryId: string; attachments: ScopedArtifactRef[] }>(
+            const latest = last && view.deliveries.find(entry => entry.delivery.deliveryId === last.deliveryId);
+            if (last && latest && !latest.remoteSource) {
+              const receipt = row<{ assignmentId: string; deliveryId: string; attachments: ScopedArtifactRef[]; sourceReviews?: SourceReview[] }>(
                 'artifacts.deliveryReceipt', last.deliveryId);
-              const attached = receipt?.assignmentId === id && receipt.deliveryId === last.deliveryId ? receipt.attachments : [];
-              last.attachmentIndexes = (files.attachments ?? []).flatMap((asset, index) =>
-                attached.some(item => isDeepStrictEqual(item, asset)) ? [index] : []);
+              const attached = receipt?.assignmentId === id && receipt.deliveryId === last.deliveryId &&
+                visibility.workIsVisible(latest.delivery) ? receipt : undefined;
+              const readable = files.attachments ?? [];
+              const byArtifact = new Map(readable.map((asset, index) => [asset.version.artifactId, index]));
+              const positions = new Map<number, number>();
+              attached?.attachments.forEach((asset, i) => {
+                const index = byArtifact.get(asset.version.artifactId);
+                if (index !== undefined && isDeepStrictEqual(readable[index], asset)) positions.set(i, index);
+              });
+              last.attachmentIndexes = [...new Set(positions.values())].sort((a, b) => a - b);
+              // Only the recipient of this hand-in (or the owner) gets its
+              // attestation. No lookup of another role's mailbox or task tree.
+              if (attached?.sourceReviews?.length && positions.size && canReadSource && assignment &&
+                  visibility.workIsVisible(assignment) && isDeepStrictEqual(assignment.origin.role, latest.delivery.mail.role) &&
+                  (query.trustedOwner || (query.caller.principal === 'role' && session &&
+                    query.caller.subjectId === session.role.roleId && isDeepStrictEqual(session.role, assignment.origin.role)))) {
+                const sources = readableReviews(attached.sourceReviews, positions, visibility.canReadId);
+                if (sources.length) last.sourceReviews = sources;
+              }
             }
             return { ...view, ...files };
           } catch (error) { throw failure(error, query.request.commandId); }

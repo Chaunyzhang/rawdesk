@@ -1,12 +1,13 @@
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import { parentPort, workerData } from 'node:worker_threads';
 import type { ActivityEvent, ConversationSnapshot, ConversationUpdate } from '@rawdesk/contracts/base';
+import type { ArtifactVersionRef, ScopedArtifactRef } from '@rawdesk/contracts/work';
 import type { RowRef, VersionedRow } from '@rawdesk/command-runtime/ports';
 import { prepareMailboxReader, type MailboxRead } from './conversation-page.js';
-import { readArtifactSnapshot, type ArtifactRead } from './work-source.js';
+import { deliveredAsset, readArtifactSnapshot, type ArtifactRead } from './work-source.js';
 import { serveWorldThread, startWorldThread, verifyWorld, watermark, type WorldDatabase } from './world-db.js';
 
-export type WorldRead = { artifact: ArtifactRead } | { mailbox: MailboxRead } | {
+export type WorldRead = { artifact: ArtifactRead } | { deliveryVersion: ArtifactVersionRef } | { mailbox: MailboxRead } | {
   domains?: readonly string[];
   eventsAfter?: number;
 };
@@ -15,6 +16,7 @@ export interface WorldSnapshot {
   watermark: number;
   rows: { ref: RowRef; row: VersionedRow; commitSequence: number }[];
   events: ActivityEvent[];
+  deliveryAsset?: ScopedArtifactRef;
   conversationSnapshot?: ConversationSnapshot;
   conversationUpdate?: ConversationUpdate;
 }
@@ -51,6 +53,9 @@ export function snapshotReader(db: DatabaseSync) {
       const snapshot: WorldSnapshot = { watermark: watermark(db), rows: [], events: [] };
       if ('artifact' in query) {
         snapshot.rows = readArtifactSnapshot(db, query.artifact, snapshotRow);
+      } else if ('deliveryVersion' in query) {
+        const asset = deliveredAsset(db, query.deliveryVersion);
+        if (asset) snapshot.deliveryAsset = asset;
       } else if ('mailbox' in query) {
         const result = mailbox(query.mailbox);
         if (result.snapshot) snapshot.conversationSnapshot = result.snapshot;

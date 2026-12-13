@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { CommandError, InstanceAddress, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { getValidator as baseValidator } from '@rawdesk/contracts/base/validate';
 import type { TransactionReader } from '@rawdesk/command-runtime/ports';
@@ -185,6 +186,13 @@ export function createSessionTools(
       if (!entry) throw localFailure('ACCESS_DENIED', command.commandId);
       requireClaimVersion(command, command.commandId);
       entry.check(command);
+      if (command.method === 'assignments.returnForRework' && command.params.messageId === undefined) {
+        // Mirror the role's receipt key so retries rebuild the same wire command, even after token renewal.
+        const key = [command.method, session.role.worldId, session.execution.deviceId, session.role.roleId,
+          session.occupancyGeneration, command.commandId];
+        const messageId = createHash('sha256').update(JSON.stringify(key)).digest('base64url');
+        command = { ...command, params: { ...command.params, messageId } };
+      }
       const { target } = command;
       if (!isWorkspaceTool(command.method) && !sameInstance(target, session.role))
         throw localFailure('INSTANCE_MISMATCH', command.commandId);

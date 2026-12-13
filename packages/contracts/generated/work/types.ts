@@ -915,8 +915,13 @@ export type LastDelivery = {
      * Review of this exact delivery at the current assignment and ownership versions.
      * Independent of claim status.
      */
-    review?:      Review;
-    stateVersion: number;
+    review?: Review;
+    /**
+     * Engine-verified source acceptances at hand-in. All indexes refer to readable parent
+     * attachments. Registered after a return does not imply file creation time.
+     */
+    sourceReviews?: SourceReview[];
+    stateVersion:   number;
 }
 
 /**
@@ -924,6 +929,26 @@ export type LastDelivery = {
  * Independent of claim status.
  */
 export type Review = "pending" | "accepted" | "returned" | "superseded";
+
+export type SourceReview = {
+    acceptanceId:              string;
+    acceptedAttachmentIndexes: number[];
+    assignmentId:              string;
+    attachmentIndexes:         number[];
+    claimed:                   boolean;
+    deliveryId:                string;
+    rework?:                   SourceRework;
+}
+
+export type SourceRework = {
+    assignmentVersion: number;
+    /**
+     * Delivery returned for rework.
+     */
+    deliveryId:                string;
+    previousAttachmentIndexes: number[];
+    registeredAfterIndexes:    number[];
+}
 
 export type LastRework = {
     assignmentVersion: number;

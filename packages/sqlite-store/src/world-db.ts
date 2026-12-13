@@ -20,7 +20,11 @@ export const worldSchemaVersion = 25;
 
 // Additive indexes for existing v25 worlds as well as new stores. Run on the
 // writer only, after verifying the world. No history rewrite or version change.
-const handoffIndexes = `
+const readIndexes = `
+CREATE INDEX IF NOT EXISTS execution_file_version ON current_rows(value_json ->> '$.asset.version.artifactId',value_json ->> '$.asset.version.version')
+  WHERE domain='artifacts.executionFile';
+CREATE INDEX IF NOT EXISTS delivery_receipt_assignment ON current_rows(value_json ->> '$.assignmentId')
+  WHERE domain='artifacts.deliveryReceipt';
 -- Selective handoff reads never need to walk the tool/command payloads.
 CREATE INDEX IF NOT EXISTS handoff_corrections ON current_rows(domain,value_json ->> '$.role.roleId',commit_sequence,id)
   WHERE domain='memory.original' AND value_json ->> '$.kind' IN ('correction','rejection');
@@ -36,7 +40,7 @@ export function worldSchemaSql(): string {
   return cachedWorldSchema ??= readFileSync(
     join(dirname(findPackageJSON('./', import.meta.url)!), 'migrations', 'world.sql'),
     'utf8',
-  ) + handoffIndexes;
+  ) + readIndexes;
 }
 
 export function emptyWorldSchema(db: DatabaseSync) {
@@ -122,7 +126,7 @@ export function openWorldDatabase({ path, world, testSkipFullfsync, testSkipSync
       verifyWorld(db, world);
       db.exec('COMMIT');
     } else {
-      db.exec(handoffIndexes);
+      db.exec(readIndexes);
     }
     return db;
   } catch (error) {

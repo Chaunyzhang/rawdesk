@@ -333,8 +333,10 @@ const descriptions: Record<string, string> = {
     'to 填已有岗位 roleId，由对方领单。省略则按 baseRoleId（默认 defaultHelperRoleId）新建临时岗并代领。暂不能开工仍收单，查回执 reasonCode、reason、retryAtMs，勿重派。',
   'assignments.claim': '领单。params.assignmentId 取派单信 causeId，外层 expectedVersion 用 assignments_read 的 version。已领取或返工不重领。',
   'assignments.putTodo': '维护待办。派单岗验收用 assignments_read 查原单最新交付，传 expectedVersion=0，params 示例 {"assignmentId":"原单ID","todoId":"accept:交付ID","title":"验收","status":"accepted","acceptance":"验收依据"}。按 deliveryId 核对原单 todos，claimed 仅表示归属。',
-  'assignments.read': 'params.assignmentId 取来信 causeId。state 表归属，lastDelivery.review 表本单验收，attachmentIndexes 为本次可读附件在 attachments 的下标（从 0 起）。派单岗逐单用 assignments_put_todo 验收。交货来信唤醒，勿轮询。',
+  'assignments.read': 'assignmentId 取来信 causeId。lastDelivery.review 表本单验收，sourceReviews 为随附件交回的子单验收凭据，所有附件下标从 0 起。交货来信唤醒。',
+  'assignments.returnForRework': '原单退回，传 assignmentId 和 body。省略 messageId 自动生成新信，不复用来信号。',
   'artifacts.register': '登记任务文件。params 传 assignmentId、executionFile（location 和 SHA256 digest），位置相对已登记的根且须在任务目录内。将返回的完整引用填入 assignments_deliver 的 attachments，artifacts 留给工作树版本。',
+  'artifacts.read': '读交付附件时，把 assignments_read 返回的完整 attachments[i]（含 scope 和 version）传给 params.asset。读工作树版本用 params.ref。可传 offset、length 分段读取。',
   'assignments.deliver': '本地交货 params 传 assignmentId（派单信 causeId）、messageId、body、artifacts（无工作树成果填 []）。文件完整引用放 attachments。上交子单附件须先验收子单，失败勿删附件交文字。original 仅跨世界。',
   'assignments.dispatch': '派单，交货来信唤醒，勿轮询。新建临时岗并代领用 assignments_delegate。当前世界 params 示例 ' +
     '{"offeredTo":{"deviceId":"设备ID","instanceId":"实例ID","worldId":"世界ID","roleId":"目标岗位ID"},' +
@@ -428,6 +430,10 @@ function roleInput(method: string, branch: Schema, get: Get, file: string): { sc
           option.properties!.kind.enum.some((kind: string) => kind === 'answer' || kind === 'opinion'));
       }
     : undefined);
+  if (method === 'assignments.returnForRework') {
+    const params = schema.properties!.params;
+    params.required = params.required.filter((key: string) => key !== 'messageId');
+  }
   return { schema, ...(target && { target }) };
 }
 

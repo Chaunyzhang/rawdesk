@@ -457,3 +457,23 @@ it('keeps the actual latest delivery and its review when a long history is out o
   expect(compact).not.toHaveProperty('attachments');
   expect(compact.lastDelivery).not.toHaveProperty('attachmentIndexes');
 });
+
+it('keeps source acceptances on the hand-in without attaching an unbounded tree', async () => {
+  const review = { assignmentId: 'child', deliveryId: 'v2', acceptanceId: 'accept:v2', claimed: true,
+    attachmentIndexes: [0, 1], acceptedAttachmentIndexes: [0, 1],
+    rework: { deliveryId: 'v1', assignmentVersion: 3, previousAttachmentIndexes: [0], registeredAfterIndexes: [1] } };
+  const lastDelivery = { deliveryId: 'parent1', assignmentVersion: 2, stateVersion: 0, review: 'pending',
+    attachmentIndexes: [0, 1], sourceReviews: [review] };
+  const data = { assignment: { origin: { role }, assignmentId: 'parent' }, version: 2, lastDelivery,
+    deliveries: [{ delivery: { deliveryId: 'parent1', sender: round, mail: { role } } }] };
+  const args = { params: { assignmentId: 'parent' } };
+  const call = harness('assignments.read', () => data);
+  expect((await call('assignments_read', args)).value.lastDelivery).toEqual(lastDelivery);
+  const many = { ...data, lastDelivery: { ...lastDelivery, sourceReviews: Array(100).fill(review) } };
+  const big = harness('assignments.read', () => many);
+  const brief = (await big('assignments_read', args)).value;
+  expect(brief).toMatchObject({ truncated: true, lastDelivery: { sourceReviewCount: 100, review: 'pending' } });
+  expect(brief.lastDelivery).not.toHaveProperty('sourceReviews');
+  expect(Buffer.byteLength(JSON.stringify(brief))).toBeLessThanOrEqual(16000);
+  expect((await big('tools_call', { name: 'assignments_read', arguments: args, fullResult: true })).value).toEqual(many);
+});
