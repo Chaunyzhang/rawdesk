@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
+import { createInterface } from 'node:readline';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -62,7 +63,15 @@ async function bootEngine(
   const dispatchSockets = new Set<Socket>();
   const dispatchServer = createServer(sock => {
     dispatchSockets.add(sock);
-    sock.on('data', () => {});
+    const lines = createInterface({ input: sock });
+    sock.once('close', () => lines.close());
+    lines.once('line', line => {
+      const workspace = JSON.parse(line).wakeHost?.checkWorkspace as WorkspaceRef | undefined;
+      if (workspace) {
+        const ok = workspace.ownerDeviceId === instance.deviceId && workspace.rootId === 'office' && workspace.relativePath === '.';
+        sock.end(JSON.stringify({ value: { ok } }) + '\n');
+      }
+    });
     sock.on('error', () => {});
     sock.once('close', () => dispatchSockets.delete(sock));
   });
@@ -357,6 +366,16 @@ describe('Template-based organization creation, uninstall preservation, and cust
       { world: h.world, build: { buildId: '3h04', artifactDigest: '1'.repeat(64) }, engineLaunchId: 'h04-build-1', writerEpoch: 1 },
     ]);
     const c2 = eng2.client;
+    const refused = c2.command({
+      protocolMajor: 1, commandId: 'bad-path', method: 'session.command', target: pmRole,
+      params: { secret: pmSecret, command: {
+        protocolMajor: 1, commandId: 'bad-path', method: 'assignments.delegate', target: pmRole,
+        params: { task: '整理目录', prompt: '按选品流程执行', workspace: { ...h.workspace, relativePath: 'missing' } },
+      } },
+    });
+    await expect(refused).rejects.toMatchObject({
+      error: { code: 'INVALID_ARGUMENT', location: 'params.workspace.relativePath' }, hint: expect.stringContaining('未派单'),
+    });
     const delRcpt = await c2.command({
       protocolMajor: 1, commandId: 'pm-del', method: 'session.command', target: pmRole,
       params: {

@@ -937,7 +937,7 @@ export class RealDesk {
     const states = await Promise.all([...pending].map(conversationId =>
       desk.intervention().query({ method: 'conversation.deliveryStatus', target: role, params: { conversationId } })));
     if (chat.timeline.entries !== entries) return;
-    chat.deliveryStates = new Map(states.flatMap(s => s.ok ? s.value.messages.map(d => [d.message.messageId, d.state] as const) : []));
+    chat.deliveryStates = new Map(states.flatMap(s => s.ok ? s.value.messages.map(d => [d.message.messageId, d] as const) : []));
     if (pending.size && this.route.roleId === roleId && this.route.page === 'chat') this.changed();
     await this.readDispatches(chat);
   }

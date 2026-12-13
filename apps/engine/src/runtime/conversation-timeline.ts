@@ -51,6 +51,12 @@ function mainSpeech({ activity, body }: RoundActivityItem) {
   return activity.kind === 'speech' && !activity.taskId && !activity.parentToolCallId && body.length > 0;
 }
 
+function deliveryIssue(delivery: MessageDelivery | undefined) {
+  if (delivery?.state !== 'queued' || !delivery.reasonCode || !delivery.reason) return {};
+  const { reasonCode, reason, retryAtMs } = delivery;
+  return { reasonCode, reason, ...(retryAtMs !== undefined && { retryAtMs }) };
+}
+
 export function readTimeline(db: DatabaseSync, tx: Pick<TransactionReader, 'world' | 'readRow'>,
   request: WorkRequest<'conversation.timeline'>, caller: AuthenticatedCaller, viewer: ConversationViewer,
   live?: RoundUpdates): TimelineSnapshot {
@@ -117,7 +123,13 @@ export function readTimeline(db: DatabaseSync, tx: Pick<TransactionReader, 'worl
     const { messageId, sender, commitSequence } = value;
     if (cardSources.get(messageId) === value.commandId) continue;
     if (sender.kind === 'role' && sameWorld(sender, target) && sender.subjectId === target.roleId) {
-      entries.push({ kind: 'action', action: action(value), commitSequence, value });
+      // One outgoing letter can have many recipients. Do not present one
+      // person's block as a failure for the whole group, or re-open old mail.
+      const recipient = value.recipients.length === 1 ? value.recipients[0] : undefined;
+      const pending = recipient && sameWorld(recipient, target) && entry.deliveries?.some(receipt =>
+        receipt.recipient.roleId === recipient.roleId && (receipt.status === 'pending' || receipt.status === 'received'));
+      const delivery = pending ? tx.readRow(roundDeliveryRef(messageId, recipient))?.value as MessageDelivery | undefined : undefined;
+      entries.push({ kind: 'action', action: action(value), commitSequence, value, ...deliveryIssue(delivery) });
     } else if (value.recipients.some(role => sameWorld(role, target) && role.roleId === target.roleId)) {
       const input = mail.inputs.get(messageId);
       const status = input ? 'consumed' : entry.deliveries?.find(receipt => receipt.recipient.roleId === target.roleId)?.status;
@@ -126,7 +138,7 @@ export function readTimeline(db: DatabaseSync, tx: Pick<TransactionReader, 'worl
       const delivery = status === 'pending' || status === 'received'
         ? tx.readRow(roundDeliveryRef(messageId, target))?.value as MessageDelivery | undefined : undefined;
       entries.push({ kind: 'message', commitSequence: input?.readMode === 'insert' ? input.commitSequence : commitSequence,
-        value, ...(status && { status }), ...(delivery && { deliveryState: delivery.state }),
+        value, ...(status && { status }), ...(delivery && { deliveryState: delivery.state, ...deliveryIssue(delivery) }),
         ...(input && { readRound: input.readRound, readMode: input.readMode }) });
     }
   }

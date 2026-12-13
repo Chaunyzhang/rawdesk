@@ -289,6 +289,8 @@ function finishMailDelivery(db: DatabaseSync, tx: WriteTransaction, intent: Mail
         deliveryStatus === 'consumed' || frozen?.state === 'consumed') continue;
     if (released && (deliveryStatus === 'received' || frozen?.state === 'vendorAccepted')) continue;
     const prior = tx.readRow(roundDeliveryRef(messageId, round.role))?.value as MessageDelivery | undefined;
+    // markUnconfirmed already requeued this letter with its startup failure and retry deadline.
+    if (released && prior?.state === 'queued' && prior.reasonCode) continue;
     if (released && prior?.round) {
       const change = returnUnsentDelivery(tx, messageId, round);
       if (change) tx.apply(change);

@@ -1,6 +1,7 @@
 import type { RoleAddress } from '@rawdesk/contracts/base';
 import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { clearReminder } from '@rawdesk/owner-inbox/system-messages';
+import type { StartFailure } from './role-readiness.js';
 import { put } from './wake.js';
 
 // A role whose rounds keep failing before anything reaches the Agent (the session will not open, the host will
@@ -15,16 +16,18 @@ export const unsentReminderId = (roleId: string) => JSON.stringify([unsentKind, 
 
 export type UnsentStreak = { count: number; nextRetryAtMs?: number };
 
-export function unsentDelayMs(count: number) {
-  return count < unsentHold ? 0 : unsentBackoffMs[Math.min(count - unsentHold, unsentBackoffMs.length - 1)]!;
+export function unsentDelayMs(count: number, reason?: StartFailure) {
+  // Reopening the same unavailable directory immediately cannot help. Keep the actual failure count.
+  const firstDelay = reason === 'workspaceUnavailable' ? 1 : unsentHold;
+  return count < firstDelay ? 0 : unsentBackoffMs[Math.min(count - firstDelay, unsentBackoffMs.length - 1)]!;
 }
 
-/** Count one more unsent round for the role and schedule backoff once consecutive failures reach unsentHold. */
-export function countUnsent(tx: WriteTransaction, role: RoleAddress, nowMs = Date.now()) {
+/** Count one more unsent round and persist the scheduler's retry deadline. */
+export function countUnsent(tx: WriteTransaction, role: RoleAddress, nowMs = Date.now(), reason?: StartFailure) {
   const ref = unsentStreakRef(role.roleId);
   const prior = tx.readRow(ref)?.value as UnsentStreak | undefined;
   const count = prior && prior.count > 0 ? prior.count + 1 : 1;
-  const delay = unsentDelayMs(count);
+  const delay = unsentDelayMs(count, reason);
   const nextRetryAtMs = delay > 0 ? nowMs + delay : undefined;
   const streak: UnsentStreak = { count, ...(nextRetryAtMs !== undefined && { nextRetryAtMs }) };
   put(tx, ref, streak);

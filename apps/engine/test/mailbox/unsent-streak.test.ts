@@ -23,9 +23,9 @@ import { mailSchedule } from '../../src/execution/schedule.js';
 import { recoverWakeWork, scanSchedules, triggerHandlers } from '../../src/execution/triggers.js';
 import { unsentReminderId, unsentStreakRef } from '../../src/execution/unsent-streak.js';
 import { prepareAdoption } from '../../src/execution/vendor-turn.js';
-import { clearRetiredWorkerWakes, prepareMailWake, put, seatWorkspace, type MailIntent, type WakeRequest } from '../../src/execution/wake.js';
+import { clearRetiredWorkerWakes, prepareMailWake, put, requeueUnsentMail, seatWorkspace, type MailIntent, type WakeRequest } from '../../src/execution/wake.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
-import { account, editor, fixture, host, owner, repo, studio, world } from '../support/world.js';
+import { account, ceo, editor, fixture, host, owner, repo, studio, world } from '../support/world.js';
 import { borrowMemoryWorldDb } from '../support/db-pool.js';
 import { header, link, scope } from '../support/role-commands.js';
 
@@ -38,7 +38,7 @@ function failing(initialClockMs = Date.parse('2026-12-09T10:00:00Z'), db = borro
   f.post(scope, 'new', repo, editor);
   let clockMs = initialClockMs;
   const row = (domain: string, id: string) => f.write(tx => tx.readRow({ domain, id })?.value);
-  async function failOnce(invalidFormat = false, occurrence?: WakeRequest['occurrence']) {
+  async function failOnce(invalidFormat = false, occurrence?: WakeRequest['occurrence'], reason = 'Cannot match ACP session response') {
     const request: WakeRequest = f.write(tx => {
       const workspace = occurrence ? seatWorkspace(f.db, tx, editor, scope) : repo;
       const roleInput = settingsFor(tx, editor, { scope, workspace });
@@ -57,7 +57,7 @@ function failing(initialClockMs = Date.parse('2026-12-09T10:00:00Z'), db = borro
     expect(intent, 'the returned input prepares an attempt').toBeTruthy();
     const dispatch = f.write(tx => prepareDispatch(tx, intent!, link, 'build'))!;
     await expect(dispatchWake(dispatch, {
-      open: async () => { if (invalidFormat) JSON.parse('unframed output'); throw Error('Cannot match ACP session response'); },
+      open: async () => { if (invalidFormat) JSON.parse('unframed output'); throw Error(reason); },
       unconfirmed: async failure => { f.write(tx => markUnconfirmed(tx, failure, clockMs)); },
     })).rejects.toThrow();
     return request.round.attemptId;
@@ -76,6 +76,64 @@ function failing(initialClockMs = Date.parse('2026-12-09T10:00:00Z'), db = borro
     setClock: (ms: number) => { clockMs = ms; },
   };
 }
+
+it('backs off the first unavailable workspace, annotates only returned letters and clears the issue at retry', async () => {
+  const f = failing();
+  expect(f.offer(scope, 'review', repo).status).toBe('applied');
+  f.post(scope, 'other-root', studio, editor);
+  const queued = (id: string, role = editor) => f.row('conversations.roundDelivery', JSON.stringify([id, role.roleId]));
+  const originCopy = queued('review', ceo);
+  const unrelated = queued('other-root');
+  const first = await f.failOnce(false, undefined, 'WORKSPACE_UNAVAILABLE');
+  const due = f.now() + 60_000;
+  for (const id of ['review', 'new']) expect(queued(id)).toMatchObject({
+    state: 'queued', reasonCode: 'workspaceUnavailable', reason: expect.stringContaining('工作区目录'), retryAtMs: due,
+  });
+  expect(queued('review', ceo)).toEqual(originCopy);
+  expect(queued('other-root')).toEqual(unrelated);
+  expect(f.projected()?.body).toContain('工作区目录');
+  expect(f.row('execution.unsentStreak', editor.roleId)).toEqual({ count: 1, nextRetryAtMs: due });
+  expect(recoverWakeWork(f.db, due - 1)).toMatchObject({ mail: [], nextSchedule: due });
+  expect(recoverWakeWork(f.db, due).mail).toEqual([editor]);
+
+  f.setClock(due);
+  await f.failOnce(false, undefined, 'WORKSPACE_UNAVAILABLE');
+  const next = due + 300_000;
+  expect(queued('review')?.retryAtMs).toBe(next);
+  expect(f.openReminders()).toEqual([reminderId]);
+  f.setClock(next);
+  const retry = f.open(editor, scope, repo);
+  expect(retry.intent.messageIds).toContain('review');
+  const stale = f.row('execution.mailIntent', first) as MailIntent;
+  const failure = { reasonCode: 'workspaceUnavailable' as const, reason: '工作区不可用', retryAtMs: due };
+  f.write(tx => {
+    markUnconfirmed(tx, { attemptId: first, reason: 'WORKSPACE_UNAVAILABLE' }, next);
+    requeueUnsentMail(tx, stale, failure);
+  });
+  expect(f.row('execution.mailInput', JSON.stringify(['review', editor.roleId]))?.attemptId).toBe(retry.round.attemptId);
+  for (const key of ['reasonCode', 'reason', 'retryAtMs']) expect(queued('review')).not.toHaveProperty(key);
+  f.accept(retry.frame);
+  f.write(tx => requeueUnsentMail(tx, retry.intent, failure));
+  expect(queued('review')).toMatchObject({ state: 'consumed' });
+  expect(queued('review')).not.toHaveProperty('reasonCode');
+  expect(f.openReminders()).toEqual([]);
+  expect(f.row('execution.unsentStreak', editor.roleId)).toEqual({ count: 0 });
+});
+
+it('does not infer a workspace failure or expose paths from arbitrary startup errors', async () => {
+  const f = failing();
+  const reason = 'ENOENT: no such file or directory, spawn /private/secret/Agent';
+  await f.failOnce(false, undefined, reason);
+  const id = JSON.stringify(['new', editor.roleId]);
+  const queued = () => f.row('conversations.roundDelivery', id);
+  expect(queued()).toMatchObject({ state: 'queued', reasonCode: 'startFailed', reason: expect.stringContaining('启动失败') });
+  expect(queued()).not.toHaveProperty('retryAtMs');
+  expect(JSON.stringify(queued())).not.toContain('/private/');
+  expect(f.projected()?.body).not.toContain('/private/');
+  await f.failOnce();
+  await f.failOnce();
+  expect(queued()).toMatchObject({ reasonCode: 'startFailed', retryAtMs: f.now() + 60_000 });
+});
 
 // Protects single per-role reminder reuse, immediate first two retries, and 1m/5m/30m/1h/1h backoff with recoverWakeWork gating.
 it('keeps one per-role reminder across consecutive unsent rounds and backs off starting at attempt 3', async () => {
@@ -507,8 +565,11 @@ it('clears the unsent reminder and streak when a temporary Worker retires', asyn
   const tempReminderId = unsentReminderId(workerRole.roleId);
   expect(f.row('owner-inbox.item', tempReminderId)).toMatchObject({ status: 'open', kind: 'execution.unsent' });
   expect(f.row('execution.unsentStreak', workerRole.roleId)).toEqual({ count: 1 });
+  const delivery = JSON.stringify(['temp-mail', workerRole.roleId]);
+  expect(f.row('conversations.roundDelivery', delivery)?.reasonCode).toBe('startFailed');
 
   f.write(tx => clearRetiredWorkerWakes(f.db, tx, workerRole));
+  expect(f.row('conversations.roundDelivery', delivery)).not.toHaveProperty('reasonCode');
   expect(f.row('execution.unsentStreak', workerRole.roleId)).toEqual({ count: 0 });
   expect(f.row('wakeups.mail', workerRole.roleId)?.status).toBe('idle');
   expect(f.row('owner-inbox.item', tempReminderId)?.status).toBe('resolved');

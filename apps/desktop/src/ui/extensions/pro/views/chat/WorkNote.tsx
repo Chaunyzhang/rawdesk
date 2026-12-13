@@ -1,7 +1,7 @@
 import { motion } from 'motion/react';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Bot, Brain, ChevronRight, CircleAlert, FilePen, FilePlus, FileText, LoaderCircle, Search, Send, SquareTerminal, Timer, Wrench, type LucideIcon } from 'lucide-react';
-import { useActions, workSummary, type FileChangeView, type SubagentRecord, type WorkKind, type WorkView } from '../../../../features/desk/index.js';
+import { blockedWork, useActions, workSummary, type FileChangeView, type SubagentRecord, type WorkKind, type WorkView } from '../../../../features/desk/index.js';
 import { Markdown } from '../../ui/Markdown.js';
 import { fade, settle } from '../../ui/springs.js';
 import styles from './Chat.module.css';
@@ -59,6 +59,9 @@ export function WorkNote({ work, live }: { work: WorkView[]; live?: boolean }) {
           <ChevronRight size={14} strokeWidth={2} className={styles['chev']} />
         </span>
       </button>
+      {blockedWork(work).map(w => (
+        <div key={w.id} role="status" className={styles['blocked']}>{w.text}</div>
+      ))}
       <motion.div
         className={styles['workClip']}
         initial={false}

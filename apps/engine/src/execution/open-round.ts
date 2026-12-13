@@ -414,7 +414,11 @@ export async function wake(deps: {
         const settled = attempt.resumeRefused && tx.readRow({ domain: 'occupancy.summary', id: role.roleId })?.value;
         const reason = settled && (settled.outcome as { reason?: unknown } | undefined)?.reason;
         if (settled && settled.attemptId === id && typeof reason === 'string') return 'settled' as const;
-        return tx.readRow(attemptRef(id))?.value.state === 'needsReconciliation' ? 'unknown' as const : 'done' as const;
+        const state = tx.readRow(attemptRef(id))?.value.state;
+        // A pre-send failure has no terminal report to drive the scheduler. Arm the recorded
+        // backoff (or retry immediately) even if no other mail or scheduled work arrives.
+        if (state === 'released' && !attempt.resumeRefused && (intent.messageIds.length || intent.occurrence)) return 'settled' as const;
+        return state === 'needsReconciliation' ? 'unknown' as const : 'done' as const;
       });
       if (outcome === 'settled') { setImmediate(schedule); return; }
       if (outcome !== 'unknown') return;

@@ -128,6 +128,7 @@ export function AssignmentPanel({ detail }: { detail: AssignmentDetailView }) {
       </div>
       {menu.layer}
       {detail.status === 'withdrawn' && <span className={styles['caption']}>已撤回</span>}
+      {detail.blocked && <span className={styles['blocked']}>{detail.blocked}</span>}
       <p className={styles['brief']}>{detail.none ? '暂无任务' : detail.brief}</p>
       {!detail.none && <span className={styles['caption']}>{`已交付 ${detail.deliveries.length} 次`}</span>}
       {!detail.none && (

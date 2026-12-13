@@ -330,7 +330,7 @@ export function toolDescription(method: string, fallback: string) {
 const descriptions: Record<string, string> = {
   'agents.bindings': '查当前任命用 params.view="agents"，省略 scope。provenance 表示继承或显式任命。指定范围时顶层是该范围配置，有 effective 则按它判断实际绑定。改任用同范围的版本。',
   'assignments.delegate': '派单，交货来信唤醒。params 示例 {"task":"核算","prompt":"核对总数并交回依据"}。' +
-    'to 填已有岗位 roleId，由对方领单。省略则按 baseRoleId（默认 defaultHelperRoleId）新建临时岗并代领。暂不能开工仍收单，查回执 reasonCode、reason、retryAtMs，勿重派。',
+    'to 填已有岗位 roleId，由对方领单。省略则按 baseRoleId（默认 defaultHelperRoleId）新建临时岗并代领。工作目录相对授权根。未派单先报错，已收单查回执 reasonCode、reason、retryAtMs，勿重派。',
   'assignments.claim': '领单。params.assignmentId 取派单信 causeId，外层 expectedVersion 用 assignments_read 的 version。已领取或返工不重领。',
   'assignments.putTodo': '维护待办。派单岗验收用 assignments_read 查原单最新交付，传 expectedVersion=0，params 示例 {"assignmentId":"原单ID","todoId":"accept:交付ID","title":"验收","status":"accepted","acceptance":"验收依据"}。按 deliveryId 核对原单 todos，claimed 仅表示归属。',
   'assignments.read': 'assignmentId 取来信 causeId。lastDelivery.review 表本单验收，sourceReviews 为随附件交回的子单验收凭据，所有附件下标从 0 起。交货来信唤醒。',
@@ -342,7 +342,7 @@ const descriptions: Record<string, string> = {
     '{"offeredTo":{"deviceId":"设备ID","instanceId":"实例ID","worldId":"世界ID","roleId":"目标岗位ID"},' +
     '"workspace":{"ownerDeviceId":"设备ID","rootId":"已登记的根","relativePath":"."},"messageId":"新消息号","body":"核对需求"}。' +
     '本世界定向派单可省略 conversationId，公开招领和跨世界须指定。回执 result.assignment.assignmentId 用于领单和向原单交货。' +
-    '定向派给本世界岗位时，若对方暂时不能开工，单子仍会收下，回执会当场附带 reasonCode、reason（额度用完且知道时间时另带 retryAtMs）。',
+    '目录相对已授权根，勿猜路径。目录预检失败未派单。已收单但暂不能开工看 reasonCode、reason 和可选 retryAtMs，勿重派。',
   'conversation.send': 'target 可不填。问一个本地岗位并等回复加 ask:true。回复岗位来信只填 messageId、body 和 replyToMessageId（原信的 messageId），收件人和因果由引擎确定。给单个岗位发信的 params 示例 ' +
     '{"recipients":[{"deviceId":"设备ID","instanceId":"实例ID","worldId":"世界ID","roleId":"目标岗位ID"}],"messageId":"新消息号","body":"已接手"}。' +
     '本世界岗位间传话可省略 conversationId，引擎按发件人和收件人定会话，实际号在 result.conversationId。给老板的话直接写在这一轮的回复里，不要用这个工具。给其他岗位（含叫醒你的岗位）传结果也用这个工具。本轮回复只进你和老板的对话。群聊发言用 kind="post"、conversationId、messageId、body，可用 mentions 点名。其他形式见跨世界发信、盲评回复和揭示的参数分支。',
@@ -376,7 +376,7 @@ const descriptions: Record<string, string> = {
   'inbox.reply': 'Answer a question addressed to you (kind="answer"), or give an invited opinion (kind="opinion").',
   'conversation.deliveryStatus': 'target 填收件岗位的完整地址；发件岗也可用自己的地址查已处理的信，mailState=processed 时 deliveries 为空。params 按发信命令号 {"commandId":"命令号"} 或会话 {"conversationId":"会话号"} 查；' +
     '跨世界按原号查用 {"source":{"deviceId":"发端设备ID","instanceId":"发端实例ID","worldId":"发端世界ID"},"sourceGeneration":1,"commandId":"原命令号"}。' +
-    'messages 只列还在途的逐岗投递，state="queued" 时若收件岗位暂时不能开工，会同带 reasonCode、reason（额度用完且知道时间时另带 retryAtMs）。processed 每封办完的信列一次，只有 messageId、conversationId 和 completedPosition。' +
+    'messages 只列还在途的逐岗投递，state="queued" 时若收件岗位暂时不能开工，会同带 reasonCode、reason（已知重试时间时另带 retryAtMs）。processed 每封办完的信列一次，只有 messageId、conversationId 和 completedPosition。' +
     'corrections 列更正和被更正的原动作，信删了也能查到。peerDeliveries 是跨世界投递，state="processed" 时带收端的 completedPosition，不再列逐岗 roles。' +
     '看不到或没查到的信不出现在结果里。',
 };

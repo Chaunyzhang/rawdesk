@@ -17,7 +17,7 @@ afterEach(() => { vi.useRealTimers(); });
 
 function commits(reads: ReturnType<typeof modelReads>) {
   const writer = reads.observe({ commit(_cmd, _caller, run) {
-    return run({ apply() {}, readRow() { return { version: 1, value: { assignmentId: 'task' } }; } } as unknown as WriteTransaction);
+    return run({ apply() {}, readRow() { return { version: 1, value: { assignmentId: 'task', causeKind: 'assignment', causeId: 'task' } }; } } as unknown as WriteTransaction);
   } } satisfies TransactionPort);
   function apply(changes: DomainChanges) {
     writer.commit({} as never, {} as never, tx => {
@@ -263,5 +263,19 @@ it('uses a commit racing the initial TTL refresh without starting a second deadl
   put('occupancy.dispatch', status.target.roleId);
   delayed.resolve({ paused: false });
   expect(await pending).toEqual({ paused: true });
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('re-reads the sender’s assignment on a queued launch block without waiting for a version change', async () => {
+  const reads = modelReads(() => ({ attempt: 'one', stamp: undefined }));
+  const { put } = commits(reads);
+  let current: object = { version: 1 };
+  const load = vi.fn(async () => current);
+  await reads.read(job, session, load, 0, active);
+  const pending = reads.read(job, session, load, 30_000, active);
+  await vi.advanceTimersByTimeAsync(0);
+  current = { version: 1, reasonCode: 'workspaceUnavailable', reason: '工作目录不可用' };
+  put('conversations.roundDelivery', 'dispatch', { state: 'queued', message: { messageId: 'dispatch', role: status.target } });
+  expect(await pending).toEqual(current);
   expect(vi.getTimerCount()).toBe(0);
 });

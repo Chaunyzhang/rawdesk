@@ -226,12 +226,19 @@ async function bootEngine(
     lines.once('line', line => {
       try {
         const packet = JSON.parse(line) as {
+          wakeHost?: { checkWorkspace?: WorkspaceRef };
           open: {
             tree: { treeId: string; launchId: string; treeGeneration: number };
             permit: { binding?: { round?: { role?: { roleId?: string } } } };
           };
           challenge: { challenge: string; header: Record<string, unknown> };
         };
+        const workspace = packet.wakeHost?.checkWorkspace;
+        if (workspace) {
+          const ok = workspace.ownerDeviceId === instance.deviceId && workspace.rootId === 'office' && workspace.relativePath === '.';
+          sock.end(JSON.stringify({ value: { ok } }) + '\n');
+          return;
+        }
         const roleId = packet.open?.permit?.binding?.round?.role?.roleId;
         if (roleId && packet.open?.tree && packet.challenge) {
           const deferred = ensureChannel(roleId);

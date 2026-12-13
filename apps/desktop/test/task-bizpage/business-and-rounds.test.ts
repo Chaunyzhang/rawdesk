@@ -20,7 +20,7 @@ const fromGroup = (busy: boolean): World => {
     chat: {
       ...base.chat,
       timeline: { position: position('s'), entries: [{ kind: 'message', commitSequence: 1, value: said, status: 'pending' }] },
-      deliveryStates: new Map([['g-1', 'nextRound']]),
+      deliveryStates: new Map([['g-1', { state: 'nextRound' }]]),
     },
   };
 };
@@ -63,7 +63,7 @@ it('shows queue status during startup before the engine chooses insertion or the
   for (const [state, label] of [
     ['queued', 'queued'], ['dispatching', 'inject'], ['nextRound', 'afterRound'], ['vendorAccepted', undefined],
   ] as const) {
-    w.chat.deliveryStates!.set('g-1', state);
+    w.chat.deliveryStates!.set('g-1', { state });
     expect(chatView(w).queued[0]?.delivery).toBe(label);
   }
 });
@@ -72,8 +72,8 @@ it('does not leave an incoming pending bubble blank while fine-grained delivery 
   const w = fromGroup(true);
   w.chat.deliveryStates!.clear();
   expect(chatView(w).queued[0]?.delivery).toBe('pending');
-  w.chat.deliveryStates!.set('g-1', 'queued');
+  w.chat.deliveryStates!.set('g-1', { state: 'queued' });
   expect(chatView(w).queued[0]?.delivery).toBe('queued');
-  w.chat.deliveryStates!.set('g-1', 'needsReconciliation');
+  w.chat.deliveryStates!.set('g-1', { state: 'needsReconciliation' });
   expect(chatView(w).queued[0]?.delivery).toBe('unconfirmed');
 });

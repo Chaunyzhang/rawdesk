@@ -307,3 +307,37 @@ it('ignores a retired subscription after switching away and back to the same rol
   callbacks[1]![3](push);
   expect(refresh).toHaveBeenCalledTimes(1);
 });
+
+it('shows the current queue blocker under the incoming bubble in both interfaces and clears on recovery without extra delivery reads', async () => {
+  const { timeline, read, render, query } = setup();
+  const queued = { ...row('review'), status: 'received', deliveryState: 'queued',
+    value: message('review', 'direct/review', '请复核', 'ceo', 'raw') };
+  const reason = '工作目录不可用，请检查岗位设置。';
+  timeline.mockResolvedValueOnce(ok({ ...page('mail'), historyTag: 'a', entries: [{ ...queued, reasonCode: 'workspaceUnavailable', reason }] }))
+    .mockResolvedValueOnce(ok({ ...page('mail'), historyTag: 'b', entryOrder: [-1], entries: [queued] }))
+    .mockResolvedValueOnce(ok({ ...page('mail'), entries: [{ ...queued, status: 'consumed', deliveryState: 'consumed' }] }));
+  await read();
+  for (const Page of [ChatPage, ProChatPage]) {
+    const text = render(Page);
+    expect(text).toContain('请复核' + reason);
+    expect(text).not.toMatch(/排队中|未发送|重试/);
+  }
+  await read();
+  for (const Page of [ChatPage, ProChatPage]) expect(render(Page)).toContain('请复核排队中');
+  await read();
+  for (const Page of [ChatPage, ProChatPage]) expect(render(Page)).not.toMatch(/工作目录不可用|排队中/);
+  expect(query).not.toHaveBeenCalled();
+});
+
+it('retains the queued reason from the legacy delivery query only when timeline delivery evidence is absent', async () => {
+  const { timeline, read, render, query } = setup();
+  const pending = { ...row('legacy'), status: 'pending' };
+  timeline.mockResolvedValueOnce(ok({ ...page('mail'), entries: [pending] }))
+    .mockResolvedValueOnce(ok({ ...page('mail'), entries: [{ ...pending, deliveryState: 'queued' }] }));
+  query.mockResolvedValueOnce(ok({ messages: [{ message: pending.value, state: 'queued', reasonCode: 'startFailed' }] }));
+  await read();
+  for (const Page of [ChatPage, ProChatPage]) expect(render(Page)).toContain('岗位启动失败');
+  await read();
+  for (const Page of [ChatPage, ProChatPage]) expect(render(Page)).not.toContain('岗位启动失败');
+  expect(query).toHaveBeenCalledTimes(1);
+});

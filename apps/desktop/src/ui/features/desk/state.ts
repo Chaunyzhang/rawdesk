@@ -1,7 +1,7 @@
 import type { MessageAttachment } from '@rawdesk/contracts/base';
 import type { ApprovalCard, RuleSet } from '@rawdesk/contracts/approval';
 import type { ExecutionScope, RegisteredWorkspaceRoot, OrganizationRelation, OrganizationSnapshot, RoleAddress } from '@rawdesk/contracts/base';
-import type { MessageDeliveryState } from '@rawdesk/contracts/intervention';
+import type { MessageDelivery } from '@rawdesk/contracts/intervention';
 import type { Timeline } from './timeline.js';
 import type { GrantSnapshot, InboxSnapshot, SystemMessage } from '@rawdesk/contracts/owner';
 import type { UsageRound } from '@rawdesk/contracts/accounting';
@@ -23,7 +23,7 @@ export interface ChatWorld {
   /** 历史页向前插入后，entryOrder 的索引仍只指向末尾的最新一页。 */
   latestPageSize?: number;
   latestCursor?: string;
-  deliveryStates?: Map<string, MessageDeliveryState>;
+  deliveryStates?: Map<string, Pick<MessageDelivery, 'state' | 'reasonCode' | 'reason' | 'retryAtMs'>>;
   paging?: boolean;
   paged?: boolean;
   /** 老板正在纠正的那件事（还没发出去，只是输入框里选中了它）：RoundActivityItem.sourceId */

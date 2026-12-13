@@ -74,6 +74,15 @@ pub struct TimelineEntry {
     pub read_round: Option<RoundRef>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason_code: Option<RoleNotReadyReason>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_at_ms: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<TimelineEntryStatus>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -182,6 +191,31 @@ pub struct RoleAddress {
     pub role_id: String,
 
     pub world_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RoleNotReadyReason {
+    #[serde(rename = "agentUnavailable")]
+    AgentUnavailable,
+
+    #[serde(rename = "loginRequired")]
+    LoginRequired,
+
+    #[serde(rename = "notConnected")]
+    NotConnected,
+
+    #[serde(rename = "quotaExhausted")]
+    QuotaExhausted,
+
+    #[serde(rename = "rateLimited")]
+    RateLimited,
+
+    #[serde(rename = "startFailed")]
+    StartFailed,
+
+    #[serde(rename = "workspaceUnavailable")]
+    WorkspaceUnavailable,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -856,6 +890,15 @@ pub struct TimelineMessage {
     pub read_round: Option<RoundRef>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason_code: Option<RoleNotReadyReason>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_at_ms: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<TimelineEntryStatus>,
 
     pub value: Message,
@@ -944,6 +987,15 @@ pub struct TimelineAction {
     pub commit_sequence: i64,
 
     pub kind: TimelineActionKind,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason_code: Option<RoleNotReadyReason>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_at_ms: Option<i64>,
 
     pub value: Message,
 }

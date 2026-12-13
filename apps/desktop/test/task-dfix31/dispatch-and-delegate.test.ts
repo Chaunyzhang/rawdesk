@@ -4,7 +4,7 @@ import type { SystemMessage } from '@rawdesk/contracts/owner';
 import type { AssignmentView } from '@rawdesk/contracts/work';
 import { sampleTimeline, item, occupancy, roundRef, worlds, type World } from '../../src/ui/features/desk/fixtures.js';
 import { dispatchReceiptsIn, dispatchedIn, isDispatch } from '../../src/ui/features/desk/dispatch.js';
-import { chatView, dispatchState, dispatchStatus } from '../../src/ui/features/desk/view.js';
+import { assignmentView, chatView, dispatchState, dispatchStatus } from '../../src/ui/features/desk/view.js';
 import { workText } from '../../src/ui/features/desk/work-text.js';
 
 const base = worlds.typical;
@@ -459,4 +459,33 @@ it('reads toRole for transfers, dispatch.offeredTo for peer dispatches, hides un
   expect(rows[0]).not.toHaveProperty('roleId');
   expect(rows[1]).not.toHaveProperty('roleId');
   expect(rows[2]?.roleId).toBe(leader.address.roleId);
+});
+
+it('uses a live startup blocker for a claimed delegate even after prior attempts, then retires the historical receipt', () => {
+  const worker = leader.address;
+  const info = { toolName: 'assignments_delegate', toolCallId: 'review-call' };
+  const items = [
+    at('toolCall', JSON.stringify({ params: { task: '复核', to: worker.roleId } }), info),
+    at('toolResult', JSON.stringify({ status: 'applied', result: {
+      assignmentId: 'review', worker, claimed: true, reasonCode: 'workspaceUnavailable', reason: '工作目录不可用',
+    } }), info),
+  ];
+  const claimed = makeAssignment('review', { state: { assignmentId: 'review', status: 'claimed', assignee: worker, version: 2 } });
+  const w = withRound(items, { occupancy: new Map(), agents: new Map(), dispatches: new Map() });
+  const status = () => roundWork(w)[0]?.dispatch;
+  expect(status()).toMatchObject({ state: 'waiting', text: '工作目录不可用' });
+  w.dispatchesWorked = new Set(['review']);
+  w.dispatches!.set('review', { ...claimed, reasonCode: 'startFailed', reason: '请检查启动设置。' });
+  expect(status()).toMatchObject({ state: 'waiting', text: '岗位启动失败', reason: '请检查启动设置。' });
+  w.now = new Date(2026, 11, 11, 13, 0).getTime();
+  const retryAtMs = w.now + 60_000;
+  w.assignment = { ...claimed, reasonCode: 'workspaceUnavailable', retryAtMs };
+  expect(assignmentView(w).blocked).toBe('工作目录不可用（预计 13点01分重试）');
+  w.now = retryAtMs;
+  expect(assignmentView(w).blocked).toBe('工作目录不可用');
+  w.dispatchesWorked.clear();
+  w.dispatches!.set('review', claimed);
+  w.assignment = claimed;
+  expect(assignmentView(w).blocked).toBeUndefined();
+  expect(status()).toEqual({ state: 'claimed', text: '进行中' });
 });

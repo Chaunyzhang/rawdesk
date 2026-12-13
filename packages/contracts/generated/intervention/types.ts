@@ -102,7 +102,7 @@ export type MessageDelivery = {
     state:        MessageDeliveryState;
 }
 
-export type RoleNotReadyReason = "notConnected" | "agentUnavailable" | "loginRequired" | "quotaExhausted" | "rateLimited";
+export type RoleNotReadyReason = "notConnected" | "agentUnavailable" | "loginRequired" | "quotaExhausted" | "rateLimited" | "workspaceUnavailable" | "startFailed";
 
 export type MessageDeliveryState = "queued" | "dispatching" | "vendorAccepted" | "consumed" | "nextRound" | "needsReconciliation";
 

@@ -67,8 +67,8 @@ function Ask({ ask }: { ask: AskView }) {
         </span>
       ) : (
         ask.delivery && (
-          <span role="status" title={deliveryHint[ask.delivery]}>
-            <Text role="caption" tone="tertiary">{deliveries[ask.delivery]}</Text>
+          <span role="status" title={ask.blocked ? undefined : deliveryHint[ask.delivery]}>
+            <Text role="caption" tone={ask.blocked ? 'warning' : 'tertiary'}>{ask.blocked ?? deliveries[ask.delivery]}</Text>
           </span>
         )
       )}
@@ -603,6 +603,7 @@ function AssignmentDetail({ detail }: { detail: AssignmentDetailView }) {
       </div>
       {menu.layer}
       {detail.status === 'withdrawn' && <Text role="caption" tone="tertiary">已撤回</Text>}
+      {detail.blocked && <Text role="caption" tone="warning">{detail.blocked}</Text>}
       {detail.none && <Text role="body" tone="secondary">暂无任务</Text>}
       {!detail.none && <Text role="body" tone="secondary">{detail.brief}</Text>}
       {!detail.none && <Text role="caption" tone="tertiary">交货 {detail.deliveries.length} 次</Text>}

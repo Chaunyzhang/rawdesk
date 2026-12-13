@@ -1,11 +1,16 @@
 import type { RoleAddress } from '@rawdesk/contracts/base';
-import type { AssignmentView } from '@rawdesk/contracts/work';
+import type { AssignmentView, RoleNotReadyReason } from '@rawdesk/contracts/work';
 import type { RoundActivityItem, RoundActivityView } from '@rawdesk/contracts/original';
 
-/** 契约 work.json 的 RoleNotReadyReason（派单/派活时目标岗位未就绪的原因） */
-export type RoleNotReadyReason = 'notConnected' | 'agentUnavailable' | 'loginRequired' | 'quotaExhausted' | 'rateLimited';
-
-const notReadyReasons = new Set<string>(['notConnected', 'agentUnavailable', 'loginRequired', 'quotaExhausted', 'rateLimited']);
+export const notReadyLabels: Record<RoleNotReadyReason, string> = {
+  notConnected: '等待连接 Agent',
+  agentUnavailable: 'Agent 不可用',
+  loginRequired: '需重新登录',
+  quotaExhausted: '额度已用完',
+  rateLimited: '限流中',
+  workspaceUnavailable: '工作目录不可用',
+  startFailed: '岗位启动失败',
+};
 
 /** 从派单（assignments.dispatch）或一步派活（assignments.delegate）的回执里解析出的结构化字段（按开源仓 main work.json） */
 export interface DispatchReceipt {
@@ -102,7 +107,7 @@ function parsePayload(obj: Record<string, unknown>): DispatchReceipt | undefined
     asRoleAddress(assignment?.['offeredTo']);
   const displayName = nonEmpty(obj['displayName']);
   const rawCode = nonEmpty(obj['reasonCode']);
-  const reasonCode = rawCode && notReadyReasons.has(rawCode) ? (rawCode as RoleNotReadyReason) : undefined;
+  const reasonCode = rawCode && Object.hasOwn(notReadyLabels, rawCode) ? (rawCode as RoleNotReadyReason) : undefined;
   const reason = nonEmpty(obj['reason']);
   const rawRetry = obj['retryAtMs'];
   const retryAtMs = typeof rawRetry === 'number' && Number.isFinite(rawRetry) && rawRetry >= 0 ? rawRetry : undefined;

@@ -1,4 +1,4 @@
-import type { RowRef, TransactionPort } from '@rawdesk/command-runtime/ports';
+import type { RowRef, TransactionPort, TransactionReader } from '@rawdesk/command-runtime/ports';
 import type { SessionToken } from '@rawdesk/contracts/work';
 
 // Waiting reads never take or acknowledge mail. A committed notification is
@@ -29,13 +29,22 @@ export function readSignals() {
       if (!listeners.size) return writer.commit(command, caller, run);
       const keys = new Set<string>();
       const record = (key: string) => { if (listeners.has(key)) keys.add(key); };
-      function changed(ref: RowRef, value?: Record<string, unknown>) {
+      function changed(tx: TransactionReader, ref: RowRef, value?: Record<string, unknown>) {
         if (ref.domain === 'session.token') record('session:' + ref.id);
         if (ref.domain === 'occupancy.attempt') {
           const binding = value?.binding as { round?: { role?: { roleId?: string } } } | undefined;
           if (binding?.round?.role?.roleId) record('role:' + binding.round.role.roleId);
         } else if (ref.domain.startsWith('occupancy.')) record('role:' + ref.id);
         if (ref.domain.startsWith('assignments.')) record('job:' + (value?.assignmentId ?? ref.id));
+        if (ref.domain === 'conversations.roundDelivery') {
+          // A launch can fail without changing the assignment version. Only
+          // subscribers to that assignment need to re-read its queued reason.
+          const message = value?.message as { messageId?: string } | undefined;
+          if (message?.messageId) {
+            const mail = tx.readRow({ domain: 'conversations.message', id: message.messageId })?.value;
+            if (mail?.causeKind === 'assignment' && mail.causeId) record('job:' + mail.causeId);
+          }
+        }
         if (assignmentChild(ref.domain) && value?.assignmentId)
           record('job:' + value.assignmentId);
       }
@@ -43,12 +52,12 @@ export function readSignals() {
         // Attempts and delivery rows are keyed by their own ids. Resolve the
         // parent before deletion, then notify only after a successful commit.
         for (const { ref } of changes.deletes ?? []) {
-          const nested = ref.domain === 'occupancy.attempt' || ref.domain.startsWith('assignments.') || assignmentChild(ref.domain);
-          changed(ref, nested ? tx.readRow(ref)?.value : undefined);
+          const nested = ref.domain === 'occupancy.attempt' || ref.domain === 'conversations.roundDelivery' || ref.domain.startsWith('assignments.') || assignmentChild(ref.domain);
+          changed(tx, ref, nested ? tx.readRow(ref)?.value : undefined);
         }
         tx.apply(changes);
         for (const { ref, next } of changes.rows ?? []) {
-          changed(ref, next.value);
+          changed(tx, ref, next.value);
           if (ref.domain === 'conversations.roundDelivery' && next.value.state === 'queued') {
             const message = next.value.message as { role?: { roleId?: string } } | undefined;
             if (message?.role?.roleId) record('mail:' + message.role.roleId);

@@ -276,7 +276,9 @@ it('closes out an adopted vendor turn on unknown outcome after stopping the tree
   expect(fresh.intent.messageIds).toEqual(['after-adopted-loss']);
 });
 
-it('stops the process tree and hands over when open-round wake() loses its connection after permit consumption', async () => {
+it.each(['workspace unavailable before send', 'lost connection after permit consumption'] as const)(
+  'reschedules an unsent wake or hands over a sent one after %s', async failure => {
+  const unsent = failure === 'workspace unavailable before send';
   const root = mkdtempSync(join(process.platform === 'darwin' ? '/tmp' : tmpdir(), 'rd-handover-open-'));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const f = setup(fixture(borrowMemoryWorldDb(world, false).db));
@@ -317,6 +319,10 @@ it('stops the process tree and hands over when open-round wake() loses its conne
         if (!line) continue;
         const msg = JSON.parse(line);
         if (stage === 0) {
+          if (unsent) {
+            conn.end(JSON.stringify({ method: 'unconfirmed', params: { reason: 'WORKSPACE_UNAVAILABLE' } }) + '\n');
+            return;
+          }
           stage = 1;
           challengeHeader = { ...msg.challenge.header, sender: host, receiver: host };
           openPermit = msg.open.permit;
@@ -354,15 +360,21 @@ it('stops the process tree and hands over when open-round wake() loses its conne
     prepareWake: prepareMailWake,
     messages: new Map(Object.entries({ ...roundLinkMessages, ...roundPermitMessages, ...roundReportMessages })),
   };
-  await expect(wake(deps, editor)).rejects.toThrow('Driver connection closed');
-  expect(releaseTree).toHaveBeenCalledTimes(1);
+  await expect(wake(deps, editor)).rejects.toThrow(unsent ? 'WORKSPACE_UNAVAILABLE' : 'Driver connection closed');
+  expect(releaseTree).toHaveBeenCalledTimes(unsent ? 0 : 1);
   const attempts = f.db.prepare("SELECT id FROM current_rows WHERE domain='occupancy.attempt'").all().map(r => String(r.id));
   expect(attempts).toHaveLength(1);
   const attemptId = attempts[0]!;
-  expect(f.row('occupancy.attempt', attemptId)).toMatchObject({ state: 'terminated' });
+  expect(f.row('occupancy.attempt', attemptId)).toMatchObject({ state: unsent ? 'released' : 'terminated' });
   const delivery = deliveryRef('open-failure-letter', editor.roleId).id;
   expect(f.row('execution.mailInput', delivery)?.attemptId).toBeNull();
-  expect(f.row('execution.handOver', delivery)).toMatchObject({ fromAttemptId: attemptId, count: 1 });
+  if (unsent) {
+    expect(f.row('execution.handOver', delivery)).toBeUndefined();
+    expect(f.row('conversations.roundDelivery', delivery)).toMatchObject({
+      state: 'queued', reasonCode: 'workspaceUnavailable', retryAtMs: expect.any(Number),
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+  } else expect(f.row('execution.handOver', delivery)).toMatchObject({ fromAttemptId: attemptId, count: 1 });
   expect(f.wake()).toBe('pending');
   expect(schedule).toHaveBeenCalledTimes(1);
 });

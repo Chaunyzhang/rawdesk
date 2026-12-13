@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { BroadcastChannel } from 'node:worker_threads';
 import { readAssignment } from '@rawdesk/assignments/work';
 import { approvalIdFor } from '@rawdesk/approvals/decision';
+import { assertSelectableExecutionScope, workDirectory, workScope } from '@rawdesk/command-runtime/assignment-commands';
 import { refreshManagedApproval } from '@rawdesk/command-runtime/managed-action';
 import { inboxFormReplies } from './form-command.js';
 import { inboxPermissionAnswers } from './permission-answer.js';
@@ -14,7 +15,7 @@ import { nativePermission } from './provider-requests.js';
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller, TransactionPort } from '@rawdesk/command-runtime/ports';
 import type { WorkRequest } from '@rawdesk/command-runtime/work-ports';
-import type { FailedReceipt, WorldAddress, InstanceAddress, Receipt, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import type { FailedReceipt, WorldAddress, InstanceAddress, Receipt, RoleAddress, WireCommandEnvelope, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { InterruptReceipt } from '@rawdesk/contracts/intervention';
 import type { Worktree } from '@rawdesk/contracts/work';
 import { localFailure } from '@rawdesk/device-transport/local';
@@ -33,6 +34,7 @@ import { fault } from '@rawdesk/diagnostics/log';
 
 export function workCommands(deps: {
   options: Start; world: WorldAddress; db: DatabaseSync; writer: TransactionPort; commit: Commit;
+  checkWorkspace?(workspace: WorkspaceRef): Promise<{ ok: boolean }>;
   delivery?: ReturnType<typeof import('./peer-delivery.js').executionDeliveries>;
   peerArtifacts?: Pick<ReturnType<typeof worldArtifacts>, 'prepare' | 'register'>;
   mutations: ReadonlyMap<string, CommandHandler>; artifactStore: ReturnType<typeof deliveryStore>;
@@ -139,12 +141,58 @@ export function workCommands(deps: {
     };
   }
 
+  async function checkDispatchWorkspace(handler: CommandHandler, command: WireCommandEnvelope, caller: AuthenticatedCaller,
+    workspace: WorkspaceRef, check: NonNullable<typeof deps.checkWorkspace>): Promise<Receipt | undefined> {
+    const { commandId } = command;
+    const invalid: FailedReceipt = { status: 'failed', commandId,
+      ...localFailure('INVALID_ARGUMENT', commandId, 'params.workspace.relativePath'),
+      hint: '未派单。工作目录不存在、不是目录或超出授权范围。请核对工作区根目录和相对路径，确认目录存在后再派单。' };
+    // Check the receipt, session and root grant before touching the filesystem. No
+    // worker, message or receipt is created until the real decision after the await.
+    let authorized = false;
+    const prior = execute(writer, command, caller, { ...handler, decide(tx) {
+      const role = command.target as RoleAddress;
+      if (caller.principal === 'role' && caller.subjectId !== role.roleId)
+        return { status: 'failed', commandId, ...localFailure('ACCESS_DENIED', commandId, 'target.roleId') };
+      if (!hasRole(tx, role)) return { status: 'failed', commandId, ...localFailure('INVALID_ARGUMENT', commandId, 'target.roleId') };
+      try {
+        const scope = workScope(tx, command.method === 'assignments.dispatch' ? command.params : {}, role);
+        workDirectory(tx, assertSelectableExecutionScope(tx, scope), role, workspace);
+      } catch (reason) {
+        const problem = failure(reason, commandId);
+        return problem.error.location === 'params.workspace' ? invalid : { status: 'failed', commandId, ...problem };
+      }
+      // A decision without changes leaves execute()'s receipt key unused.
+      authorized = true;
+      return invalid;
+    } });
+    if (!authorized) return prior;
+    try {
+      const result = await check(workspace);
+      if (result?.ok === true) return;
+      if (result?.ok === false) return invalid;
+      return { status: 'failed', commandId, ...localFailure('PROTOCOL_UNSUPPORTED', commandId) };
+    } catch (reason) {
+      const code = reason instanceof BrokerNotConnected ? 'HOST_OFFLINE' : failure(reason, commandId).error.code;
+      return { status: 'failed', commandId, ...localFailure(code, commandId, 'workspace.check') };
+    }
+  }
+
   async function perform(handler: CommandHandler, command: WireCommandEnvelope, caller: AuthenticatedCaller): Promise<Receipt> {
     if (command.method === 'inbox.reply') {
       const form = formReply(command, caller, handler);
       if (form) return form;
       const answer = permissionAnswer(command, caller, handler);
       if (answer) return answer;
+    }
+    const dispatching = command.method === 'assignments.dispatch' || command.method === 'assignments.delegate';
+    if (dispatching && deps.checkWorkspace && !('dispatch' in command.params) && sameInstance(caller.source, world)) {
+      const workspace = command.params.workspace as WorkspaceRef | undefined;
+      if (workspace?.ownerDeviceId === world.deviceId) {
+        const prior = await checkDispatchWorkspace(handler, command, caller, workspace, deps.checkWorkspace);
+        if (prior) return 'result' in prior && prior.result
+          ? { ...prior, result: dispatchReceipt(db, prior.result) } : prior;
+      }
     }
     const run = () => execute(writer, command, caller, handler);
     let receipt: Receipt;
@@ -161,7 +209,7 @@ export function workCommands(deps: {
     }
     if (!('error' in receipt)) {
       committed.postMessage(receipt.commitSequence);
-      if ((command.method === 'assignments.dispatch' || command.method === 'assignments.delegate') && 'result' in receipt && receipt.result)
+      if (dispatching && 'result' in receipt && receipt.result)
         receipt = { ...receipt, result: dispatchReceipt(db, receipt.result) };
       if (command.method === 'occupancy.interrupt') {
         const { round } = (command as WorkRequest<'occupancy.interrupt'>).params;
@@ -200,7 +248,8 @@ export function workCommands(deps: {
   const handlers = new Map<string, (command: WireCommandEnvelope, caller: AuthenticatedCaller) => Promise<Receipt>>();
   for (const [method, handler] of mutations) {
     const performCommand = (command: WireCommandEnvelope, caller: AuthenticatedCaller) => perform(handler, command, caller);
-    handlers.set(method, method === 'assignments.deliver' ? track(performCommand) : performCommand);
+    handlers.set(method, ['assignments.deliver', 'assignments.delegate', 'assignments.dispatch'].includes(method)
+      ? track(performCommand) : performCommand);
   }
   handlers.set('occupancy.stopSubagent', track(async (command, caller) => {
     const request = command as HarnessRequest<'occupancy.stopSubagent'>;

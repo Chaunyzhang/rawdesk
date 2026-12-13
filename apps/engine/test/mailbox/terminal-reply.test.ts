@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, expect, it, onTestFinished } from 'vitest';
+import { roundDeliveryRef } from '@rawdesk/conversations/delivery';
 import { createBudgetPort } from '@rawdesk/command-runtime/admit-round';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
@@ -135,11 +136,13 @@ function fixture(sourceRole = pm, otherRole = worker) {
   }
   const unused = (): never => { throw new Error('Unexpected assignment service'); };
   const dispatch = assignmentHandlers({ settingsFor: unused, artifacts: { registered: unused }, sessions: { revoke: unused } });
-  function workerReply() {
+  function dispatchToWorker() {
     expect(execute(writer, { method: 'assignments.dispatch', target: pm, protocolMajor: 1, commandId: 'assign',
       params: { messageId: 'dispatch', conversationId, workspace, body: '请执行派单。', offeredTo: worker } },
     asRole(pm), dispatch['assignments.dispatch']).status).toBe('applied');
-
+  }
+  function workerReply() {
+    dispatchToWorker();
     const workerRound = makeRound(worker, 'worker-1');
     const intent = prepare(workerRound)!;
     expect(intent.messageIds).toEqual(['dispatch']);
@@ -202,7 +205,7 @@ function fixture(sourceRole = pm, otherRole = worker) {
   }
   const conversation = (role: RoleAddress) => write(tx => readWorldView(db, tx, { request: { method: 'conversation.read', target: role,
     protocolMajor: 1, commandId: 'history', params: { conversationId } }, caller: owner, trustedOwner: true }));
-  return { db, writer, write, read, messages, deliveryStatus, sendMail, startPm, workerReply, prepare, open, finish, consumeIntervention,
+  return { db, writer, write, read, messages, deliveryStatus, sendMail, startPm, dispatchToWorker, workerReply, prepare, open, finish, consumeIntervention,
     card, questions, interrupt, timeline, speak, askLeader, conversation };
 }
 
@@ -518,4 +521,26 @@ it('sends just the arriving letter when small rows and round metadata are unchan
   const delta = f.timeline(pm, true, undefined, first.historyTag);
   expect(delta.entries).toMatchObject([{ kind: 'message', value: { messageId: 'second' } }]);
   expect(delta.entryOrder).toEqual([...first.entries.keys(), -1]);
+});
+
+it('refreshes both sides of a queued dispatch when its launch blocks and clears', () => {
+  const f = fixture();
+  f.dispatchToWorker();
+  const ref = roundDeliveryRef('dispatch', worker);
+  const queued = f.read(ref)!.value;
+  const before = [pm, worker].map(role => f.timeline(role).historyTag);
+  const issue = { reasonCode: 'workspaceUnavailable', reason: '工作目录不可用', retryAtMs: 123456 };
+  f.write(tx => put(tx, ref, { ...queued, ...issue }));
+  for (const [i, role] of [pm, worker].entries()) {
+    const page = f.timeline(role, true, undefined, before[i]);
+    expect(page.historyTag).not.toBe(before[i]);
+    expect(page.entries).toContainEqual(expect.objectContaining({ kind: role === worker ? 'message' : 'action', ...issue }));
+  }
+  f.write(tx => put(tx, ref, queued));
+  for (const role of [pm, worker]) {
+    const page = f.timeline(role);
+    expect(page.entries).toHaveLength(1);
+    expect(page.entries[0]).not.toHaveProperty('reasonCode');
+    expect(page.entries[0]).not.toHaveProperty('retryAtMs');
+  }
 });

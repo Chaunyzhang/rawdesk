@@ -101,6 +101,16 @@ export function dispatchReceipt(db: DatabaseSync, result: Partial<AssignmentView
   }
   if (!assignment?.offeredTo) return result;
   const key = deliveryRef(assignment.origin.messageId, assignment.offeredTo.roleId).id;
-  const retry = db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.dispatchRetry' AND id=?").get(key);
-  return retry ? { ...result, ...(JSON.parse(String(retry.value_json)) as Retry).issue } : result;
+  // Replays keep the original command result but report a pending launch failure
+  // just like assignments.read. Never copy raw supervisor diagnostics to a role.
+  const ref = roundDeliveryRef(assignment.origin.messageId, assignment.offeredTo);
+  const retry = db.prepare(`SELECT json_extract(value_json,'$.issue') AS issue FROM current_rows
+    WHERE domain='execution.dispatchRetry' AND id=?
+    UNION ALL SELECT value_json FROM current_rows WHERE domain=? AND id=?
+    AND value_json->>'state'='queued' AND value_json->>'reasonCode' IN ('workspaceUnavailable','startFailed')
+    LIMIT 1`).get(key, ref.domain, ref.id);
+  if (!retry) return result;
+  const { reasonCode, reason, retryAtMs } = JSON.parse(String(retry.issue)) as Retry['issue'];
+  const { retryAtMs: _previous, ...original } = result;
+  return { ...original, reasonCode, reason, ...(retryAtMs !== undefined && { retryAtMs }) };
 }

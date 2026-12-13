@@ -27,6 +27,7 @@ import { lostRoundRef } from './hand-over.js';
 import { rememberProviderHost } from './provider-requests.js';
 import { settleSummary, attemptRef, intentRef, put, reconnectRef, requeueUnsentMail, type MailIntent } from './wake.js';
 import { countUnsent, unsentBody, unsentKind, unsentReminderId } from './unsent-streak.js';
+import { dispatchIssue, workspaceUnavailableMessage } from './role-readiness.js';
 
 export function consumeOpenPermit(tx: WriteTransaction, budget: BudgetPort, permit: RoundPermit) {
   const use = tx.readRow({ domain: 'budget.permitUse', id: permit.permitId });
@@ -370,11 +371,33 @@ export function markUnconfirmed(tx: WriteTransaction, send: UnconfirmedSend & { 
   const unsent = reservation?.state === 'released';
   if (unsent) {
     tx.apply(releaseUnsentAttempt(tx, intent.round));
-    requeueUnsentMail(tx, intent);
+    if (send.resumeRefused && intent.resume) {
+      requeueUnsentMail(tx, intent);
+      recordResumeRefusal(tx, intent, send.resumeRefused);
+      return;
+    }
+    // Only the supervisor's workspace check identifies this failure. Other startup errors can
+    // contain a private path or refer to an entirely different missing file.
+    const reasonCode = reason === 'WORKSPACE_UNAVAILABLE' ? 'workspaceUnavailable' : 'startFailed';
+    const streak = countUnsent(tx, intent.round.role, nowMs, reasonCode);
+    const issue = dispatchIssue(reasonCode, streak.nextRetryAtMs);
+    requeueUnsentMail(tx, intent, issue);
+    const roleName = organizationName(tx, 'role', intent.round.role.roleId) ?? '这个岗位';
+    const noticeId = unsentReminderId(intent.round.role.roleId);
+    const body = reasonCode === 'workspaceUnavailable'
+      ? workspaceUnavailableMessage(roleName)
+      : unsentBody(roleName, streak.count, streak.nextRetryAtMs);
+    const details = { reason, reasonCode, attemptId, unsent: true, hostLost: send.hostLost === true,
+      invalidFormat: send.invalidFormat === true, unsentCount: streak.count,
+      ...(streak.nextRetryAtMs !== undefined && { nextRetryAtMs: streak.nextRetryAtMs }) };
+    tx.apply(openReminder(tx, { itemId: noticeId, sourceId: attemptId, kind: unsentKind,
+      ...readExecutionScope(intent.round.role.worldId, attempt.binding), sourceRole: intent.round.role,
+      conversationId: intent.conversationId, body, status: 'open', visibility: 'owner' }, details));
+    return;
   } else if (attempt.state !== 'needsReconciliation') {
     put(tx, ref, { ...attempt, state: 'needsReconciliation' });
   }
-  if (!remote && send.hostLost && !unsent) {
+  if (!remote && send.hostLost) {
     const connection = reconnectRef(attemptId);
     const state = tx.readRow(connection)?.value;
     if (!state?.hostLost) put(tx, connection, { ...state, hostLost: true });
@@ -382,28 +405,11 @@ export function markUnconfirmed(tx: WriteTransaction, send: UnconfirmedSend & { 
   // A local round whose result went unrecorded is not the boss's to-do, and the boss can do nothing about it
   // (boss 2026-12-09: 待核对交给岗位 Agent). Once its process is gone the role's own Agent takes its letters over
   // (hand-over.ts). Only the reason is kept.
-  if (!remote && !unsent) {
+  if (!remote) {
     put(tx, lostRoundRef(attemptId), { reason, hostLost: send.hostLost === true, invalidFormat: send.invalidFormat === true });
     return;
   }
-  if (!remote && unsent && send.resumeRefused && intent.resume) {
-    recordResumeRefusal(tx, intent, send.resumeRefused);
-    return;
-  }
   const roleName = organizationName(tx, 'role', intent.round.role.roleId) ?? '这个岗位';
-  // Unsent rounds of one role share one counted reminder (including invalidFormat); remote attempts keep invalidReport.
-  if (unsent) {
-    const streak = countUnsent(tx, intent.round.role, nowMs);
-    const noticeId = unsentReminderId(intent.round.role.roleId);
-    const body = unsentBody(roleName, streak.count, streak.nextRetryAtMs);
-    const details = { reason, attemptId, unsent: true, hostLost: send.hostLost === true,
-      invalidFormat: send.invalidFormat === true, unsentCount: streak.count,
-      ...(streak.nextRetryAtMs !== undefined && { nextRetryAtMs: streak.nextRetryAtMs }) };
-    tx.apply(openReminder(tx, { itemId: noticeId, sourceId: attemptId, kind: unsentKind,
-      ...readExecutionScope(intent.round.role.worldId, attempt.binding), sourceRole: intent.round.role,
-      conversationId: intent.conversationId, body, status: 'open', visibility: 'owner' }, details));
-    return;
-  }
   const body = send.invalidFormat ? roleName + ' 交回的汇报格式不对，没能记下。' :
     roleName + ' 这一轮的执行结果没能记下，还需要核对。';
   const details = { reason, bodyAtFailure: body, attemptId, unsent, hostLost: send.hostLost === true, invalidFormat: send.invalidFormat === true };

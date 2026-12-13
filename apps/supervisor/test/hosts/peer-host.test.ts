@@ -198,6 +198,9 @@ it('formats structured unconfirmed reasons and skips writing to destroyed socket
   }
 
   try {
+    const missing = await dispatchOnce(false, Object.assign(new Error('realpath /private/missing'), { code: 'ENOENT' }));
+    expect(JSON.parse(missing.reply.trim())).toEqual({ method: 'unconfirmed', params: { reason: 'WORKSPACE_UNAVAILABLE' } });
+
     const structured = await dispatchOnce(false, localFailure('HOST_OFFLINE', undefined, 'local'));
     expect(JSON.parse(structured.reply.trim())).toEqual({ method: 'unconfirmed', params: { reason: 'HOST_OFFLINE (local)' } });
     expect(structured.destroyed).toBe(true);

@@ -2,9 +2,11 @@ import { put } from '../../src/execution/wake.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it, onTestFinished } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
+import { checkSessionWrite, registerSessionToken, revokeSessionTokens } from '@rawdesk/command-runtime/session-caller';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import type { RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { getValidator as workValidator } from '@rawdesk/contracts/work/validate';
 import type { DelegateResult, SessionToken } from '@rawdesk/contracts/work';
@@ -13,6 +15,7 @@ import { accountStatusRef } from '@rawdesk/occupancy/account-status';
 import { organizationRef } from '@rawdesk/organization/relations';
 import { checkRoleReadiness } from '../../src/execution/role-readiness.js';
 import { assignmentSettings } from '../../src/execution/round-config.js';
+import { workCommands } from '../../src/execution/work-commands.js';
 import { callCli, createSessionTools, sessionHttpReply } from '../../src/mcp/server.js';
 import { groups } from '../../src/runtime/readers.js';
 import { business, ceo, editor, fixture, host, office, shop, studio, world } from '../support/world.js';
@@ -69,6 +72,114 @@ function studioWorld(options?: { nowMs?: number }) {
     { id: string; value_json: string }[]).map(row => ({ id: row.id, value: JSON.parse(row.value_json) }));
   return { f, handlers, delegate, closeWorker, rows, template, workerBase, accountRef };
 }
+
+function checkedStudio() {
+  const { f, handlers, rows } = studioWorld();
+  const session = { role: editor, execution: host, sessionId: 'editor', occupancyGeneration: 1, ...business('a'),
+    tree: { treeId: 'editor', launchId: 'launch', treeGeneration: 1 }, tokenDigest: 'digest', revoked: false } as SessionToken;
+  f.write(tx => tx.apply(registerSessionToken(session, session.tokenDigest)));
+  const checkWorkspace = vi.fn(async (_workspace: typeof studio) => {
+    expect(f.db.isTransaction).toBe(false);
+    return { ok: false };
+  });
+  const postMessage = vi.fn();
+  const work = workCommands({ options: { instance: host } as never, world, db: f.db,
+    writer: worldTransactions(f.db, world, checkSessionWrite), commit: () => { throw Error('Unexpected commit'); },
+    checkWorkspace, mutations: new Map(Object.entries(handlers)), liveControls: new Map(), artifactStore: {} as never,
+    committed: { postMessage } as never, schedule() {}, decisionsChanged() {} });
+  const tools = createSessionTools(groups, work.handlers);
+  const cli = (command: WireCommandEnvelope) => callCli(tools, { authenticate: () => session }, 'secret', host, host, command);
+  const workspace = { ...studio, relativePath: '验收工作区-ae413c8' };
+  const dispatch = { protocolMajor: 1, method: 'assignments.dispatch', commandId: 'dispatch', target: editor,
+    params: { workspace, offeredTo: ceo, messageId: 'task-brief', body: '验收' } };
+  const delegate = { ...dispatch, method: 'assignments.delegate', commandId: 'delegate',
+    params: { workspace, task: '验收', prompt: '检查工作区' } };
+  return { f, rows, checkWorkspace, cli, tools, session, workspace, dispatch, delegate, postMessage };
+}
+
+it('rejects invalid explicit directories over MCP and CLI before creating a worker, message or assignment', async () => {
+  const { rows, cli, tools, session, delegate, dispatch, workspace, checkWorkspace, postMessage } = checkedStudio();
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+    params: { name: 'assignments_delegate', arguments: { params: delegate.params } } });
+  const http = 'POST /secret HTTP/1.1\r\nContent-Length: ' + Buffer.byteLength(body) + '\r\n\r\n' + body;
+  const response = await sessionHttpReply(tools, { bytesBase64: Buffer.from(http).toString('base64'), commandId: 'delegate' }, () => session);
+  const result = JSON.parse(Buffer.from(response, 'base64').toString().split('\r\n\r\n')[1]!).result;
+  const invalid = { status: 'failed', error: { code: 'INVALID_ARGUMENT', retry: 'correctInput', location: 'params.workspace.relativePath' },
+    hint: expect.stringContaining('未派单') };
+  expect(result.isError).toBe(true);
+  expect(JSON.parse(result.content[0].text)).toMatchObject(invalid);
+  expect(await cli(dispatch)).toMatchObject(invalid);
+  expect(checkWorkspace.mock.calls).toEqual([[workspace], [workspace]]);
+  expect(postMessage).not.toHaveBeenCalled();
+  for (const domain of ['organization.worker', 'assignments.assignment', 'assignments.claim', 'conversations.message', 'wakeups.mail'])
+    expect(rows(domain)).toEqual([]);
+  // A failed probe did not consume the command ID. The same request can now succeed.
+  checkWorkspace.mockResolvedValueOnce({ ok: true });
+  const sent = await cli(dispatch);
+  expect(sent).toMatchObject({ status: 'applied', result: { assignment: { workspace } } });
+  expect(await cli(dispatch)).toEqual(sent);
+  expect(checkWorkspace).toHaveBeenCalledTimes(3);
+  expect(rows('assignments.assignment')).toHaveLength(1);
+});
+
+it('reports a post-dispatch start failure on replay without recreating the mail or exposing diagnostics', async () => {
+  const { f, cli, dispatch, rows, checkWorkspace } = checkedStudio();
+  checkWorkspace.mockResolvedValueOnce({ ok: true });
+  const sent = await cli(dispatch);
+  const [queued] = rows('conversations.roundDelivery');
+  const ref = { domain: 'conversations.roundDelivery', id: queued!.id };
+  const issue = { reasonCode: 'workspaceUnavailable', reason: '目录不可用', retryAtMs: 1000 };
+  f.write(tx => put(tx, ref, { ...queued!.value, ...issue }));
+  const replay = await cli(dispatch);
+  expect(replay).toMatchObject({ status: 'applied', result: issue });
+  expect(replay).not.toHaveProperty('result.message');
+  f.write(tx => put(tx, ref, queued!.value));
+  expect(await cli(dispatch)).toEqual(sent);
+  expect(checkWorkspace).toHaveBeenCalledTimes(1);
+  expect(rows('conversations.message')).toHaveLength(1);
+});
+
+it('serializes concurrent delegates, replays success after directory loss and rejects a changed digest without probing again', async () => {
+  const { rows, cli, delegate, checkWorkspace, postMessage } = checkedStudio();
+  checkWorkspace.mockResolvedValueOnce({ ok: true });
+  const [first, duplicate] = await Promise.all([cli(delegate), cli(delegate)]);
+  expect(first).toMatchObject({ status: 'applied', result: { created: true, claimed: true } });
+  expect(duplicate).toEqual(first);
+  expect(await cli(delegate)).toEqual(first);
+  expect(await cli({ ...delegate, params: { ...delegate.params, workspace: office } }))
+    .toMatchObject({ error: { code: 'WRITE_CONFLICT', location: 'commandId' } });
+  expect(checkWorkspace).toHaveBeenCalledTimes(1);
+  expect(postMessage).toHaveBeenCalledTimes(1);
+  for (const domain of ['organization.worker', 'assignments.assignment', 'assignments.claim', 'conversations.message'])
+    expect(rows(domain)).toHaveLength(1);
+});
+
+it('checks authority before the directory probe and rechecks the session before committing', async () => {
+  const { f, rows, cli, delegate, checkWorkspace, session } = checkedStudio();
+  expect(await cli({ ...delegate, target: ceo })).toMatchObject({ error: { code: 'ACCESS_DENIED' } });
+  await expect(cli({ ...delegate, params: { ...delegate.params, workspace: { ...studio, relativePath: '../escape' } } }))
+    .rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
+  for (const workspace of [shop, { ...studio, ownerDeviceId: 'peer' }])
+    expect(await cli({ ...delegate, params: { ...delegate.params, workspace } })).toMatchObject({ status: 'failed' });
+  expect(checkWorkspace).not.toHaveBeenCalled();
+  checkWorkspace.mockImplementationOnce(async () => {
+    f.write(tx => tx.apply(revokeSessionTokens(tx, [session.tokenDigest])));
+    return { ok: true };
+  });
+  await expect(cli(delegate)).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
+  expect(rows('organization.worker')).toEqual([]);
+});
+
+it('skips the implicit default and keeps broker failure details private', async () => {
+  const { cli, delegate, checkWorkspace } = checkedStudio();
+  const { workspace, ...params } = delegate.params;
+  expect(await cli({ ...delegate, params, commandId: 'default' })).toMatchObject({ status: 'applied' });
+  expect(checkWorkspace).not.toHaveBeenCalled();
+  checkWorkspace.mockRejectedValueOnce({ error: { code: 'HOST_OFFLINE', location: '/private/path', retry: 'sameCommand' }, hint: '/private/path' });
+  const failed = await cli(delegate);
+  expect(failed).toMatchObject({ status: 'failed', error: { code: 'HOST_OFFLINE' } });
+  expect(JSON.stringify(failed)).not.toContain('/private/path');
+});
 
 it('creates a worker in the caller’s business, dispatches to it and records its claim in one commit', () => {
   const { delegate, rows } = studioWorld();

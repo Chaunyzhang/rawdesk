@@ -100,7 +100,7 @@
         },
         {
           "if": {"required": ["retryAtMs"]},
-          "then": {"properties": {"reasonCode": {"const": "quotaExhausted"}}, "required": ["reasonCode"]}
+          "then": {"properties": {"reasonCode": {"enum": ["quotaExhausted", "workspaceUnavailable", "startFailed"]}}, "required": ["reasonCode"]}
         }
       ]
     },

@@ -92,6 +92,9 @@
       "type": "object", "additionalProperties": false,
       "properties": {
         "kind": {"const": "message"}, "commitSequence": {"type": "integer", "minimum": 0},
+        "reasonCode": {"$ref": "work.json#/definitions/RoleNotReadyReason"},
+        "reason": {"type": "string", "minLength": 1},
+        "retryAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
         "value": {"$ref": "base.json#/definitions/Message"},
         "readRound": {"$ref": "round.json#/definitions/RoundRef"},
         "readMode": {"type": "string", "enum": ["start", "insert"]},
@@ -107,6 +110,9 @@
       "properties": {
         "kind": {"const": "action"}, "commitSequence": {"type": "integer", "minimum": 0},
         "action": {"type": "string", "enum": ["send", "ask", "dispatch", "deliver", "rework"]},
+        "reasonCode": {"$ref": "work.json#/definitions/RoleNotReadyReason"},
+        "reason": {"type": "string", "minLength": 1},
+        "retryAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
         "value": {"$ref": "base.json#/definitions/Message"}
       }, "required": ["kind", "commitSequence", "action", "value"]
     },

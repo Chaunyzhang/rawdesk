@@ -96,6 +96,19 @@ export function hostDispatch(deps: {
   const { key, local, supervisor, instanceRoot, sockets, hosts, resolvingSeats, stopping, releaseSeatTree, serveHost, handlers } = deps;
   const triggers = wakeHost(instanceRoot, local, sockets, hosts, releaseSeatTree);
   const allocate = vendorHosts(instanceRoot, local, deps.recordHost);
+  // Share only concurrent probes. A directory can be created, removed or
+  // retargeted before launch, so the actual open must always resolve again.
+  const checks = new Map<string, Promise<boolean>>();
+  function checkWorkspace(workspace: Parameters<typeof startTreeMod.resolveWorkspace>[2]) {
+    const key = JSON.stringify(workspace);
+    let pending = checks.get(key);
+    if (!pending) {
+      pending = startTreeMod.resolveWorkspace(instanceRoot, local, workspace)
+        .then(() => true, () => false).finally(() => checks.delete(key));
+      checks.set(key, pending);
+    }
+    return pending;
+  }
   async function serve(socket: Socket, versionRoot: string, engineLaunchId: string) {
     const input = createInterface({ input: socket });
     socket.once('close', () => input.close());
@@ -125,6 +138,11 @@ export function hostDispatch(deps: {
       const abort = new AbortController();
       socket.once('close', () => abort.abort());
       try {
+        if ('checkWorkspace' in initial.wakeHost) {
+          const ok = await checkWorkspace(initial.wakeHost.checkWorkspace);
+          socket.end(JSON.stringify({ value: { ok } }) + '\n');
+          return;
+        }
         if (initial.wakeHost.childStopMeasurement) {
           const { session, runtime } = initial.wakeHost.childStopMeasurement;
           const value = deps.verifyBuild && await readChildStopMeasurement(instanceRoot, hosts, deps.verifyBuild,
@@ -179,7 +197,11 @@ export function hostDispatch(deps: {
     const cancelled = () => stopping() || socket.destroyed || hosts.get(launchId)?.closing === true;
     try {
       await previous?.vendor?.beforeOpen();
-      workspace = await startTreeMod.resolveWorkspace(instanceRoot, local, open.workspace);
+      workspace = await startTreeMod.resolveWorkspace(instanceRoot, local, open.workspace).catch((error: unknown) => {
+        if (!(error instanceof Error)) throw error;
+        // No local paths on the wire, and never classify a vendor ENOENT as a workspace error.
+        throw new Error('WORKSPACE_UNAVAILABLE');
+      });
       if (!previous) mkdirSync(dir, { mode: 0o700 });
       wrapperPath = previous?.environment.PATH ?? await installManagedTools(join(instanceRoot, 'trees', launchId, 'bin'),
         [process.execPath, join(versionRoot, 'bin/cli.js'), '--managed-tool', localIpcPath(dir, 'git.sock')],

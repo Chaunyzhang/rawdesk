@@ -199,3 +199,23 @@ it.each([['basic', ChatPage], ['Pro', ProChatPage]] as const)('%s renders the re
   const result = renderToStaticMarkup(<Page sidebar={sidebarView(answered)} chat={chatView(answered)} focus={0} />);
   expect(result.split(reply.body)).toHaveLength(2);
 });
+
+it.each([['basic', ChatPage], ['Pro', ProChatPage]] as const)('%s shows the blocked recipient outside collapsed outgoing activity until recovery', (_, Page) => {
+  vi.stubGlobal('window', { addEventListener() {}, removeEventListener() {}, rawdeskFiles: {}, rawdeskAgents: { icons: async () => ({}) } });
+  const w = report();
+  const outgoing = w.chat.timeline.entries.find(e => e.kind === 'action')!;
+  const render = () => renderToStaticMarkup(<Page sidebar={sidebarView(w)} chat={chatView(w)} focus={0} />).replace(/<[^>]+>/g, '');
+  outgoing.action = 'dispatch';
+  outgoing.reasonCode = 'workspaceUnavailable';
+  outgoing.reason = '工作目录不可用，请检查岗位设置。';
+  expect(render()).toContain('派单给 测试 Leader · 工作目录不可用，请检查岗位设置。');
+  expect(render()).not.toContain(outgoing.value.body);
+  outgoing.action = 'send';
+  expect(render()).toContain('发消息给 测试 Leader · 工作目录不可用');
+  outgoing.value.recipients.push(ref.role);
+  expect(render()).not.toContain('工作目录不可用');
+  outgoing.value.recipients.pop();
+  delete outgoing.reasonCode;
+  delete outgoing.reason;
+  expect(render()).not.toContain('工作目录不可用');
+});

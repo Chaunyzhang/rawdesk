@@ -595,7 +595,7 @@ export type DelegateResult = {
     worker:         RoleAddress;
 }
 
-export type RoleNotReadyReason = "notConnected" | "agentUnavailable" | "loginRequired" | "quotaExhausted" | "rateLimited";
+export type RoleNotReadyReason = "notConnected" | "agentUnavailable" | "loginRequired" | "quotaExhausted" | "rateLimited" | "workspaceUnavailable" | "startFailed";
 
 /**
  * An omitted occupancyGeneration means the worker's current seat.

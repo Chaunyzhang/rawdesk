@@ -42,6 +42,9 @@ export type TimelineEntry = {
     deliveryState?:    DeliveryState;
     readMode?:         ReadMode;
     readRound?:        RoundRef;
+    reason?:           string;
+    reasonCode?:       RoleNotReadyReason;
+    retryAtMs?:        number;
     status?:           TimelineEntryStatus;
     action?:           Action;
 }
@@ -83,6 +86,8 @@ export type RoleAddress = {
     roleId:     string;
     worldId:    string;
 }
+
+export type RoleNotReadyReason = "notConnected" | "agentUnavailable" | "loginRequired" | "quotaExhausted" | "rateLimited" | "workspaceUnavailable" | "startFailed";
 
 export type State = "starting" | "inRound" | "waitingOwner" | "waitingCondition" | "idle" | "released" | "paused" | "terminated" | "needsReconciliation";
 
@@ -391,6 +396,9 @@ export type TimelineMessage = {
     kind:           TimelineMessageKind;
     readMode?:      ReadMode;
     readRound?:     RoundRef;
+    reason?:        string;
+    reasonCode?:    RoleNotReadyReason;
+    retryAtMs?:     number;
     status?:        TimelineEntryStatus;
     value:          Message;
 }
@@ -439,6 +447,9 @@ export type TimelineAction = {
     action:         Action;
     commitSequence: number;
     kind:           TimelineActionKind;
+    reason?:        string;
+    reasonCode?:    RoleNotReadyReason;
+    retryAtMs?:     number;
     value:          Message;
 }
 

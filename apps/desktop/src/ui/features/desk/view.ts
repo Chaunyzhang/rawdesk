@@ -8,7 +8,7 @@ import type { UsageRound } from '@rawdesk/contracts/accounting';
 import type { BudgetSnapshot, OccupancyStatus } from '@rawdesk/contracts/round';
 import type { OrganizationRelation, PluginScanError, RoleSettings } from '@rawdesk/contracts/organization';
 import type { Stage } from '@rawdesk/contracts/update';
-import type { AssignmentView } from '@rawdesk/contracts/work';
+import type { AssignmentView, RoleNotReadyReason } from '@rawdesk/contracts/work';
 import type { AgentSeat, AgentSource, OrgChartRoleNode, PermissionMode, TemplateInfo, TemplateNodeKindInfo, TemplatePluginItem, TemplateRoleKindInfo, World } from './state.js';
 import { latestItems, roundIndex, timelineBlocks } from './timeline.js';
 import { harnesses } from './agents.js';
@@ -16,7 +16,7 @@ import { repeats, type Repeat } from './ops.js';
 import { nodeOf } from './scope.js';
 import { rolePlacements } from './placement.js';
 import { isThinking, toolInput, workText } from './work-text.js';
-import { dispatchedIn, dispatchDelivery, dispatchReceiptsIn, type DispatchReceipt, type RoleNotReadyReason } from './dispatch.js';
+import { dispatchedIn, dispatchDelivery, dispatchReceiptsIn, notReadyLabels, type DispatchReceipt } from './dispatch.js';
 import { isGlobalSystemKind, isRoleSystemKind, isSystemKind, isSystemMessageOpen } from './system-item.js';
 
 /*
@@ -718,11 +718,7 @@ const dispatchText: Record<DispatchState, string> = {
   withdrawn: '已撤回',
 };
 
-type AssignmentViewWithReason = AssignmentView & {
-  reasonCode?: RoleNotReadyReason;
-  reason?: string;
-  retryAtMs?: number;
-};
+type Readiness = Pick<AssignmentView, 'reasonCode' | 'reason' | 'retryAtMs'>;
 
 type DispatchWorld = Pick<World, 'agents'> & Partial<Pick<World, 'occupancy' | 'systemMessages' | 'now' | 'dispatchesWorked' | 'dispatchBaselines'>>;
 
@@ -739,20 +735,30 @@ function formatClock(retryAtMs: number, nowMs: number): string {
   return date.getFullYear() === now.getFullYear() ? `${day} ${time}` : `${date.getFullYear()}年${day} ${time}`;
 }
 
-function notReadyLabel(code: RoleNotReadyReason, retryAtMs: number | undefined, nowMs: number): string {
-  const hasTime = retryAtMs !== undefined && Number.isFinite(retryAtMs) && retryAtMs > nowMs;
-  switch (code) {
-    case 'notConnected':
-      return '等待连接 Agent';
-    case 'agentUnavailable':
-      return 'Agent 不可用';
-    case 'loginRequired':
-      return '需重新登录';
-    case 'quotaExhausted':
-      return hasTime ? `额度已用完（预计 ${formatClock(retryAtMs, nowMs)}恢复）` : '额度已用完';
-    case 'rateLimited':
-      return hasTime ? `限流中（预计 ${formatClock(retryAtMs, nowMs)}恢复）` : '限流中';
-  }
+function waitingStatus(code: RoleNotReadyReason, issue: Readiness | undefined, nowMs: number): NonNullable<WorkView['dispatch']> {
+  const retry = issue?.retryAtMs;
+  const timed = retry !== undefined && Number.isFinite(retry) && retry > nowMs;
+  const recover = code === 'quotaExhausted' || code === 'rateLimited';
+  const label = notReadyLabels[code];
+  const when = timed ? formatClock(retry, nowMs) : undefined;
+  const reason = when && !recover ? `${issue?.reason || label}（预计 ${when}重试）` : issue?.reason;
+  return {
+    state: 'waiting',
+    text: when && recover ? `${label}（预计 ${when}恢复）` : label,
+    reasonCode: code,
+    ...(reason && { reason }),
+    ...(timed && { retryAtMs: retry }),
+  };
+}
+
+// 启动受阻时直接给出引擎的处理建议。限流和额度用本地日期，避免展示已经过期的预计时间。
+function blockedText(status: NonNullable<WorkView['dispatch']>) {
+  return status.reasonCode === 'quotaExhausted' || status.reasonCode === 'rateLimited' ? status.text : status.reason || status.text;
+}
+
+/** 操作组默认折叠，收件岗位和阻塞原因仍应直接可见。 */
+export function blockedWork(work: readonly WorkView[]) {
+  return work.flatMap(w => w.dispatch?.reasonCode ? [{ id: w.id, text: `${w.text} · ${blockedText(w.dispatch)}` }] : []);
 }
 
 function systemReminderState(messages: readonly SystemMessage[] | undefined, roleId: string, kind: SystemMessage['kind']): 'active' | 'cleared' | undefined {
@@ -768,10 +774,9 @@ export function dispatchStatus(
   a: AssignmentView | undefined,
   receipt?: DispatchReceipt,
 ): NonNullable<WorkView['dispatch']> | undefined {
-  const view = a as AssignmentViewWithReason | undefined;
-  const rawCode = view?.reasonCode ?? receipt?.reasonCode;
-  const rawReason = view?.reason ?? receipt?.reason;
-  const rawRetryAtMs = view?.retryAtMs ?? receipt?.retryAtMs;
+  // 新的启动错误只在排队期间有效。读到当前单子后，即使没观察到中间那轮，也不再复用派单时的启动错误。
+  const oldStartError = receipt?.reasonCode === 'workspaceUnavailable' || receipt?.reasonCode === 'startFailed';
+  const rawCode = a?.reasonCode ?? (a && oldStartError ? undefined : receipt?.reasonCode);
   if (!a && !rawCode) return undefined;
 
   const status = a?.state?.status ?? (a?.claim ? 'claimed' : receipt?.claimed ? 'claimed' : 'offered');
@@ -793,6 +798,9 @@ export function dispatchStatus(
     const liveState: DispatchState = status === 'claimed' ? 'claimed' : 'offered';
     return { state: liveState, text: dispatchText[liveState] };
   }
+
+  // assignments.read 返回的是这封信当前的排队原因，之前工作过也可能再次启动失败。
+  if (a?.reasonCode) return waitingStatus(a.reasonCode, a, w.now ?? Date.now());
 
   // 实时状态始终优先检查（未连 Agent、Agent 不可用、活跃的登录/额度系统提醒）
   const agent = to ? w.agents?.get(to) : undefined;
@@ -821,25 +829,7 @@ export function dispatchStatus(
     if (!staleConnection && !staleLogin && !staleQuota) blockedCode = rawCode;
   }
 
-  if (blockedCode) {
-    const nowMs = w.now ?? Date.now();
-    const retryAtMs =
-      !hasWorked &&
-      (blockedCode === 'quotaExhausted' || blockedCode === 'rateLimited') &&
-      rawRetryAtMs !== undefined &&
-      Number.isFinite(rawRetryAtMs) &&
-      rawRetryAtMs > nowMs
-        ? rawRetryAtMs
-        : undefined;
-    const reason = !hasWorked && rawCode === blockedCode ? rawReason : undefined;
-    return {
-      state: 'waiting',
-      text: notReadyLabel(blockedCode, retryAtMs, nowMs),
-      reasonCode: blockedCode,
-      ...(reason ? { reason } : {}),
-      ...(retryAtMs !== undefined ? { retryAtMs } : {}),
-    };
-  }
+  if (blockedCode) return waitingStatus(blockedCode, !hasWorked && rawCode === blockedCode ? receipt : undefined, w.now ?? Date.now());
 
   const resolved: DispatchState = status === 'claimed' ? 'claimed' : 'offered';
   return { state: resolved, text: dispatchText[resolved] };
@@ -871,6 +861,8 @@ export interface AskView {
    * 已被读入轮次或交给模型的话不写。
    */
   delivery?: 'sending' | 'accepted' | 'syncing' | 'pending' | 'queued' | 'inject' | 'afterRound' | 'unread' | 'waitStart' | 'unconfirmed' | 'failed';
+  /** 已入队但岗位未能启动。消息仍由引擎保留，不提供重发。 */
+  blocked?: string;
   /** 发送失败原因（如插件约束拒绝时携带的插件提示） */
   failReason?: string;
   /** 这句话带的图片和文件：发出去的是引擎里的附件；刚发、还没进引擎数据的用托盘里的本地预览 */
@@ -1627,10 +1619,14 @@ export function chatView(w: World): ChatView {
         (i.kind === permissionAsk ? [...index.values()].find(r => r.items.some(x => x.sourceId === i.sourceId))?.round : undefined);
       return ref?.attemptId;
     },
-    action({ action, value: m }) {
+    action(entry) {
+      const { action, value: m } = entry;
       const step = linked.get('mail:' + m.messageId) ?? (action === 'dispatch' && m.causeId ? linked.get('dispatch:' + m.causeId) : undefined);
       const to = m.recipients.map(r => roleName(w, r.roleId)).join('、') || (m.conversationId.startsWith('owner/') ? '老板' : '');
-      const dispatch = step?.dispatch ?? (action === 'dispatch' && m.causeId ? dispatchStatus(w, w.dispatches?.get(m.causeId)) : undefined);
+      const assignment = step?.dispatch ?? (action === 'dispatch' && m.causeId ? dispatchStatus(w, w.dispatches?.get(m.causeId)) : undefined);
+      const dispatch = m.recipients.length === 1 && entry.reasonCode && assignment?.state !== 'withdrawn' && assignment?.state !== 'delivered'
+        ? waitingStatus(entry.reasonCode, entry, w.now)
+        : assignment;
       return { kind: 'send', id: m.messageId, failed: false, original: m.body,
         text: to ? actions[action] + ' ' + to : '发消息',
         ...(action === 'ask' && m.askStatus && { askStatus: replies[m.askStatus] }),
@@ -1643,7 +1639,9 @@ export function chatView(w: World): ChatView {
       const base = { text: e.value.body, from, side: owner ? 'owner' as const : 'agent' as const };
       if (e.kind === 'blindReply') return { ...base, id: 'blind:' + e.value.replyId };
       const m = e.value;
-      const state = e.deliveryState ?? c.deliveryStates?.get(m.messageId);
+      const fallback = !e.deliveryState ? c.deliveryStates?.get(m.messageId) : undefined;
+      const state = e.deliveryState ?? fallback?.state;
+      const issue = fallback ?? e;
       let delivery: AskView['delivery'];
       if (!e.readRound && (e.status === 'pending' || e.status === 'received')) {
         if (state === 'needsReconciliation') delivery = 'unconfirmed';
@@ -1653,7 +1651,9 @@ export function chatView(w: World): ChatView {
         else if (state === 'dispatching') delivery = busy ? 'inject' : 'syncing';
         else if (!busy && !ready) delivery = 'waitStart';
       }
-      return { ...base, id: m.messageId, ...(delivery && { delivery }), ...(m.attachments?.length && { files: m.attachments.map(attachedFile) }) };
+      const blocked = delivery === 'queued' && issue.reasonCode && blockedText(waitingStatus(issue.reasonCode, issue, w.now));
+      return { ...base, id: m.messageId, ...(delivery && { delivery }), ...(blocked && { blocked }),
+        ...(m.attachments?.length && { files: m.attachments.map(attachedFile) }) };
     },
   });
   for (const p of c.sending ?? []) {
@@ -1720,6 +1720,7 @@ export interface AssignmentDetailView {
   assignmentId?: string;
   /** offered 还没人接 / claimed 有人接了 / withdrawn 撤回了（AssignmentState.status） */
   status?: 'offered' | 'claimed' | 'withdrawn';
+  blocked?: string;
   /** 接单的是谁；还没人接是空的 */
   claimant: string;
   /** 能转给谁：除了现在接单的以外的岗位（临时 Worker 不算） */
@@ -1735,9 +1736,11 @@ export function assignmentView(w: World): AssignmentDetailView {
   const origin = w.chat.timeline.entries.find(e => (e.kind === 'message' || e.kind === 'action') && e.value.messageId === a.assignment.origin.messageId);
   const assignee = a.state?.assignee?.roleId ?? a.claim?.claimant.role.roleId;
   const status = a.state?.status ?? (a.claim ? 'claimed' : 'offered');
+  const dispatch = dispatchStatus(w, a);
   return {
     assignmentId: a.assignment.assignmentId,
     status,
+    ...(dispatch?.reasonCode && { blocked: blockedText(dispatch) }),
     claimant: status === 'withdrawn' || !assignee ? '' : roleName(w, assignee),
     targets: objectsOf(w)
       .filter((o) => o.subject.kind === 'role' && !o.archived && o.subject.id !== assignee && !w.workers.workers.some((x) => x.worker.role.roleId === o.subject.id))

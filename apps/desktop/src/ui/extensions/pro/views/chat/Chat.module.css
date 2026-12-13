@@ -732,6 +732,13 @@
   white-space: nowrap;
 }
 
+.blocked,
+.delivery[data-blocked] {
+  overflow-wrap: anywhere;
+  color: var(--p-attn);
+  font-size: var(--p-t-caption);
+}
+
 .workStatus[data-state='waiting'] {
   color: var(--p-attn);
 }

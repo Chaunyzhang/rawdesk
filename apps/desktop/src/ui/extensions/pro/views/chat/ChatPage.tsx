@@ -136,10 +136,11 @@ function Ask({ ask, fresh = false, gated = false }: { ask: AskView; fresh?: bool
         <span
           className={styles['delivery']}
           data-failed={ask.delivery === 'failed' || undefined}
-          title={gated ? undefined : deliveryHint[ask.delivery]}
+          data-blocked={ask.blocked ? true : undefined}
+          title={gated || ask.blocked ? undefined : deliveryHint[ask.delivery]}
           role="status"
         >
-          {ask.failReason ?? (gated && waiting.has(ask.delivery) ? '等待连接' : deliveries[ask.delivery])}
+          {ask.failReason ?? ask.blocked ?? (gated && waiting.has(ask.delivery) ? '等待连接' : deliveries[ask.delivery])}
           {ask.delivery === 'failed' && <Button onClick={() => act?.resend(ask.id)}>重试</Button>}
         </span>
       )}

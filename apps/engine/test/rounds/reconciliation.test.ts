@@ -78,7 +78,8 @@ it.each([
   expect(f.row('budget.reservation', id)).toMatchObject({ state: consumed ? 'settled' : 'released', ...(consumed && { netMicros: 20 }) });
   expect(f.row('occupancy.attempt', id)).toMatchObject({ state: consumed ? 'needsReconciliation' : 'released' });
   expect(f.row('execution.mailInput', JSON.stringify(['new', editor.roleId]))?.attemptId).toBe(consumed ? id : null);
-  expect(f.row('conversations.roundDelivery', JSON.stringify(['new', editor.roleId]))?.state).toBe(consumed ? 'needsReconciliation' : 'nextRound');
+  expect(f.row('conversations.roundDelivery', JSON.stringify(['new', editor.roleId]))).toMatchObject(consumed
+    ? { state: 'needsReconciliation' } : { state: 'queued', reasonCode: 'startFailed' });
   const result = execute(f.writer, { protocolMajor: 1, target: editor, method: 'actions.reconcile', commandId: 'check',
     params: { round, disposition: 'check', originalRequestId: id } }, owner, reconcileAction(f.db));
   expect(result).toMatchObject({ result: { round, state: consumed ? 'unknown' : 'notApplied' } });

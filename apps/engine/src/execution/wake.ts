@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { readExecutionScope, type ExecutionScope, type Message, type RoleAddress, type WorkspaceRef } from '@rawdesk/contracts/base';
 import type { LoopRegistration, MembershipSnapshot, ScheduleRegistration, SourceRegistration, WaitRegistration, WakeOccurrence } from '@rawdesk/contracts/collaboration';
 import type { Assignment, AssignmentClaim, Worktree } from '@rawdesk/contracts/work';
+import type { MessageDelivery } from '@rawdesk/contracts/intervention';
 import type * as D from '@rawdesk/contracts/driver';
 import type { ExecutionFrame, SendEvidence } from '@rawdesk/contracts/harness';
 import type { HostSession, MCPConnection, OpenRoundV2, TreeRef, VendorRoundRef } from '@rawdesk/contracts/driver';
@@ -27,7 +28,9 @@ import { grantRef } from '@rawdesk/privacy/grant';
 import { BUILTIN_RAW_ROLE_ID, scopeCarriesCredentials } from '@rawdesk/organization/world';
 import { isClosedWorker } from '@rawdesk/organization/workers';
 import { withinWorkspace } from '@rawdesk/conversations/mailbox';
+import { queuedDelivery, roundDeliveryRef } from '@rawdesk/conversations/delivery';
 import { requestsWake } from '@rawdesk/conversations/members';
+import type { RoleReadinessIssue } from './role-readiness.js';
 import { membershipVersionRef } from '@rawdesk/command-runtime/collaboration-ports';
 import { clearUnsent } from './unsent-streak.js';
 import { mcpServersRef } from './role-mcp.js';
@@ -187,7 +190,7 @@ export function wakeReturnedMail(tx: WriteTransaction, role: RoleAddress, messag
 }
 
 // Return just the letters still owned by this send. Preserve the latest mail watermark.
-export function requeueUnsentMail(tx: WriteTransaction, intent: MailIntent) {
+export function requeueUnsentMail(tx: WriteTransaction, intent: MailIntent, issue?: RoleReadinessIssue) {
   const { role, attemptId } = intent.round;
   if (tx.readRow(attemptRef(attemptId))?.value.state === 'released') {
     const change = returnUnsentOccurrence(tx, intent);
@@ -197,11 +200,20 @@ export function requeueUnsentMail(tx: WriteTransaction, intent: MailIntent) {
   const open = tx.readRow(openInputRef(attemptId))?.value as RoundBatch | undefined;
   for (const messageId of intent.messageIds) {
     const receiptRef = deliveryRef(messageId, role.roleId);
-    const receiptStatus = tx.readRow(receiptRef)?.value.status;
+    const receipt = tx.readRow(receiptRef)?.value;
     const frozen = open?.letters?.[messageId]?.state;
-    if (receiptStatus === 'consumed' || receiptStatus === 'received' || frozen === 'consumed' || frozen === 'vendorAccepted') continue;
+    if (receipt?.status === 'consumed' || receipt?.status === 'received' || frozen === 'consumed' || frozen === 'vendorAccepted') continue;
     const ref = inputRef(receiptRef);
     if (tx.readRow(ref)?.value.attemptId !== attemptId) continue;
+    if (issue) {
+      const delivery = roundDeliveryRef(messageId, role);
+      const prior = tx.readRow(delivery)?.value as MessageDelivery | undefined;
+      if (prior && (prior.evidenceRef || prior.state === 'vendorAccepted' || prior.state === 'consumed' ||
+          !isDeepStrictEqual(prior.message.role, role) || prior.round && !isDeepStrictEqual(prior.round, intent.round))) continue;
+      const mail = tx.readRow({ domain: 'conversations.message', id: messageId })?.value as Message | undefined;
+      if (mail && receipt?.status === 'pending' && receipt.messageId === messageId && receipt.memberVersion === mail.memberVersion &&
+          isDeepStrictEqual(receipt.recipient, role)) put(tx, delivery, { ...queuedDelivery(mail, role), ...issue });
+    }
     put(tx, ref, { attemptId: null });
     returned.push(messageId);
   }
@@ -280,10 +292,18 @@ export function hasPendingWake(db: DatabaseSync, role: RoleAddress): boolean {
   return readInFlightMailbox(db, role).some(entry => entry.wakes);
 }
 
+function clearStartFailure(tx: WriteTransaction, mail: Message, role: RoleAddress) {
+  const ref = roundDeliveryRef(mail.messageId, role);
+  const prior = tx.readRow(ref)?.value;
+  if (prior?.state === 'queued' && (prior.reasonCode === 'workspaceUnavailable' || prior.reasonCode === 'startFailed'))
+    put(tx, ref, queuedDelivery(mail, role));
+}
+
 // A retired temporary Worker receives no further rounds; mark its mail wake idle and deactivate its
 // schedules/sources/loops and pending waits without deleting wakeups.occurrence or outbox history rows.
 export function clearRetiredWorkerWakes(db: DatabaseSync, tx: WriteTransaction, role: RoleAddress) {
   clearUnsent(tx, role);
+  for (const { mail } of readInFlightMailbox(db, role)) clearStartFailure(tx, mail, role);
   const mailRef = mailWakeupRef(role);
   const marker = tx.readRow(mailRef);
   if (marker && marker.value.status !== 'idle') put(tx, mailRef, { ...marker.value, status: 'idle' });
@@ -691,6 +711,8 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
     const ref = inputRef(deliveryRef(message.messageId, round.role.roleId));
     const failures = tx.readRow(ref)?.value.rateFailures;
     rowsToWrite.push(rowWrite(ref, { attemptId: round.attemptId, ...(typeof failures === 'number' && { rateFailures: failures }) }));
+    // The previous start failure describes only the time spent waiting, not this new attempt.
+    clearStartFailure(tx, message, round.role);
   }
   if (marker && selectedEntries.some(entry => entry.wakes)) {
     rowsToWrite.push(rowWrite(mailWakeupRef(round.role), { ...marker.value, status: 'inRound' }));

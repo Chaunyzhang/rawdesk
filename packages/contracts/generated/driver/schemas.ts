@@ -6,7 +6,8 @@ import organizationSchema from '../../schema/organization.json' with { type: 'js
 import originalSchema from '../../schema/original.json' with { type: 'json' };
 import roundSchema from '../../schema/round.json' with { type: 'json' };
 import treeSchema from '../../schema/tree.json' with { type: 'json' };
+import workSchema from '../../schema/work.json' with { type: 'json' };
 
 export function createGroupValidators(rootId: string, _files: readonly string[], _definitions: readonly string[]) {
-  return createValidators(rootId, [baseSchema, driverSchema, organizationSchema, originalSchema, roundSchema, treeSchema]);
+  return createValidators(rootId, [baseSchema, driverSchema, organizationSchema, originalSchema, roundSchema, treeSchema, workSchema]);
 }

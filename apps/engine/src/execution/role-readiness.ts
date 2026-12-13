@@ -25,6 +25,10 @@ export type RoleReadiness =
   | { ready: true; account: ReturnType<typeof roleAgent>; profile?: LaunchProfile }
   | (RoleReadinessIssue & { ready: false; account: ReturnType<typeof roleAgent> });
 
+export function workspaceUnavailableMessage(roleName: string) {
+  return roleName + '无法访问工作区目录。请检查目录是否存在、是否有访问权限，系统会自动重试。';
+}
+
 const MESSAGES = {
   notConnected: '这个岗位没连 Agent，连上后自动开工。',
   agentUnavailable: '这个岗位选的 Agent 现在用不了，换一个或装好后自动开工。',
@@ -32,9 +36,15 @@ const MESSAGES = {
   quotaExhaustedTimed: (clock: string) => `这个岗位的 Agent 额度用完了，预计 ${clock}恢复，恢复后自动开工。`,
   quotaExhaustedNoTime: '这个岗位的 Agent 额度用完了，恢复后自动开工。',
   rateLimited: '这个岗位的 Agent 暂时被限流，稍后自动重试。',
+  workspaceUnavailable: workspaceUnavailableMessage('这个岗位'),
+  startFailed: '这个岗位的 Agent 启动失败，消息还在排队，系统会自动重试。',
 } as const;
 
-export function dispatchIssue(reasonCode: 'loginRequired' | 'quotaExhausted' | 'rateLimited', retryAtMs?: number): RoleReadinessIssue {
+export type StartFailure = 'workspaceUnavailable' | 'startFailed';
+
+export function dispatchIssue(reasonCode: 'loginRequired' | 'quotaExhausted' | 'rateLimited' | StartFailure, retryAtMs?: number): RoleReadinessIssue {
+  if (reasonCode === 'workspaceUnavailable' || reasonCode === 'startFailed')
+    return { reasonCode, reason: MESSAGES[reasonCode], ...(retryAtMs !== undefined && { retryAtMs }) };
   if (reasonCode !== 'quotaExhausted') return { reasonCode, reason: MESSAGES[reasonCode] };
   if (retryAtMs === undefined) return { reasonCode, reason: MESSAGES.quotaExhaustedNoTime };
   const date = new Date(retryAtMs);

@@ -1,7 +1,7 @@
 import { ArrowUpRight, Bot, Brain, ChevronRight, CircleAlert, FileText, FilePen, FilePlus, Search, SquareTerminal, Send, Timer, Wrench, type LucideIcon } from 'lucide-react';
 import { useState } from 'react';
 import { Button, Icon, Markdown, Surface, Text } from '../shared/ui/index.js';
-import { useActions, workSummary, type FileChangeView, type SubagentRecord, type WorkKind, type WorkView } from '../features/desk/index.js';
+import { blockedWork, useActions, workSummary, type FileChangeView, type SubagentRecord, type WorkKind, type WorkView } from '../features/desk/index.js';
 import styles from './WorkStrip.module.css';
 
 /** 一件事的种类 → 图标（种类来自接口的 ActivityDetail.kind，见 data/view.ts） */
@@ -37,6 +37,9 @@ export function WorkStrip({ work, live }: { work: WorkView[]; live?: boolean }) 
           {live ? '正在' : '已'}{workSummary(work)}
         </Button>
       </div>
+      {blockedWork(work).map(w => (
+        <div key={w.id} role="status"><Text role="caption" tone="warning">{w.text}</Text></div>
+      ))}
       {open && (
         <Surface variant="none" className={styles['list']}>
           {work.map((w) => (

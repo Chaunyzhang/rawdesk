@@ -22,7 +22,7 @@ import {
   notifyDecisions, notifyRemoteDecision, approvalRequestCommand, approvalDecisionCommands, managedToolActions,
 } from './execution/approval-commands.js';
 import { peerReconciliation } from './execution/peer-approval.js';
-import { deliveryStore } from './execution/broker.js';
+import { broker, deliveryStore } from './execution/broker.js';
 import { worldAccountProbes } from './execution/account-probes.js';
 import { reconcileRetiredLaunch } from './execution/prepare-round.js';
 import { supervisorPeerExecution } from './execution/peer-placement.js';
@@ -61,7 +61,7 @@ import {
 } from './runtime/readers.js';
 import { runtimeActions } from './runtime/writer-actions.js';
 import { type WorldCommand, worldCommit, serveWriterCommands, startWorldCommits, waitForWriters, writerControl } from './runtime/writer-commands.js';
-import { type Start, privateMethod, privateWriterGroup } from './runtime/writer-config.js';
+import { type Start, privateMethod, privateWriterGroup, runtimeKey } from './runtime/writer-config.js';
 import { PLUGIN_RELOAD_METHOD } from './runtime/world-runtime.js';
 import { worldPluginRuntime } from './runtime/plugins.js';
 import { defaultPreinstalledPluginsDir, startEngine, type EngineAssembly } from './server.js';
@@ -162,6 +162,8 @@ async function worldWriter(options: Start, world: WorldAddress) {
   const controlForRound = roundControls({ options, db, commit, state, committed, liveControls, schedule });
   const work = workCommands({
     options, world, db, writer, commit, mutations, artifactStore, peerArtifacts, delivery, liveControls, committed, schedule,
+    ...(runtimeKey && { checkWorkspace: workspace => broker<{ ok: boolean }>(options,
+      { wakeHost: { world, checkWorkspace: workspace } }, AbortSignal.timeout(5000)) }),
     decisionsChanged: (actionId, execution) => notifyRemoteDecision(options, world, execution, actionId),
   });
   const writeHandlers = new Map([...work.handlers, ...placement.handlers, ...Object.entries(worldSkillCommands(options, writer, committed)),

@@ -1020,6 +1020,12 @@ pub enum RoleNotReadyReason {
 
     #[serde(rename = "rateLimited")]
     RateLimited,
+
+    #[serde(rename = "startFailed")]
+    StartFailed,
+
+    #[serde(rename = "workspaceUnavailable")]
+    WorkspaceUnavailable,
 }
 
 /// An omitted occupancyGeneration means the worker's current seat.

@@ -165,6 +165,12 @@ pub enum RoleNotReadyReason {
 
     #[serde(rename = "rateLimited")]
     RateLimited,
+
+    #[serde(rename = "startFailed")]
+    StartFailed,
+
+    #[serde(rename = "workspaceUnavailable")]
+    WorkspaceUnavailable,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
