@@ -42,7 +42,9 @@ const reportSchemas = {
   'driver.vendorTurn': 'VendorTurnReport',
 } satisfies Record<Report['kind'], string>;
 
-export class InvalidDriverReport extends Error {}
+export class InvalidDriverReport extends Error {
+  override readonly name = 'InvalidDriverReport';
+}
 export const invalidReportItemId = (attemptId: string) => JSON.stringify(['execution.invalidReport', attemptId]);
 
 export function resolveInvalidReport(tx: WriteTransaction, id: string, body?: string) {

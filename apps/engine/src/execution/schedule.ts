@@ -31,6 +31,8 @@ import { pollSource, recoverWakeWork, registeredSources, scanSchedules, schedule
 import { finishWaitRounds, releaseWaitRounds } from './wait-boundary.js';
 import type { MailIntent, WakeRequest } from './wake.js';
 import { fault } from '@rawdesk/diagnostics/log';
+import { UnconfirmedOpenError } from './dispatch.js';
+import { InvalidDriverReport } from './ingest.js';
 
 type Occurrence = Omit<NonNullable<WakeRequest['occurrence']>, 'boundary'>;
 type Observation = { ready: boolean; generation: string };
@@ -47,7 +49,9 @@ export function mailSchedule(deps: {
   const { db, state, options, world, liveControls, wake, commit, now = Date.now } = deps;
   const active = () => state.active && !state.closing && !state.relinquished;
   const report = (error: unknown, source?: string) => {
-    if (active()) fault(error, { segment: 'wake-scheduler', ...(source && { callId: source }) });
+    // A round the driver could not open is the Agent's side, already recorded on the attempt; it is not an engine fault.
+    const vendor = error instanceof UnconfirmedOpenError || error instanceof InvalidDriverReport;
+    if (active()) fault(error, { segment: 'wake-scheduler', ...(source && { callId: source }), ...(vendor && { category: 'vendor' as const }) });
   };
   const scanWaits = pendingWaitScan(db);
   const waits = waitServices(db, now);

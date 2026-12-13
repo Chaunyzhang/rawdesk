@@ -165,7 +165,10 @@ type UnconfirmedSend = {
   resumeRefused?: CommandError; originalLink?: HarnessOpen['header'];
 };
 
+// The driver host could not confirm the round opened (openFailed: the vendor process itself failed to start).
+// The attempt already records the reason; logs see only the name, so it needs its own.
 export class UnconfirmedOpenError extends Error {
+  override readonly name = 'UnconfirmedOpenError';
   constructor(reason: string, readonly openFailed: boolean) { super(reason); }
 }
 
