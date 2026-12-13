@@ -64,6 +64,7 @@ type FinalQuery =
   | { kind: 'roundActivity'; request: WorkRequest<'conversation.readRounds'>; caller: AuthenticatedCaller; trustedOwner: boolean }
   | { kind: 'graph'; request: WorkRequest<'memory.graph'>; caller: AuthenticatedCaller; trustedOwner: boolean }
   | { kind: 'assignment'; request: AssignmentRead; caller: AuthenticatedCaller; trustedOwner: boolean }
+  | { kind: 'workers'; request: WorkRequest<'organization.listWorkers'> }
   | { kind: 'assignments'; request: WorkRequest<'assignments.list'> }
   | { kind: 'approval'; request: WorkRequest<'approvals.read'>; caller: AuthenticatedCaller; trustedOwner?: boolean; source?: import('../execution/approval-commands.js').ToolObservation; stored?: boolean }
   | { kind: 'controlReadings'; request: WorkRequest<'occupancy.controlReadings'> }
@@ -117,6 +118,7 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string; in
   if (commits) commits.onmessage = event => roundUpdates.committed(event.data as RoundCommit);
   verifyWorld(db, world);
   const byKey = db.prepare('SELECT * FROM current_rows WHERE domain=? AND id=?');
+  const temporarySeats = db.prepare("SELECT * FROM current_rows WHERE domain='organization.worker' ORDER BY commit_sequence,id");
   // A closed summary handoff leaves only the terminal receipt of the command that started it, on this role.
   const closedSummary = db.prepare(`SELECT receipt_json FROM command_receipts WHERE world_id=? AND receipt_json->>'$.actionId'=?
     AND request_json->>'$.method' IN ('occupancy.replace','occupancy.selectAgent')
@@ -246,8 +248,11 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string; in
   }
   function snapshot(): WorldSnapshot { return { watermark: watermark(db), rows: [], events: [] }; }
   function append(page: WorldSnapshot, result: ReturnType<typeof byKey.get>) {
-    if (result) page.rows.push({ ref: { domain: String(result.domain), id: String(result.id) },
-      row: { version: Number(result.version), value: JSON.parse(String(result.value_json)) }, commitSequence: Number(result.commit_sequence) });
+    if (!result) return;
+    const value = JSON.parse(String(result.value_json)) as Record<string, unknown>;
+    page.rows.push({ ref: { domain: String(result.domain), id: String(result.id) },
+      row: { version: Number(result.version), value }, commitSequence: Number(result.commit_sequence) });
+    return value;
   }
   function status(request: WorkRequest<'occupancy.interruptStatus'>) {
     const page = snapshot();
@@ -475,6 +480,22 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string; in
             ORDER BY a.commit_sequence,a.id`).all(...Array<string>(7).fill(target.roleId));
           return { assignments: assignments.map(r => JSON.parse(String(r.value_json))), position: { target, filter: params,
             watermark: watermark(db), snapshotId: commandId, connectionGeneration: 1, complete: true } };
+        }
+        case 'workers': {
+          // One snapshot, including closures. Never materialize unrelated roles
+          // or historical attempts to answer an empty temporary-seat list.
+          try {
+            const page = snapshot();
+            for (const item of temporarySeats.all()) {
+              const worker = append(page, item)!;
+              const { roleId } = worker.role as RoleAddress;
+              append(page, byKey.get('organization.role', roleId));
+              append(page, byKey.get('occupancy.dispatch', roleId));
+              const current = append(page, byKey.get('occupancy.current', roleId));
+              if (typeof current?.attemptId === 'string') append(page, byKey.get('occupancy.attempt', current.attemptId));
+            }
+            return workViews(page, () => undefined)['organization.listWorkers'](query.request, 1);
+          } catch (error) { throw failure(error, query.request.commandId); }
         }
         case 'assignment': {
           try {

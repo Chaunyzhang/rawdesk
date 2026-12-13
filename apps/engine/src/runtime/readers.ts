@@ -149,11 +149,15 @@ function workReaders(options: Start, control: ReturnType<typeof controls>, final
       yield await finalReader(options, world.worldId).request({ kind: 'assignment', request: wire as AssignmentRead, caller: ctx.caller, trustedOwner: control.localOwner(ctx.caller) });
       return;
     }
+    if (method === 'organization.listWorkers') {
+      ctx.world(world.worldId);
+      yield await finalReader(options, world.worldId).request({ kind: 'workers', request: wire as WorkRequest<typeof method> });
+      return;
+    }
     const snapshot = await ctx.world(world.worldId).read({ domains: workReadDomains[method] });
     const view = workViews(snapshot, () => undefined);
     try {
       switch (method) {
-        case 'organization.listWorkers': yield view[method](wire as WorkRequest<typeof method>, 1); break;
         case 'occupancy.dispatchStatus': yield view[method](wire as WorkRequest<typeof method>); break;
       }
     } catch (error) { throw failure(error, wire.commandId); }

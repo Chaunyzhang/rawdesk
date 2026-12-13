@@ -291,11 +291,11 @@ export class RealDesk {
         return;
       }
       const t = <T,>(name: string, read: Promise<T>) => this.timedRead(name, read);
-      await Promise.all([t('organization', this.readOrganization(company)), t('workers', this.readWorkers(company)), t('agents', this.readAgents(company)),
+      const [, watermark] = await Promise.all([t('organization', this.readOrganization(company)), t('workers', this.readWorkers(company)), t('agents', this.readAgents(company)),
         t('inbox', this.readInbox(company)), t('chat', this.readChat(this.route.roleId)), t('assignment', this.readAssignment(company, this.route.roleId)),
         t('manage', this.readManage(company)), t('notifications', this.readNotifications(company))]);
       const latest = this.company ?? company;
-      if (!windowHidden()) await Promise.all([t('occupancy', this.readOccupancy(latest)), t('pluginsAndTemplates', this.readPluginsAndTemplates(latest))]);
+      if (!windowHidden()) await Promise.all([t('occupancy', this.readOccupancy(latest, watermark)), t('pluginsAndTemplates', this.readPluginsAndTemplates(latest))]);
       this.world.now = Date.now();
       this.changed();
       if (this.firstRound) {
@@ -513,11 +513,22 @@ export class RealDesk {
 
   private async readWorkers(company: CreatedOrganization) {
     const page = await desk.work().query({ method: 'organization.listWorkers', target: company.world, params: {} });
-    if (page.ok) this.world.workers = page.value as unknown as World['workers'];
+    if (!page.ok) return;
+    this.world.workers = page.value as unknown as World['workers'];
+    return this.world.workers.position?.watermark;
   }
 
-  private async readOccupancy(company: CreatedOrganization) {
-    await this.readStatus([...company.roles.map((r) => r.address), ...this.world.workers.workers.map((w) => w.worker.role)]);
+  private async readOccupancy(company: CreatedOrganization, watermark?: number) {
+    // Only a successful snapshot from this refresh can prove no commit
+    // occurred. Pushes and role switches still read the selected role now.
+    const roles = new Map(company.roles.map(r => [r.address.roleId, r.address]));
+    for (const { worker } of this.world.workers.workers) roles.set(worker.role.roleId, worker.role);
+    const stale = [...roles.values()].filter(role => {
+      const known = this.world.occupancy.get(role.roleId);
+      return watermark === undefined || known?.commitSequence !== watermark ||
+        known.role.worldId !== role.worldId || known.role.instanceId !== role.instanceId || known.role.deviceId !== role.deviceId;
+    });
+    if (stale.length) await this.readStatus(stale);
   }
 
   private async readStatus(roles: RoleAddress[]) {

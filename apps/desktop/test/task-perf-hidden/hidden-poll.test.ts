@@ -16,11 +16,16 @@ const company: CreatedOrganization = {
 
 // 读过什么：desk.<接口>().<方法>，查询再带上引擎方法名
 const calls: string[] = [];
+let watermark: number | undefined;
 const follow = vi.fn<MailApi['follow']>(() => () => undefined);
 const offline = { ok: false, error: { code: 'HOST_OFFLINE', location: 'test', retry: 'sameCommand', correlationId: 'x' } };
 const api = (name: string) => new Proxy({}, {
   get: (_, method: string) => name === 'mail' && method === 'follow' ? follow : (request?: { method?: string }) => {
     calls.push(`${name}.${method}${request?.method ? ':' + request.method : ''}`);
+    if (watermark !== undefined && request?.method === 'organization.listWorkers')
+      return Promise.resolve({ ok: true, value: { workers: [], position: { watermark } } });
+    if (watermark !== undefined && request?.method === 'occupancy.status')
+      return Promise.resolve({ ok: true, value: { role: (request as { target?: unknown }).target, commitSequence: watermark, paused: false } });
     if (name === 'mail' && method === 'current') return Promise.resolve({ ok: true, value: { company } });
     if (name === 'organization' && method === 'folders') return Promise.resolve([]);
     return Promise.resolve(offline);
@@ -38,6 +43,10 @@ function show(state: DocumentVisibilityState) {
 }
 
 beforeEach(() => {
+  calls.length = 0;
+  page.listeners.length = 0;
+  page.visibilityState = 'visible';
+  watermark = undefined;
   vi.useFakeTimers();
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
   vi.stubGlobal('document', {
@@ -93,4 +102,22 @@ it('reads only what system notifications need while the window is hidden, and ev
   show('visible');
   await vi.advanceTimersByTimeAsync(0);
   expect(calls).toEqual(expect.arrayContaining(visibleReads));
+});
+
+it('skips per-role reads on idle ticks and retries on a changed or missing snapshot', async () => {
+  const { RealDesk } = await import('../../src/ui/features/desk/real.js');
+  watermark = 40;
+  new RealDesk();
+  const count = () => calls.filter(call => call === 'work.query:occupancy.status').length;
+  await vi.advanceTimersByTimeAsync(0);
+  expect(count()).toBeGreaterThanOrEqual(company.roles.length);
+  calls.length = 0;
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(count()).toBe(0);
+  watermark++;
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(count()).toBe(company.roles.length);
+  watermark = undefined;
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(count()).toBe(2 * company.roles.length);
 });
