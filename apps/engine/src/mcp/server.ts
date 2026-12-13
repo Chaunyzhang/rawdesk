@@ -154,8 +154,8 @@ export function createSessionTools(
     // Do not mutate the shared frozen list. Other clients retain the original contract.
     return listForSession(session).flatMap(tool => {
       if (tool.name === 'tools_call') return [
-        { ...tool, name: collaborationName, description: '本机协作首选。组织、派单、验收、群聊与交付等待。' + tool.description },
-        { ...tool, description: '仅用于其他操作或 tools_collaborate 不支持的调用，需确认。参数相同。' },
+        { ...tool, name: collaborationName, description: '本地组织、模板、查询、派单、验收、群聊与等待用此入口。请省略 target（含 agents_bindings）。organization_apply 不传 expectedVersion。顶级派单不传 requireReview。' + tool.description },
+        { ...tool, description: '需人工确认的操作用此入口。组织、模板、群聊、派单和验收用 tools_collaborate，参数错请修正原调用。' },
       ];
       if (tool.name === 'tools_describe') return [{ ...tool, description: '按名查参数和调用示例，按返回的入口调用。' }];
       // Narrow calls must go through the checked entry, not a second preloaded write tool.
@@ -347,6 +347,15 @@ async function rpc(tools: ReturnType<typeof createSessionTools>, session: Sessio
         const waitMs = viaDiscovery && typeof input.waitMs === 'number' ? input.waitMs : undefined;
         try {
           const args = viaDiscovery ? toolsCallArguments(input, method, callCommandId) : input;
+          if (narrow && method === 'agents.bindings' && object(args.target) &&
+              (!Object.hasOwn(args.target, 'worldId') || Object.hasOwn(args.target, 'roleId'))) {
+            return replyCommandError(invalid('/target', callCommandId,
+              'agents_bindings 查询当前世界请省略 target。返回岗位列表后按 roleId 找岗位，无需逐岗查询。'));
+          }
+          if (narrow && method === 'organization.apply' && Object.hasOwn(args, 'expectedVersion')) {
+            return replyCommandError(invalid('/expectedVersion', callCommandId,
+              'organization_apply 用 params.requestId 标识本次创建，省略 expectedVersion。'));
+          }
           if (method) {
             for (const key of ['protocolMajor', 'method']) {
               if (Object.hasOwn(args, key)) return rpcError(id, -32602, 'Unexpected tool argument', invalid('/' + key, callCommandId).error);
@@ -361,11 +370,28 @@ async function rpc(tools: ReturnType<typeof createSessionTools>, session: Sessio
                 params: { pluginId: pluginTool.pluginId, name: pluginTool.name, input: args },
               }
             : (() => {
-                const target = Object.hasOwn(args, 'target') ? undefined : tools.defaultTarget(method!, session, args.params);
-                return { commandId: callCommandId, ...args, ...(target && { target }), protocolMajor: 1, method: method! };
+                // A bare no-argument read (including arguments: {}) is still a read.
+                // Do not misclassify a missing envelope as an approval requirement.
+                const noInput = method === 'organization.read' || method === 'agents.list' ||
+                  method === 'agents.bindings' || method === 'assignments.list';
+                const defaults = noInput && !Object.hasOwn(args, 'params') ? { params: {} } : {};
+                let target = Object.hasOwn(args, 'target') ? undefined : tools.defaultTarget(method!, session, args.params);
+                // Only self-scoped calls can complete an exact same-world address.
+                // Never "fix" another role, a partial address or a foreign world.
+                if (narrow && object(args.target) && Object.keys(args.target).length === 3 &&
+                    args.target.deviceId === session.role.deviceId && args.target.instanceId === session.role.instanceId &&
+                    args.target.worldId === session.role.worldId) {
+                  const own = tools.defaultTarget(method!, session, args.params);
+                  if (own && 'roleId' in own) target = own;
+                }
+                return { commandId: callCommandId, ...defaults, ...args, ...(target && { target }), protocolMajor: 1, method: method! };
               })();
           if (narrow && !localCollaboration(command, session, pluginTool?.rawTool?.localCollaboration === true)) {
-            return replyCommandError(invalid('/name', callCommandId, '此操作不属于本地协作。需要时使用 tools_call 并等待授权。'));
+            if (isCollaborationMethod(method)) {
+              return replyCommandError(invalid('/params', callCommandId,
+                '先用 tools_describe 核对参数，修正后仍用 tools_collaborate。跨设备、附件、权限变更等另需授权。'));
+            }
+            return replyCommandError(invalid('/name', callCommandId, '该工具不在本地协作范围，需走 tools_call 授权。'));
           }
           const wire = command as WireCommandEnvelope;
           const result = await tools.call(mcpToolCommand(wire), session, verifyWorkspace, !fullResult, waitMs);

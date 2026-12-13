@@ -51,6 +51,25 @@ it('isolates discovery per request, uses the authenticated route and advertises 
   expect(run).toHaveBeenCalledOnce();
 });
 
+it('treats empty read arguments as no input, and only completes a matching self target', async () => {
+  const { call, run } = harness();
+  for (const input of [{}, {arguments:{}}, {params:{}}]) {
+    expect((await call({name:'organization_read',...input})).result.isError).toBe(false);
+  }
+  const delegate = {name:'assignments_delegate',params:{task:'t',prompt:'p',baseRoleId:'base'}};
+  expect((await call({...delegate,target:world})).result.isError).toBe(false);
+  expect(run.mock.calls.at(-1)).toMatchObject([expect.objectContaining({target:role}),expect.anything()]);
+  expect((await call({...delegate,target:{...world,worldId:'other'}})).result.isError).toBe(true);
+  expect((await call({name:'assignments_read',arguments:{}})).result.isError).toBe(true);
+  for (const target of [role,execution]) {
+    const result = await call({name:'agents_bindings',target,params:{}});
+    expect(JSON.parse(result.result.content[0].text).hint).toContain('省略 target');
+  }
+  const apply = await call({name:'organization_apply',params:{},expectedVersion:0});
+  expect(JSON.parse(apply.result.content[0].text).hint).toContain('requestId');
+  expect(run).toHaveBeenCalledTimes(4);
+});
+
 it('never accepts a generic, recursive, cross-world or sensitive action via local collaboration', async () => {
   const { call, run } = harness();
   for (const args of [
