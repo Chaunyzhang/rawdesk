@@ -1,4 +1,4 @@
-import { Bell, Blocks, ChevronLeft, FolderOpen, History, Palette, UserRound, X, type LucideIcon } from 'lucide-react';
+import { ChevronLeft, X, type LucideIcon } from 'lucide-react';
 import { Children, useState, type ReactNode } from 'react';
 import { AgentLogo, Button, Dialog, FormRow, Icon, IconButton, Input, ListRow, SectionLabel, Segmented, Surface, Swatches, Switch, Tag, Text, ThemeTiles, useEscape, useSubmit } from '../shared/ui/index.js';
 import { useActions, type MoneyLine, type RevisionView, type SettingsSection, type SettingsView, type Subject, type TemplatePluginItem } from '../features/desk/index.js';
@@ -7,25 +7,8 @@ import { accents, motionModes, setAccent, setMotion, setTextSize, setThemeMode, 
 import { notify, openNotifySettings, useAgentIcons, useNotifyStatus } from '../shared/api/index.js';
 import styles from './SettingsDialog.module.css';
 
-/** 设置类弹窗左栏的一个分区 */
-export interface FrameSection<K extends string> {
-  key: K;
-  icon: LucideIcon;
-  label: string;
-}
-
-/**
- * 设置（本机，⌘,）的分区。老板 2026-12-06 按主体分层：本机 → 公司 → 业务 → 岗位 → 临时 Worker，判断标准是“换一家公司还在不在”，
- * 还在的才放这里；公司、业务、岗位自己的配置在公司设置、业务设置、岗位设置三个弹窗。“界面”那一块只在登记了别的界面时出现。
- */
-export const settingsSections: readonly FrameSection<SettingsSection>[] = [
-  { key: 'appearance', icon: Palette, label: '外观' },
-  { key: 'notifications', icon: Bell, label: '通知' },
-  { key: 'agents', icon: UserRound, label: 'Agent 登录' },
-  { key: 'templates', icon: Blocks, label: '模板' },
-  { key: 'files', icon: FolderOpen, label: '文件访问' },
-  { key: 'versions', icon: History, label: '版本' },
-];
+import { settingsSections, type FrameSection } from './sections.js';
+export { settingsSections, type FrameSection };
 
 const drivers = [
   { value: 'claude', label: 'Claude Code' },

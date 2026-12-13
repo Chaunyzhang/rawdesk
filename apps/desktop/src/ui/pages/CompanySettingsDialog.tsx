@@ -1,21 +1,12 @@
-import { Globe, Gauge, History, Puzzle, ShieldAlert } from 'lucide-react';
+import { Puzzle } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Button, EmptyState, FormRow, Input, Meter, Select, Text, useSubmit } from '../shared/ui/index.js';
 import { useActions, type CompanySection, type CompanySettingsView, type MoneyLine } from '../features/desk/index.js';
 import { Block, Entry, Form, Line, NoFolder, Problem, RevisionList, SettingsFrame, money, percent, type FrameSection } from './SettingsDialog.js';
 import styles from './SettingsDialog.module.css';
 
-/**
- * 公司设置的分区（老板 2026-12-06 按主体分层：这家公司自己的配置，换一家公司就不在了）：
- * 基本（名称、默认目录）、用量（公司、业务、账号三种上限都在这里改）、审批规则、技能库、修改记录
- */
-export const companySections: readonly FrameSection<CompanySection>[] = [
-  { key: 'basics', icon: Globe, label: '基本' },
-  { key: 'usage', icon: Gauge, label: '用量' },
-  { key: 'rules', icon: ShieldAlert, label: '审批规则' },
-  { key: 'skills', icon: Puzzle, label: '技能库' },
-  { key: 'history', icon: History, label: '修改记录' },
-];
+import { companySections } from './sections.js';
+export { companySections };
 
 /** 公司：公司名（改完点保存）、默认目录（引擎里叫办公目录，只许公司有；从本机登记的目录里挑，选了就生效） */
 function CompanyBasics({ view }: { view: CompanySettingsView }) {

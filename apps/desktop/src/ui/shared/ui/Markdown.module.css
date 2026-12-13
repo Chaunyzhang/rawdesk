@@ -160,3 +160,8 @@
 .scroll tbody tr:nth-child(odd) {
   background: var(--color-surface-selected);
 }
+
+/* MD 渲染还没加载好时：原文按原样分行 */
+.plain {
+  white-space: pre-wrap;
+}

@@ -3,8 +3,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Icon, Input, ListRow, SectionLabel, Surface, Text } from '../shared/ui/index.js';
 import { useActions, type InboxView, type SidebarView } from '../features/desk/index.js';
 import { askOf, subjectOf } from './DecisionCard.js';
-import { settingsSections } from './SettingsDialog.js';
-import { companySections } from './CompanySettingsDialog.js';
+import { companySections, settingsSections } from './sections.js';
 import styles from './QuickJump.module.css';
 
 interface Hit {

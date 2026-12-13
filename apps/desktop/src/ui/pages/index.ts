@@ -1,14 +1,8 @@
 export { ChatPage } from './ChatPage.js';
 export { InboxPage } from './InboxPage.js';
-export { OrgPage } from './OrgPage.js';
-export { SettingsDialog } from './SettingsDialog.js';
-export { CompanySettingsDialog } from './CompanySettingsDialog.js';
-export { BusinessSettingsDialog } from './BusinessSettingsDialog.js';
-export { RoleSettingsDialog } from './RoleSettingsDialog.js';
-export { StatsPage } from './StatsPage.js';
 export { SetupPage } from './SetupPage.js';
 export { Notifier } from './Notifier.js';
 export { GlobalReminders, RoleReminders } from './Reminders.js';
 export { QuickJump } from './QuickJump.js';
-export { BusinessPage } from './BusinessPage.js';
 export { AddNodeDialog, AddRoleDialog, AddTemplateRoleDialog, CreateOrgDialog } from './BusinessMenu.js';
+export { BusinessPage, BusinessSettingsDialog, CompanySettingsDialog, OrgPage, RoleSettingsDialog, SettingsDialog, StatsPage } from './deferred.js';
