@@ -18,6 +18,7 @@ import { missingAccountNotice } from '../../src/execution/account-config.js';
 import { readOriginalAccountSnapshot } from '../../src/execution/account-recovery.js';
 import { mailHandlers } from '../../src/server.js';
 import { assignmentSettings, creatorAgent } from '../../src/execution/round-config.js';
+import { checkRoleReadiness } from '../../src/execution/role-readiness.js';
 import { roleAgent } from '../../src/execution/role-agent.js';
 import { agentReaders } from '../../src/execution/agent-commands.js';
 import { consumeOpenPermit, takeOpen } from '../../src/execution/dispatch.js';
@@ -155,6 +156,79 @@ it('reads a v15 write through 016 and leaves the original admission intact acros
   expect(prepareRound(f.deps, editor, wake.intent)?.config).toMatchObject({ accountRef: original, configDir: f.profile.configDir });
   expect(f.write(tx => readOriginalAccountSnapshot(tx, { ...wake.intent.round, occupancyGeneration: 99 }))).toBeUndefined();
   expect(ledgers.all()).toEqual(reserved);
+});
+
+function applyTeam(f: ReturnType<typeof setup>, { creator = editor, withNodeScope = false, plugin = false } = {}) {
+  const caller = sessionCaller({ ...home, role: creator, execution: host, revoked: false, sessionId: 'creator',
+    occupancyGeneration: 1, tokenDigest: 'a'.repeat(64), tree: { treeId: 't', launchId: 'l', treeGeneration: 1 } });
+  const org = { key: 'test-org' }, node = { key: 'team' };
+  const steps = [
+    { op: 'org', ...org, displayName: 'Test' },
+    { op: 'node', ...node, org, displayName: 'Team', kind: 'test', carriesBudget: withNodeScope, carriesCredentials: false,
+      executionScope: withNodeScope ? node : 'world' },
+    ...['review', 'data'].map(key => ({ op: 'role', key, org, node, displayName: key, responsibility: key, prompt: key,
+      executionScope: withNodeScope && key === 'data' ? node : 'world' })),
+    { op: 'link', org, kind: 'handoff', from: { key: 'review' }, to: { key: 'data' }, responsibility: 'review data' },
+  ];
+  const handler = mailHandlers(world, f.root, creatorAgent(f.root),
+    plugin ? () => ({ id: 'fixture', version: '1.0.0' }) : undefined)('organization.apply');
+  const apply = (commandId: string) => {
+    const receipt = execute(f.writer, { protocolMajor: 1, method: 'organization.apply', commandId, target: world,
+      params: { requestId: 'team', steps } }, caller, handler);
+    if ('error' in receipt) throw Error(JSON.stringify(receipt));
+    return { keys: (receipt.result as { keys: Record<string, string> }).keys, seq: receipt.commitSequence };
+  };
+  const { keys, seq } = apply('create-team');
+  return { review: { ...world, roleId: keys.review! }, data: { ...world, roleId: keys.data! },
+    node: business(keys.team!), seq, replay: () => apply('again') };
+}
+
+it('binds both new seats in the batch commit so the first assignment can start without a manual selection', () => {
+  const f = setup(), accountRef = f.configure();
+  const { review, data, seq, replay } = applyTeam(f);
+  for (const role of [review, data]) {
+    expect(f.write(tx => checkRoleReadiness(tx, role, global, { instance: host, instanceRoot: f.root })))
+      .toMatchObject({ ready: true, account: { provenance: 'inherited', selection: { accountRef }, selectionScope: global } });
+    const rows = f.db.prepare("SELECT commit_sequence FROM current_rows WHERE id=? AND domain IN ('occupancy.accountBinding','organization.inheritedAgent')");
+    expect(rows.all(accountBindingRef(role, global).id)).toEqual([{ commit_sequence: seq }, { commit_sequence: seq }]);
+  }
+  replay();
+  expect(f.offer(global, 'first-offer', office, review, editor).status).toBe('applied');
+  const prepared = prepareRound(f.deps, review);
+  expect(prepared?.config.accountRef).toBe(accountRef);
+  expect(prepared?.intent.messageIds).toEqual(['first-offer']);
+  expect(f.offer(global, 'second-offer', office, data, review).status).toBe('applied');
+  const child = prepareRound(f.deps, data);
+  expect(child?.config.accountRef).toBe(accountRef);
+  expect(child?.intent.messageIds).toEqual(['second-offer']);
+});
+
+it('uses each new seat’s own scope and preserves a later explicit appointment when the request replays', () => {
+  const f = setup(), accountRef = f.configure();
+  const { review, data, node, replay } = applyTeam(f, { withNodeScope: true });
+  expect(f.write(tx => roleAgent(tx, review))).toMatchObject({ selectionScope: global, provenance: 'inherited' });
+  expect(f.write(tx => roleAgent(tx, data))).toMatchObject({ selectionScope: node, provenance: 'inherited' });
+  expect(f.write(tx => roleAgent(tx, data, global)).source).toBe('missing');
+  const selected = execute(f.writer, { protocolMajor: 1, method: 'occupancy.selectAgent', commandId: 'explicit', target: data,
+    expectedVersion: 1, params: { scope: node, agent: { driverId: 'codex', execution: host }, occupancyGeneration: 0 } },
+  owner, accountHandlers({ agentLogin: () => ({ registration: f.registration, accountRef }) })['occupancy.selectAgent']);
+  expect(selected.status).toBe('applied');
+  replay();
+  expect(f.write(tx => roleAgent(tx, data))).toMatchObject({ provenance: 'explicit', version: 2, selectionScope: node });
+});
+
+it('does not pick another seat’s account when the creator has no appointment', () => {
+  const f = setup();
+  f.configure();
+  const { review, data } = applyTeam(f, { creator: ceo });
+  for (const role of [review, data]) expect(f.write(tx => roleAgent(tx, role)).source).toBe('missing');
+});
+
+it('does not extend a role session’s appointment to seats created by a plugin', () => {
+  const f = setup();
+  f.configure();
+  const { review, data } = applyTeam(f, { plugin: true });
+  for (const role of [review, data]) expect(f.write(tx => roleAgent(tx, role)).source).toBe('missing');
 });
 
 it('keeps the creation provenance on both the new role and Worker until an explicit reappointment', () => {

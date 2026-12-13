@@ -100,6 +100,7 @@ describe('empty world creation, verbatim RAW prompt, apply atomicity, and capabi
     }
     expect(prompt).not.toMatch(/\b(?:Leader|PM|Worker)\b/i);
     expect(prompt).not.toContain('模板工具');
+    expect(prompt).toContain('回复老板（owner/raw）直接写一次正文，不用发信工具');
   });
 
   it('3. applies org + nodes + roles + links atomically with idempotency, conflict checks, deterministic IDs, and nullable plugin', () => {

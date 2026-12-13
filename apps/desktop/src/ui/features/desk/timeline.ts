@@ -3,6 +3,7 @@ import type {
   TimelineMessage, TimelineRound, TimelineSnapshot,
 } from '@rawdesk/contracts/original';
 import type { InboxItem } from '@rawdesk/contracts/owner';
+import type { SeenDraft } from './draft-gate.js';
 import type { AskView, CardView, RoundSegment, RoundView, WorkView } from './view.js';
 
 // 生成的 TimelineEntry 合并了 oneOf 的可选字段。在 IPC 边界恢复各分支的必填字段。
@@ -33,6 +34,31 @@ export function latestItems(inbox: InboxItem[], entries: Entry[]) {
 }
 
 const segment = (): RoundSegment => ({ asks: [], flow: [], reply: [], work: [] });
+
+/** 只收起末尾隔着工作重复的答复。插信另起一段，相邻发言和不同正文都保留。 */
+function foldFinalEcho(round: RoundView) {
+  const part = round.segments.at(-1)!;
+  const { flow } = part;
+  const final = flow.at(-1);
+  if (final?.kind !== 'reply') return;
+  const text = final.reply.text.trimEnd();
+  if (!text) return;
+  let start = flow.length - 1;
+  let echoes = 0;
+  while (flow[start - 1]?.kind === 'work') {
+    const earlier = flow[start - 2];
+    if (earlier?.kind !== 'reply' || earlier.reply.text.trimEnd() !== text) break;
+    start -= 2;
+    echoes++;
+  }
+  if (!echoes) return;
+  // 原来被答复分开的工作重新成组，复制仍取最后一条的原文。
+  if (flow[start - 1]?.kind === 'work') start--;
+  const work = flow.slice(start).flatMap(p => p.kind === 'work' ? p.work : []);
+  flow.splice(start, flow.length - start, { kind: 'work', work }, final);
+  part.reply.splice(-1 - echoes, echoes);
+  round.reply.splice(-1 - echoes, echoes);
+}
 
 /** 一次遍历决定屏幕顺序。跨轮交错时同一轮可以有多块，结束信息只挂在最后一块。 */
 export function timelineBlocks(timeline: Timeline, index: Map<string, RoundActivityView>, render: {
@@ -122,11 +148,15 @@ export function timelineBlocks(timeline: Timeline, index: Map<string, RoundActiv
     round.live = all.state === 'starting' || all.state === 'inRound';
     if (all.state === 'starting') round.startPhase = render.waitingAttemptId === attempt ? 'queued' : 'starting';
     if (all.state === 'terminated' || all.state === 'needsReconciliation') round.end = all.state;
-    const d = timeline.speechDraft;
-    if (round.live && d?.roundId === all.round.roundId && d.text) {
+    foldFinalEcho(round);
+    const d: SeenDraft | undefined = timeline.speechDraft;
+    if (round.live && d?.roundId === all.round.roundId && (!d.attemptId || d.attemptId === attempt) && d.text) {
+      const part = round.segments.at(-1)!;
+      // 草稿可能晚于正式发言清除。只隐藏同文预览，后续增量仍可接着显示。
+      if (d.text.trimEnd() === part.reply.at(-1)?.text.trimEnd()) continue;
       round.acted = true;
       round.draft = d.text;
-      round.segments.at(-1)!.flow.push({ kind: 'reply', reply: { id: 'draft', text: d.text, draft: true } });
+      part.flow.push({ kind: 'reply', reply: { id: 'draft', text: d.text, draft: true } });
     }
   }
   // 无内容的崩溃轮不占空行。收件箱里的审批也可能是这一轮唯一的可见条目。

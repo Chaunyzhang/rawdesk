@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, it, vi } from 'vitest';
-import { item, message, reportTimeline, roundRef, worlds, type World } from '../../src/ui/features/desk/fixtures.js';
+import { item, message, reportTimeline, roundRef, sampleTimeline, worlds, type World } from '../../src/ui/features/desk/fixtures.js';
 import { chatView, sidebarView } from '../../src/ui/features/desk/view.js';
 import { ChatPage } from '../../src/ui/pages/ChatPage.js';
 import { ChatPage as ProChatPage } from '../../src/ui/extensions/pro/views/chat/ChatPage.js';
@@ -59,6 +59,91 @@ it('keeps identical text from distinct speech sources while ignoring a replay of
   expect(chatView(w).rounds[0]!.reply.map(r => r.id)).toEqual(['raw-round-1-source-0', 'another', 'raw-round-1-source-3']);
 });
 
+const greeting = '收到，老板。我在岗，随时跟进事项。';
+const ref = roundRef('raw', 1);
+function greetingWorld(): World {
+  const timeline = sampleTimeline([{ round: ref, state: 'idle', unavailable: [], items: [
+    item(ref, 0, 'thinking', ''),
+    item(ref, 1, 'speech', greeting, { speechSource: 'action' }),
+    item(ref, 2, 'thinking', ''),
+    item(ref, 3, 'toolCall', '{"pattern":"项目"}', { toolName: 'Grep', toolCallId: 'search' }),
+    item(ref, 4, 'toolResult', '', { toolCallId: 'search' }),
+    item(ref, 5, 'speech', greeting + '\n', { speechSource: 'action' }),
+  ] }]);
+  timeline.entries.unshift({ kind: 'message', commitSequence: 0, readRound: ref, readMode: 'start',
+    status: 'consumed', value: message('hi', 'owner/raw', 'hi', 'raw') });
+  return { ...worlds.zero, chat: { roleId: 'raw', timeline } };
+}
+
+it('keeps the last answer and ordered work on refresh and reopen without rewriting evidence', () => {
+  const w = greetingWorld();
+  const snapshot = structuredClone(w.chat.timeline);
+  const r = chatView(w).rounds[0]!;
+  expect(r.reply).toEqual([{ id: 'raw-round-1-source-5', text: greeting + '\n' }]);
+  expect(r.work.map(step => step.kind)).toEqual(['think', 'think', 'search']);
+  expect(r.segments[0]!.reply).toEqual(r.reply);
+  expect(r.segments[0]!.flow).toEqual([{ kind: 'work', work: r.work }, { kind: 'reply', reply: r.reply[0] }]);
+  expect(w.chat.timeline).toEqual(snapshot);
+  expect(chatView(structuredClone(w)).rounds).toEqual([r]);
+});
+
+it.each([
+  [greeting, [greeting]],
+  ['我先去查一下。', [greeting, '我先去查一下。', greeting]],
+] as const)('only folds an uninterrupted run of final echoes, with middle speech %s', (middle, expected) => {
+  const w = greetingWorld();
+  const { entries } = w.chat.timeline;
+  entries.splice(-1, 0,
+    { kind: 'speech', commitSequence: 6, value: item(ref, 6, 'speech', middle) },
+    { kind: 'activity', commitSequence: 6, value: item(ref, 7, 'thinking', '') });
+  const r = chatView(w).rounds[0]!;
+  expect(r.reply.map(p => p.text.trimEnd())).toEqual(expected);
+  expect(r.segments[0]!.flow.flatMap(p => p.kind === 'work' ? p.work : [])).toEqual(r.work);
+});
+
+it('hides a matching draft only while it repeats the last reply in the current segment', () => {
+  const w = greetingWorld();
+  const { entries } = w.chat.timeline;
+  const round = entries.find(e => e.kind === 'round')!;
+  round.state = 'inRound';
+  const final = entries.pop()!;
+  const preview = () => chatView(w).rounds[0]!;
+  w.chat.timeline.speechDraft = { roundId: ref.roundId, sequence: 10, text: greeting };
+  expect(preview().draft).toBeUndefined();
+  expect(preview().segments[0]!.flow.map(p => p.kind)).toEqual(['work', 'reply', 'work']);
+  w.chat.timeline.speechDraft.text += '我先去查一下。';
+  expect(preview().draft).toBe(greeting + '我先去查一下。');
+  w.chat.timeline.speechDraft.text = greeting;
+  entries.push(final);
+  expect(preview().segments[0]!.flow.map(p => p.kind)).toEqual(['work', 'reply']);
+  entries.push({ kind: 'message', commitSequence: 8, readRound: ref, readMode: 'insert', status: 'consumed',
+    value: message('again', 'owner/raw', '还在吗？', 'raw') });
+  expect(preview().draft).toBe(greeting);
+});
+
+it('keeps answers to new mail and different text even when the wording overlaps', () => {
+  const w = greetingWorld();
+  const { entries } = w.chat.timeline;
+  entries.splice(4, 0, { kind: 'message', commitSequence: 3, readRound: ref, readMode: 'insert', status: 'consumed',
+    value: message('again', 'owner/raw', '还在吗？', 'raw') });
+  expect(chatView(w).rounds[0]!.segments.map(s => s.reply.length)).toEqual([1, 1]);
+  entries.splice(4, 1);
+  const final = entries.at(-1)!;
+  if (final.kind !== 'speech') throw new Error('missing speech');
+  final.value.body = greeting + '有新消息。';
+  expect(chatView(w).rounds[0]!.reply.map(r => r.text)).toEqual([greeting, final.value.body]);
+});
+
+it.each([roundRef('raw', 2), roundRef('ceo', 1), { ...ref, attemptId: 'retry' }])('keeps a separate answer for $attemptId', next => {
+  const w = greetingWorld();
+  const { entries } = w.chat.timeline;
+  entries.pop();
+  entries.push(...sampleTimeline([{ round: next, state: 'idle', unavailable: [], items: [
+    item(next, 1, 'speech', greeting),
+  ] }]).entries);
+  expect(chatView(w).rounds.map(r => r.reply.map(s => s.text))).toEqual([[greeting], [greeting]]);
+});
+
 it('leaves an interleaved round in place when the earlier attempt continues', () => {
   const w = report();
   const other = roundRef('raw', 2);
@@ -74,6 +159,14 @@ it('leaves an interleaved round in place when the earlier attempt continues', ()
 });
 
 afterEach(() => vi.unstubAllGlobals());
+
+it.each([['basic', ChatPage], ['Pro', ProChatPage]] as const)('%s shows the repeated final only once with a copy button', (_, Page) => {
+  vi.stubGlobal('window', { addEventListener() {}, removeEventListener() {}, rawdeskFiles: {}, rawdeskAgents: { icons: async () => ({}) } });
+  const w = greetingWorld();
+  const html = renderToStaticMarkup(<Page sidebar={sidebarView(w)} chat={chatView(w)} focus={0} />);
+  expect(html.split(greeting)).toHaveLength(2);
+  expect(html.match(/aria-label="复制(?:这段)?回复"/g)).toHaveLength(1);
+});
 
 it.each([['basic', ChatPage], ['Pro', ProChatPage]] as const)('%s renders the report, delivery and question once, keeping outgoing mail inside the collapsed process', (_, Page) => {
   vi.stubGlobal('window', { addEventListener: () => {}, removeEventListener: () => {}, rawdeskFiles: { pick: async () => [] }, rawdeskAgents: { icons: async () => ({}) } });

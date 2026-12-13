@@ -543,6 +543,19 @@ export function organizationHandlers(
   callerPlugin?: (caller: OrganizationCaller) => PluginSource | undefined,
   constraints?: ConstraintPort,
 ) {
+  // Use the same account validation and provenance for a new seat in either
+  // creation path. A later explicit selection replaces this initial version.
+  function initialBinding(tx: WriteReader, commandId: string, role: RoleAddress, scope: ExecutionScope,
+    inherited?: HarnessSelection, requested?: HarnessSelection) {
+    const selection = requested ?? inherited;
+    if (!selection) return { rows: [] };
+    const previous = inherited?.accountRef === selection.accountRef ? inherited : undefined;
+    const appointment = appointCreatedRole(tx, commandId, role, scope, selection, 0, previous,
+      requested && (account => creatorSelection.modelFacts?.(tx, account)));
+    if ('error' in appointment || requested) return appointment;
+    return { rows: [...appointment.rows, inheritedBindingChange(role, scope)] };
+  }
+
   const create: CommandHandler = {
     versionedRow(wire) {
       const request = wire as OrganizationRequest<'organization.create'>;
@@ -625,17 +638,10 @@ export function organizationHandlers(
         if (caller.principal === 'role' && requested?.permissionMode !== undefined)
           return failure(wire.commandId, 'ACCESS_DENIED', 'params.selection.permissionMode');
         const inherited = caller.session && creatorSelection(tx, caller.session.role, seatExecutionScope(tx, caller.session.role));
-        const selection = requested ?? inherited;
-        if (selection) {
-          const previous = inherited?.accountRef === selection.accountRef ? inherited : undefined;
-          const appointment = appointCreatedRole(tx, wire.commandId, { ...tx.world, roleId: id },
-            readExecutionScope(tx.world.worldId, executionScope), selection, 0, previous,
-            requested && (account => creatorSelection.modelFacts?.(tx, account)));
-          if ('error' in appointment) return appointment;
-          rows.push(...appointment.rows);
-          if (!requested && readRegisteredAccount(tx, selection.accountRef))
-            rows.push(inheritedBindingChange({ ...tx.world, roleId: id }, readExecutionScope(tx.world.worldId, executionScope)));
-        }
+        const appointment = initialBinding(tx, wire.commandId, { ...tx.world, roleId: id },
+          readExecutionScope(tx.world.worldId, executionScope), inherited, requested);
+        if ('error' in appointment) return appointment;
+        rows.push(...appointment.rows);
       }
       const blocked = enforceConstraints(constraints, tx, caller, wire.commandId, {
         op: 'createMember',
@@ -719,11 +725,28 @@ export function organizationHandlers(
         });
         if (blockedLink) return blockedLink;
       }
+
+      // Only a direct role session has a creator's appointment. An apply may
+      // also revise existing seats. Never rebind them, or bind on replay.
+      const bindings: RowChange[] = [];
+      if (plugin === undefined && caller.principal === 'role' && caller.session) {
+        const created = outcome.rows.filter(row => row.ref.domain === 'organization.role' && row.expectedVersion === 0);
+        if (created.length) {
+          const creator = caller.session.role;
+          const inherited = creatorSelection(tx, creator, seatExecutionScope(tx, creator));
+          if (inherited) for (const row of created) {
+            const role = { ...tx.world, roleId: row.ref.id };
+            const appointment = initialBinding(tx, wire.commandId, role, seatExecutionScope(seeded, role), inherited);
+            if ('error' in appointment) return appointment;
+            bindings.push(...appointment.rows);
+          }
+        }
+      }
       return {
         status: 'applied',
         result: outcome.result,
         changes: {
-          rows: [...outcome.rows, ...change.changes.rows],
+          rows: [...outcome.rows, ...bindings, ...change.changes.rows],
           events: change.changes.events,
         },
       };

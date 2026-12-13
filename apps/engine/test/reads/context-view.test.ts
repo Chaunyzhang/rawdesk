@@ -52,6 +52,44 @@ it('reads fresh state for direct, discovered and expanded tools, including permi
   expect(calls).toBe(4);
 });
 
+it.each(['delegate', 'dispatch'])('guides a blocked %s only in default MCP output, preserving the receipt', async operation => {
+  const delegate = operation === 'delegate';
+  const worker = { ...role, roleId: 'data-analyst' };
+  const params = delegate ? { task: '核对', prompt: '核对总数', to: worker.roleId } :
+    { offeredTo: worker, body: '核对总数', messageId: 'msg', workspace: { ownerDeviceId: execution.deviceId, rootId: 'repo', relativePath: '.' } };
+  const result = delegate ? { worker, assignmentId: 'job', displayName: '数据岗', claimed: false, created: false, conversationId: 'mail' } :
+    { assignment: { assignmentId: 'job', offeredTo: worker }, version: 1, deliveries: [], worktrees: [] };
+  const raw = { status: 'applied', commandId: 'd', commitSequence: 42,
+    result: { ...result, reasonCode: 'notConnected', reason: '这个岗位没连 Agent，连上后自动开工。' } };
+  const method = 'assignments.' + operation;
+  const call = harness(method, wire => {
+    expect(wire.params).toEqual(params);
+    return raw;
+  });
+  const request = { name: 'assignments_' + operation, arguments: { commandId: 'd', target: role, params } };
+  const direct = await call(request.name, request.arguments);
+  expect(direct).toEqual({ failed: false, value: { ...raw, hint: expect.any(String) } });
+  for (const phrase of [worker.roleId, '已排队', '光等不会开工', '勿重派', 'agents_bindings', 'agents_list',
+    'occupancy_select_agent', '无权', 'conversation_send', '发起岗位']) expect(direct.value.hint).toContain(phrase);
+  expect(await call('tools_call', request)).toEqual(direct);
+  expect((await call('tools_call', { ...request, fullResult: true })).value).toEqual(raw);
+  const tools = createSessionTools(groups, new Map([[method, async () => raw]]));
+  expect(await tools.call({ ...request.arguments, protocolMajor: 1, method }, session)).toEqual(raw);
+  expect(raw).not.toHaveProperty('hint');
+});
+
+it('keeps successful starts, other readiness reasons and denied delegations free of binding advice', async () => {
+  const params = { task: '核对', prompt: '核对总数', to: other.roleId };
+  for (const reasonCode of [undefined, 'agentUnavailable', 'loginRequired', 'quotaExhausted', 'rateLimited']) {
+    const raw = { status: 'applied', result: { worker: other, ...(reasonCode && { reasonCode }) } };
+    const call = harness('assignments.delegate', () => raw);
+    expect((await call('assignments_delegate', { params })).value).toEqual(raw);
+  }
+  const denied = { status: 'failed', error: { code: 'ACCESS_DENIED' } };
+  const call = harness('assignments.delegate', () => denied);
+  expect(await call('assignments_delegate', { params })).toEqual({ failed: true, value: denied });
+});
+
 it('keeps rework evidence, both versions and remote addresses available without expanding', async () => {
   const peer = { ...other, deviceId: 'peer' };
   const deliveries = [1, 2].map(n => ({ delivery: { deliveryId: 'v' + n, sender: round, mail: { role, position: n } },

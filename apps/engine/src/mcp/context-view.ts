@@ -1,7 +1,8 @@
 import type { ConversationSnapshot, OrganizationSnapshot, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { sameWorld } from '@rawdesk/contracts/devices';
 import type { GraphResult, OriginalRecord, OriginalRelation, RoundActivityItem, RoundActivitySnapshot } from '@rawdesk/contracts/original';
 import type { OccupancyStatus } from '@rawdesk/contracts/round';
-import type { AssignmentView } from '@rawdesk/contracts/work';
+import type { AssignmentView, DelegateResult } from '@rawdesk/contracts/work';
 
 // Only project the result of a fresh, authorized read. Never reuse a previous
 // caller's result or suppress a state change because the request was repeated.
@@ -17,8 +18,7 @@ function statusView(value: OccupancyStatus) {
 
 // A local roleId can be joined to self. Never abbreviate a peer address.
 function address(role: RoleAddress, self: RoleAddress) {
-  return role.deviceId === self.deviceId && role.instanceId === self.instanceId && role.worldId === self.worldId
-    ? { roleId: role.roleId } : role;
+  return sameWorld(role, self) ? { roleId: role.roleId } : role;
 }
 
 function assignmentView(value: AssignmentView, self: RoleAddress) {
@@ -173,7 +173,18 @@ export function contextView(command: WireCommandEnvelope, result: unknown, self:
   if (!result || typeof result !== 'object' || 'error' in result) return result;
   if (command.method === 'memory.graph' && 'retrievalType' in result && result.retrievalType === 'graph' && !('view' in result))
     return graphView(result as GraphResult);
-  if ('status' in result) return result;
+  if ('status' in result) {
+    if (result.status !== 'applied' || !('result' in result) ||
+        (command.method !== 'assignments.delegate' && command.method !== 'assignments.dispatch')) return result;
+    const dispatch = result.result as DelegateResult | AssignmentView;
+    if (dispatch?.reasonCode !== 'notConnected') return result;
+    const target = 'worker' in dispatch ? dispatch.worker : dispatch.assignment?.offeredTo;
+    if (!target?.roleId || !sameWorld(target, self)) return result;
+    // A replay can carry the original readiness state. Check the current binding before acting.
+    return { ...result, hint: `派单时岗位 ${JSON.stringify(target.roleId)} 没连 Agent。任务已排队，光等不会开工，勿重派。` +
+      '用 agents_bindings 查绑定、agents_list 查可用 Agent（均传 params.view="agents"）。仍未连接可用 occupancy_select_agent 绑定该岗。' +
+      '无权连接时用 conversation_send 告知发起岗位需连接哪一岗，老板发起则在本轮回复说明。' };
+  }
   switch (command.method) {
     case 'organization.read': return rosterView(result as OrganizationSnapshot);
     case 'occupancy.status': return statusView(result as OccupancyStatus);
