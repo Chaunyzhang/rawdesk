@@ -411,3 +411,22 @@ it('accepts references only from the exact delivery and does not carry them into
   expect(accept(second, 'invalid-carry')).toMatchObject({ status: 'failed', error: { location: 'params.artifacts' } });
   expect(f.view(assignmentId).lastDelivery?.review).toBe('pending');
 }));
+
+it('rejects a third party before claim without changing the offer, leaving open calls and direct hand-ins usable', () => proof(f => {
+  const { assignmentId } = f.offer(editor);
+  const params = { assignmentId, messageId: 'wrong-party', body: 'not my assignment', artifacts: [] };
+  const before = f.view(assignmentId);
+  const denied = f.command('assignments.deliver', 'wrong-party', reviewer, params, undefined, roleCaller(reviewer));
+  expect(denied).toMatchObject({ status: 'failed', error: { location: 'assignment.assignee', code: 'WRITE_CONFLICT' } });
+  expect(f.view(assignmentId)).toEqual(before);
+  expect(f.read(roundDeliveryRef('wrong-party', ceo))).toBeUndefined();
+  expect(f.command('assignments.deliver', 'valid', editor, { ...params, messageId: 'valid' }, undefined, roleCaller(editor)))
+    .toMatchObject({ status: 'applied' });
+}));
+
+it('keeps preclaim collaboration on unaddressed work', () => proof(f => {
+  const { assignmentId } = f.offer();
+  expect(f.command('assignments.deliver', 'open', reviewer, { assignmentId, messageId: 'help', body: 'help', artifacts: [] },
+    undefined, roleCaller(reviewer))).toMatchObject({ status: 'applied' });
+  expect(f.view(assignmentId).claim).toBeUndefined();
+}));

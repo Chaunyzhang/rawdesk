@@ -3,12 +3,15 @@ import { readExecutionScope, type FailedReceipt, type RecordSourceRef, type Role
   type WorkspaceRef } from '@rawdesk/contracts/base';
 import type { RevealDelivery, WaitRegistration, WakeOccurrence } from '@rawdesk/contracts/collaboration';
 import type { RoundAttempt, RoundRef } from '@rawdesk/contracts/round';
-import type { Assignment, Delivery, SessionToken, Todo } from '@rawdesk/contracts/work';
+import type { Assignment, Delivery, LastDelivery, SessionToken, Todo } from '@rawdesk/contracts/work';
+import { assignmentRef, mayDeliver, readClaim, readState } from '@rawdesk/assignments/work';
+import { todoRef } from '@rawdesk/assignments/todos';
 import { asMember, sameWorld } from '@rawdesk/conversations/members';
 import type { ConversationViewer } from '@rawdesk/conversations/visibility';
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { evaluateWait, type WaitFact } from '@rawdesk/wakeups/conditions';
 import { createWaitOccurrence, occurrenceRef } from '@rawdesk/wakeups/occurrences';
+import { currentDelivery, lastDelivery } from './assignment-reviews.js';
 import type { CollaborationRequest } from './collaboration-ports.js';
 import type { CommandHandler } from './execute.js';
 import type { AuthenticatedCaller, DomainChanges, TransactionReader, WriteTransaction } from './ports.js';
@@ -19,6 +22,7 @@ type FactRows = { 'conversations.revealDelivery': RevealDelivery; 'assignments.d
 export interface WaitServices {
   // Reads use the active world writer connection, including changes made in this transaction.
   readRows<K extends keyof FactRows>(domain: K): Iterable<{ value: FactRows[K]; commitSequence: number }>;
+  rowSequence?(domain: 'assignments.delivery' | 'assignments.todo', id: string): number | undefined;
   canReadMailSource(viewer: ConversationViewer, source: RecordSourceRef): boolean;
   now?: () => number;
 }
@@ -89,10 +93,59 @@ function readFacts(tx: TransactionReader, services: WaitServices, role: RoleAddr
   return facts;
 }
 
+// A typed wait follows the current version, not a mail whose cause merely names this assignment.
+// Keep the old quorum path separate: it counts historical replies, including already revealed answers.
+function assignmentSequence(tx: TransactionReader, services: WaitServices, wait: WaitRegistration, origin: WaitOrigin,
+  kind: 'delivery' | 'acceptance', assignmentId: string, deliveryId?: string) {
+  const { role, scope } = wait;
+  const row = tx.readRow(assignmentRef(assignmentId));
+  const assignment = row?.value as Assignment | undefined;
+  if (!row || !assignment || assignment.worldId !== tx.world.worldId || !sameWorld(tx.world, assignment.origin.role) ||
+      (scope.scope === 'node' && (assignment.scope !== 'node' || assignment.scopeId !== scope.scopeId)) ||
+      (assignment.offeredTo && !sameWorld(tx.world, assignment.offeredTo)) ||
+      (origin.conversationId !== undefined && origin.conversationId !== assignment.origin.conversationId) ||
+      !services.canReadMailSource({ author: asMember(role) }, { holder: tx.world, sourceId: assignmentId }) ||
+      !tx.canReadWaitSource?.(role, { kind: 'message', messageId: assignment.origin.messageId })) return 'unavailable';
+  const state = readState(tx, assignmentId);
+  if (state?.status === 'withdrawn' || (state?.assignee && !sameWorld(tx.world, state.assignee))) return 'unavailable';
+  const last = tx.readRow(lastDelivery(assignmentId))?.value as LastDelivery | undefined;
+  if (!last || !currentDelivery(last, row.version, state) ||
+      (deliveryId !== undefined && deliveryId !== last.deliveryId)) return deliveryId === undefined ? undefined : 'unavailable';
+  const delivery = tx.readRow({ domain: 'assignments.delivery', id: last.deliveryId })?.value as Delivery | undefined;
+  if (!delivery || delivery.assignmentId !== assignmentId ||
+      !mayDeliver(assignment, readClaim(tx, assignmentId), state, delivery.sender.role) ||
+      !tx.canReadWaitSource(role, { kind: 'delivery', delivery })) return 'unavailable';
+  const acceptance = todoRef({ assignmentId, todoId: 'accept:' + delivery.deliveryId });
+  if (kind === 'acceptance' && tx.readRow(acceptance)?.value.status !== 'accepted') return;
+  if (services.rowSequence) return kind === 'delivery' ? services.rowSequence('assignments.delivery', delivery.deliveryId)
+    : services.rowSequence('assignments.todo', acceptance.id);
+  // In-memory service adapters need only implement readRows.
+  if (kind === 'delivery') {
+    for (const row of services.readRows('assignments.delivery'))
+      if (row.value.deliveryId === delivery.deliveryId) return row.commitSequence;
+  } else {
+    for (const row of services.readRows('assignments.todo'))
+      if (row.value.assignmentId === assignmentId && row.value.todoId === 'accept:' + delivery.deliveryId) return row.commitSequence;
+  }
+}
+
 function progressWait(tx: TransactionReader, services: WaitServices, wait: WaitRegistration, origin: WaitOrigin,
-  expectedVersion: number, commandId: string) {
+  expectedVersion: number, commandId: string, shared?: Map<string, WaitFact[]>) {
+  const facts = () => {
+    const key = JSON.stringify([wait.role, origin.conversationId]);
+    const cached = shared?.get(key);
+    if (cached) return cached;
+    const snapshot = readFacts(tx, services, wait.role, origin.conversationId);
+    shared?.set(key, snapshot);
+    return snapshot;
+  };
   const nowMs = (services.now ?? Date.now)();
-  const { match, progress } = evaluateWait(wait.condition, () => readFacts(tx, services, wait.role, origin.conversationId), nowMs, wait.seenThrough);
+  let unavailable = false;
+  const { match, progress } = evaluateWait(wait.condition, facts, nowMs, wait.seenThrough, (kind, id, deliveryId) => {
+    const sequence = assignmentSequence(tx, services, wait, origin, kind, id, deliveryId);
+    if (sequence === 'unavailable') unavailable = true;
+    return sequence;
+  });
   const { nextDueAtMs: _nextDueAtMs, ...previous } = wait;
   const result: WaitRegistration = { ...previous, ...progress };
   const changes: Required<Pick<DomainChanges, 'rows' | 'outbox'>> = { rows: [], outbox: [] };
@@ -106,7 +159,7 @@ function progressWait(tx: TransactionReader, services: WaitServices, wait: WaitR
   if (expectedVersion === 0 || !isDeepStrictEqual(wait, result)) {
     changes.rows = [{ ref: waitRef(wait.waitId), expectedVersion, next: { version: expectedVersion + 1, value: result } }, ...changes.rows];
   }
-  return { status: 'applied' as const, result, changes };
+  return { status: 'applied' as const, result, changes, unavailable };
 }
 
 function failed(commandId: string, code: 'WRITE_CONFLICT' | 'INVALID_ARGUMENT' | 'ACCESS_DENIED', location: string): FailedReceipt {
@@ -141,7 +194,9 @@ export function waitHandlers(services: WaitServices) {
       const origin = { ...(params.conversationId !== undefined && { conversationId: params.conversationId }), ...(workspace && { workspace }) };
       const wait: WaitRegistration = { waitId: params.waitId, role, scope, round, condition: params.condition,
         seenThrough: tx.commitSequence - 1, seenSources: [], missingSources: [], status: 'pending' };
-      const decision = progressWait(tx, services, wait, origin, 0, commandId);
+      const { unavailable, ...decision } = progressWait(tx, services, wait, origin, 0, commandId);
+      if (unavailable)
+        return failed(commandId, 'ACCESS_DENIED', 'params.condition.assignmentId');
       decision.changes.rows = [{ ref: originRef(wait.waitId), expectedVersion: 0, next: { version: 1, value: origin } }, ...decision.changes.rows];
 
       const end = roundEndRef(round.attemptId);
@@ -171,11 +226,22 @@ export function readWaitOccurrence(tx: RowReader, occurrenceId: string) {
 // A reply writer or deadline scan calls this inside its world transaction. Re-reading the
 // visible facts also catches previously hidden replies that were revealed since the last scan.
 export function recheckWait(tx: WriteTransaction, services: WaitServices, waitId: string, commandId: string) {
+  return check(tx, services, waitId, commandId);
+}
+
+// Share a visible snapshot only within one scheduler transaction, and only across
+// waits for the same role and conversation. A reply writer never reuses it.
+export function recheckWaits(tx: WriteTransaction, services: WaitServices, ids: Iterable<string>, commandId: string) {
+  const shared = new Map<string, WaitFact[]>();
+  for (const id of ids) check(tx, services, id, commandId, shared);
+}
+
+function check(tx: WriteTransaction, services: WaitServices, waitId: string, commandId: string, shared?: Map<string, WaitFact[]>) {
   const row = tx.readRow(waitRef(waitId));
   const wait = row?.value as WaitRegistration | undefined;
   if (!row || !wait || wait.status !== 'pending') return wait;
   const origin = tx.readRow(originRef(waitId))?.value as WaitOrigin;
-  const { result, changes } = progressWait(tx, services, wait, origin, row.version, commandId);
+  const { result, changes } = progressWait(tx, services, wait, origin, row.version, commandId, shared);
   if (changes.rows.length) tx.apply(changes);
   return result;
 }

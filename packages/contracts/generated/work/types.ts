@@ -90,8 +90,8 @@ export type PeerDeliverParams = {
 /**
  * The receiver loads the original return mailbox and registered artifact versions. Use
  * reported for the author's commit, tests or PR. Older text-only deliveries are also
- * readable. When assignments.state exists, deliveries from another role or after withdrawal
- * fail with WRITE_CONFLICT at assignment.assignee.
+ * readable. Deliver as the current assignee or, before claim, the addressed role. Withdrawn
+ * and misaddressed submissions fail at assignment.assignee.
  */
 export type DeliverParams = {
     artifacts:         ArtifactVersionRef[];
@@ -569,9 +569,22 @@ export type DelegateParams = {
      */
     baseRoleId?: string;
     /**
+     * Your local source assignment. Reuse its authorized directory unless workspace is explicit.
+     */
+    parentAssignmentId?: string;
+    /**
+     * Optional observed version of parentAssignmentId.
+     */
+    parentVersion?: number;
+    /**
      * The task the recipient role receives.
      */
     prompt: string;
+    /**
+     * Require this child's current acceptance before handing in the parent, including text-only
+     * hand-ins. Requires parentAssignmentId.
+     */
+    requireReview?: boolean;
     /**
      * Short title. Names a temporary role created for it and heads the dispatch.
      */
@@ -579,23 +592,33 @@ export type DelegateParams = {
     /**
      * An existing role ID in this world. Omit to create a temporary role.
      */
-    to?:        string;
+    to?: string;
+    /**
+     * Optional current organization object version of the recipient specified by to.
+     */
+    toVersion?: number;
     workspace?: WorkspaceRef;
 }
 
 export type DelegateResult = {
-    assignmentId:   string;
-    claimed:        boolean;
-    conversationId: string;
-    created:        boolean;
-    displayName:    string;
-    reason?:        string;
-    reasonCode?:    RoleNotReadyReason;
-    retryAtMs?:     number;
-    worker:         RoleAddress;
+    assignmentId:        string;
+    claimed:             boolean;
+    conversationId:      string;
+    created:             boolean;
+    displayName:         string;
+    parentAssignmentId?: string;
+    reason?:             string;
+    reasonCode?:         RoleNotReadyReason;
+    requireReview?:      boolean;
+    retryAtMs?:          number;
+    worker:              RoleAddress;
+    workspace?:          WorkspaceRef;
+    workspaceSource?:    WorkspaceSource;
 }
 
 export type RoleNotReadyReason = "notConnected" | "agentUnavailable" | "loginRequired" | "quotaExhausted" | "rateLimited" | "workspaceUnavailable" | "startFailed";
+
+export type WorkspaceSource = "explicit" | "parent" | "default";
 
 /**
  * An omitted occupancyGeneration means the worker's current seat.
@@ -658,23 +681,26 @@ export type AssignmentRevision = {
 }
 
 export type AssignmentView = {
-    actions?:        AssignmentAction[];
-    assignment:      Assignment;
-    attachments?:    ScopedArtifactRef[];
-    claim?:          AssignmentClaim;
-    deliveries:      DeliveryView[];
-    graph?:          TodoGraph;
-    lastDelivery?:   LastDelivery;
-    lastRework?:     LastRework;
-    reason?:         string;
-    reasonCode?:     RoleNotReadyReason;
-    recordId?:       string;
-    remoteOriginal?: RemoteAssignmentRef;
-    retryAtMs?:      number;
-    state?:          AssignmentState;
-    todos?:          Todo[];
-    version:         number;
-    worktrees:       Worktree[];
+    actions?:            AssignmentAction[];
+    assignment:          Assignment;
+    attachments?:        ScopedArtifactRef[];
+    claim?:              AssignmentClaim;
+    deliveries:          DeliveryView[];
+    dependencyReview?:   DependencyReview;
+    graph?:              TodoGraph;
+    lastDelivery?:       LastDelivery;
+    lastRework?:         LastRework;
+    parentAssignmentId?: string;
+    reason?:             string;
+    reasonCode?:         RoleNotReadyReason;
+    recordId?:           string;
+    remoteOriginal?:     RemoteAssignmentRef;
+    requireReview?:      boolean;
+    retryAtMs?:          number;
+    state?:              AssignmentState;
+    todos?:              Todo[];
+    version:             number;
+    worktrees:           Worktree[];
 }
 
 export type AssignmentAction = {
@@ -874,6 +900,27 @@ export type RemoteRoundRef = {
     tree:      TreeRef;
 }
 
+/**
+ * Only explicitly required dependencies. Ready before hand-in. Verified when the same
+ * accepted revisions still back this hand-in. Independent of the review of this hand-in.
+ */
+export type DependencyReview = {
+    accepted:  number;
+    receipts?: DependencyReceipt[];
+    required:  number;
+    status:    DependencyReviewStatus;
+}
+
+export type DependencyReceipt = {
+    acceptanceId: string;
+    assignmentId: string;
+    deliveryId:   string;
+    stateVersion: number;
+    version:      number;
+}
+
+export type DependencyReviewStatus = "pending" | "ready" | "verified" | "changed";
+
 export type TodoGraph = {
     assignmentId: string;
     edges:        TodoDependency[];
@@ -904,6 +951,11 @@ export type DispatchParams = {
 }
 
 export type LastDelivery = {
+    /**
+     * A visible hand-in at the current revision came from a different role. Historical review
+     * is unchanged.
+     */
+    assigneeMismatch?: boolean;
     assignmentVersion: number;
     /**
      * Zero-based positions in the assignment's readable attachments for this delivery only.
@@ -963,11 +1015,11 @@ export type LastRework = {
 export type AssignmentState = {
     assignee?:    RoleAddress;
     assignmentId: string;
-    status:       Status;
+    status:       AssignmentStateStatus;
     version:      number;
 }
 
-export type Status = "offered" | "claimed" | "withdrawn";
+export type AssignmentStateStatus = "offered" | "claimed" | "withdrawn";
 
 /**
  * The caller supplies the display status and any acceptance criteria.

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { registered } from '@rawdesk/artifact-store/delivery';
-import { readClaim, readState } from '@rawdesk/assignments/work';
+import { mayDeliver, readClaim, readState } from '@rawdesk/assignments/work';
 import { assignmentRevision, needsExecutionDelivery } from '@rawdesk/command-runtime/assignment-commands';
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller, DomainChanges, TransactionPort, TransactionReader } from '@rawdesk/command-runtime/ports';
@@ -227,7 +227,7 @@ export function executionDeliveries(options: Start, world: WorldAddress, db: Dat
     if (!view.canReadId(assignment.assignmentId) || !view.mailIsVisible(assignment.origin.messageId)) return denied();
     if (!('executionFile' in p)) {
       const state = tx.readRow({ domain: 'assignments.state', id: assignment.assignmentId })?.value as AssignmentState | undefined;
-      if (state && (state.status === 'withdrawn' || !equal(state.assignee, role))) {
+      if (!mayDeliver(assignment, readClaim(tx, assignment.assignmentId), state, role)) {
         throw { error: { ...localFailure('WRITE_CONFLICT', wire.commandId, 'assignment.assignee').error, retry: 'reconcileFirst' } };
       }
     }

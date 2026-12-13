@@ -99,7 +99,7 @@ async function worldWriter(options: Start, world: WorldAddress) {
     userDir: join(root, 'plugins'),
   });
   await pluginHost.ready;
-  const plugins = worldPluginRuntime({ db, world, pluginHost, diagnostics: diagnosticsFor(root) });
+  const plugins = worldPluginRuntime({ db, world, pluginHost, instanceRoot: root, diagnostics: diagnosticsFor(root) });
   const { constraints } = plugins;
   const mail = mailHandlers(world, dirname(binding.path), creatorAgent(root), plugins.callerPlugin, constraints);
   const idle = new Map<string, IdleRound>();

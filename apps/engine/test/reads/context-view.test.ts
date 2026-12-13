@@ -477,3 +477,29 @@ it('keeps source acceptances on the hand-in without attaching an unbounded tree'
   expect(Buffer.byteLength(JSON.stringify(brief))).toBeLessThanOrEqual(16000);
   expect((await big('tools_call', { name: 'assignments_read', arguments: args, fullResult: true })).value).toEqual(many);
 });
+
+it('resolves duplicate-name roles only from a visible local session roster and forwards the observed version', async () => {
+  const { roleId: _, ...world } = role;
+  const roles = ['A', 'B'].map(key => ({ address: { ...world, roleId: key.repeat(32) }, displayName: '核算' }));
+  const objects = roles.map(({ address }, i) => ({ subject: { kind: 'role', id: address.roleId },
+    version: i + 1, orgId: 'org' + i, nodeId: 'node' + i, archived: false }));
+  const send = vi.fn(async (_wire: WireCommandEnvelope) => ({ status: 'applied' }));
+  const roster = { worlds: [{ world, roles, structure: { objects } }] };
+  const tools = createSessionTools(groups, new Map<string, (w: WireCommandEnvelope) => Promise<unknown>>([
+    ['organization.read', async () => roster], ['assignments.delegate', send],
+  ]));
+  const view = await tools.call({ method: 'organization.read', target: execution, params: {}, protocolMajor: 1,
+    commandId: 'roster' }, session, undefined, true) as { worlds: { roles: { toRef: string }[] }[] };
+  const [one, two] = view.worlds[0]!.roles;
+  expect(one).toMatchObject({ orgId: 'org0', nodeId: 'node0', toRef: expect.any(String) });
+  expect(two!.toRef).not.toBe(one!.toRef);
+  const wire = { method: 'assignments.delegate', target: role, protocolMajor: 1, commandId: 'give',
+    params: { toRef: two!.toRef, task: '复核', prompt: '核算' } };
+  await tools.call(wire, session);
+  expect(send.mock.calls[0]![0].params).toEqual({ to: roles[1]!.address.roleId, toVersion: 2, task: '复核', prompt: '核算' });
+  await expect(tools.call(wire, { ...session, tokenDigest: 'other-session' })).rejects.toBeDefined();
+  await expect(tools.call({ ...wire, params: { ...wire.params, to: 'other' } }, session)).rejects.toBeDefined();
+  tools.forgetSession(session.tokenDigest);
+  await expect(tools.call(wire, session)).rejects.toBeDefined();
+  expect(send).toHaveBeenCalledTimes(1);
+});

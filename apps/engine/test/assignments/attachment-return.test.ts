@@ -23,7 +23,7 @@ function applied<T>(receipt: Receipt): T {
   return receipt.result as T;
 }
 
-async function prepare(remote = false, explicit = false, workspace = repo) {
+async function prepare(remote = false, explicit = false, workspace = repo, requireReview = false) {
   const root = mkdtempSync(join(tmpdir(), 'rd-return-'));
   const dbPath = platformLayout().worldDatabase(root, world.worldId);
   mkdirSync(dirname(dbPath), { recursive: true });
@@ -60,7 +60,7 @@ async function prepare(remote = false, explicit = false, workspace = repo) {
     ? applied<{ assignment: Assignment }>(await run({ ...request, commandId: 'dispatch', method: 'assignments.dispatch',
       params: { ...scope, messageId: 'child', offeredTo: analyst, workspace, body: '核查', causeId: assignmentId } }, caller)).assignment.assignmentId
     : applied<{ assignmentId: string }>(await run({ ...request, commandId: 'delegate', method: 'assignments.delegate',
-      params: { to: analyst.roleId, workspace, task: '复核', prompt: '核查' } }, caller)).assignmentId;
+      params: { to: analyst.roleId, ...(requireReview ? { parentAssignmentId: assignmentId, requireReview } : { workspace }), task: '复核', prompt: '核查' } }, caller)).assignmentId;
   const worker = session(analyst);
   async function register(name: string) {
     const bytes = Buffer.from(`name,value\n${name},1\n`), digest = createHash('sha256').update(bytes).digest('hex');
@@ -230,4 +230,45 @@ it.each(['local', 'remote', 'hidden'])('rechecks authority before returning the 
   else f.write(tx => tx.apply(revokeSessionTokens(tx, [caller.session.tokenDigest])));
   expect(await pending).toMatchObject(denied);
   expect(f.db.prepare("SELECT 1 FROM current_rows WHERE domain='assignments.delivery' AND value_json->>'$.assignmentId'=?").get(assignmentId)).toBeUndefined();
+});
+
+it('pins only explicitly required child acceptances on text hand-ins and catches a stale revision at signing', async () => {
+  const { run, readParent, submit, child, review, session, worker, assignmentId, caller } = await prepare(false, false, repo, true);
+  const missing = { status: 'failed', error: { location: 'assignment.requiredReviews' } };
+  const first = applied<Delivery>(await submit('first', [], child));
+  expect(await submit('early', [])).toMatchObject(missing);
+  expect((await readParent(caller)).dependencyReview).toMatchObject({ status: 'pending', required: 1, accepted: 0 });
+  applied(await review(first));
+  expect((await readParent(caller)).dependencyReview).toMatchObject({ status: 'ready', accepted: 1 });
+  const parent = applied<Delivery>(await submit('parent-text', []));
+  const issuer = session(ceo);
+  const verified = await readParent(issuer);
+  expect(verified.dependencyReview).toMatchObject({ status: 'verified', receipts: [{
+    assignmentId: child, deliveryId: first.deliveryId, acceptanceId: 'accept:' + first.deliveryId,
+  }] });
+  expect((await readParent(worker)).dependencyReview).toBeUndefined();
+  applied(await submit('followup', [], child));
+  const changed = await readParent(issuer);
+  expect(changed.dependencyReview).toMatchObject({ status: 'changed', accepted: 0, receipts: verified.dependencyReview!.receipts });
+  expect(changed.lastDelivery?.review).toBe('pending');
+  const result = await run({ protocolMajor: 1, commandId: 'stale-parent-approval', method: 'assignments.putTodo',
+    expectedVersion: 0, target: ceo, params: { assignmentId, todoId: 'accept:' + parent.deliveryId, title: '验收',
+      status: 'accepted', acceptance: 'review' } }, issuer);
+  expect(result).toMatchObject(missing);
+});
+
+it('binds a file hand-in and its declared dependency to the same accepted child revision', async () => {
+  const { run, readParent, register, submit, child, review, session, assignmentId } = await prepare(false, false, repo, true);
+  const csv = await register('source');
+  const first = applied<Delivery>(await submit('file-v1', [csv], child));
+  applied(await review(first));
+  const delivery = applied<Delivery>(await submit('upstream', [csv]));
+  const issuer = session(ceo);
+  applied(await run({ protocolMajor: 1, commandId: 'approve-upstream', method: 'assignments.putTodo',
+    expectedVersion: 0, target: ceo, params: { assignmentId, todoId: 'accept:' + delivery.deliveryId, title: '验收',
+      status: 'accepted', acceptance: 'review' } }, issuer));
+  const view = await readParent(issuer);
+  const reference = { assignmentId: child, deliveryId: first.deliveryId, acceptanceId: 'accept:' + first.deliveryId };
+  expect(view.lastDelivery).toMatchObject({ review: 'accepted', sourceReviews: [{ ...reference, attachmentIndexes: [0] }] });
+  expect(view.dependencyReview).toMatchObject({ status: 'verified', receipts: [reference] });
 });

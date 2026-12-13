@@ -314,8 +314,8 @@ export function recoverWakeWork(db: DatabaseSync, nowMs: number) {
 /** Combine immediate wakeup work with pending wait deadlines for next-wake scheduling. */
 export function scheduledWakeWork(db: DatabaseSync, nowMs: number) {
   const work = recoverWakeWork(db, nowMs);
-  const due = db.prepare(`SELECT min(value_json->>'$.nextDueAtMs') AS due FROM current_rows
-    WHERE domain='wakeups.wait' AND value_json->>'$.status'='pending'`).get()?.due;
+  const due = db.prepare(`SELECT min(value_json->>'$.nextDueAtMs') AS due FROM current_rows INDEXED BY wakeups_pending_deadlines
+    WHERE domain='wakeups.wait' AND value_json->>'$.status'='pending' AND value_json->>'$.nextDueAtMs' IS NOT NULL`).get()?.due;
   if (typeof due === 'number') work.nextSchedule = Math.min(work.nextSchedule ?? due, due);
   return work;
 }

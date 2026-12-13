@@ -29,7 +29,10 @@ function assignmentView(value: AssignmentView, self: RoleAddress) {
   if (!value.assignment || !Array.isArray(value.deliveries) || value.remoteOriginal) return value;
   const { assignment, state, claim, lastDelivery: last, deliveries, todos, attachments, recordId: _record, ...rest } = value;
   const local = (role: RoleAddress) => sameWorld(role, self) && role.roleId === self.roleId;
-  const hint = last?.review === 'pending' && local(assignment.origin.role)
+  const proof = value.dependencyReview;
+  const hint = proof?.status === 'changed' ? '关联交付已变更，原凭据不可用于本次验收。请经办岗复核后重新交付。'
+    : proof?.status === 'pending' ? '指定子单仍待验收，收到交付后按子单最新版本核对，勿重派。'
+    : last?.review === 'pending' && local(assignment.origin.role)
     ? '尚未验收。核对本次交付，符合要求后用 assignments_put_todo 验收本单。'
     : !last && !claim && (!state || state.status === 'offered') && assignment.offeredTo && local(assignment.offeredTo)
       ? '未领取。领单用 assignments_claim，expectedVersion 取本单 version。' : undefined;
@@ -85,7 +88,8 @@ function assignmentView(value: AssignmentView, self: RoleAddress) {
     ...(clipped && { truncated: true, totals }) };
   if (Buffer.byteLength(JSON.stringify(view)) <= 16000) return view;
   const { attachmentIndexes, sourceReviews, ...latest } = last ?? {};
-  return { ...core, truncated: true, totals, ...(last && { lastDelivery: { ...latest, readableAttachmentCount: attachmentIndexes?.length,
+  return { ...core, truncated: true, totals,
+    ...(proof && { dependencyReview: { required: proof.required, accepted: proof.accepted, status: proof.status } }), ...(last && { lastDelivery: { ...latest, readableAttachmentCount: attachmentIndexes?.length,
     ...(sourceReviews && { sourceReviewCount: sourceReviews.length }) } }),
     lastRework: value.lastRework, reasonCode: value.reasonCode, retryAtMs: value.retryAtMs,
     next: '附件、正文或历史较长，按需用 fullResult=true 核对原单。' };

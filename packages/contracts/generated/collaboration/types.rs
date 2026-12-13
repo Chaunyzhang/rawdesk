@@ -853,10 +853,19 @@ pub struct WaitParams {
 }
 
 /// A deadline is an absolute UTC time in milliseconds. A quorum counts matching distinct
-/// replies from the named sources.
+/// replies from the named sources. Delivery and acceptance refer to the latest current
+/// delivery of one visible assignment.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WaitCondition {
+    /// Match only a delivery or acceptance committed strictly later. For rework use the return
+    /// receipt's commitSequence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_commit_sequence: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assignment_id: Option<String>,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub at_ms: Option<i64>,
 
@@ -869,6 +878,10 @@ pub struct WaitCondition {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dedupe_key: Option<String>,
 
+    /// For acceptance, require this exact delivery.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery_id: Option<String>,
+
     pub kind: WaitConditionKind,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -878,6 +891,8 @@ pub struct WaitCondition {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum WaitConditionKind {
+    Acceptance,
+
     #[serde(rename = "allOf")]
     AllOf,
 
@@ -885,6 +900,8 @@ pub enum WaitConditionKind {
     AnyOf,
 
     Deadline,
+
+    Delivery,
 
     Quorum,
 }

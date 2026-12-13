@@ -62,6 +62,7 @@ export function deskActions(): Actions {
     pickFolder: () => d.pickFolder(),
     pickPath: () => d.pickPath(),
     refreshTemplates: () => void d.refreshTemplates(),
+    ...(d instanceof RealDesk && { previewWorkerClose: (id, signal) => d.previewWorkerClose(id, signal) }),
     engine: (op) => void d.engine(op),
   };
   return actions;

@@ -432,7 +432,8 @@ it('forwards Codex vendorAdapter skillRoots unconditionally to skills/extraRoots
   const { skillsRoot, skillPaths } = stageInstanceSkills({ rootDir: join(root, 'staged-skills') });
   const description = readFileSync(skillPaths[0]!, 'utf8').split('\n').find(line => line.startsWith('description:'));
   expect(description).toContain('批量操作脚本');
-  expect(description).toContain('$RAWDESK_BATCH_SKILL');
+  expect(description).toContain('原生 MCP 操作无需读取');
+  expect(description).toContain('test -f "$RAWDESK_BATCH_SKILL" && cat "$RAWDESK_BATCH_SKILL"');
   expect(description).not.toContain('~/.agents');
   const shellEnv = {
     RAWDESK_BATCH_SKILL: '/previous/role/SKILL.md',
@@ -545,6 +546,12 @@ it('shares immutable instanceSkillsRoot snapshots across trees, isolates modifie
   expect(codexBatchSkillPath([updated.skillsRoot], updated.skillPaths)).toBe(updated.skillPaths[0]);
   expect(codexBatchSkillPath([updated.skillsRoot], first.skillPaths)).toBe('');
   expect(codexBatchSkillPath([updated.skillsRoot], updated.skillPaths.slice(1))).toBe('');
+  if (process.platform !== 'win32') {
+    const stale = join(root, 'another-snapshot');
+    mkdirSync(stale);
+    symlinkSync(join(first.skillsRoot, 'rawdesk-batch'), join(stale, 'rawdesk-batch'), 'dir');
+    expect(codexBatchSkillPath([stale], [join(stale, 'rawdesk-batch/SKILL.md')])).toBe('');
+  }
   rmSync(updated.skillPaths[0]!);
   expect(codexBatchSkillPath([updated.skillsRoot], updated.skillPaths)).toBe('');
   expect(readFileSync(join(first.skillsRoot, 'review-pr/SKILL.md'), 'utf8')).toBe('# Review PR v1\n');

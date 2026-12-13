@@ -1,5 +1,5 @@
 import { useState, type MouseEvent } from 'react';
-import { useActions } from '../../../features/desk/index.js';
+import { closeEffect, useActions, useWorkerClosePreview } from '../../../features/desk/index.js';
 import { Ask } from '../ui/Ask.js';
 import { TextInput, Select } from '../ui/controls.js';
 import { anchorOf, Menu, type Anchor, type MenuEntry } from '../ui/Menu.js';
@@ -24,6 +24,7 @@ export function useRoleMenu(target: RoleTarget, templates: { id: string; name: s
   const act = useActions();
   const [at, setAt] = useState<Anchor>();
   const [dialog, setDialog] = useState<'spawn' | 'archive' | 'close'>();
+  const impact = useWorkerClosePreview(dialog === 'close' ? target.id : undefined);
   const entries: MenuEntry[] = [
     {
       label: '岗位设置…',
@@ -77,7 +78,8 @@ export function useRoleMenu(target: RoleTarget, templates: { id: string; name: s
           setDialog(undefined);
         }}
       >
-        <p>收回后它不再接活，并从侧栏和架构中移除；对话和做过的事都会留档。</p>
+        <p role="status">{impact}</p>
+        <p>{closeEffect}</p>
       </Ask>
     </>
   );

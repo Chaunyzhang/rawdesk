@@ -531,3 +531,26 @@ it('lets a lead delegate, request rework and return the second delivery on its o
   accept(ceo, parentId, 'review-parent');
   expect(rows('assignments.todo').map(t => t.value.assignmentId).sort()).toEqual([assignmentId, parentId].sort());
 });
+
+it('checks the explicit source, version and inherited directory before committing the child', async () => {
+  const { f, rows, cli, delegate, workspace, checkWorkspace } = checkedStudio();
+  const offered = f.offer(business('a'), 'source', workspace);
+  if (!('result' in offered)) throw Error(JSON.stringify(offered));
+  const parentAssignmentId = (offered.result.assignment as { assignmentId: string }).assignmentId;
+  const params = { task: 'source', prompt: 'keep folder', to: ceo.roleId, parentAssignmentId, parentVersion: 1, requireReview: true };
+  expect(await cli({ ...delegate, commandId: 'stale-recipient', params: { task: 'other', prompt: 'test', to: ceo.roleId, toVersion: 999 } }))
+    .toMatchObject({ status: 'failed', error: { location: 'params.toVersion' } });
+  expect(await cli({ ...delegate, commandId: 'stale', params: { ...params, parentVersion: 2 } }))
+    .toMatchObject({ status: 'failed', error: { location: 'params.parentVersion' } });
+  expect(checkWorkspace).not.toHaveBeenCalled();
+  expect(await cli({ ...delegate, params })).toMatchObject({ status: 'failed', error: { location: 'params.workspace.relativePath' } });
+  expect(rows('assignments.assignment')).toHaveLength(1);
+  expect(rows('assignments.requirements')).toHaveLength(0);
+  checkWorkspace.mockResolvedValueOnce({ ok: true });
+  const sent = await cli({ ...delegate, params });
+  expect(sent).toMatchObject({ status: 'applied', result: { workspace, workspaceSource: 'parent', requireReview: true } });
+  expect(await cli({ ...delegate, params })).toEqual(sent);
+  expect(checkWorkspace.mock.calls).toEqual([[workspace], [workspace]]);
+  expect(rows('assignments.requirements')).toHaveLength(1);
+  expect(rows('assignments.assignment')).toHaveLength(2);
+});

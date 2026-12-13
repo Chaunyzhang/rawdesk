@@ -95,13 +95,22 @@ export function recordAction(tx: Reader, action: Pick<AssignmentAction, 'actionI
   ] } };
 }
 
+// Ownership survives a change of occupant. A transfer supersedes the original
+// addressee, and a withdrawal must never fall back to that addressee.
+export function mayDeliver(assignment: Assignment, claim: AssignmentClaim | undefined,
+  state: AssignmentState | undefined, role: RoleAddress) {
+  if (state) return state.status === 'claimed' && isDeepStrictEqual(state.assignee, role);
+  const expected = claim?.claimant.role ?? assignment.offeredTo;
+  return !expected || isDeepStrictEqual(expected, role);
+}
+
 export function deliver(assignment: Assignment, claim: AssignmentClaim | undefined, sender: AssignmentParticipant,
   initiator: MessageAuthor, commandId: string, expectedVersion: number, params: DeliverParams & { stateVersion?: number },
   artifacts: readonly ArtifactVersion[], state?: AssignmentState) {
   if (params.stateVersion !== undefined && params.stateVersion !== state?.version) throw conflict('params.stateVersion');
   const { claimVersion } = params;
   if (claimVersion !== undefined && claimVersion !== claim?.claimVersion) throw conflict('params.claimVersion');
-  if (state && (state.status === 'withdrawn' || !isDeepStrictEqual(state.assignee, sender.role))) {
+  if (!mayDeliver(assignment, claim, state, sender.role)) {
     throw conflict('assignment.assignee');
   }
   if (artifacts.some(item => item.assignmentId !== assignment.assignmentId)) throw invalid('params.artifacts');

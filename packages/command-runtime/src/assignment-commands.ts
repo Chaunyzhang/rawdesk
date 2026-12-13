@@ -10,6 +10,9 @@ import { sameInstance, type DirectDispatchParams, type PeerMailRecord } from '@r
 import type { RemoteDeliveryLink, PeerSendParams } from '@rawdesk/contracts/collaboration';
 import { asMember, closedRecipientHint, directConversation, memberKey, sameWorld } from '@rawdesk/conversations/members';
 import * as work from '@rawdesk/assignments/work';
+import { currentDelivery, lastDelivery, lastRework, reviewState, registerDependency, pinDependencies,
+  delegationParent, checkAcceptance } from './assignment-reviews.js';
+export { assignmentRevision, delegationParent, dependencyReview } from './assignment-reviews.js';
 import { followUpDispatches, graphOriginRef, graphRef, todoDispatchRef, todoRef, updateTodo } from '@rawdesk/assignments/todos';
 import { queuedDelivery, recordDelivery, roundDeliveryRef } from '@rawdesk/conversations/delivery';
 import { membershipRef, replyRoute, sendMessage, withinWorkspace, type ConversationMembership } from '@rawdesk/conversations/mailbox';
@@ -362,37 +365,6 @@ function returnPeerDelivery(tx: TransactionReader, services: AssignmentServices,
   }) };
 }
 
-// Ownership and review are separate. A review is tied to one delivery and can only
-// be recorded by the dispatching role, never by completing a worker turn.
-const lastDelivery = (id: string) => ({ domain: 'assignments.lastDelivery', id });
-const lastRework = (id: string) => ({ domain: 'assignments.lastRework', id });
-
-function currentDelivery(last: LastDelivery, version: number, state?: AssignmentState) {
-  return state?.status !== 'withdrawn' && last.stateVersion === (state?.version ?? 0) && last.assignmentVersion === version;
-}
-
-function reviewState(last: LastDelivery, version: number, state: AssignmentState | undefined, returned: LastRework | undefined,
-  todos: Todo[]): NonNullable<LastDelivery['review']> {
-  if (!currentDelivery(last, version, state)) {
-    return state?.status !== 'withdrawn' && last.stateVersion === (state?.version ?? 0) &&
-      returned?.deliveryId === last.deliveryId && returned.assignmentVersion > last.assignmentVersion ? 'returned' : 'superseded';
-  }
-  return todos.some(t => t.todoId === 'accept:' + last.deliveryId && t.status === 'accepted') ? 'accepted' : 'pending';
-}
-
-// Only the latest delivery can acquire a new acceptance. The assignment and
-// ownership rows advance independently, including on rework and transfer.
-export function assignmentRevision(tx: Pick<TransactionReader, 'readRow'>, assignmentId: string) {
-  const assignment = tx.readRow(work.assignmentRef(assignmentId));
-  if (!assignment) return;
-  const state = work.readState(tx, assignmentId);
-  const last = tx.readRow(lastDelivery(assignmentId))?.value as LastDelivery | undefined;
-  const accepted = last && currentDelivery(last, assignment.version, state) &&
-    tx.readRow(todoRef({ assignmentId, todoId: 'accept:' + last.deliveryId }))?.value.status === 'accepted';
-  return { assignmentId, version: assignment.version, stateVersion: state?.version ?? 0,
-    ...(accepted && { acceptedDeliveryId: last.deliveryId }) };
-}
-
 function putTodo(tx: TransactionReader, request: CollaborationRequest<'assignments.putTodo'>, caller: AuthenticatedCaller,
   services: AssignmentServices) {
   requireRole(tx, caller, request.target);
@@ -408,6 +380,7 @@ function putTodo(tx: TransactionReader, request: CollaborationRequest<'assignmen
     if (!last || !currentDelivery(last, version, state) ||
         todo.todoId !== 'accept:' + last.deliveryId) throw invalid('params.todoId');
     if (request.expectedVersion !== 0 || todo.status !== 'accepted' || !todo.acceptance?.trim()) throw invalid('params.acceptance');
+    checkAcceptance(tx, assignment, state, last);
     // Acceptance can cite only files actually attached to this delivery, never
     // evidence from a sibling assignment or an earlier (returned) version.
     if (todo.artifacts?.length) {
@@ -575,6 +548,7 @@ function delegate(tx: TransactionReader, request: WorkRequest<'assignments.deleg
   workers: ReturnType<typeof workerPort>, services: AssignmentServices) {
   ownRole(caller, request.target);
   const { task, prompt, to, baseRoleId: requestedBaseRoleId, workspace } = request.params;
+  if (to === undefined && request.params.toVersion !== undefined) throw invalid('params.toVersion');
   if (to !== undefined && requestedBaseRoleId !== undefined) throw invalid('params.baseRoleId');
   const pending = new Map<string, VersionedRow>();
   const key = ({ domain, id }: RowRef) => JSON.stringify([domain, id]);
@@ -602,6 +576,10 @@ function delegate(tx: TransactionReader, request: WorkRequest<'assignments.deleg
     worker = spawned.result.role;
   } else {
     worker = delegateTarget(tx, to);
+    if (request.params.toVersion !== undefined &&
+        organizationObject(tx, { kind: 'role', id: to })?.version !== request.params.toVersion) {
+      throw Object.assign(new Error('Recipient changed'), { code: 'WRITE_CONFLICT', location: 'params.toVersion', retry: 'reconcileFirst' });
+    }
     if (isDeepStrictEqual(worker, request.target)) throw invalid('params.to');
     const blocked = enforceConstraints(services.constraints, tx, caller, request.commandId, {
       op: 'delegate',
@@ -616,12 +594,14 @@ function delegate(tx: TransactionReader, request: WorkRequest<'assignments.deleg
   const source = { target: request.target, sender: author(tx, caller), ownerFields: {} };
   // Same directory the dispatch would choose: the caller's selected root, else its node default, else the office.
   const owner = assertSelectableExecutionScope(staged, seatExecutionScope(staged, request.target));
-  const directory = workDirectory(staged, owner, request.target, workspace);
+  const parent = delegationParent(staged, request.target, request.params);
+  const directory = workDirectory(staged, owner, request.target, workspace ?? parent?.workspace);
   const sent = dispatchAssignment(staged, { ...request, method: 'assignments.dispatch',
-    params: { offeredTo: worker, messageId: randomUUID(), body: task + '\n\n' + prompt, workspace: directory.workspace } }, source);
+    params: { offeredTo: worker, ...(parent && { causeId: parent.assignmentId }), messageId: randomUUID(), body: task + '\n\n' + prompt, workspace: directory.workspace } }, source);
   changes.push(stage(sent.changes));
   noteDispatchRound(tx, caller, sent.result.origin);
   const { assignmentId, origin } = sent.result;
+  if (parent) changes.push(registerDependency(staged, parent, assignmentId, request.params.requireReview === true));
   if (to === undefined) changes.push(work.claim(staged, assignmentId, 1, request.commandId, participant(staged, worker, caller)).changes);
   const readiness = services.roleReadiness?.(staged, worker, seatExecutionScope(staged, worker));
   const seat = organizationObject(staged, { kind: 'role', id: worker.roleId });
@@ -635,6 +615,9 @@ function delegate(tx: TransactionReader, request: WorkRequest<'assignments.deleg
       assignmentId,
       conversationId: origin.conversationId,
       claimed: to === undefined,
+      workspace: directory.workspace,
+      workspaceSource: workspace ? 'explicit' : parent ? 'parent' : 'default',
+      ...(parent && { parentAssignmentId: parent.assignmentId, requireReview: request.params.requireReview === true }),
       ...(readiness && !readiness.ready && {
         reasonCode: readiness.reasonCode,
         reason: readiness.reason,
@@ -741,9 +724,9 @@ export function assignmentHandlers(services: AssignmentServices) {
         request.params, artifacts, state);
       const ref = lastDelivery(assignmentId);
       const prior = tx.readRow(ref)?.version ?? 0;
-      const latest = { rows: [{ ref, expectedVersion: prior, next: { version: prior + 1, value: {
+      const latest = combine(pinDependencies(tx, assignmentId, delivery.result.deliveryId), { rows: [{ ref, expectedVersion: prior, next: { version: prior + 1, value: {
         deliveryId: delivery.result.deliveryId, sender: sender.role, assignmentVersion: version + 1, stateVersion: state?.version ?? 0,
-      } } }] };
+      } } }] });
       const { messageId, conversationId, role } = delivery.result.mail;
       const letter = mail(tx, request, initiator, assignment, { messageId, conversationId, body: request.params.body }, [role], [role]);
       if (needsExecutionDelivery(tx, request, caller, assignment)) {
@@ -862,9 +845,12 @@ export function workViews(snapshot: Snapshot, recordId: (source: Assignment | De
         : undefined;
       const last = reader.readRow(lastDelivery(id))?.value as AssignmentView['lastDelivery'];
       const returned = reader.readRow(lastRework(id))?.value as AssignmentView['lastRework'];
+      const latest = last && currentDelivery(last, version, state)
+        ? deliveries.find(entry => entry.delivery.deliveryId === last.deliveryId) : undefined;
+      const mismatch = latest && !latest.remoteSource && !work.mayDeliver(assignment, claim, state, latest.delivery.sender.role);
       return { assignment, version, worktrees, deliveries,
         ...(last && { lastDelivery: { deliveryId: last.deliveryId, assignmentVersion: last.assignmentVersion, stateVersion: last.stateVersion,
-          review: reviewState(last, version, state, returned, todos) } }),
+          ...(mismatch && { assigneeMismatch: true }), review: reviewState(last, version, state, returned, todos) } }),
         ...(returned && { lastRework: returned }), ...issue, ...(claim && { claim }), ...(original && { recordId: original }),
         ...(state && { state }), ...(actions.length && { actions }), ...(todos.length && { todos }), ...(graph && { graph }) };
     },

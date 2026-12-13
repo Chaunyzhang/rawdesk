@@ -11,9 +11,14 @@ type Match = { kind: 'condition' } | { kind: 'deadline'; atMs: number };
 interface Progress {
   match?: Match;
   nextDueAtMs?: number;
+  unavailable?: boolean;
 }
 
-export function evaluateWait(condition: WaitCondition, readFacts: () => readonly WaitFact[], nowMs: number, seenThrough: number) {
+type AssignmentSequence = (kind: 'delivery' | 'acceptance', assignmentId: string, deliveryId?: string) =>
+  number | 'unavailable' | undefined;
+
+export function evaluateWait(condition: WaitCondition, readFacts: () => readonly WaitFact[], nowMs: number, seenThrough: number,
+  assignmentSequence?: AssignmentSequence) {
   const seen = new Set<string>();
   const requested = new Set<string>();
   let facts: readonly WaitFact[] | undefined;
@@ -22,6 +27,16 @@ export function evaluateWait(condition: WaitCondition, readFacts: () => readonly
     if (node.kind === 'deadline') {
       const atMs = node.atMs!;
       return nowMs >= atMs ? { match: { kind: 'deadline', atMs } } : { nextDueAtMs: atMs };
+    }
+    if (node.kind === 'delivery' || node.kind === 'acceptance') {
+      const assignmentId = node.assignmentId!;
+      requested.add(assignmentId);
+      const sequence = assignmentSequence?.(node.kind, assignmentId, node.deliveryId);
+      if (sequence === 'unavailable') return { unavailable: true };
+      if (sequence === undefined || sequence <= (node.afterCommitSequence ?? 0)) return {};
+      seenThrough = Math.max(seenThrough, sequence);
+      seen.add(assignmentId);
+      return { match: { kind: 'condition' } };
     }
     if (node.kind === 'quorum') {
       const sources = node.sources!;
@@ -42,6 +57,8 @@ export function evaluateWait(condition: WaitCondition, readFacts: () => readonly
     }
 
     const children = node.conditions!.map(evaluate);
+    if (node.kind === 'allOf' ? children.some(child => child.unavailable) : children.every(child => child.unavailable))
+      return { unavailable: true };
     const matches = children.flatMap(child => child.match ? [child.match] : []);
     const deadlines = matches.flatMap(match => match.kind === 'deadline' ? [match.atMs] : []);
     if (node.kind === 'allOf' && matches.length === children.length) {
@@ -56,8 +73,8 @@ export function evaluateWait(condition: WaitCondition, readFacts: () => readonly
     return upcoming.length ? { nextDueAtMs: Math.min(...upcoming) } : {};
   }
 
-  const { match, nextDueAtMs } = evaluate(condition);
-  const status: WaitRegistration['status'] = match?.kind === 'deadline' ? 'expired' : match ? 'satisfied' : 'pending';
+  const { match, nextDueAtMs, unavailable } = evaluate(condition);
+  const status: WaitRegistration['status'] = unavailable || match?.kind === 'deadline' ? 'expired' : match ? 'satisfied' : 'pending';
   return { match, progress: { status, seenThrough, seenSources: [...requested].filter(source => seen.has(source)),
     missingSources: [...requested].filter(source => !seen.has(source)), ...(nextDueAtMs !== undefined && { nextDueAtMs }) } };
 }

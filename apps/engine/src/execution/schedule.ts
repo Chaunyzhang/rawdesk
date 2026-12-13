@@ -16,7 +16,7 @@ import { scopeCarriesCredentials } from '@rawdesk/organization/world';
 import { scopedCredentialValue } from './peer-grants.js';
 import type { SourceRegistration } from '@rawdesk/contracts/collaboration';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
-import { recheckWait } from '@rawdesk/command-runtime/wait-commands';
+import { recheckWaits } from '@rawdesk/command-runtime/wait-commands';
 import type { Commit, WriterState } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { explicitProfile } from './account-config.js';
@@ -25,6 +25,7 @@ import { handOverOrphanedRounds, type ReleaseTreePort } from './hand-over.js';
 import { roleAgent } from './role-agent.js';
 import { broker, BrokerNotConnected } from './broker.js';
 import { waitServices } from './world-commands.js';
+import { pendingWaitScan } from './wait-scan.js';
 import type { LiveControl } from './round-control.js';
 import { pollSource, recoverWakeWork, registeredSources, scanSchedules, scheduledWakeWork, startTriggerPolling } from './triggers.js';
 import { finishWaitRounds, releaseWaitRounds } from './wait-boundary.js';
@@ -48,7 +49,8 @@ export function mailSchedule(deps: {
   const report = (error: unknown, source?: string) => {
     if (active()) fault(error, { segment: 'wake-scheduler', ...(source && { callId: source }) });
   };
-  const pendingWaits = db.prepare("SELECT id FROM current_rows WHERE domain='wakeups.wait' AND value_json->>'$.status'='pending'");
+  const scanWaits = pendingWaitScan(db);
+  const waits = waitServices(db, now);
   const change: Commit = (method, run, caller) => {
     const before = watermark(db);
     const result = commit(method, run, caller);
@@ -319,13 +321,12 @@ export function mailSchedule(deps: {
       },
       async scan(time, since) {
         lastPeerScan = time;
-        if (active()) change('wakeups.scan', tx => {
+        if (active()) scanWaits(time, pending => change('wakeups.scan', tx => {
           const id = randomUUID();
           scanSchedules(db, tx, time, since, id);
-          const waits = waitServices(db, () => time);
-          for (const row of pendingWaits.all()) recheckWait(tx, waits, String(row.id), id);
+          if (pending.size) recheckWaits(tx, { ...waits, now: () => time }, pending, id);
           finishWaitRounds(db, tx);
-        });
+        }));
         const draining = await releaseWaitRounds(db, change, { active, forget: deps.forget,
           release: (target, session) => read({ wait: { target, session } }) });
         const work = scheduledWakeWork(db, time);

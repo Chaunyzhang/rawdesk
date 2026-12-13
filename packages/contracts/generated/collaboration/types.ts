@@ -542,18 +542,29 @@ export type WaitParams = {
 
 /**
  * A deadline is an absolute UTC time in milliseconds. A quorum counts matching distinct
- * replies from the named sources.
+ * replies from the named sources. Delivery and acceptance refer to the latest current
+ * delivery of one visible assignment.
  */
 export type WaitCondition = {
-    atMs?:       number;
-    conditions?: [WaitCondition, ...WaitCondition[]];
-    count?:      number;
-    dedupeKey?:  string;
+    /**
+     * Match only a delivery or acceptance committed strictly later. For rework use the return
+     * receipt's commitSequence.
+     */
+    afterCommitSequence?: number;
+    assignmentId?:        string;
+    atMs?:                number;
+    conditions?:          [WaitCondition, ...WaitCondition[]];
+    count?:               number;
+    dedupeKey?:           string;
+    /**
+     * For acceptance, require this exact delivery.
+     */
+    deliveryId?: string;
     kind:        WaitConditionKind;
     sources?:    [string, ...string[]];
 }
 
-export type WaitConditionKind = "allOf" | "anyOf" | "quorum" | "deadline";
+export type WaitConditionKind = "allOf" | "anyOf" | "quorum" | "deadline" | "delivery" | "acceptance";
 
 /**
  * One JSON object on stdout. Neighboring pages may overlap. The event ID is stable within

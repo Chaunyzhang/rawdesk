@@ -1,5 +1,6 @@
 import type { PendingFile } from '../../shared/api/index.js';
-import { createContext, useContext } from 'react';
+import { impactUnavailable } from './worker-impact.js';
+import { createContext, useContext, useEffect, useState } from 'react';
 import type { WorkspaceRef } from '@rawdesk/contracts/base';
 import type { Page, SettingsSection } from './route.js';
 import type { BusinessTarget, CompanySection, DockPanel, EngineOp, RoleSection } from './ops.js';
@@ -70,6 +71,7 @@ export interface Actions {
   pickPath(): Promise<string | undefined>;
   /** 刷新可用组织模板列表（打开「新建组织…」弹窗时调用） */
   refreshTemplates(): void;
+  previewWorkerClose?(roleId: string, signal: AbortSignal): Promise<string>;
   /** 对引擎做一件管理类的事（岗位设置、设置、用量、架构），结果用提示条告诉老板 */
   engine(op: EngineOp): void;
 }
@@ -78,3 +80,18 @@ export const ActionsContext = createContext<Actions | null>(null);
 
 /** 没接引擎（静态画面）时是 undefined，按钮照样画、点了没反应 */
 export const useActions = () => useContext(ActionsContext) ?? undefined;
+
+export function useWorkerClosePreview(roleId: string | undefined) {
+  const preview = useActions()?.previewWorkerClose;
+  const [result, setResult] = useState<{ roleId: string; text: string }>();
+  useEffect(() => {
+    if (!roleId || !preview) return;
+    const controller = new AbortController();
+    setResult(undefined);
+    void preview(roleId, controller.signal).catch(() => impactUnavailable).then(text => {
+      if (!controller.signal.aborted) setResult({ roleId, text });
+    });
+    return () => controller.abort();
+  }, [preview, roleId]);
+  return !preview ? impactUnavailable : result && result.roleId === roleId ? result.text : '正在核对关联单据…';
+}

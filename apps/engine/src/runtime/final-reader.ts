@@ -19,7 +19,7 @@ import { occupancyStatus } from '../execution/wake.js';
 import { mcpServersRef } from '../execution/role-mcp.js';
 import { publicAccountRecovery } from '../execution/account-recovery.js';
 import { roundDeliveryRef } from '@rawdesk/conversations/delivery';
-import { assignmentRevision, workViews } from '@rawdesk/command-runtime/assignment-commands';
+import { assignmentRevision, dependencyReview, workViews } from '@rawdesk/command-runtime/assignment-commands';
 import { readApprovalCard } from '@rawdesk/command-runtime/managed-action';
 import type { AuthenticatedCaller, TransactionReader } from '@rawdesk/command-runtime/ports';
 import type { sessionCaller } from '@rawdesk/command-runtime/session-caller';
@@ -617,6 +617,27 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string; in
             const files = executionAttachments(db, world, query.caller, id);
             const last = view.lastDelivery;
             const latest = last && view.deliveries.find(entry => entry.delivery.deliveryId === last.deliveryId);
+            // The aggregate belongs to the participants of the original order.
+            // Do not leak child identities through a general assignment lookup.
+            if (assignment && canReadSource && visibility.workIsVisible(assignment) &&
+                visibility.canReadId(id) && visibility.mailIsVisible(assignment.origin.messageId) &&
+                (query.trustedOwner || (query.caller.principal === 'role' && session &&
+                  query.caller.subjectId === session.role.roleId &&
+                  [assignment.origin.role, view.state?.assignee ?? assignment.offeredTo].some(role =>
+                    isDeepStrictEqual(session.role, role))))) {
+              const parent = tx.readRow({ domain: 'assignments.parent', id })?.value;
+              if (typeof parent?.parentAssignmentId === 'string' && visibility.canReadId(parent.parentAssignmentId)) {
+                view.parentAssignmentId = parent.parentAssignmentId;
+                view.requireReview = parent.required === true;
+              }
+              const active = last?.review === 'pending' || last?.review === 'accepted';
+              const proof = dependencyReview(tx, id, active ? last.deliveryId : undefined);
+              if (proof) {
+                const { receipts, ...summary } = proof;
+                const visible = receipts?.filter(r => visibility.canReadId(r.assignmentId) && visibility.canReadId(r.deliveryId));
+                view.dependencyReview = { ...summary, ...(visible?.length && { receipts: visible }) };
+              }
+            }
             if (last && latest && !latest.remoteSource) {
               const receipt = row<{ assignmentId: string; deliveryId: string; attachments: ScopedArtifactRef[]; sourceReviews?: SourceReview[] }>(
                 'artifacts.deliveryReceipt', last.deliveryId);

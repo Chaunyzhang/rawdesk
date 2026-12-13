@@ -452,7 +452,11 @@
         "task": {"type": "string", "minLength": 1, "maxLength": 80, "description": "Short title. Names a temporary role created for it and heads the dispatch."},
         "prompt": {"type": "string", "minLength": 1, "description": "The task the recipient role receives."},
         "to": {"type": "string", "minLength": 1, "description": "An existing role ID in this world. Omit to create a temporary role."},
+        "toVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991, "description": "Optional current organization object version of the recipient specified by to."},
         "baseRoleId": {"type": "string", "minLength": 1, "description": "Optional base role ID for a created temporary role. Defaults to the initiator's defaultHelperRoleId."},
+        "parentAssignmentId": {"type": "string", "minLength": 1, "description": "Your local source assignment. Reuse its authorized directory unless workspace is explicit."},
+        "parentVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991, "description": "Optional observed version of parentAssignmentId."},
+        "requireReview": {"type": "boolean", "description": "Require this child's current acceptance before handing in the parent, including text-only hand-ins. Requires parentAssignmentId."},
         "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"}
       },
       "required": ["task", "prompt"],
@@ -468,6 +472,10 @@
         "assignmentId": {"type": "string", "minLength": 1},
         "conversationId": {"type": "string", "minLength": 1},
         "claimed": {"type": "boolean"},
+        "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"},
+        "workspaceSource": {"type": "string", "enum": ["explicit", "parent", "default"]},
+        "parentAssignmentId": {"type": "string", "minLength": 1},
+        "requireReview": {"type": "boolean"},
         "reasonCode": {"$ref": "#/definitions/RoleNotReadyReason"},
         "reason": {"type": "string", "minLength": 1},
         "retryAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
@@ -714,6 +722,7 @@
     "LastDelivery": {
       "type": "object", "additionalProperties": false,
       "properties": {
+        "assigneeMismatch": {"type": "boolean", "description": "A visible hand-in at the current revision came from a different role. Historical review is unchanged."},
         "deliveryId": {"type": "string", "minLength": 1},
         "assignmentVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
         "review": {"type": "string", "enum": ["pending", "accepted", "returned", "superseded"], "description": "Review of this exact delivery at the current assignment and ownership versions. Independent of claim status."},
@@ -732,11 +741,36 @@
       },
       "required": ["deliveryId", "assignmentVersion", "messageId"]
     },
+    "DependencyReview": {
+      "description": "Only explicitly required dependencies. Ready before hand-in. Verified when the same accepted revisions still back this hand-in. Independent of the review of this hand-in.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "status": {"type": "string", "enum": ["pending", "ready", "verified", "changed"]},
+        "required": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "accepted": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "receipts": {"type": "array", "items": {"$ref": "#/definitions/DependencyReceipt"}}
+      },
+      "required": ["status", "required", "accepted"]
+    },
+    "DependencyReceipt": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "assignmentId": {"type": "string", "minLength": 1},
+        "deliveryId": {"type": "string", "minLength": 1},
+        "acceptanceId": {"type": "string", "minLength": 1},
+        "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "stateVersion": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      },
+      "required": ["assignmentId", "deliveryId", "acceptanceId", "version", "stateVersion"]
+    },
     "AssignmentView": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "remoteOriginal": {"$ref": "#/definitions/RemoteAssignmentRef"},
+        "parentAssignmentId": {"type": "string", "minLength": 1},
+        "requireReview": {"type": "boolean"},
+        "dependencyReview": {"$ref": "#/definitions/DependencyReview"},
         "lastDelivery": {"$ref": "#/definitions/LastDelivery"},
         "lastRework": {"$ref": "#/definitions/LastRework"},
         "attachments": {"type": "array", "items": {"$ref": "#/definitions/ScopedArtifactRef"}},
@@ -793,7 +827,7 @@
       "required": ["assignmentId"]
     },
     "DeliverParams": {
-      "description": "The receiver loads the original return mailbox and registered artifact versions. Use reported for the author's commit, tests or PR. Older text-only deliveries are also readable. When assignments.state exists, deliveries from another role or after withdrawal fail with WRITE_CONFLICT at assignment.assignee.",
+      "description": "The receiver loads the original return mailbox and registered artifact versions. Use reported for the author's commit, tests or PR. Older text-only deliveries are also readable. Deliver as the current assignee or, before claim, the addressed role. Withdrawn and misaddressed submissions fail at assignment.assignee.",
       "type": "object",
       "additionalProperties": false,
       "properties": {

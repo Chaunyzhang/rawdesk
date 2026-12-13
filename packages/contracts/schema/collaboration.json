@@ -732,11 +732,14 @@
       "required": ["itemId", "messageId", "causeKind", "causeId"]
     },
     "WaitCondition": {
-      "description": "A deadline is an absolute UTC time in milliseconds. A quorum counts matching distinct replies from the named sources.",
+      "description": "A deadline is an absolute UTC time in milliseconds. A quorum counts matching distinct replies from the named sources. Delivery and acceptance refer to the latest current delivery of one visible assignment.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "kind": {"type": "string", "enum": ["allOf", "anyOf", "quorum", "deadline"]},
+        "kind": {"type": "string", "enum": ["allOf", "anyOf", "quorum", "deadline", "delivery", "acceptance"]},
+        "assignmentId": {"type": "string", "minLength": 1},
+        "deliveryId": {"type": "string", "minLength": 1, "description": "For acceptance, require this exact delivery."},
+        "afterCommitSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991, "description": "Match only a delivery or acceptance committed strictly later. For rework use the return receipt's commitSequence."},
         "conditions": {
           "type": "array",
           "items": {"$ref": "#/definitions/WaitCondition"},
@@ -759,14 +762,14 @@
             "kind": {"type": "string", "enum": ["allOf", "anyOf"]}
           },
           "required": ["conditions"],
-          "not": {"anyOf": [{"required": ["sources"]}, {"required": ["dedupeKey"]}, {"required": ["count"]}, {"required": ["atMs"]}]}
+          "not": {"anyOf": [{"required": ["sources"]}, {"required": ["dedupeKey"]}, {"required": ["count"]}, {"required": ["atMs"]}, {"required": ["assignmentId"]}, {"required": ["deliveryId"]}, {"required": ["afterCommitSequence"]}]}
         },
         {
           "properties": {
             "kind": {"type": "string", "enum": ["quorum"]}
           },
           "required": ["sources", "dedupeKey", "count"],
-          "not": {"anyOf": [{"required": ["conditions"]}, {"required": ["atMs"]}]}
+          "not": {"anyOf": [{"required": ["conditions"]}, {"required": ["atMs"]}, {"required": ["assignmentId"]}, {"required": ["deliveryId"]}, {"required": ["afterCommitSequence"]}]}
         },
         {
           "properties": {
@@ -778,7 +781,24 @@
               {"required": ["conditions"]},
               {"required": ["sources"]},
               {"required": ["dedupeKey"]},
-              {"required": ["count"]}
+              {"required": ["count"]},
+              {"required": ["assignmentId"]},
+              {"required": ["deliveryId"]},
+              {"required": ["afterCommitSequence"]}
+            ]
+          }
+        },
+        {
+          "properties": {"kind": {"enum": ["delivery", "acceptance"]}},
+          "required": ["assignmentId"],
+          "not": {
+            "anyOf": [
+              {"required": ["conditions"]},
+              {"required": ["sources"]},
+              {"required": ["dedupeKey"]},
+              {"required": ["count"]},
+              {"required": ["atMs"]},
+              {"properties": {"kind": {"const": "delivery"}}, "required": ["deliveryId"]}
             ]
           }
         }

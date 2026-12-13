@@ -497,8 +497,11 @@ it('returns WRITE_CONFLICT via MCP on local assignments_deliver reusing messageI
     });
     expect(watermark(f.db)).toBe(seqAfterFirst);
 
-    const view = await f.callMcp(pmSecret, 'assignments_read', {
-      target: f.pm, params: { assignmentId },
+    const read = { target: f.pm, params: { assignmentId } };
+    const summary = await f.callMcp(pmSecret, 'assignments_read', read);
+    expect(summary).toMatchObject({ view: 'summary', deliveries: [{ message: { messageId: 'deliv-msg-1' } }] });
+    const view = await f.callMcp(pmSecret, 'tools_call', {
+      name: 'assignments_read', ...read, fullResult: true,
     }) as AssignmentView;
     expect(view.deliveries.map(d => d.delivery.mail.messageId)).toEqual(['deliv-msg-1']);
     const conv = await f.callMcp(pmSecret, 'conversation_read', {

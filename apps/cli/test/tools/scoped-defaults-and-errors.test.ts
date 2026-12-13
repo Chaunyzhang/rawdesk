@@ -144,7 +144,8 @@ it('discovers role commands and plugins through authenticated CLI without loadin
   const instance = { deviceId: 'dev-1', instanceId: 'inst-1' };
   const env = { RAWDESK_SESSION_TOKEN: 'tok', RAWDESK_INSTANCE_ID: instance.instanceId,
     RAWDESK_ROLE: JSON.stringify({ ...instance, worldId: 'w', roleId: 'raw' }) };
-  const plugin = { name: 'create', pluginId: 'templates', mcpName: 'templates_create', description: 'create template', inputSchema: { type: 'object' } };
+  const plugin = { name: 'create', pluginId: 'templates', mcpName: 'templates_create', description: 'create template',
+    inputSchema: { type: 'object', properties: { templateId: { type: 'string' } }, required: ['templateId'] } };
   const call = vi.fn(async (_cmd: WireCommandEnvelope) => ({ tools: [plugin] }));
   const run = (...args: string[]) => runToolCli(async () => ({ instance, call }), ['tools', ...args], env);
   const out = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
@@ -161,7 +162,18 @@ it('discovers role commands and plugins through authenticated CLI without loadin
     expect(JSON.stringify(result)).not.toContain('inputSchema');
     expect(await run('describe', 'assignments_delegate')).toMatchObject({ command: 'rawdesk assignments delegate',
       defaultTarget: 'role', inputSchema: { properties: { params: { type: 'object' } } } });
-    expect(await run('describe', 'templates_create')).toMatchObject({ command: 'rawdesk tools call', inputSchema: plugin.inputSchema });
+    const template = await run('describe', 'templates_create') as { exampleArgs: string[] };
+    expect(template).toMatchObject({ command: 'rawdesk tools call', inputSchema: plugin.inputSchema,
+      params: { pluginId: 'templates', name: 'create', input: { templateId: '<templateId>' } } });
+    const claim = await run('describe', 'assignments_claim') as { exampleArgs: string[] };
+    const send = vi.fn(async (_cmd: WireCommandEnvelope) => ({}));
+    for (const args of [template.exampleArgs, claim.exampleArgs]) {
+      await runToolCli(async () => ({ instance, call: send }), args, env);
+    }
+    expect(send.mock.calls.map(([wire]) => wire)).toMatchObject([
+      { method: 'tools.call', params: { pluginId: 'templates', name: 'create', input: { templateId: '<templateId>' } } },
+      { method: 'assignments.claim', expectedVersion: 1, params: { assignmentId: '<assignmentId>' } },
+    ]);
     expect(JSON.stringify(await run('describe', 'occupancy_select_agent'))).not.toContain('"permissionMode"');
     await expect(run('describe', 'missing')).rejects.toMatchObject({ error: { code: 'NOT_FOUND' } });
     for (const [cmd] of call.mock.calls) expect(cmd).toMatchObject({ method: 'tools.list', params: {}, target: instance });

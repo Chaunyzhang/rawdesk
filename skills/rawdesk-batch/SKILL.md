@@ -1,13 +1,13 @@
 ---
 name: rawdesk-batch
-description: 仅在编写 RawDesk CLI 批量操作脚本时使用。当前上下文已有同版说明可直接复用。按会话清单定位，Codex 可读 "$RAWDESK_BATCH_SKILL"，勿猜用户目录。
+description: 仅用于编写 RawDesk CLI 批量操作脚本。原生 MCP 操作无需读取。按会话清单定位，Codex 用 test -f "$RAWDESK_BATCH_SKILL" && cat "$RAWDESK_BATCH_SKILL"，缺失时勿猜路径。
 ---
 
 # RawDesk 批量操作
 
-单次调用优先用原生工具。未预载时用 `tools_search` 查名，`tools_describe` 查参数，`tools_call` 执行。要取完整结果可传 `{"name":"assignments_read","params":{"assignmentId":"原单ID"},"fullResult":true}`。
+原生工具可直接处理派单、模板和附件登记。`tools_describe` 返回的 `tools_call` 示例填入实际值即可调用。
 
-派单后等来信，勿轮询或重派。领取后返工不重领。验收看本单 lastDelivery.review，claimed 只说明归属。核验附件用 artifacts_read 的 params.mode="path" 一次取校验和只读副本，整份须 scope=file 且 matchesChunk、matchesAsset 均为 true。
+派单后等来信，勿轮询或重派。lastDelivery.review 只代表本单验收，关联凭据看 dependencyReview。
 
 批量脚本先用 `rawdesk tools search assignments` 和 `rawdesk tools describe assignments_read` 核对命令。内建按 command 传 `--params '<JSON>'`，按需加 `--target`、`--expected-version`。插件用 `rawdesk tools call --params '<JSON>'` 填 params.input。找不到 rawdesk 改用 `"$RAWDESK_CLI"`，无法连接时用原生 tools_call。
 

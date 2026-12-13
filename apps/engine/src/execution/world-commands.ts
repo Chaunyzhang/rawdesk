@@ -22,8 +22,13 @@ import { keepAwakeHandlers, keepAwakeSupported } from './keep-awake.js';
 import { triggerHandlers } from './triggers.js';
 
 export function waitServices(db: DatabaseSync, now = Date.now): WaitServices {
+  const sequence = db.prepare('SELECT commit_sequence FROM current_rows WHERE domain=? AND id=?');
   return {
     now,
+    rowSequence(domain, id) {
+      const row = sequence.get(domain, id);
+      return row && Number(row.commit_sequence);
+    },
     canReadMailSource: (...args) => canReadEvidence(db, ...args),
     *readRows(domain) {
       for (const row of db.prepare('SELECT value_json, commit_sequence FROM current_rows WHERE domain=?').iterate(domain)) {

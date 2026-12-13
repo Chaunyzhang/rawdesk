@@ -3,6 +3,7 @@ import { getValidator as baseValidator } from '@rawdesk/contracts/base/validate'
 import { createValidators } from '@rawdesk/contracts/validation';
 import { isWorkspaceTool, localFailure, targetDefaultKind, type TargetDefault } from './local.js';
 export type { TargetDefault };
+export { toolInputExample } from './tool-example.js';
 
 type Get = (ref: string) => ReturnType<typeof baseValidator>;
 type Schema = Parameters<typeof createValidators>[1][number];
@@ -291,7 +292,7 @@ export function createDiscoveryTools(): readonly DiscoveryToolDef[] {
     ),
     makeDiscoveryTool(
       'tools_describe',
-      '按名查参数，已查过的复用。',
+      '按名查参数和 tools_call 示例。',
       {
         type: 'object',
         additionalProperties: false,
@@ -377,11 +378,12 @@ export function toolDescription(method: string, fallback: string) {
 
 const descriptions: Record<string, string> = {
   'agents.bindings': '查当前任命用 params.view="agents"，省略 scope。provenance 表示继承或显式任命。指定范围时顶层是该范围配置，有 effective 则按它判断实际绑定。改任用同范围的版本。',
-  'assignments.delegate': '派单，交货来信唤醒。params 示例 {"task":"核算","prompt":"核对总数并交回依据"}。' +
-    'to 填已有岗位 roleId，由对方领单。省略则按 baseRoleId（默认 defaultHelperRoleId）新建临时岗并代领。工作目录相对授权根。未派单先报错，已收单查回执 reasonCode、reason、retryAtMs，勿重派。',
+  'assignments.delegate': '派单，交货来信唤醒。to 填岗位 roleId，省略则按 baseRoleId（默认 defaultHelperRoleId）建临时岗并代领。' +
+    '子单用 parentAssignmentId 继承原单目录，parentVersion 可锁版本，须先验子单加 requireReview:true。已收单看 reasonCode、reason、retryAtMs，勿重派。',
   'assignments.claim': '领单用 params.assignmentId 和 expectedVersion（取 assignments_read 的 version）。单号取派单信 causeId。已领取或返工不重领。',
   'assignments.putTodo': '维护待办。派单岗验收用 assignments_read 查原单最新交付，传 expectedVersion=0，params 示例 {"assignmentId":"原单ID","todoId":"accept:交付ID","title":"验收","status":"accepted","acceptance":"验收依据"}。按 deliveryId 核对原单 todos，claimed 仅表示归属。',
-  'assignments.read': '本地读单用 params.assignmentId（来信 causeId），可省 target。lastDelivery.review 表本单验收，sourceReviews 为随附件交回的子单验收凭据，所有附件下标从 0 起。交货来信唤醒。',
+  'assignments.read': '本地读单用 params.assignmentId（来信 causeId），可省 target。lastDelivery.review 仅表本单验收，dependencyReview 为关联凭据，sourceReviews 为附件来源凭据，附件下标从 0 起。交货来信唤醒。',
+  'wakeups.wait': '登记后结束本轮。condition 填 assignmentId 和 kind（delivery 等交付，acceptance 等验收，可指定 deliveryId）。可选 afterCommitSequence，等返工填退回回执的 commitSequence。',
   'assignments.returnForRework': '原单退回，传 assignmentId 和 body。省略 messageId 自动生成新信，不复用来信号。',
   'artifacts.register': '登记文件用 params.assignmentId 和 executionFile（location 和 SHA256 digest）。位置相对已登记的根且须在任务目录内。将返回的完整引用填入 assignments_deliver 的 attachments，artifacts 留给工作树版本。',
   'artifacts.read': '读附件用 params.asset 传 assignments_read 的完整 attachments[i]，加 params.mode="path" 可同时取校验和只读副本。整份看 verification.matchesAsset，range 仅本段。独立复算直接读 readOnlyCopy.path，勿手抄 Base64。offset、length 分段，fullResult=true 取原始字节。工作树用 params.ref。',
@@ -411,7 +413,7 @@ const descriptions: Record<string, string> = {
     'target 填岗位地址，expectedVersion 填 bindingVersion，params 填 agent、scope、occupancyGeneration 和可选的 model、reasoningEffort。' +
     '在岗只换同一登录同一执行机上的模型或思考力度时，不传 carryContext，直接沿用原会话生效；在岗换 Agent 或跨账号/跨执行机交接须传布尔值 carryContext：true（带前任原文材料交接）或 false（先请原 Agent 在原会话写交接摘要，只把摘要交给新 Agent）。' +
     'carryContext 为 false 时立即返回 actionId 即交接号，用 occupancy.status 带 params.handoffId 查进度和结果；写不成时会给出原因（不会自动改走带原文或清空），可改传 carryContext: true，或换完后另调 occupancy_reset 清空上下文。',
-  'occupancy.close': '收回你派出的临时岗：它交了货、不再需要时调用。target 填它的岗位地址（assignments_delegate 回执里的 result.worker，或 organization_spawn_worker 回执里的 result.role），' +
+  'occupancy.close': '收回临时岗前用 assignments_list 核对在途单和待验交付。target 填它的岗位地址（assignments_delegate 回执里的 result.worker，或 organization_spawn_worker 回执里的 result.role），' +
     'params 填 {}，不用填 expectedVersion，引擎按它现在的状态收回。收回后它退出所在的群，再给它发信会被退回；对话和做过的事都留档。' +
     '结束常驻岗位当前的工位才用 params {"kind":"placement","occupancyGeneration":当前代数}，并填 expectedVersion。',
   'organization.archive': '归档组织（org）、节点（node）或岗位（role），历史保留。归档组织或节点会同时归档全部下级节点和岗位。target 用当前世界的地址，params 示例 {"subject":{"kind":"role","id":"岗位ID"}}，' +
@@ -478,6 +480,11 @@ function roleInput(method: string, branch: Schema, get: Get, file: string): { sc
           option.properties!.kind.enum.some((kind: string) => kind === 'answer' || kind === 'opinion'));
       }
     : undefined);
+  // The short delegate description covers the same fields in the RAW upfront
+  // list. Remove duplicate prose only, leaving validation constraints intact.
+  if (method === 'assignments.delegate') {
+    for (const field of Object.values<Schema>(schema.properties!.params.properties)) delete field.description;
+  }
   if (method === 'assignments.returnForRework') {
     const params = schema.properties!.params;
     params.required = params.required.filter((key: string) => key !== 'messageId');

@@ -12,7 +12,7 @@ import type { RoleAddress, WorkspaceRef, WorldAddress } from '@rawdesk/contracts
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { createPluginHost } from '@rawdesk/extensions/host';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
-import { registerAccount } from '@rawdesk/occupancy/accounts';
+import { accountBindingChange, registerAccount } from '@rawdesk/occupancy/accounts';
 import { settleRound } from '@rawdesk/command-runtime/admit-round';
 import { companyLikeApplySteps, companyLikeIds } from '@rawdesk/organization/fixtures/company-like';
 import { BUILTIN_RAW_ROLE_ID, worldAddressFor } from '@rawdesk/organization/world';
@@ -93,7 +93,7 @@ function createPluginWorldEnv() {
 
   const writer = worldTransactions(db, world, checkSessionWrite);
   const pluginHost = createPluginHost({ preinstalledDir: preDir, userDir });
-  const runtime = worldPluginRuntime({ db, world, pluginHost });
+  const runtime = worldPluginRuntime({ db, world, pluginHost, instanceRoot: dir });
   const mail = mailHandlers(world, dir, undefined, runtime.callerPlugin, runtime.constraints);
   const rawHandlers = organizationHandlers(undefined, undefined, runtime.callerPlugin, runtime.constraints);
   const toolsCall = runtime.toolsCallHandler(async (cmd, caller) => execute(writer, cmd, caller, mail('organization.apply')));
@@ -130,6 +130,44 @@ function createPluginWorldEnv() {
 }
 
 describe('RAW prompt isolation, real template install/uninstall guard, relation omission, and repro-3 continuity', () => {
+  it('reports current template seat readiness without inheriting a login or starting work', async () => {
+    const env = createPluginWorldEnv();
+    await env.pluginHost.ready;
+    expect(execute(env.writer, env.createReq, env.owner, env.mail('organization.create')).status).toBe('applied');
+    await env.pluginHost.install(env.companyStaging);
+    const { orgId } = await env.callTool<{ orgId: string }>('org', 'templates.createOrganization', {
+      templateId: 'template-company', name: '公司',
+    });
+    const { nodeId } = await env.callTool<{ nodeId: string }>('node', 'templates.addNode', { orgId, kind: 'business', name: '业务' });
+    const scope = { scope: 'node' as const, worldId: env.world.worldId, scopeId: nodeId };
+    const add = () => env.callTool<{ roleId: string; readiness: unknown }>('lead', 'templates.addRole', { orgId, nodeId, kind: 'leader' });
+    const created = await add();
+    const role = { ...env.world, roleId: created.roleId };
+    expect(created.readiness).toMatchObject({
+      role, scope, workspace: env.office, ready: false, reasonCode: 'notConnected', agent: null, model: null,
+      bindingVersion: 0, occupancyGeneration: 0, hint: expect.stringContaining('勿重派'),
+    });
+    env.commit('appoint', tx => {
+      const reg = registerAccount(tx, { execution: env.instance, driverId: 'claude', authMode: 'subscription', configRef: 'primary' });
+      tx.apply(reg.changes);
+      tx.apply(accountBindingChange({ role, scope, version: 1, occupancyGeneration: 0, selection: { accountRef: reg.result.accountRef } }));
+    });
+    const before = watermark(env.db);
+    expect((await add()).readiness).toMatchObject({
+      ready: null, reasonCode: 'modelUnconfirmed', model: 'claude-sonnet-x', bindingVersion: 1,
+    });
+    writeFileSync(join(env.dir, 'agent-models.json'), JSON.stringify({ entries: { primary: {
+      driverId: 'claude', table: { state: 'listed', observedAtMs: 1, sourceRef: 'claude/1', models: [{ model: 'claude-sonnet-x', efforts: [] }] },
+    } } }));
+    const replay = await add();
+    expect(replay).toMatchObject({ roleId: role.roleId, readiness: {
+      role, scope, ready: true, agent: { driverId: 'claude', execution: env.instance }, model: 'claude-sonnet-x',
+    } });
+    expect(JSON.stringify(replay.readiness)).not.toMatch(/accountRef|configDir|executable|loginRef|permissionMode/);
+    expect(watermark(env.db)).toBe(before);
+    expect(env.txReader().readRow({ domain: 'occupancy.current', id: role.roleId })).toBeUndefined();
+  });
+
   it('omits relation responsibility from all role prompts while surfacing full edges in readRoster (organization_read)', async () => {
     const env = createPluginWorldEnv();
     expect(execute(env.writer, env.createReq, env.owner, env.rawHandlers['organization.create']).status).toBe('applied');

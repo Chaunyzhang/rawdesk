@@ -4,6 +4,7 @@ import type { InboxItem, SystemMessage } from '@rawdesk/contracts/owner';
 import type { BudgetSnapshot, OccupancyStatus } from '@rawdesk/contracts/round';
 import { adoptPreviews, agentLogin, desk, pickDirectory, reportFault, reportTiming, uploadPending, type PendingFile } from '../../shared/api/index.js';
 import type { PickedFolder } from './actions.js';
+import { impactUnavailable, workerClosePreview } from './worker-impact.js';
 import { InboxPages } from './inbox-pages.js';
 import { emptyManage, emptyPosition } from './initial-state.js';
 import type { AccountSettings, AgentSeat, AgentSource, ChatWorld, ManageData, OrgChartData, Sending, TemplateInfo, TemplatePluginItem, World } from './state.js';
@@ -444,6 +445,14 @@ export class RealDesk {
     this.company = mine;
     this.checkPlacements(mine);
     this.world.organization = { ...snapshot, worlds: [mine] };
+  }
+
+  async previewWorkerClose(roleId: string, signal: AbortSignal) {
+    const worker = this.world.workers.workers.find(w => w.worker.role.roleId === roleId && !w.worker.archived);
+    if (!worker || !this.company || !sameWorld(this.company.world, worker.worker.role)) return impactUnavailable;
+    const roles = this.company.roles;
+    return workerClosePreview(desk.work(), worker.worker.role, other =>
+      roles.find(r => sameRole(r.address, other))?.displayName ?? other.roleId.slice(0, 8), signal);
   }
 
   /** 停靠栏开着时读当前岗位最近一单：assignments.list 取最后一单，再 assignments.read 读接单、交货 */
@@ -2120,7 +2129,7 @@ export class RealDesk {
       }
       case 'org.addTemplateRole': {
         const roleName = op.name?.trim();
-        outcome = await this.command('organization', 'tools.call', company.world, {
+        const added = await this.command('organization', 'tools.call', company.world, {
           name: 'templates.addRole',
           input: {
             orgId: op.orgId,
@@ -2129,8 +2138,12 @@ export class RealDesk {
             ...(roleName ? { name: roleName } : {}),
           },
         });
-        if (outcome.ok) this.orgChartFingerprint = '';
-        done = `已添加岗位“${roleName || op.roleKindLabel || op.roleKind}”`;
+        outcome = added;
+        if (added.ok) this.orgChartFingerprint = '';
+        const status = added.ok && (added.value as { output?: { readiness?: { ready?: boolean | null; reasonCode?: string } } })?.output?.readiness;
+        done = `已添加岗位“${roleName || op.roleKindLabel || op.roleKind}”` +
+          (status && status.ready === true ? '，配置已就绪' : status && status.reasonCode === 'notConnected'
+            ? '，请在岗位设置里连接 Agent 后再派单' : '，派单前请核对岗位的 Agent、模型和工作目录');
         break;
       }
       case 'org.addRole': {

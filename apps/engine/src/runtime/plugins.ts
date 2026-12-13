@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { createWorldConstraintPort, orgSnapshotFromState } from '@rawdesk/command-runtime/constraint-port';
+import { checkHarnessCaller } from '@rawdesk/command-runtime/harness-ports';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import type { Receipt, WireCommandEnvelope, WorldAddress } from '@rawdesk/contracts/base';
 import type { OrganizationObject, OrganizationRelation, PluginSource } from '@rawdesk/contracts/organization';
@@ -13,6 +14,7 @@ import { occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { readOrg } from '@rawdesk/organization/org';
 import { organizationObject, type OrganizationReader } from '@rawdesk/organization/relations';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
+import { createdRoleReadiness } from '../execution/created-role-readiness.js';
 import { pluginErrorReceipt, toolCallFields } from './world-runtime.js';
 
 const ORG_SNAPSHOT_SQL = `
@@ -60,6 +62,7 @@ export function worldPluginRuntime(deps: {
   db: DatabaseSync;
   world: WorldAddress;
   pluginHost: PluginHostInstance;
+  instanceRoot?: string;
   diagnostics?: Diagnostics | undefined;
 }) {
   const { db, world, pluginHost, diagnostics } = deps;
@@ -104,6 +107,7 @@ export function worldPluginRuntime(deps: {
       let receipt: Receipt;
       try {
         const params = command.params as { pluginId?: string; name: string; input?: unknown };
+        const createdRoles = new Set<string>();
         const result = await pluginHost.callTool(params, {
           principal: caller.principal === 'role' ? 'role' : 'owner',
           subjectId: caller.subjectId,
@@ -126,7 +130,12 @@ export function worldPluginRuntime(deps: {
             };
             const receipt = await applyHandler(applyCommand, taggedCaller) as Receipt & { result?: unknown };
             if ('error' in receipt) throw receipt;
-            return receipt.result as ApplyReceipt;
+            const applied = receipt.result as ApplyReceipt;
+            for (const step of steps) if (step.op === 'role') {
+              const id = applied.keys[step.key];
+              if (id) createdRoles.add(id);
+            }
+            return applied;
           },
           async readOrganization(orgId) {
             const snapshot = readOrgSnapshot(db, dbReader, orgId);
@@ -137,7 +146,25 @@ export function worldPluginRuntime(deps: {
             return snapshot;
           },
         });
-        receipt = { commandId: command.commandId, status: 'applied', commitSequence: watermark(db), result };
+        // Only enrich a seat this call actually created. Keep the read on the
+        // host side of the plugin boundary and tolerate a post-commit read failure.
+        const commitSequence = watermark(db);
+        const roleId = result.output.roleId;
+        let output = result.output;
+        if (deps.instanceRoot && typeof roleId === 'string' && createdRoles.has(roleId) &&
+            !checkHarnessCaller({ protocolMajor: 1, commandId: command.commandId, method: 'agents.bindings',
+              target: world, params: { view: 'agents' } }, caller)) {
+          try {
+            const readiness = createdRoleReadiness({ ...dbReader, commitSequence, findReceipt: () => undefined },
+              { ...world, roleId }, deps.instanceRoot);
+            output = { ...output, readiness };
+          } catch (reason) {
+            diagnostics?.fault(reason, { method: 'tools.call', segment: 'tool.readiness' });
+            output = { ...output, readiness: { ready: null, reasonCode: 'unverified',
+              reason: '岗位已创建，就绪状态暂不可查。请核对 agents_bindings 和 agents_list，勿重复建岗或派单。' } };
+          }
+        }
+        receipt = { commandId: command.commandId, status: 'applied', commitSequence, result: { ...result, output } };
       } catch (reason) {
         receipt = pluginErrorReceipt(command.commandId, reason);
       }

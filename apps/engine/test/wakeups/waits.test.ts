@@ -6,7 +6,7 @@ import { expect, it, onTestFinished } from 'vitest';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { groupHandlers } from '@rawdesk/command-runtime/group-commands';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
-import { readWait, readWaitOccurrence, readyWaitOccurrence, recheckWait, waitHandlers, type WaitServices } from '@rawdesk/command-runtime/wait-commands';
+import { readWait, readWaitOccurrence, readyWaitOccurrence, recheckWait, recheckWaits, waitHandlers, type WaitServices } from '@rawdesk/command-runtime/wait-commands';
 import type { MessageAuthor, RoleAddress } from '@rawdesk/contracts/base';
 import type { WaitCondition } from '@rawdesk/contracts/collaboration';
 import { getValidator } from '@rawdesk/contracts/collaboration/validate';
@@ -15,6 +15,8 @@ import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { canReadMailSource, readBlindReply } from '@rawdesk/sqlite-store/group-read';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { waitOccurrenceId } from '@rawdesk/wakeups/occurrences';
+import { pendingWaitScan } from '../../src/execution/wait-scan.js';
+import { waitServices as writerWaitServices } from '../../src/execution/world-commands.js';
 import { attemptRef, put } from '../../src/execution/wake.js';
 import { business, ceo, world, editor, fixture, global, host, office, owner, studio } from '../support/world.js';
 
@@ -47,7 +49,7 @@ function outbox(db: DatabaseSync, kind: string) {
   return db.prepare('SELECT payload_json FROM outbox WHERE kind=?').all(kind).map(row => JSON.parse(String(row.payload_json)));
 }
 
-function setup() {
+function setup(indexed = false) {
   const f = fixture();
   onTestFinished(() => f.db.close());
   f.write(tx => {
@@ -55,7 +57,8 @@ function setup() {
     f.configure(tx, artist, business('a'), 'Illustrate', 1);
   });
   let now = 100;
-  const services = waitServices(f.db, () => now);
+  const services = (indexed ? writerWaitServices : waitServices)(f.db, () => now);
+  if (indexed) services.readRows = () => { throw Error('Typed assignment wait scanned an entire domain'); };
   const waits = waitHandlers(services);
   const groups = groupHandlers({ readBlindReply: (...args) => readBlindReply(f.db, ...args), trustedOwner: caller => caller === owner,
     now: () => now });
@@ -294,4 +297,124 @@ it('keeps wakeup pending across database reopen and waits for terminal and safe-
   expect(f.write(tx => readyWaitOccurrence(tx, id, () => false))).toBeUndefined();
   expect(f.write(tx => readyWaitOccurrence(tx, id, source => source.attemptId === round.attemptId)))
     .toMatchObject({ occurrenceId: id, status: 'pending' });
+});
+
+function workWaits() {
+  const f = setup(true);
+  f.start();
+  f.start(editor);
+  function offer(id: string) {
+    const receipt = f.offer(business('a'), id, studio);
+    if ('error' in receipt) throw receipt.error;
+    return (receipt.result as AssignmentView).assignment;
+  }
+  function deliver(assignmentId: string, messageId: string, version = 1) {
+    const receipt = f.work('assignments.deliver', messageId, { assignmentId, messageId, body: 'draft', artifacts: [] }, version);
+    if ('error' in receipt) throw receipt.error;
+    return { sequence: receipt.commitSequence, deliveryId: String(receipt.result.deliveryId) };
+  }
+  function review(method: 'assignments.returnForRework' | 'assignments.putTodo' | 'assignments.withdraw', commandId: string,
+    params: Record<string, unknown>) {
+    const receipt = execute(f.writer, { method, commandId, protocolMajor: 1, target: ceo, params,
+      ...(method === 'assignments.putTodo' && { expectedVersion: 0 }) }, roleCaller(ceo), f.assignments[method]);
+    if ('error' in receipt) throw receipt.error;
+    return receipt.commitSequence;
+  }
+  const register = (id: string, condition: WaitCondition) => f.register(id, condition, ceo, roleCaller(ceo), null);
+  return { ...f, register, offer, deliver, review };
+}
+
+it('waits strictly past the rework baseline and reconciles only the changed assignment or due deadline', () => {
+  const f = workWaits();
+  const a = f.offer('first').assignmentId, b = f.offer('second').assignmentId;
+  const draft = f.deliver(a, 'draft');
+  const first: WaitCondition = { kind: 'delivery', assignmentId: a, afterCommitSequence: draft.sequence };
+  expect(f.register('later', first)).toMatchObject({ result: { status: 'pending' } });
+  const baseline = f.review('assignments.returnForRework', 'redo', { assignmentId: a, messageId: 'redo', body: 'revise' });
+  expect(f.register('revision', { kind: 'anyOf', conditions: [{ ...first, afterCommitSequence: baseline }, deadline(110)] }))
+    .toMatchObject({ result: { status: 'pending', nextDueAtMs: 110 } });
+  expect(f.register('other', { kind: 'delivery', assignmentId: b })).toMatchObject({ result: { status: 'pending' } });
+  expect(f.register('timeout', deadline(105))).toMatchObject({ result: { status: 'pending' } });
+  const scan = pendingWaitScan(f.db);
+  function checked(time: number) {
+    const found: string[] = [];
+    f.setTime(time);
+    scan(time, ids => f.write(tx => {
+      for (const id of ids) {
+        found.push(id);
+        recheckWait(tx, f.services, id, 'check');
+      }
+    }));
+    return found.sort();
+  }
+  expect(checked(100)).toEqual(['later', 'other', 'revision', 'timeout']);
+  expect(checked(101)).toEqual([]);
+  expect(f.post(global, 'unrelated', office).status).toBe('received');
+  expect(checked(102)).toEqual([]);
+  f.deliver(b, 'other-delivery');
+  expect(() => scan(103, () => { throw Error('rollback'); })).toThrow('rollback');
+  expect(checked(103)).toEqual(['other']);
+  expect(f.read('other')).toMatchObject({ status: 'satisfied' });
+  expect(checked(105)).toEqual(['timeout']);
+  expect(f.read('revision')).toMatchObject({ status: 'pending' });
+  const next = f.deliver(a, 'revised', 3);
+  expect(checked(106)).toEqual(['later', 'revision']);
+  expect(f.read('revision')).toMatchObject({ status: 'satisfied', seenThrough: next.sequence });
+  expect(checked(110)).toEqual([]);
+  expect(outbox(f.db, 'wakeups.dispatch')).toHaveLength(4);
+});
+
+it('matches current acceptance before or after subscription, rejects a stale pin and ends on withdrawal', () => {
+  const f = workWaits();
+  const { assignmentId } = f.offer('child');
+  const { deliveryId, sequence } = f.deliver(assignmentId, 'filed');
+  const condition: WaitCondition = { kind: 'acceptance', assignmentId, deliveryId, afterCommitSequence: sequence };
+  expect(f.register('before', condition)).toMatchObject({ result: { status: 'pending' } });
+  const accepted = f.review('assignments.putTodo', 'accepted', { assignmentId, todoId: 'accept:' + deliveryId,
+    status: 'accepted', title: '核对', acceptance: '通过' });
+  expect(f.register('after', condition)).toMatchObject({ result: { status: 'satisfied' } });
+  pendingWaitScan(f.db)(101, ids => {
+    expect([...ids]).toEqual(['before']);
+    expect(f.recheck('before')).toMatchObject({ status: 'satisfied', seenThrough: accepted });
+  });
+  expect(f.register('newer', { kind: 'acceptance', assignmentId, afterCommitSequence: accepted }))
+    .toMatchObject({ result: { status: 'pending' } });
+  f.review('assignments.returnForRework', 'redo', { assignmentId, messageId: 'again', body: 'revise' });
+  expect(f.register('stale', condition)).toMatchObject({ status: 'failed' });
+  expect(f.register('unknown', { kind: 'anyOf', conditions: [{ kind: 'acceptance', assignmentId: 'missing' }, deadline(140)] }))
+    .toMatchObject({ status: 'failed', error: { code: 'ACCESS_DENIED' } });
+  expect(f.register('unreviewed', { kind: 'acceptance', assignmentId })).toMatchObject({ result: { status: 'pending' } });
+  f.review('assignments.withdraw', 'cancel', { assignmentId, stateVersion: 3, actionId: 'cancel', reason: 'Closed' });
+  expect(f.recheck('unreviewed')).toMatchObject({ status: 'expired' });
+  expect(f.recheck('newer')).toMatchObject({ status: 'expired' });
+  expect(outbox(f.db, 'wakeups.dispatch')).toHaveLength(2);
+});
+
+it('shares quorum reads within the same audience and checks committed blind replies without an ordinary mail', () => {
+  const f = setup();
+  f.openPanel(ceo);
+  f.start();
+  f.start(editor);
+  const condition = quorum([reviewer.roleId], 1);
+  f.register('one', condition);
+  f.register('two', condition);
+  f.register('other-role', condition, editor);
+  const scan = pendingWaitScan(f.db);
+  function run() {
+    let mailboxReads = 0;
+    scan(100, ids => f.write(tx => {
+      const read = tx.readRoleMailFacts!;
+      tx.readRoleMailFacts = (...args) => { mailboxReads++; return read(...args); };
+      recheckWaits(tx, f.services, ids, 'round');
+    }));
+    return mailboxReads;
+  }
+  expect(run()).toBe(2);
+  expect(run()).toBe(0);
+  expect(f.blind('opinion', reviewer).status).toBe('received');
+  expect(run()).toBe(2);
+  expect(f.read('one')?.status).toBe('satisfied');
+  expect(f.read('two')?.status).toBe('satisfied');
+  expect(f.read('other-role')?.status).toBe('pending');
+  expect(run()).toBe(0);
 });

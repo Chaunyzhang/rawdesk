@@ -1,7 +1,7 @@
 import { Archive, Ellipsis, Pause, Play, RotateCcw, Settings2, UserPlus, UserX } from 'lucide-react';
 import { useState, type MouseEvent } from 'react';
 import { anchorOf, Dialog, FormRow, IconButton, Input, Menu, Select, Text, useSubmit, type MenuAnchor, type MenuEntry } from '../shared/ui/index.js';
-import { useActions } from '../features/desk/index.js';
+import { closeEffect, useActions, useWorkerClosePreview } from '../features/desk/index.js';
 
 /** 菜单要知道的这个岗位的事 */
 export interface RoleMenuTarget {
@@ -22,7 +22,8 @@ export interface RoleMenuTarget {
 export function useRoleMenu(target: RoleMenuTarget, templates: { id: string; name: string }[]) {
   const act = useActions();
   const [at, setAt] = useState<MenuAnchor>();
-  const [dialog, setDialog] = useState<'spawn' | 'archive'>();
+  const [dialog, setDialog] = useState<'spawn' | 'archive' | 'close'>();
+  const impact = useWorkerClosePreview(dialog === 'close' ? target.id : undefined);
   const entries: MenuEntry[] = [
     {
       label: '岗位设置…',
@@ -37,7 +38,7 @@ export function useRoleMenu(target: RoleMenuTarget, templates: { id: string; nam
       : { label: '暂停派活', icon: Pause, onSelect: () => act?.engine({ kind: 'role.pause', roleId: target.id }) },
     { label: '重开会话', icon: RotateCcw, onSelect: () => act?.engine({ kind: 'role.reset', roleId: target.id }) },
     ...(target.worker
-      ? ['gap' as const, { label: '收回 Worker', icon: UserX, danger: true, onSelect: () => act?.engine({ kind: 'worker.close', roleId: target.id }) }]
+      ? ['gap' as const, { label: '收回 Worker…', icon: UserX, danger: true, onSelect: () => setDialog('close') }]
       : [
           { label: '派出临时 Worker…', icon: UserPlus, onSelect: () => setDialog('spawn') },
           'gap' as const,
@@ -57,6 +58,17 @@ export function useRoleMenu(target: RoleMenuTarget, templates: { id: string; nam
     <>
       {at && <Menu label={`${target.name}的菜单`} anchor={at} entries={entries} onClose={() => setAt(undefined)} />}
       {dialog === 'spawn' && <SpawnDialog target={target} templates={templates} onClose={() => setDialog(undefined)} />}
+      {dialog === 'close' && (
+        <Dialog
+          title={`收回 ${target.name}`}
+          confirm="收回"
+          onClose={() => setDialog(undefined)}
+          onConfirm={() => act?.engine({ kind: 'worker.close', roleId: target.id })}
+        >
+          <div role="status">{impact}</div>
+          <Text tone="secondary">{closeEffect}</Text>
+        </Dialog>
+      )}
       {dialog === 'archive' && (
         <Dialog
           title={`归档 ${target.name}`}

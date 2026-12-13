@@ -19,8 +19,13 @@ export interface StagedTreeSkills {
 // masks a stale shell setting on resume if this installation lacks the built-in.
 export function codexBatchSkillPath(roots: readonly string[] = [], paths: readonly string[] = []): string {
   for (const root of roots) {
-    const entry = join(root, 'rawdesk-batch', 'SKILL.md');
-    if (isAbsolute(root) && paths.includes(entry) && lstatSync(entry, { throwIfNoEntry: false })?.isFile()) return entry;
+    const directory = join(root, 'rawdesk-batch');
+    const entry = join(directory, 'SKILL.md');
+    if (!isAbsolute(root) || !paths.includes(entry)) continue;
+    // A replaced directory can redirect a regular SKILL.md outside this snapshot.
+    if (lstatSync(root, { throwIfNoEntry: false })?.isDirectory() &&
+        lstatSync(directory, { throwIfNoEntry: false })?.isDirectory() &&
+        lstatSync(entry, { throwIfNoEntry: false })?.isFile()) return entry;
   }
   return '';
 }

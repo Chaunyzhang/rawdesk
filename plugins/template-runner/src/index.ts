@@ -101,7 +101,7 @@ const TOOL_DEFINITIONS: ToolDef[] = [
   },
   {
     name: 'templates.addRole',
-    description: '【待产品定】按组织所用模板的岗位种类添加岗位（传入所在层 nodeId，或在允许直接放于组织下时省略），并自动连上下级和默认帮手。',
+    description: '按模板添加岗位及上下级和默认帮手链接。按需传 nodeId。建岗不会继承 Agent。派单前检查 output.readiness，缺失或为未知时先核对绑定和模型。',
     inputSchema: {
       type: 'object',
       additionalProperties: false,

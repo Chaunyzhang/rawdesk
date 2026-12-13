@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { BroadcastChannel } from 'node:worker_threads';
 import { readAssignment } from '@rawdesk/assignments/work';
 import { approvalIdFor } from '@rawdesk/approvals/decision';
-import { assertSelectableExecutionScope, workDirectory, workScope } from '@rawdesk/command-runtime/assignment-commands';
+import { assertSelectableExecutionScope, delegationParent, workDirectory, workScope } from '@rawdesk/command-runtime/assignment-commands';
 import { refreshManagedApproval } from '@rawdesk/command-runtime/managed-action';
 import { inboxFormReplies } from './form-command.js';
 import { inboxPermissionAnswers } from './permission-answer.js';
@@ -142,7 +142,7 @@ export function workCommands(deps: {
   }
 
   async function checkDispatchWorkspace(handler: CommandHandler, command: WireCommandEnvelope, caller: AuthenticatedCaller,
-    workspace: WorkspaceRef, check: NonNullable<typeof deps.checkWorkspace>): Promise<Receipt | undefined> {
+    workspace: WorkspaceRef | undefined, check: NonNullable<typeof deps.checkWorkspace>): Promise<Receipt | undefined> {
     const { commandId } = command;
     const invalid: FailedReceipt = { status: 'failed', commandId,
       ...localFailure('INVALID_ARGUMENT', commandId, 'params.workspace.relativePath'),
@@ -157,6 +157,10 @@ export function workCommands(deps: {
       if (!hasRole(tx, role)) return { status: 'failed', commandId, ...localFailure('INVALID_ARGUMENT', commandId, 'target.roleId') };
       try {
         const scope = workScope(tx, command.method === 'assignments.dispatch' ? command.params : {}, role);
+        if (command.method === 'assignments.delegate') {
+          const parent = delegationParent(tx, role, (command as WorkRequest<'assignments.delegate'>).params);
+          workspace ??= parent?.workspace;
+        }
         workDirectory(tx, assertSelectableExecutionScope(tx, scope), role, workspace);
       } catch (reason) {
         const problem = failure(reason, commandId);
@@ -167,6 +171,7 @@ export function workCommands(deps: {
       return invalid;
     } });
     if (!authorized) return prior;
+    if (!workspace || workspace.ownerDeviceId !== world.deviceId) return;
     try {
       const result = await check(workspace);
       if (result?.ok === true) return;
@@ -188,7 +193,8 @@ export function workCommands(deps: {
     const dispatching = command.method === 'assignments.dispatch' || command.method === 'assignments.delegate';
     if (dispatching && deps.checkWorkspace && !('dispatch' in command.params) && sameInstance(caller.source, world)) {
       const workspace = command.params.workspace as WorkspaceRef | undefined;
-      if (workspace?.ownerDeviceId === world.deviceId) {
+      if (workspace?.ownerDeviceId === world.deviceId ||
+          (command.method === 'assignments.delegate' && command.params.parentAssignmentId)) {
         const prior = await checkDispatchWorkspace(handler, command, caller, workspace, deps.checkWorkspace);
         if (prior) return 'result' in prior && prior.result
           ? { ...prior, result: dispatchReceipt(db, prior.result) } : prior;

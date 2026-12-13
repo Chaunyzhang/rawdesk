@@ -336,7 +336,19 @@ describe('Role upfront tool sets, all-tool discovery, and handoff capacity align
     const searchHits = (searchRes.payload.tools as Array<{ name: string; description: string }>).map(t => t.name);
     expect(searchHits).toEqual(expect.arrayContaining(['templates_list', 'templates_createOrganization']));
 
+    const listExample = (searchRes.payload.tools as Array<{ name: string; tools_call: Record<string, unknown> }>)
+      .find(hit => hit.name === 'templates_list')!.tools_call;
+    expect(listExample).toEqual({ name: 'templates_list', arguments: {} });
+    expect((await rawMcp.callTool('tools_call', listExample)).isError).toBe(false);
+    for (const [args, location] of [[{ params: {} }, '/params'], [{ target: env.world }, '/target'],
+      [{ arguments: { params: {} } }, 'params.input']] as const) {
+      const wrong = await rawMcp.callTool('tools_call', { name: 'templates_list', ...args });
+      expect(wrong).toMatchObject({ isError: true, payload: { error: { location }, tools_call: listExample } });
+    }
+
     const descRes = await rawMcp.callTool('tools_describe', { names: ['templates_createOrganization'] });
+    expect(descRes.payload.tools).toMatchObject([{ tools_call: { name: 'templates_createOrganization',
+      arguments: { templateId: '<templateId>', name: '<name>' } } }]);
     expect(descRes.isError).toBe(false);
     expect((descRes.payload.tools as Array<{ name: string; inputSchema: { required: string[] } }>)[0]!.inputSchema.required)
       .toEqual(['templateId', 'name']);

@@ -135,8 +135,8 @@ pub struct PeerDeliverParams {
 
 /// The receiver loads the original return mailbox and registered artifact versions. Use
 /// reported for the author's commit, tests or PR. Older text-only deliveries are also
-/// readable. When assignments.state exists, deliveries from another role or after withdrawal
-/// fail with WRITE_CONFLICT at assignment.assignee.
+/// readable. Deliver as the current assignee or, before claim, the addressed role. Withdrawn
+/// and misaddressed submissions fail at assignment.assignee.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeliverParams {
@@ -964,8 +964,21 @@ pub struct DelegateParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_role_id: Option<String>,
 
+    /// Your local source assignment. Reuse its authorized directory unless workspace is explicit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_assignment_id: Option<String>,
+
+    /// Optional observed version of parentAssignmentId.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_version: Option<i64>,
+
     /// The task the recipient role receives.
     pub prompt: String,
+
+    /// Require this child's current acceptance before handing in the parent, including text-only
+    /// hand-ins. Requires parentAssignmentId.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub require_review: Option<bool>,
 
     /// Short title. Names a temporary role created for it and heads the dispatch.
     pub task: String,
@@ -973,6 +986,10 @@ pub struct DelegateParams {
     /// An existing role ID in this world. Omit to create a temporary role.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
+
+    /// Optional current organization object version of the recipient specified by to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to_version: Option<i64>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceRef>,
@@ -992,15 +1009,27 @@ pub struct DelegateResult {
     pub display_name: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_assignment_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason_code: Option<RoleNotReadyReason>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub require_review: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_at_ms: Option<i64>,
 
     pub worker: RoleAddress,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace_source: Option<WorkspaceSource>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1026,6 +1055,16 @@ pub enum RoleNotReadyReason {
 
     #[serde(rename = "workspaceUnavailable")]
     WorkspaceUnavailable,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceSource {
+    Default,
+
+    Explicit,
+
+    Parent,
 }
 
 /// An omitted occupancyGeneration means the worker's current seat.
@@ -1132,6 +1171,9 @@ pub struct AssignmentView {
     pub deliveries: Vec<DeliveryView>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub dependency_review: Option<DependencyReview>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub graph: Option<TodoGraph>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1139,6 +1181,9 @@ pub struct AssignmentView {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_rework: Option<LastRework>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_assignment_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -1151,6 +1196,9 @@ pub struct AssignmentView {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_original: Option<RemoteAssignmentRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub require_review: Option<bool>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_at_ms: Option<i64>,
@@ -1484,6 +1532,46 @@ pub struct RemoteRoundRef {
     pub tree: TreeRef,
 }
 
+/// Only explicitly required dependencies. Ready before hand-in. Verified when the same
+/// accepted revisions still back this hand-in. Independent of the review of this hand-in.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DependencyReview {
+    pub accepted: i64,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipts: Option<Vec<DependencyReceipt>>,
+
+    pub required: i64,
+
+    pub status: DependencyReviewStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DependencyReceipt {
+    pub acceptance_id: String,
+
+    pub assignment_id: String,
+
+    pub delivery_id: String,
+
+    pub state_version: i64,
+
+    pub version: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DependencyReviewStatus {
+    Changed,
+
+    Pending,
+
+    Ready,
+
+    Verified,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TodoGraph {
@@ -1543,6 +1631,11 @@ pub struct DispatchParams {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LastDelivery {
+    /// A visible hand-in at the current revision came from a different role. Historical review
+    /// is unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assignee_mismatch: Option<bool>,
+
     pub assignment_version: i64,
 
     /// Zero-based positions in the assignment's readable attachments for this delivery only.
@@ -1631,14 +1724,14 @@ pub struct AssignmentState {
 
     pub assignment_id: String,
 
-    pub status: Status,
+    pub status: AssignmentStateStatus,
 
     pub version: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Status {
+pub enum AssignmentStateStatus {
     Claimed,
 
     Offered,

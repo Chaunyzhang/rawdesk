@@ -38,3 +38,27 @@ it('resolves missing names and plugins against one fresh inventory per descripti
   expect(tools.describeMany(names).notFound).toEqual(['plugin_check', 'missing', 'other']);
   expect(list).toHaveBeenCalledTimes(2);
 });
+
+it('shows examples on demand, without bulk-loading schemas or adding to the frozen upfront catalog', () => {
+  const { tools, list } = setup();
+  expect(tools.search('assignments_read', 5).tools[0]?.tools_call)
+    .toEqual({ name: 'assignments_read', params: { assignmentId: '<assignmentId>' } });
+  expect(tools.search('assignments_read assignments_claim', 5).tools.every(t => !t.tools_call)).toBe(true);
+  expect(tools.describe('assignments_claim')?.tools_call)
+    .toEqual({ name: 'assignments_claim', params: { assignmentId: '<assignmentId>' }, expectedVersion: 1 });
+  expect(tools.describe('artifacts_register')?.tools_call).toMatchObject({
+    params: { assignmentId: '<assignmentId>', executionFile: { digest: '0'.repeat(64) } },
+  });
+  expect(tools.toolsForRole().every(t => !('tools_call' in t))).toBe(true);
+  expect(list).not.toHaveBeenCalled();
+});
+
+it('never suggests an invalid plugin call, and uses the new schema after replacement', () => {
+  const { tools, plugin } = setup();
+  expect(tools.describe('plugin_check')?.tools_call).toEqual({ name: 'plugin_check', arguments: {} });
+  plugin.inputSchema = { ...plugin.inputSchema, ...{
+    required: ['key'], properties: { key: { type: 'string', pattern: '^fixed$' } },
+  } };
+  expect(tools.describe('plugin_check')).toMatchObject({ inputSchema: plugin.inputSchema });
+  expect(tools.describe('plugin_check')?.tools_call).toBeUndefined();
+});

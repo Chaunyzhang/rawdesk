@@ -54,7 +54,7 @@ const OTHER_TARGET_TOOLS = [
 ];
 
 const CURATED_DESCRIPTIONS = new Set([
-  'artifacts.read', 'assignments.returnForRework',
+  'artifacts.read', 'assignments.returnForRework', 'wakeups.wait',
   'agents.bindings', 'assignments.read', 'assignments.claim', 'assignments.putTodo', 'artifacts.register',
   'assignments.delegate', 'assignments.deliver', 'assignments.dispatch', 'conversation.send',
   'organization.spawnWorker', 'organization.create', 'organization.update', 'occupancy.replace',
@@ -195,6 +195,14 @@ it('factors repeated sub-schemas into local definitions while preserving validat
     const Ajv = createRequire(import.meta.resolve('@rawdesk/contracts/base'))('ajv');
     const ajv = new Ajv({ strict: false });
     for (const tool of allCatalogTools) expect(() => ajv.compile(tool.inputSchema), tool.name).not.toThrow();
+
+    // The examples are for tools_call, not tools/list or the underlying plugin wire envelope.
+    for (const tool of h.tools.describeMany(h.tools.tools.map(item => item.name)).tools) {
+      expect(tool.tools_call, tool.name).toBeDefined();
+      const { name, ...input } = tool.tools_call!;
+      expect(name).toBe(tool.name);
+      expect(ajv.compile(tool.inputSchema)(input), name).toBe(true);
+    }
 
     // Repeated structures inside a single tool move into top-level definitions with $ref links.
     const send = byName.get('conversation_send')!;

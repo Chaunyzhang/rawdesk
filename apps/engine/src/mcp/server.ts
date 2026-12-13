@@ -11,10 +11,11 @@ import { isWorkspaceTool, localFailure } from '@rawdesk/device-transport/local';
 import { BUILTIN_RAW_ROLE_ID, BUILTIN_RAW_UPFRONT_TOOLS, rawUpfrontTools, resolveRoleUpfrontTools } from '@rawdesk/organization/world';
 import { mcpToolCommand, mcpToolResult, requireClaimVersion } from '../runtime/operation-groups.js';
 import {
-  createDiscoveryTools, exactBuiltins, invalid, oneLineSummary, rankTools, sessionTool, toolsCallArguments, validateEnvelope,
+  createDiscoveryTools, exactBuiltins, invalid, oneLineSummary, rankTools, sessionTool, toolInputExample, toolsCallArguments, validateEnvelope,
   type DiscoveryToolDef, type MethodBranch, toolDescription,
 } from '@rawdesk/device-transport/tool-schema';
 import type { modelReads } from './model-reads.js';
+import { roleReferences } from './role-refs.js';
 import { artifactProof, contextView } from './context-view.js';
 import { authenticateSession, checkProxyRequest } from './identity.js';
 
@@ -64,6 +65,7 @@ export function createSessionTools(
   const baseTools: McpToolDefinition[] = [];
   const discoveryTools = createDiscoveryTools();
   const discoveryByName = new Map<string, DiscoveryToolDef>(discoveryTools.map(tool => [tool.name, tool]));
+  const references = roleReferences();
   const frozenSessionTools = new Map<string, McpToolDefinition[]>();
 
   for (const { operations, getValidator } of groups) {
@@ -82,7 +84,15 @@ export function createSessionTools(
       };
       if (method !== 'tools.list' && method !== 'tools.call') {
         baseTools.push({ name: item.mcp, description: toolDescription(method, item.operation.description),
-          get inputSchema() { return describe().inputSchema; } });
+          get inputSchema() {
+            const schema = describe().inputSchema;
+            if (method !== 'assignments.delegate') return schema;
+            const fields = schema.properties;
+            if (!object(fields) || !object(fields.params) || !object(fields.params.properties)) return schema;
+            const params = fields.params;
+            return { ...schema, properties: { ...fields, params: { ...params, properties: { ...fields.params.properties,
+              toRef: { type: 'string', description: '本次 organization_read 岗位短引用，替代 to' } } } } };
+          } });
         byName.set(item.mcp, method);
       }
       definitions.set(method, describe);
@@ -141,28 +151,42 @@ export function createSessionTools(
 
   function forgetSession(tokenDigest: string): boolean {
     reads?.forget(tokenDigest);
+    references.forget(tokenDigest);
     return frozenSessionTools.delete(tokenDigest);
   }
 
   const base = baseTools.map(tool => ({ tool, rawName: byName.get(tool.name) ?? tool.name }));
   const builtin = new Map(baseTools.map(tool => [tool.name, tool]));
+  function example(tool: McpToolDefinition): { tools_call?: ObjectValue & { name: string } } {
+    const input = toolInputExample(tool.inputSchema);
+    if (!input) return {};
+    const { name } = tool;
+    return { tools_call: byName.has(name) ? { name, ...input } : { name, arguments: input } };
+  }
+
   function search(query: string, limit: number) {
     const hits = exactBuiltins(query, builtin) ?? rankTools([...base, ...(pluginTools?.list() ?? []).map(item => ({
-      tool: { name: item.mcpName, description: item.description }, rawName: item.name,
+      tool: { name: item.mcpName, description: item.description, inputSchema: item.inputSchema }, rawName: item.name,
     }))], query).map(hit => hit.entry.tool);
-    return { totalMatches: hits.length, tools: hits.slice(0, limit).map(tool =>
-      ({ name: tool.name, description: oneLineSummary(tool.description) })) };
+    // Keep keyword results cheap. Show a ready call for an exact name or a
+    // parameterless plugin (notably templates_list) without expanding unrelated schemas.
+    const exact = query.trim().toLowerCase();
+    return { totalMatches: hits.length, tools: hits.slice(0, limit).map(tool => {
+      const show = tool.name.toLowerCase() === exact || (!byName.has(tool.name) &&
+        object(tool.inputSchema.properties) && !Object.keys(tool.inputSchema.properties).length);
+      return { name: tool.name, description: oneLineSummary(tool.description), ...(show && example(tool)) };
+    }) };
   }
 
   function describeMany(names: string[]) {
     let plugins: Map<string, McpToolDefinition> | undefined;
-    const tools: McpToolDefinition[] = [], notFound: string[] = [];
+    const tools: (McpToolDefinition & ReturnType<typeof example>)[] = [], notFound: string[] = [];
     for (const name of names) {
       // One snapshot per request. An install or removal is visible on the next
       // call, even if the current role's upfront list was frozen at startup.
       const found = builtin.get(name) ??
         (plugins ??= new Map(pluginMcpTools().map(tool => [tool.name, tool]))).get(name);
-      if (found) tools.push(found);
+      if (found) tools.push({ ...found, ...example(found) });
       else notFound.push(name);
     }
     return { tools, ...(notFound.length && { notFound }) };
@@ -193,6 +217,7 @@ export function createSessionTools(
       const entry = byMethod.get(command.method);
       if (!entry) throw localFailure('ACCESS_DENIED', command.commandId);
       requireClaimVersion(command, command.commandId);
+      command = references.resolve(command, session);
       entry.check(command);
       if (command.method === 'assignments.returnForRework' && command.params.messageId === undefined) {
         // Mirror the role's receipt key so retries rebuild the same wire command, even after token renewal.
@@ -217,7 +242,9 @@ export function createSessionTools(
       if (waitable && reads && (summarize || waitMs !== undefined))
         return reads.read(command, session, load, waitMs, isActiveSession, !summarize);
       const result = await load();
-      return summarize ? contextView(command, result, session.role) : result;
+      if (!summarize) return result;
+      const view = contextView(command, result, session.role);
+      return command.method === 'organization.read' ? references.present(view, session) : view;
     },
   };
 }
@@ -244,10 +271,13 @@ async function rpc(tools: ReturnType<typeof createSessionTools>, session: Sessio
     case 'tools/list': return reply({ tools: tools.listForSession(session) });
     case 'tools/call': {
       if (!object(params) || typeof params.name !== 'string') return rpcError(id, -32602, 'Missing tool name');
-      const replyCommandError = (reason: unknown) => {
+      const replyCommandError = (reason: unknown, pluginName?: string) => {
         if (object(reason) && object(reason.error) && baseValidator('#/definitions/CommandError')(reason.error)) {
           const error = reason.error as CommandError;
-          return reply({ isError: true, content: [{ type: 'text', text: JSON.stringify({ error, ...(typeof reason.hint === 'string' && { hint: reason.hint }) }) }] });
+          const correction = pluginName && error.code === 'INVALID_ARGUMENT' ? tools.describe(pluginName)?.tools_call : undefined;
+          return reply({ isError: true, content: [{ type: 'text', text: JSON.stringify({
+            error, ...(typeof reason.hint === 'string' && { hint: reason.hint }), ...(correction && { tools_call: correction }),
+          }) }] });
         }
         return rpcError(id, -32603, 'Internal error');
       };
@@ -280,10 +310,19 @@ async function rpc(tools: ReturnType<typeof createSessionTools>, session: Sessio
               })();
           const wire = command as WireCommandEnvelope;
           const result = await tools.call(mcpToolCommand(wire), session, verifyWorkspace, !fullResult, waitMs);
-          const hint = object(result) && object(result.error) && result.error.code === 'INVALID_ARGUMENT' &&
-              typeof result.error.location === 'string' && result.error.location.includes('executionScope')
+          const location = object(result) && object(result.error) && (result.error.code === 'INVALID_ARGUMENT' || result.error.code === 'WRITE_CONFLICT') &&
+              typeof result.error.location === 'string' ? result.error.location : undefined;
+          const hint = location === 'assignment.assignee' ? '交付人和本单经办岗不符。核对原单、领取或正式转交记录，勿代交。'
+            : location === 'assignment.requiredReviews' ? '指定子单验收缺失或已换版。查本单 dependencyReview，先补齐依据，已交的旧版须退回重交。'
+            : location === 'assignment.alreadyDelivered' ? '已有交付，不能补加先验要求。需要变更时先退回原单。'
+            : location === 'params.toVersion' ? '目标岗位已变化，请重新查看 organization_read。'
+            : location === 'params.parentAssignmentId' ? '核对你经办的本地原单号。勿用当前消息号或其他岗位的单号。'
+            : location?.includes('executionScope')
             ? '普通节点用世界范围。只有承载预算或凭据的节点才能作为 node 执行范围。' : undefined;
-          const content = [{ type: 'text', text: JSON.stringify(hint ? { ...result as object, hint } : result) }];
+          const correction = pluginTool && viaDiscovery && location?.startsWith('params.input')
+            ? tools.describe(toolName)?.tools_call : undefined;
+          const content = [{ type: 'text', text: JSON.stringify(hint || correction
+            ? { ...result as object, ...(hint && { hint }), ...(correction && { tools_call: correction }) } : result) }];
           // Keep the raw chunk intact for clients that decode it. The model still
           // gets evidence from the same authorized bytes, without copying Base64.
           const proof = fullResult && wire.method === 'artifacts.read' ? artifactProof(result) : undefined;
@@ -291,7 +330,7 @@ async function rpc(tools: ReturnType<typeof createSessionTools>, session: Sessio
           return reply({ content, isError: (proof && 'status' in proof && proof.status === 'failed') ||
             (object(result) && (result.status === 'failed' || result.status === 'needsReconciliation')) });
         } catch (reason) {
-          return replyCommandError(reason);
+          return replyCommandError(reason, pluginTool && viaDiscovery ? toolName : undefined);
         }
       };
 
