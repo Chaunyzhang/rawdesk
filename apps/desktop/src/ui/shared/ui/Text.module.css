@@ -100,6 +100,10 @@
   color: var(--color-accent-strong);
 }
 
+.tone-success {
+  color: var(--color-status-success);
+}
+
 .tone-warning {
   color: var(--color-status-warning);
 }

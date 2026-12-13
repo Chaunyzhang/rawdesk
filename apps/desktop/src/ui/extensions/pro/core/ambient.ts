@@ -70,8 +70,9 @@ export function paintAmbient(ctx: CanvasRenderingContext2D, clip: Rect, now: num
     const y = (b.y + b.ay * Math.cos((t / b.py) * Math.PI * 2 + b.ph * 0.7)) * h;
     const r = b.r * span * (1 + 0.08 * Math.sin((t / (b.px + b.py)) * Math.PI * 2 + b.ph));
     const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-    const [r0, g0, b0, a0 = 1] = (read(b.v).match(/[\d.]+/g) ?? []).map(Number);
-    const at = (k: number) => `rgb(${r0} ${g0} ${b0} / ${a0 * k})`;
+    // 同一个 token 按比例变淡：和透明色混（alpha 乘 k，颜色不变），不拆数字再拼颜色
+    const color = read(b.v);
+    const at = (k: number) => `color-mix(in srgb, ${color} ${k * 100}%, transparent)`;
     // 同一个明暗往外淡到 0
     g.addColorStop(0, at(1));
     g.addColorStop(0.5, at(0.4));

@@ -157,9 +157,15 @@ def main(argv: list[str] | None = None) -> int:
             d.update({"file": str(fp), "norm": norm, "marker": marker})
             items.append(d)
 
+    # 基础版和每套 extensions/<名字> 各查各的：两套界面都留、各有一套部件是定下的（老板 2026-12-11
+    # 「还是Pro是Pro，基础是基础」），同名不算重复；同一套里重名照样报。
+    def scope(file: str) -> str:
+        m = re.search(r"(?:^|/)extensions/([^/]+)/", file.replace("\\", "/"))
+        return f"{m.group(1)}/" if m else ""
+
     groups: dict[str, list[dict]] = defaultdict(list)
     for it in items:
-        groups[it["norm"]].append(it)
+        groups[scope(it["file"]) + it["norm"]].append(it)
     dup_groups = {k: v for k, v in groups.items()
                   if len({(x["file"], x["name"]) for x in v}) > 1}
     markers = [it for it in items if it["marker"]]

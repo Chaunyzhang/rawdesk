@@ -1,6 +1,6 @@
 import { ArrowUpRight, Bot, Brain, ChevronRight, CircleAlert, FileText, FilePen, FilePlus, Search, SquareTerminal, Send, Timer, Wrench, type LucideIcon } from 'lucide-react';
 import { useState } from 'react';
-import { Button, Icon, Markdown, Surface, Text } from '../shared/ui/index.js';
+import { Button, Icon, Markdown, Nested, NestedSpeech, RowButton, RowChevron, Surface, Text } from '../shared/ui/index.js';
 import { blockedWork, useActions, workSummary, type FileChangeView, type SubagentRecord, type WorkKind, type WorkView } from '../features/desk/index.js';
 import styles from './WorkStrip.module.css';
 
@@ -75,28 +75,28 @@ function Item({ w }: { w: WorkView }) {
   const to = w.roleId;
   if (to && !w.original)
     return (
-      <button type="button" className={`${styles['item']} ${styles['link']}`} data-ui-item="" title="打开对话" onClick={() => act?.open(to)}>
+      <RowButton className={styles['item']} data-ui-item="" title="打开对话" onClick={() => act?.open(to)}>
         {line}
         <Icon icon={ArrowUpRight} />
-      </button>
+      </RowButton>
     );
   // 思考那一件给了内容：点开原地看（照 Claude 桌面端的 Thought for 8s），和子代理记录一样排
   if (w.thought || w.original)
     return (
       <>
-        <button type="button" className={`${styles['item']} ${styles['link']}`} data-ui-item="" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <RowButton className={styles['item']} data-ui-item="" aria-expanded={open} onClick={() => setOpen(!open)}>
           {line}
-          <span className={styles['chev']}>
+          <RowChevron>
             <Icon icon={ChevronRight} />
-          </span>
-        </button>
+          </RowChevron>
+        </RowButton>
         {open && (
-          <div className={styles['record']}>
-            <div className={styles['said']}>
+          <Nested>
+            <NestedSpeech>
               {to && <Button variant="ghost" size="sm" icon={ArrowUpRight} onClick={() => act?.open(to)}>打开对话</Button>}
               <Markdown>{w.original ?? w.thought ?? ''}</Markdown>
-            </div>
-          </div>
+            </NestedSpeech>
+          </Nested>
         )}
       </>
     );
@@ -108,12 +108,12 @@ function Item({ w }: { w: WorkView }) {
     );
   return (
     <>
-      <button type="button" className={`${styles['item']} ${styles['link']}`} data-ui-item="" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <RowButton className={styles['item']} data-ui-item="" aria-expanded={open} onClick={() => setOpen(!open)}>
         {line}
-        <span className={styles['chev']}>
+        <RowChevron>
           <Icon icon={ChevronRight} />
-        </span>
-      </button>
+        </RowChevron>
+      </RowButton>
       {open && <Record record={w.record} />}
     </>
   );
@@ -122,14 +122,14 @@ function Item({ w }: { w: WorkView }) {
 /** 子代理的只读记录：先是派它时交代的任务，然后按先后是它做的事（一行一件）和说的话（照正文排版） */
 function Record({ record }: { record: SubagentRecord }) {
   return (
-    <div className={styles['record']}>
+    <Nested>
       {record.prompt && <Prompt text={record.prompt} />}
       {record.steps.length === 0 && <Text role="caption" tone="tertiary">还没有记录</Text>}
       {record.steps.map((s) =>
         s.kind === 'speech' ? (
-          <div key={s.id} className={styles['said']}>
+          <NestedSpeech key={s.id}>
             <Markdown>{s.text}</Markdown>
-          </div>
+          </NestedSpeech>
         ) : (
           <div key={s.id} className={styles['item']}>
             {s.failed ? <Icon icon={CircleAlert} tone="danger" /> : <Icon icon={icons[s.kind]} />}
@@ -137,7 +137,7 @@ function Record({ record }: { record: SubagentRecord }) {
           </div>
         ),
       )}
-    </div>
+    </Nested>
   );
 }
 
@@ -182,8 +182,8 @@ export function FileChanges({ files }: { files: FileChangeView[] }) {
           </span>
           <span className={styles['grow']} />
           {f.created && <Text role="caption" tone="tertiary">新建</Text>}
-          {!!f.added && <span className={styles['added']}>+{f.added}</span>}
-          {!!f.removed && <span className={styles['removed']}>−{f.removed}</span>}
+          {!!f.added && <Text role="caption" tone="success" numeric>+{f.added}</Text>}
+          {!!f.removed && <Text role="caption" tone="danger" numeric>−{f.removed}</Text>}
         </div>
       ))}
     </Surface>

@@ -1,0 +1,27 @@
+.row {
+  box-sizing: border-box;
+  width: calc(100% + var(--space-2) * 2);
+  margin: 0 0 0 calc(var(--space-2) * -1);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-row);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--motion-state) var(--motion-easing);
+}
+
+.row:hover {
+  background: var(--color-state-hover);
+}
+
+.chev {
+  display: inline-flex;
+  transition: transform var(--motion-state) var(--motion-easing);
+}
+
+.row[aria-expanded='true'] .chev {
+  transform: rotate(90deg);
+}

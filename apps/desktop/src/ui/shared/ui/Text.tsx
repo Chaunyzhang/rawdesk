@@ -2,7 +2,7 @@ import type { ElementType, ReactNode } from 'react';
 import styles from './Text.module.css';
 
 export type TextRole = 'caption' | 'secondary' | 'body' | 'item' | 'reading' | 'heading' | 'title' | 'page' | 'group' | 'figure' | 'brand';
-export type TextTone = 'primary' | 'secondary' | 'tertiary' | 'disabled' | 'accent' | 'warning' | 'danger';
+export type TextTone = 'primary' | 'secondary' | 'tertiary' | 'disabled' | 'accent' | 'success' | 'warning' | 'danger';
 
 interface Props {
   /** 字号角色：每个角色固定字号 + 行高 + 字重（VIS-4） */
