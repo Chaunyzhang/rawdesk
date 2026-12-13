@@ -347,7 +347,7 @@ const descriptions: Record<string, string> = {
   'organization.create': 'target 用当前世界的地址（deviceId、instanceId、worldId），expectedVersion 填 0。' +
     '建节点的 params 示例 {"kind":"node","id":"lab","displayName":"实验室","carriesBudget":false,"carriesCredentials":false,"executionScope":{"scope":"world","worldId":"世界ID"}}。' +
     '普通节点沿用世界范围。只有承载预算或凭据的节点才能作为 node 执行范围，scopeId 填该节点 id。' +
-    '在该节点下建岗位时沿用这个 executionScope，每次改用 kind="role"、独立 id 和 displayName。新岗位默认继承调用岗位的 Agent，创建时可传 selection:{accountRef:"已登记的引用"}。',
+    '建岗用 kind="role"、独立 id 和 displayName，归属实验室传 nodeId="lab"，沿用其 executionScope。orgId 只填真实组织 ID，独立节点省略。新岗位默认继承调用岗位的 Agent，创建时可传 selection:{accountRef:"已登记的引用"}。',
   'organization.update': 'target 用当前世界的地址，expectedVersion 填 subject 当前版本（刚建好是 1）。' +
     '节点目录示例 params={subject:{kind:"node",id:"lab"},changes:{roots:{preferredRoot:W,roots:[{kind:"folder",workspace:W}]}}}，' +
     'W={ownerDeviceId:"设备ID",rootId:"已登记的根",relativePath:"."}。设置世界的办公室用 changes.office=W。' +

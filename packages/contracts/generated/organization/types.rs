@@ -403,6 +403,9 @@ pub struct CreateMemberParams {
     pub kind: CreateMemberParamsKind,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub node_type: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]

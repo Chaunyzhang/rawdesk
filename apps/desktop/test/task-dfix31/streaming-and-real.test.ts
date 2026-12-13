@@ -565,3 +565,16 @@ it.each(['skip', 'answer'] as const)('uses the newest question version and sourc
       ...(kind === 'skip' ? { kind: 'skip' } : { kind: 'decision', option: '不用', messageId: expect.any(String) }) },
   })]);
 });
+
+it('does not show an empty prefetch while refreshing a newly assigned role', async () => {
+  const h = await mountRealDesk({ rounds: [] });
+  await flush();
+  const round = roundRef('leader', 1);
+  h.setRounds([{ round, state: 'idle', unavailable: [], items: [item(round, 0, 'speech', '已完成')] }]);
+  const before = h.counts.timelineRead;
+  h.desk.go({ page: 'chat', roleId: 'leader' });
+  expect(h.desk.worldFor('leader').chat.loading).toBe(true);
+  await flush();
+  expect(h.counts.timelineRead - before).toBe(1);
+  expect(chatView(h.desk.worldFor('leader')).rounds[0]?.id).toBe(round.roundId);
+});

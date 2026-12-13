@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BroadcastChannel } from 'node:worker_threads';
@@ -676,4 +676,28 @@ it('uses official-default capacity rather than local seat.model when switching s
   expect(connects.at(-1)).toBe('official-default');
   const carryInput = s.row('occupancy.handoffInput', carryHandoff.actionId)!.input as { budget: { contextTokens: number } };
   expect(carryInput.budget.contextTokens).toBe(500_000);
+});
+
+it('carries a Claude turn to the listed Codex default with a published local window', async () => {
+  const s = await setupPublished();
+  const profiles = join(s.root, 'execution.json'), models = join(s.root, 'agent-models.json');
+  const config = JSON.parse(readFileSync(profiles, 'utf8'));
+  const catalog = JSON.parse(readFileSync(models, 'utf8'));
+  config.accounts['codex-local'].contextCapacities = {
+    'codex-listed': { contextTokens: 272000, outputReserveTokens: 64600, estimateMarginTokens: 13600 },
+  };
+  catalog.entries['codex-local'].table = { state: 'listed', observedAtMs: 100, sourceRef: 'test',
+    models: [{ model: 'codex-listed', efforts: [], isDefault: true }] };
+  writeFileSync(profiles, JSON.stringify(config));
+  writeFileSync(models, JSON.stringify(catalog));
+  refreshExecutionConfig(s.root);
+  expect(await s.run('occupancy.start', editor, { occupancyGeneration: 0, selection: { accountRef: s.claudeAcc } })).toMatchObject({ status: 'applied' });
+  establishRound(s, 'remember 青柠', 'noted', true);
+  const receipt = await s.run('occupancy.replace', editor, {
+    occupancyGeneration: 1, carryContext: true, selection: { accountRef: s.codexAcc, model: null },
+  }, 'carry-local-codex') as Receipt & { actionId: string };
+  expect(receipt).toMatchObject({ status: 'applied', result: { occupancyGeneration: 2 } });
+  const input = s.row('occupancy.handoffInput', receipt.actionId)!.input as Parameters<typeof handoffPrompt>[0] & { budget: { contextTokens: number } };
+  expect(input.budget.contextTokens).toBe(272000);
+  expect(handoffPrompt(input)).toContain('noted');
 });

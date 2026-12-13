@@ -510,6 +510,7 @@
         "kind": {"type": "string", "enum": ["node", "role"]},
         "id": {"type": "string", "minLength": 1},
         "orgId": {"type": "string", "minLength": 1},
+        "nodeId": {"type": "string", "minLength": 1},
         "displayName": {"type": "string", "minLength": 1},
         "executionScope": {"$ref": "base.json#/definitions/ExecutionScope"},
         "nodeType": {"type": "string", "minLength": 1},
@@ -534,6 +535,7 @@
             "required": ["carriesBudget", "carriesCredentials"],
             "not": {
               "anyOf": [
+                {"required": ["nodeId"]},
                 {"required": ["permissionTags"]},
                 {"required": ["defaultRoot"]},
                 {"required": ["defaultHelperRoleId"]},

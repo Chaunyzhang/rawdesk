@@ -12,6 +12,26 @@ export function rolePlacements(company: CreatedOrganization | undefined) {
   const invalid = new Map<string, string>();
   const checked = new Map<string, string | undefined>();
 
+  // Older standalone projects stored the project folder and links but no role.nodeId.
+  // This is a display hint only. Never grant access or infer from a folder or link alone.
+  const legacy = new Map<string, string | null>();
+  for (const [id, node] of nodes) {
+    const folder = node.values.roots?.preferredRoot;
+    if (node.orgId || node.archived || !folder?.relativePath || folder.relativePath === '.') continue;
+    for (const edge of node.values.relations ?? []) {
+      if (edge.from.kind !== 'role' || edge.to.kind !== 'role') continue;
+      const pair = [edge.from.id, edge.to.id];
+      if (!pair.every(key => {
+        const role = roleObjById.get(key);
+        const root = role?.values.defaultRoot;
+        return key !== 'raw' && role && !role.archived && !role.orgId && !role.nodeId &&
+          role.values.executionScope?.scope === 'world' && root?.ownerDeviceId === folder.ownerDeviceId &&
+          root?.rootId === folder.rootId && root?.relativePath === folder.relativePath;
+      })) continue;
+      for (const key of pair) legacy.set(key, legacy.has(key) && legacy.get(key) !== id ? null : id);
+    }
+  }
+
   function orgProblem(orgId: string | undefined) {
     if (!orgId) return;
     const org = orgs.get(orgId);
@@ -50,7 +70,7 @@ export function rolePlacements(company: CreatedOrganization | undefined) {
       continue;
     }
     roleNodeOf.set(roleId, nodeId);
-    roleGroupOf.set(roleId, role?.orgId ?? node?.orgId ?? nodeId);
+    roleGroupOf.set(roleId, role?.orgId ?? node?.orgId ?? nodeId ?? legacy.get(roleId) ?? undefined);
   }
   return { roleObjById, roleNodeOf, roleGroupOf, invalid };
 }

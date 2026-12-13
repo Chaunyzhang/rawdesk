@@ -108,6 +108,12 @@ function buildStatements(db: DatabaseSync) {
       FROM memory_pending_sources ORDER BY created_commit_sequence ASC, created_ordinal ASC`),
     evidenceExact: lazy(db, `SELECT value_json FROM current_rows WHERE domain='execution.finalEvidence' AND id=?
       AND value_json ->> '$.holder.deviceId'=? AND value_json ->> '$.holder.instanceId'=?`),
+    // Match round_activity_attempt's partial predicate, then narrow to calls only.
+    callsByAttempt: lazy(db, `SELECT value_json, value_json ->> '$.activity.toolCallId' AS tool_id
+      FROM current_rows INDEXED BY round_activity_attempt
+      WHERE domain IN ('execution.finalEvidence','execution.mailSource','memory.original','execution.toolProgress')
+      AND domain='execution.finalEvidence' AND value_json ->> '$.round.attemptId'=?
+      AND value_json ->> '$.activity.kind'='toolCall'`),
     callsByAttemptTool: lazy(db, `SELECT value_json FROM current_rows WHERE domain='execution.finalEvidence'
       AND value_json ->> '$.round.attemptId'=? AND value_json ->> '$.activity.toolCallId'=?
       AND value_json ->> '$.activity.kind'='toolCall'`),
@@ -275,6 +281,7 @@ function buildStatements(db: DatabaseSync) {
 }
 
 interface SourceAccessCaches {
+  callsForTool?(attempt: string, id: string): readonly { value_json: unknown }[];
   readonly hasBlindHits?: boolean;
   getBlindByRecord(recordId: string, blindKnown?: boolean): { author_json: unknown; collector_json: unknown } | undefined;
   getEvidenceExact(sourceId: string, deviceId: string, instanceId: string): { value_json: unknown } | undefined;
@@ -760,7 +767,7 @@ function canReadMailSourceParts(
   if (!visibleEvidenceInput(db, viewer, evidence, activeVisiting, flags, caches)) return false;
   const id = evidence.activity?.toolCallId, attempt = evidence.round?.attemptId;
   if (!id || !attempt || evidence.activity?.kind === 'toolCall') return true;
-  for (const callRow of s.callsByAttemptTool().all(attempt, id)) {
+  for (const callRow of caches?.callsForTool?.(attempt, id) ?? s.callsByAttemptTool().all(attempt, id)) {
     const call: Evidence = JSON.parse(String(callRow.value_json));
     if (!directMailSource(db, viewer, call, flags) ||
         !visibleEvidenceInput(db, viewer, call, activeVisiting, flags, caches) ||
@@ -1098,7 +1105,25 @@ export function createSourceAccess(
     else mappedMissSet.add(id);
     return r;
   };
+  // Cache raw rows only within one immutable read. Keep duplicate calls and check each edge.
+  const calls = new Map<string, Map<string, { value_json: unknown }[]>>();
   const accessCaches: SourceAccessCaches = {
+    ...(staticSnapshot && {
+      callsForTool(attempt: string, id: string) {
+        let byId = calls.get(attempt);
+        if (!byId) {
+          byId = new Map();
+          for (const row of s.callsByAttempt().all(attempt)) {
+            if (typeof row.tool_id !== 'string') continue;
+            const rows = byId.get(row.tool_id) ?? [];
+            rows.push({ value_json: row.value_json });
+            byId.set(row.tool_id, rows);
+          }
+          calls.set(attempt, byId);
+        }
+        return byId.get(id) ?? [];
+      },
+    }),
     get hasBlindHits() { return blindHitCount > 0; },
     // blindKnown=true may ONLY be passed for (holder, sourceId) pairs prefetched in prefetchMailVisibility: live mail (sender, id)/(world, id), standard local mapped (world, id), or non-std mapped (holder, id)/(holder, sourceId)/(sender, id).
     getBlindByRecord(recordId, blindKnown = false) {

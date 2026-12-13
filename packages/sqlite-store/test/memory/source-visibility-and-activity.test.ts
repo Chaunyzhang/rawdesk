@@ -307,3 +307,19 @@ it('matches mailIsVisible and hasMessage after prefetchMailVisibility (small and
     db.close();
   }
 });
+
+it('batches tool lookups per attempt within a static read only', () => {
+  const { db } = setupWorld();
+  try {
+    const viewer = { author: roleAuthor(roleA) };
+    const access = createSourceAccess(db, world, viewer, { staticSnapshot: true });
+    const source = (attemptId: string, toolCallId: string) => ({
+      holder: host, sourceId: attemptId + toolCallId, recordId: attemptId + toolCallId,
+      round: { attemptId }, activity: { kind: 'toolResult', toolCallId },
+    });
+    for (const id of ['a', 'b', 'c']) {
+      const result = source('round1', id);
+      expect(access.canRead(result)).toEqual(createSourceAccess(db, world, viewer).canRead(result));
+    }
+  } finally { db.close(); }
+});

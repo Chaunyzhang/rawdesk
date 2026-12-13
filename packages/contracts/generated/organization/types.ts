@@ -210,6 +210,7 @@ export type CreateMemberParams = {
     executionScope:       ExecutionScope;
     id:                   string;
     kind:                 CreateMemberParamsKind;
+    nodeId?:              string;
     nodeType?:            string;
     orgId?:               string;
     permissionTags?:      string[];

@@ -84,8 +84,9 @@ export class RealDesk {
   /** 正订着推送的岗位；切岗位、离开对话页时退订，断了下一遍整读时重订 */
   private following: { roleId: string; stop: () => void } | undefined;
   /** 推送来的补读正在路上；路上又来推送就读完再补一遍 */
-  private pulling = false;
-  private pullAgain = false;
+  private pulling = new Set<string>();
+  private pullAgain = new Set<string>();
+  private timelineReads = new Map<string, Promise<void>>();
   /** 每个岗位最后显示过的正在说的话；收掉以后也留着，记成 closed（见 staleDraft） */
   private draftSeq = new Map<string, SeenDraft>();
   /** 最近一次经推送写入草稿时的 ticket，避免更早发出的 readChat 误清空之后刚推送来的新草稿 */
@@ -166,6 +167,11 @@ export class RealDesk {
     const next = this.levels.follow(this.route, route, this.world);
     if (next.page !== 'org') this.orgPageSynced = false;
     this.route = next;
+    if (next.page === 'chat' && (before.page !== 'chat' || before.roleId !== next.roleId)) {
+      // An empty prefetch can predate the first assignment.
+      const chat = this.chatOf(next.roleId);
+      if (!chat.timeline.entries.length) chat.loading = true;
+    }
     this.changed();
     this.watch();
     // 换到另一个人的对话：先单独读他的对话和状态、读到就显示，不排在整遍读（组织、收件箱……八样一起，可能还在等上一遍）后面
@@ -361,26 +367,25 @@ export class RealDesk {
 
   /** 推送来了、刚换到这个人的对话：只补读当前对话的岗位的对话和他的状态，马上显示（路上又换了人，读完接着读新的那个） */
   private async pull() {
-    if (this.pulling) {
-      this.pullAgain = true;
+    const roleId = this.route.roleId;
+    if (this.pulling.has(roleId)) {
+      this.pullAgain.add(roleId);
       return;
     }
-    this.pulling = true;
+    this.pulling.add(roleId);
     try {
       do {
-        this.pullAgain = false;
-        // 订阅在窗口隐藏时仍会推送。通知由 refresh 更新，对话和岗位状态等露出时再读。
-        if (windowHidden()) return;
-        const roleId = this.route.roleId;
+        this.pullAgain.delete(roleId);
+        if (windowHidden() || this.route.roleId !== roleId) return;
         const role = this.address(roleId);
         await Promise.all([this.readChat(roleId), role ? this.readStatus([role]) : undefined]);
         this.world.now = Date.now();
         this.changed();
-      } while (this.pullAgain);
+      } while (this.pullAgain.has(roleId));
     } catch (error) {
       reportFault(error, 'pull');
     } finally {
-      this.pulling = false;
+      this.pulling.delete(roleId);
     }
   }
 
@@ -613,7 +618,15 @@ export class RealDesk {
     }
   }
 
-  private async readChat(roleId: string, ahead = false) {
+  private readChat(roleId: string, ahead = false) {
+    const pending = this.timelineReads.get(roleId);
+    if (pending) return pending;
+    const read = this.loadChat(roleId, ahead).finally(() => this.timelineReads.delete(roleId));
+    this.timelineReads.set(roleId, read);
+    return read;
+  }
+
+  private async loadChat(roleId: string, ahead: boolean) {
     const role = this.address(roleId);
     if (!role || (!ahead && this.route.page !== 'chat')) return;
     const chat = this.chatOf(roleId);
@@ -634,13 +647,10 @@ export class RealDesk {
     const latest = pages[0]!;
     const entries = pages.reverse().flatMap(p => p.entries);
     const pending = new Set(entries.flatMap(e => e.kind === 'message' && e.status && e.status !== 'consumed' ? [e.value.conversationId] : []));
-    const states = await Promise.all([...pending].map(conversationId =>
-      desk.intervention().query({ method: 'conversation.deliveryStatus', target: role, params: { conversationId } })));
     if (chat.paging || limit !== (this.pageCount.get(roleId) ?? 1) || !this.fresh(`chat:${roleId}`, seq)) return;
     const position = { ...latest.position };
     if (cursor) position.nextCursor = cursor;
     else delete position.nextCursor;
-    chat.deliveryStates = new Map(states.flatMap(s => s.ok ? s.value.messages.map(d => [d.message.messageId, d.state] as const) : []));
     const previous = chat.timeline.speechDraft;
     chat.timeline = { entries, position };
     delete chat.loading;
@@ -658,6 +668,11 @@ export class RealDesk {
       for (const p of chat.sending) if (known.has(p.messageId) && p.files?.length) adoptPreviews(p.files, p.attachments);
       chat.sending = chat.sending.filter(p => !known.has(p.messageId));
     }
+    if (this.route.roleId === roleId && this.route.page === 'chat') this.changed();
+    const states = await Promise.all([...pending].map(conversationId =>
+      desk.intervention().query({ method: 'conversation.deliveryStatus', target: role, params: { conversationId } })));
+    if (chat.timeline.entries !== entries) return;
+    chat.deliveryStates = new Map(states.flatMap(s => s.ok ? s.value.messages.map(d => [d.message.messageId, d.state] as const) : []));
     await this.readDispatches(chat);
   }
 
@@ -1730,7 +1745,9 @@ export class RealDesk {
         break;
       }
       case 'org.addRole': {
-        const executionScope = scopeOf(company.world.worldId, op.nodeId);
+        const node = company.structure?.objects.find(o => o.subject.kind === 'node' && o.subject.id === op.nodeId);
+        const executionScope = node && !node.carriesBudget && !node.carriesCredentials
+          ? node.values.executionScope ?? worldScope(company.world.worldId) : scopeOf(company.world.worldId, op.nodeId);
         const roleId = `role-${id().slice(0, 8)}`;
         outcome = await this.command(
           'organization',
@@ -1740,6 +1757,7 @@ export class RealDesk {
             kind: 'role',
             id: roleId,
             ...(op.orgId ? { orgId: op.orgId } : {}),
+            ...(op.nodeId ? { nodeId: op.nodeId } : {}),
             displayName: op.name,
             executionScope,
             ...(op.responsibility ? { responsibility: op.responsibility } : {}),

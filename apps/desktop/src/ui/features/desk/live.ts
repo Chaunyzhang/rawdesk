@@ -830,12 +830,16 @@ export class LiveDesk {
     } else if (op.kind === 'org.addRole') {
       if (created?.structure) {
         const roleId = nextId('role');
-        const executionScope = op.nodeId ? { scope: 'node' as const, worldId, scopeId: op.nodeId } : { scope: 'world' as const, worldId };
+        const node = created.structure.objects.find(o => o.subject.kind === 'node' && o.subject.id === op.nodeId);
+        const executionScope = node && !node.carriesBudget && !node.carriesCredentials
+          ? node.values.executionScope ?? { scope: 'world' as const, worldId }
+          : op.nodeId ? { scope: 'node' as const, worldId, scopeId: op.nodeId } : { scope: 'world' as const, worldId };
         created.structure.objects.push({
           subject: { kind: 'role', id: roleId },
           version: 1,
           archived: false,
           ...(op.orgId ? { orgId: op.orgId } : {}),
+          ...(op.nodeId ? { nodeId: op.nodeId } : {}),
           settings: { selectedConfiguration: 'daily', configurations: [{ name: 'daily' }] },
           values: { displayName: op.name, responsibility: op.responsibility, executionScope },
         });

@@ -202,6 +202,7 @@ export function buildRoleStorageRow(
   executionScope: ExecutionScope,
   fields: {
     orgId?: string;
+    nodeId?: string;
     responsibility?: string;
     permissionTags?: string[];
     defaultRoot?: WorkspaceRef;
@@ -223,6 +224,7 @@ export function buildRoleStorageRow(
     version: 1,
     archived: false,
     ...(fields.orgId !== undefined && { orgId: fields.orgId }),
+    ...(fields.nodeId !== undefined && { nodeId: fields.nodeId }),
     values,
     ...(fields.settings !== undefined && { settings: fields.settings, settingsVersion: 1 }),
   };
@@ -477,6 +479,12 @@ export function stampCreatedMember(tx: OrganizationReader, input: CreateMemberPa
     throw organizationError('INVALID_ARGUMENT', 'params.id', 'Built-in RAW role already exists');
   }
 
+  if (input.nodeId !== undefined) {
+    const node = readNodeScopeCapabilities(tx, input.nodeId);
+    if (input.kind !== 'role' || !node || node.archived || node.orgId !== input.orgId) {
+      throw organizationError('INVALID_ARGUMENT', 'params.nodeId', 'Expected an active node in the same organization');
+    }
+  }
   if (input.orgId !== undefined) {
     requireNonEmptyString(input.orgId, 'params.orgId');
     const orgRow = tx.readRow(organizationRef({ kind: 'org', id: input.orgId }));
@@ -541,6 +549,7 @@ export function stampCreatedMember(tx: OrganizationReader, input: CreateMemberPa
       }
     : undefined;
   const built = buildRoleStorageRow(tx.world, input.id, input.displayName, executionScope, {
+    ...(input.nodeId !== undefined && { nodeId: input.nodeId }),
     ...(input.orgId !== undefined && { orgId: input.orgId }),
     ...(input.responsibility !== undefined && { responsibility: input.responsibility }),
     ...(permissionTags !== undefined && { permissionTags }),

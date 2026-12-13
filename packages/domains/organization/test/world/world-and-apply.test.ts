@@ -424,6 +424,14 @@ describe('empty world creation, verbatim RAW prompt, apply atomicity, and capabi
     expect(createdRole.organization.orgId).toBe(orgId);
     expect(createdRole.organization.settings?.defaultHelperRoleId).toBe(helperId);
 
+    const member = { kind: 'role', id: 'analyst', displayName: '数据岗', orgId,
+      nodeId: applied.result.keys.dept!, executionScope: { scope: 'world', worldId: world.worldId } } as const;
+    const analyst = stampCreatedMember(reader, member);
+    expect(analyst.row.next?.value).toMatchObject({ scope: 'world', organization: { nodeId: member.nodeId } });
+    expect(() => stampCreatedMember(reader, { ...member, nodeId: 'missing' })).toThrow();
+    const { orgId: _org, ...outside } = member;
+    expect(() => stampCreatedMember(reader, outside)).toThrow();
+
     const createdNode = stampCreatedMember(reader, {
       kind: 'node',
       id: 'budget-node',

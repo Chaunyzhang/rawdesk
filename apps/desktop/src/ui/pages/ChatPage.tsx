@@ -477,7 +477,10 @@ export function ChatPage({ sidebar, chat, detail, role, modal, focus = 0 }: { si
             </div>
           )}
           {/* 已经有话（没进轮的、找老板的事）时不出空状态 */}
-          {!chat.loading && shown.length === 0 && chat.queued.length === 0 && chat.asks.length === 0 && chat.agent !== 'missing' && (
+          {(chat.loading || running) && shown.length === 0 && !chat.queued.length && !chat.asks.length && (
+            <div className={styles['empty']} role="status">{chat.loading ? '正在加载对话…' : '正在运行…'}</div>
+          )}
+          {!chat.loading && !running && shown.length === 0 && chat.queued.length === 0 && chat.asks.length === 0 && chat.agent !== 'missing' && (
             <div className={styles['empty']}>
               <EmptyState icon={Bot} title={`和 ${chat.role.name} 说点什么`} />
             </div>

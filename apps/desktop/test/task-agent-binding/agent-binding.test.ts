@@ -1,3 +1,4 @@
+import { errorText } from '../../src/ui/features/desk/ops.js';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { CreatedOrganization, RoleAddress } from '@rawdesk/contracts/base';
 import type { InboxItem } from '@rawdesk/contracts/owner';
@@ -361,4 +362,12 @@ it('shows the saved model and permission while the vendor catalog is pending', a
   finish(ok(catalog));
   await flush();
   expect(chat().permission?.modes.length).toBeGreaterThan(0);
+});
+
+it('reports missing handoff capacity separately from desktop protocol errors', () => {
+  for (const location of ['handoff.targetCapacity', 'handoff.summary.capacityUnknown']) {
+    const message = errorText({ location, code: 'PROTOCOL_UNSUPPORTED', correlationId: 'test', retry: 'none' });
+    expect(message).toContain('上下文容量');
+    expect(message).not.toContain('版本不匹配');
+  }
 });

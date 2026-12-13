@@ -165,3 +165,37 @@ it('ignores stale execution.json alias capacity after agent-models remaps alias 
   }));
   expect((await peer.describe(account, 'official-default')).contextCapacity).toBeUndefined();
 });
+
+it('publishes the installed Codex window, refreshes it and drops stale cache values without losing explicit settings', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'rd-codex-cap-'));
+  const stop = new AbortController();
+  onTestFinished(() => { stop.abort(); rmSync(root, { recursive: true, force: true }); });
+  mkdirSync(join(root, 'apps/supervisor/config'), { recursive: true });
+  copyFileSync(new URL('../../config/agent-profiles.json', import.meta.url), join(root, 'apps/supervisor/config/agent-profiles.json'));
+  const write = (n: number, version = '0.177.3') => writeFileSync(join(root, 'models_cache.json'), JSON.stringify({
+    client_version: version, models: ['visible', 'hidden'].map(slug => ({ slug, context_window: n,
+      max_context_window: 872000, effective_context_window_percent: 95 })),
+  }));
+  const agent: LocalAgent = { name: 'Codex', executable: '/bin/codex', configDir: root, state: 'available',
+    authenticated: true, version: '0.177.3', driverVersion: 'd1',
+    registration: { execution, driverId: 'codex', configRef: 'local', authMode: 'subscription' } };
+  const inventory = startAgentInventory(root, root, execution, stop.signal,
+    async () => [{ agent, subject: undefined, balance: undefined, windowIds: undefined }],
+    async () => ({ models: [{ model: 'visible', isDefault: true, efforts: [] }], observedAtMs: 100, sourceRef: 'test' }));
+  const path = join(root, 'execution.json');
+  const read = () => JSON.parse(readFileSync(path, 'utf8'));
+  write(272000);
+  await inventory.list();
+  const config = read();
+  expect(config.accounts.local.contextCapacities).toEqual({
+    visible: { contextTokens: 272000, outputReserveTokens: 64600, estimateMarginTokens: 13600 },
+  });
+  config.accounts.local.contextCapacities.manual = config.accounts.local.contextCapacities.visible;
+  writeFileSync(path, JSON.stringify(config));
+  write(500000);
+  await inventory.rescan(true);
+  expect(read().accounts.local.contextCapacities.visible.contextTokens).toBe(500000);
+  write(500000, 'old');
+  await inventory.rescan(true);
+  expect(Object.keys(read().accounts.local.contextCapacities)).toEqual(['manual']);
+});

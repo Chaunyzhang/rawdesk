@@ -154,6 +154,8 @@ export function errorText(error: CommandError | undefined, hint?: string): strin
   if (!error) return cleanHint(hint) ?? '操作失败';
   const reason = (error as { reason?: string }).reason;
   if (reason === 'MODULE_NOT_FOUND') return '开发版不支持本人确认，请使用打包版';
+  if (error.location === 'handoff.targetCapacity' || error.location === 'handoff.summary.capacityUnknown')
+    return '未能确认目标模型的上下文容量，尚未切换。请刷新模型列表或选择其他模型，原会话已保留。';
   if (error.location === 'desktop.owner-enroll') return '本人确认未通过';
   if (error.location === 'desktop.agents' && error.code === 'PROTOCOL_UNSUPPORTED') {
     const { command, platform } = error as { command?: string; platform?: NodeJS.Platform };
