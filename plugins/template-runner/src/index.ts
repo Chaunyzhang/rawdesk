@@ -64,6 +64,7 @@ function assertAllowedInputKeys(record: Record<string, unknown>, allowed: readon
 const TOOL_DEFINITIONS: ToolDef[] = [
   {
     name: 'templates.list',
+    localCollaboration: true,
     description: '【待产品定】列出当前已安装的组织模板及其层种类、岗位种类和上下级规则。',
     inputSchema: {
       type: 'object',
@@ -73,6 +74,7 @@ const TOOL_DEFINITIONS: ToolDef[] = [
   },
   {
     name: 'templates.createOrganization',
+    localCollaboration: true,
     description: '【待产品定】按指定模板创建一个空组织，传入 templateId 和组织名称 name。',
     inputSchema: {
       type: 'object',
@@ -86,6 +88,7 @@ const TOOL_DEFINITIONS: ToolDef[] = [
   },
   {
     name: 'templates.addNode',
+    localCollaboration: true,
     description: '【待产品定】按组织所用模板的层种类往组织里添加一个层（可选挂在父层 parentNodeId 下）。',
     inputSchema: {
       type: 'object',
@@ -101,7 +104,8 @@ const TOOL_DEFINITIONS: ToolDef[] = [
   },
   {
     name: 'templates.addRole',
-    description: '按模板添加岗位及上下级和默认帮手链接。按需传 nodeId。建岗不会继承 Agent。派单前检查 output.readiness，缺失或为未知时先核对绑定和模型。',
+    localCollaboration: true,
+    description: '按模板添加岗位及上下级和默认帮手链接。按需传 nodeId。支持继承的预装模板会为新岗沿用发起岗位的有效 Agent 任命。派单前检查 output.readiness，缺失或为未知时先核对绑定和模型。',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -116,6 +120,7 @@ const TOOL_DEFINITIONS: ToolDef[] = [
   },
   {
     name: 'templates.orgChart',
+    localCollaboration: true,
     description: '【待产品定】按组织所用的模板读取组织图（包含层级树与节点、链接信息）。',
     inputSchema: {
       type: 'object',
@@ -277,7 +282,7 @@ export function createTemplateRunner(): PluginModule {
           ...(nodeId !== undefined && { nodeId }),
           ...(roleNameInput !== undefined && { name: roleNameInput }),
         });
-        const receipt = await host.apply(loaded.manifest.id, built.steps);
+        const receipt = await host.apply(loaded.manifest.id, built.steps, { inheritCreatorAgentFor: 'role' });
         const roleId = receipt.keys.role;
         if (!roleId) {
           throw new Error('宿主未返回新建岗位的稳定地址 keys.role');

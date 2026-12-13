@@ -52,6 +52,39 @@ it('reads fresh state for direct, discovered and expanded tools, including permi
   expect(calls).toBe(4);
 });
 
+it('defaults only a named conversation to the authenticated role and preserves explicit targets', async () => {
+  const targets: unknown[] = [];
+  const call = harness('conversation.read', wire => {
+    targets.push(wire.target);
+    return { entries: [] };
+  });
+  const name = 'conversation_read', params = { conversationId: 'council' };
+  expect((await call('tools_call', { name, params, fullResult: true })).failed).toBe(false);
+  expect((await call(name, { params })).failed).toBe(false);
+  expect((await call(name, { params, target: other })).failed).toBe(false);
+  expect(await call(name, { params: {} })).toMatchObject({ failed: true, value: {
+    error: { location: '/target' }, hint: expect.stringContaining('roleId'),
+  } });
+  expect((await call(name, { params, target: {} })).failed).toBe(true);
+  expect((await call(name, { params, target: { ...other, worldId: 'elsewhere' } })).failed).toBe(true);
+  expect((await call('tools_call', { name, params, arguments: { target: other } })).failed).toBe(true);
+  expect(targets).toEqual([role, role, other]);
+});
+
+it('points a binding conflict to the same scope without rewriting or retrying the command', async () => {
+  const changed = { status: 'failed', error: { code: 'WRITE_CONFLICT', location: 'expectedVersion', retry: 'reconcileFirst' } };
+  const handler = vi.fn(() => changed);
+  const call = harness('occupancy.selectAgent', handler);
+  const request = { name: 'occupancy_select_agent', target: other, expectedVersion: 0, params: {
+    agent: { driverId: 'codex', execution }, scope: { scope: 'world', worldId: role.worldId }, occupancyGeneration: 0,
+  } };
+  expect(await call('tools_call', request)).toEqual({ failed: true, value: {
+    ...changed, hint: expect.stringMatching(/agents_bindings.*bindingVersion.*occupancyGeneration/),
+  } });
+  expect(handler).toHaveBeenCalledOnce();
+  expect(handler).toHaveBeenCalledWith(expect.objectContaining({ expectedVersion: 0, target: other }), undefined);
+});
+
 it.each(['delegate', 'dispatch'])('guides a blocked %s only in default MCP output, preserving the receipt', async operation => {
   const delegate = operation === 'delegate';
   const worker = { ...role, roleId: 'data-analyst' };

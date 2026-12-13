@@ -1,11 +1,12 @@
 import { createRequire } from 'node:module';
 import { expect, it } from 'vitest';
-import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
+import { assignmentHandlers, workReadDomains, workViews } from '@rawdesk/command-runtime/assignment-commands';
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import { checkSessionWrite, issueSessionToken, sessionDigest, type sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import type { CreateWorldRequest, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { getValidator as workValidator } from '@rawdesk/contracts/work/validate';
 import { worldAddressFor } from '@rawdesk/organization/world';
+import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { worldMutations } from '../../src/execution/world-commands.js';
@@ -56,7 +57,7 @@ const OTHER_TARGET_TOOLS = [
 const CURATED_DESCRIPTIONS = new Set([
   'artifacts.read', 'assignments.returnForRework', 'wakeups.wait',
   'agents.bindings', 'assignments.read', 'assignments.claim', 'assignments.putTodo', 'artifacts.register',
-  'assignments.delegate', 'assignments.deliver', 'assignments.dispatch', 'conversation.send',
+  'assignments.delegate', 'assignments.deliver', 'assignments.dispatch', 'conversation.send', 'conversation.read',
   'organization.spawnWorker', 'organization.create', 'organization.update', 'occupancy.replace',
   'occupancy.reset', 'occupancy.selectAgent', 'occupancy.close', 'organization.archive',
   'inbox.ask', 'inbox.reply', 'conversation.deliveryStatus',
@@ -129,6 +130,11 @@ function createMcpHarness() {
       } else if (def.kind === 'query') {
         handlers.set(method, async (request, caller) => {
           if (method === 'devices.status') return { worlds: [], peers: [] };
+          if (method === 'assignments.read') {
+            const snapshot = snapshotReader(db)({ domains: workReadDomains[method] });
+            const read = workViews(snapshot, () => undefined)[method];
+            return read(request as Parameters<typeof read>[0]);
+          }
           return readWorldView(db, reader, { request, caller, trustedOwner: false });
         });
       } else {
@@ -430,6 +436,60 @@ it('removes optional target from selfTarget schemas while preserving target on c
   } finally {
     h.db.close();
   }
+});
+
+it('distinguishes top-level delegation from an invalid parent without dropping a requested review', async () => {
+  const h = createMcpHarness();
+  try {
+    const params = { to: h.pm.roleId, task: '核对', prompt: '核对总数', requireReview: true };
+    const failure = { code: 'INVALID_ARGUMENT', location: 'params.parentAssignmentId' };
+    expect(await h.callTool('assignments_delegate', { params })).toMatchObject({
+      isError: true, payload: { error: failure, hint: expect.stringContaining('省略 requireReview') },
+    });
+    expect(await h.callTool('tools_call', { name: 'assignments_delegate', params: { ...params, parentAssignmentId: 'missing' } }))
+      .toMatchObject({ isError: true, payload: { error: failure, hint: expect.stringContaining('本地原单号') } });
+    expect(h.db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='assignments.assignment'").get()).toEqual({ n: 0 });
+  } finally { h.db.close(); }
+});
+
+it('keeps assignment, ownership and acceptance versions separate across a real return and resubmission', async () => {
+  const h = createMcpHarness();
+  try {
+    const dispatch = await h.callTool('assignments_dispatch', {
+      params: { offeredTo: h.raw, workspace: h.workspace, messageId: 'offer', body: '核对总数' },
+    });
+    const { assignmentId } = (dispatch.payload.result as { assignment: { assignmentId: string } }).assignment;
+    expect((await h.callTool('assignments_claim', { expectedVersion: 1, params: { assignmentId } })).isError).toBe(false);
+    const params = { assignmentId, claimVersion: 2, messageId: 'first', body: '总数 10', artifacts: [] };
+    expect((await h.callTool('assignments_deliver', { params })).isError).toBe(false);
+    expect((await h.callTool('assignments_return_for_rework', { params: { assignmentId, body: '扣除退款' } })).isError).toBe(false);
+    const read = () => h.callTool('assignments_read', { params: { assignmentId } });
+    expect((await read()).payload).toMatchObject({
+      version: 4, state: { version: 2 }, hint: expect.stringMatching(/expectedVersion=4.*params.stateVersion=2/),
+    });
+    const revised = { ...params, messageId: 'second', body: '净额 9' };
+    expect(await h.callTool('tools_call', { name: 'assignments_deliver', params: { ...revised, stateVersion: 4 } }))
+      .toMatchObject({ isError: true, payload: { error: { code: 'WRITE_CONFLICT', location: 'params.stateVersion' },
+        hint: expect.stringContaining('state.version') } });
+    const sent = await h.callTool('assignments_deliver', { expectedVersion: 4, params: { ...revised, stateVersion: 2 } });
+    expect(sent.isError).toBe(false);
+    const { deliveryId } = sent.payload.result as { deliveryId: string };
+    expect((await read()).payload).toMatchObject({ hint: expect.stringMatching(/expectedVersion=0.*acceptance/) });
+    const name = 'assignments_put_todo';
+    const todo = { assignmentId, todoId: 'accept:' + deliveryId, title: '验收', status: 'accepted' };
+    expect(h.tools.describe(name)?.tools_call).toEqual({ name, expectedVersion: 0, params: {
+      ...todo, assignmentId: '<assignmentId>', todoId: 'accept:<deliveryId>', acceptance: '<验收依据>',
+    } });
+    expect(await h.callTool('tools_call', { name, params: todo })).toMatchObject({ isError: true,
+      payload: { error: { location: '/expectedVersion' }, hint: expect.stringMatching(/同级.*验收.*0/) } });
+    expect(await h.callTool('tools_call', { name, params: todo, expectedVersion: 0 })).toMatchObject({ isError: true,
+      payload: { error: { location: 'params.acceptance' }, hint: expect.stringContaining('非空 params.acceptance') } });
+    const accepted = { ...todo, acceptance: '10 扣除退款 1，净额为 9' };
+    expect((await h.callTool(name, { params: accepted, expectedVersion: 1 })).isError).toBe(true);
+    expect((await read()).payload).toMatchObject({ lastDelivery: { review: 'pending' } });
+    expect((await h.callTool(name, { params: accepted, expectedVersion: 0 })).isError).toBe(false);
+    expect((await read()).payload).toMatchObject({ lastDelivery: { review: 'accepted', deliveryId } });
+  } finally { h.db.close(); }
 });
 
 it('assigns one message per rework command and preserves explicit message conflicts', async () => {

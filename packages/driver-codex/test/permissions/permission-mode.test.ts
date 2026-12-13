@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import type { ApprovalPending, VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { ExecutionFrame, LiveExecution, SessionObservation } from '@rawdesk/contracts/harness';
-import { CodexAppServer, openCodexThread, type CodexHost, type CodexStdio } from '../../src/app-server.js';
+import { CodexAppServer, openCodexThread, type CodexHost, type CodexStdio, type ThreadSettings } from '../../src/app-server.js';
 import { codexAsksOwner, codexPermissionModes, codexSandbox, codexThreadSettings } from '../../src/capabilities.js';
 import type { Fields } from '../../src/events.js';
 
@@ -76,6 +76,80 @@ it('passes native sandbox, approvalPolicy, and developerInstructions without app
     expect(params).not.toHaveProperty('baseInstructions');
     expect(params).not.toHaveProperty('approvalsReviewer');
   }
+});
+
+const treeUrl = 'http://127.0.0.1:51234/' + Buffer.alloc(32, 1).toString('base64url');
+const readOnly: ThreadSettings = {
+  cwd: '/work', developerInstructions: 'role prompt', permissionMode: 'read-only',
+  roleMcp: { name: 'rawdesk', url: treeUrl, source: 'treeProxy' },
+  mcpServers: [{ name: 'other', transport: 'http', url: 'http://127.0.0.1:53456/mcp', headers: { test: 'value' } }],
+};
+
+it('declares only local collaboration on the current tree endpoint on start and resume', async () => {
+  const { io } = codexRig('read-only');
+  const nextUrl = 'http://127.0.0.1:53456/' + Buffer.alloc(32, 2).toString('base64url');
+  for (const [method, url] of [['thread/start', treeUrl], ['thread/resume', nextUrl]] as const) {
+    const thread = await openCodexThread(io, { ...readOnly, roleMcp: { ...readOnly.roleMcp, url } },
+      method === 'thread/resume' ? 'thread-1' : undefined);
+    expect(thread.collaboration).toBe(true);
+    expect(io.request).toHaveBeenLastCalledWith(method, expect.objectContaining({
+      sandbox: 'read-only', approvalPolicy: 'on-request', developerInstructions: 'role prompt',
+      config: expect.objectContaining({
+        'mcp_servers.rawdesk': { url, enabled: true, http_headers: { 'X-RawDesk-Collaboration': '1' },
+          tools: { tools_search: { approval_mode: 'approve' }, tools_describe: { approval_mode: 'approve' },
+            tools_collaborate: { approval_mode: 'approve' }, organization_read: { approval_mode: 'approve' } } },
+        'mcp_servers.other': { url: 'http://127.0.0.1:53456/mcp', http_headers: { test: 'value' }, enabled: true },
+      }),
+    }));
+  }
+  const resumed = await openCodexThread(io, { ...readOnly, permissionMode: 'auto' }, 'thread-1');
+  expect(resumed.collaboration).toBe(false);
+  expect(io.request).toHaveBeenLastCalledWith('thread/resume', expect.objectContaining({
+    sandbox: 'workspace-write', approvalPolicy: 'on-request',
+    config: expect.objectContaining({ 'mcp_servers.rawdesk': { url: treeUrl, enabled: true } }),
+  }));
+});
+
+it('does not grant by name, endpoint shape alone, conflicting registration, or an unknown mode', async () => {
+  const { io } = codexRig();
+  const cases: Partial<ThreadSettings>[] = [
+    { roleMcp: { name: 'rawdesk', url: treeUrl } },
+    { roleMcp: { ...readOnly.roleMcp, name: 'notes' } },
+    { mcpServers: [{ name: 'RawDesk', transport: 'http', url: 'https://other.invalid', headers: {} }] },
+    { permissionMode: 'full-access' }, { permissionMode: 'unknown' },
+    ...['http://127.0.0.1:51234/mcp', treeUrl + '?x=1', treeUrl + '#extra', treeUrl.replace('51234', '99999'),
+      treeUrl.replace('127.0.0.1', '127.0.0.1.example.com'), treeUrl.replace('127.0.0.1', 'other@127.0.0.1')]
+      .map(url => ({ roleMcp: { ...readOnly.roleMcp, url } })),
+  ];
+  for (const options of cases) {
+    const settings = { ...readOnly, ...options };
+    const opened = await openCodexThread(io, settings);
+    expect(opened.collaboration).toBe(false);
+    expect(io.request).toHaveBeenLastCalledWith('thread/start', expect.objectContaining({ config: expect.objectContaining({
+      ['mcp_servers.' + settings.roleMcp.name]: { url: settings.roleMcp.url, enabled: true },
+    }) }));
+  }
+});
+
+it('never answers a live elicitation, even for an empty form with a matching name and approval marker', async () => {
+  const { driver, io } = codexRig('read-only');
+  await openCodexThread(io, readOnly);
+  for (const [id, serverName, properties] of [
+    [1, 'rawdesk', {}], [2, 'other', {}], [3, 'rawdesk', { answer: { type: 'string' } }],
+  ] as const) {
+    const form = { id, method: 'mcpServer/elicitation/request', params: {
+      threadId: 'thread-1', turnId: 'turn-1', serverName, mode: 'form', message: 'Continue?',
+      _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'tools_collaborate' },
+      requestedSchema: { type: 'object', properties },
+    } };
+    expect(driver.observe(form, evidence)).toMatchObject([
+      { kind: 'driver.activity', body: JSON.stringify(form) },
+      { kind: 'driver.formPending', vendorRequestId: String(id),
+        fields: id === 3 ? [{ kind: 'text', fieldId: 'answer' }] : [] },
+    ]);
+  }
+  expect(io.respond).not.toHaveBeenCalled();
+  expect(io.finishRequest).not.toHaveBeenCalled();
 });
 
 it('stamps ownerAsk on every approval request in asking modes and rejects forged ownerAnswer replies', async () => {

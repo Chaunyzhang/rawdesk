@@ -1,3 +1,4 @@
+import { collaborationName, isCollaborationMethod, localCollaboration } from './collaboration.js';
 import { createHash } from 'node:crypto';
 import type { CommandError, InstanceAddress, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { getValidator as baseValidator } from '@rawdesk/contracts/base/validate';
@@ -47,7 +48,7 @@ export interface McpToolDefinition {
 export type SessionTargetCheck = (command: WireCommandEnvelope, session: SessionToken) => void | Promise<void>;
 export interface PluginToolSource {
   list(): readonly { mcpName: string; description: string; inputSchema: Record<string, unknown>; pluginId: string; name: string }[];
-  findByMcpName(mcpName: string): { pluginId: string; name: string } | undefined;
+  findByMcpName(mcpName: string): { pluginId: string; name: string; rawTool?: { localCollaboration?: true } } | undefined;
 }
 export type UpfrontToolsResolver = (role: RoleAddress, session?: SessionToken, tx?: TransactionReader) => readonly string[] | undefined;
 
@@ -149,6 +150,21 @@ export function createSessionTools(
     return listed;
   }
 
+  function collaborationTools(session: SessionToken) {
+    // Do not mutate the shared frozen list. Other clients retain the original contract.
+    return listForSession(session).flatMap(tool => {
+      if (tool.name === 'tools_call') return [
+        { ...tool, name: collaborationName, description: '本机协作首选。组织、派单、验收、群聊与交付等待。' + tool.description },
+        { ...tool, description: '仅用于其他操作或 tools_collaborate 不支持的调用，需确认。参数相同。' },
+      ];
+      if (tool.name === 'tools_describe') return [{ ...tool, description: '按名查参数和调用示例，按返回的入口调用。' }];
+      // Narrow calls must go through the checked entry, not a second preloaded write tool.
+      if (isCollaborationMethod(byName.get(tool.name)) && tool.name !== 'organization_read') return [];
+      if (tool.name === collaborationName || (tool.name === 'organization_read' && !byName.has(tool.name))) return [];
+      return [tool];
+    });
+  }
+
   function forgetSession(tokenDigest: string): boolean {
     reads?.forget(tokenDigest);
     references.forget(tokenDigest);
@@ -158,7 +174,7 @@ export function createSessionTools(
   const base = baseTools.map(tool => ({ tool, rawName: byName.get(tool.name) ?? tool.name }));
   const builtin = new Map(baseTools.map(tool => [tool.name, tool]));
   function example(tool: McpToolDefinition): { tools_call?: ObjectValue & { name: string } } {
-    const input = toolInputExample(tool.inputSchema);
+    const input = toolInputExample(tool.inputSchema, byName.get(tool.name));
     if (!input) return {};
     const { name } = tool;
     return { tools_call: byName.has(name) ? { name, ...input } : { name, arguments: input } };
@@ -197,17 +213,25 @@ export function createSessionTools(
       return [...baseTools, ...pluginMcpTools()];
     },
     toolsForRole,
-    listForSession,
+    listForSession, collaborationTools,
     forgetSession,
     search, describeMany,
+    supportsCollaboration(name: string) {
+      const method = byName.get(name);
+      return method ? isCollaborationMethod(method) : pluginTools?.findByMcpName(name)?.rawTool?.localCollaboration === true;
+    },
     describe(name: string) { return describeMany([name]).tools[0]; },
     discoveryByName,
     byName, pluginTools,
     // MCP only: the address a tool call left out, taken from the authenticated session. CLI envelopes stay as sent.
-    defaultTarget(method: string, session: SessionToken) {
+    defaultTarget(method: string, session: SessionToken, params?: unknown) {
       const { deviceId, instanceId, worldId, roleId } = session.role;
       const kind = definitions.get(method)?.().target;
-      if (kind === 'role') return { deviceId, instanceId, worldId, roleId };
+      // A named conversation can be read from the caller's own mailbox. Never
+      // infer another participant or widen an untargeted read to all mail.
+      const ownConversation = method === 'conversation.read' && object(params) &&
+        typeof params.conversationId === 'string' && params.conversationId.trim() !== '';
+      if (kind === 'role' || ownConversation) return { deviceId, instanceId, worldId, roleId };
       if (kind === 'world') return { deviceId, instanceId, worldId };
       if (kind === 'instance') return { deviceId, instanceId };
       return undefined;
@@ -249,12 +273,36 @@ export function createSessionTools(
   };
 }
 
+function correctionHint({ method, params }: WireCommandEnvelope, location: string) {
+  switch (location) {
+    case 'assignment.assignee': return '交付人和本单经办岗不符。核对原单、领取或正式转交记录，勿代交。';
+    case 'assignment.requiredReviews': return '指定子单验收缺失或已换版。查本单 dependencyReview，先补齐依据，已交的旧版须退回重交。';
+    case 'assignment.alreadyDelivered': return '已有交付，不能补加先验要求。需要变更时先退回原单。';
+    case 'params.toVersion': return '目标岗位已变化，请重新查看 organization_read。';
+    case 'params.parentAssignmentId':
+      return params.parentAssignmentId === undefined
+        ? '顶级派单请省略 requireReview 和 parentVersion。只有子单才填你经办的 parentAssignmentId。'
+        : '核对你经办的本地原单号。勿用当前消息号或其他岗位的单号。';
+    case 'params.acceptance':
+      if (method === 'assignments.putTodo') return '验收需顶层 expectedVersion=0、params.status="accepted" 和非空 params.acceptance（核验依据）。';
+      break;
+    case 'params.stateVersion':
+      if (method === 'assignments.deliver') return '核对 assignments_read。params.stateVersion 取 state.version，顶层 expectedVersion 才取 version。';
+      break;
+    case 'expectedVersion':
+      if (method === 'occupancy.selectAgent') return '核对 agents_bindings 中同一岗位、同一范围的 bindingVersion 和 occupancyGeneration，勿覆盖他人已改的绑定。';
+      break;
+    default:
+      if (location.includes('executionScope')) return '普通节点用世界范围。只有承载预算或凭据的节点才能作为 node 执行范围。';
+  }
+}
+
 function rpcError(id: unknown, code: number, message: string, data?: CommandError) {
   return { jsonrpc: '2.0', id, error: { code, message, ...(data && { data }) } };
 }
 
 async function rpc(tools: ReturnType<typeof createSessionTools>, session: SessionToken, commandId: string, body: Buffer,
-  verifyWorkspace?: SessionTargetCheck) {
+  verifyWorkspace?: SessionTargetCheck, collaboration = false) {
   let msg: unknown;
   try { msg = JSON.parse(body.toString('utf8')); } catch { return rpcError(null, -32700, 'Parse error'); }
   if (!object(msg) || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') return rpcError(null, -32600, 'Invalid request');
@@ -268,15 +316,23 @@ async function rpc(tools: ReturnType<typeof createSessionTools>, session: Sessio
           !object(params.clientInfo)) return rpcError(id, -32602, 'Invalid initialize parameters');
       return reply({ protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'RawDesk', version: '1' } });
     case 'ping': return reply({});
-    case 'tools/list': return reply({ tools: tools.listForSession(session) });
+    case 'tools/list': return reply({ tools: collaboration ? tools.collaborationTools(session) : tools.listForSession(session) });
     case 'tools/call': {
       if (!object(params) || typeof params.name !== 'string') return rpcError(id, -32602, 'Missing tool name');
+      const narrow = params.name === collaborationName;
+      if (narrow && !collaboration) return rpcError(id, -32602, 'Unknown tool');
+      const routeExample = (entry: { name: string; tools_call?: ObjectValue }) => {
+        if (!tools.supportsCollaboration(entry.name)) return entry;
+        if (!entry.tools_call) return { ...entry, via: collaborationName };
+        const { tools_call, ...description } = entry;
+        return { ...description, [collaborationName]: tools_call };
+      };
       const replyCommandError = (reason: unknown, pluginName?: string) => {
         if (object(reason) && object(reason.error) && baseValidator('#/definitions/CommandError')(reason.error)) {
           const error = reason.error as CommandError;
           const correction = pluginName && error.code === 'INVALID_ARGUMENT' ? tools.describe(pluginName)?.tools_call : undefined;
           return reply({ isError: true, content: [{ type: 'text', text: JSON.stringify({
-            error, ...(typeof reason.hint === 'string' && { hint: reason.hint }), ...(correction && { tools_call: correction }),
+            error, ...(typeof reason.hint === 'string' && { hint: reason.hint }), ...(correction && { [narrow ? collaborationName : 'tools_call']: correction }),
           }) }] });
         }
         return rpcError(id, -32603, 'Internal error');
@@ -305,24 +361,25 @@ async function rpc(tools: ReturnType<typeof createSessionTools>, session: Sessio
                 params: { pluginId: pluginTool.pluginId, name: pluginTool.name, input: args },
               }
             : (() => {
-                const target = Object.hasOwn(args, 'target') ? undefined : tools.defaultTarget(method!, session);
+                const target = Object.hasOwn(args, 'target') ? undefined : tools.defaultTarget(method!, session, args.params);
                 return { commandId: callCommandId, ...args, ...(target && { target }), protocolMajor: 1, method: method! };
               })();
+          if (narrow && !localCollaboration(command, session, pluginTool?.rawTool?.localCollaboration === true)) {
+            return replyCommandError(invalid('/name', callCommandId, '此操作不属于本地协作。需要时使用 tools_call 并等待授权。'));
+          }
           const wire = command as WireCommandEnvelope;
           const result = await tools.call(mcpToolCommand(wire), session, verifyWorkspace, !fullResult, waitMs);
+          // Only redirect our generated follow-up hint. Never rewrite stored bodies.
+          const shown = collaboration && object(result) && result.view === 'summary' &&
+            result.expand === 'tools_call(fullResult=true)' && tools.supportsCollaboration(toolName)
+            ? { ...result, expand: collaborationName + '(fullResult=true)' } : result;
           const location = object(result) && object(result.error) && (result.error.code === 'INVALID_ARGUMENT' || result.error.code === 'WRITE_CONFLICT') &&
               typeof result.error.location === 'string' ? result.error.location : undefined;
-          const hint = location === 'assignment.assignee' ? '交付人和本单经办岗不符。核对原单、领取或正式转交记录，勿代交。'
-            : location === 'assignment.requiredReviews' ? '指定子单验收缺失或已换版。查本单 dependencyReview，先补齐依据，已交的旧版须退回重交。'
-            : location === 'assignment.alreadyDelivered' ? '已有交付，不能补加先验要求。需要变更时先退回原单。'
-            : location === 'params.toVersion' ? '目标岗位已变化，请重新查看 organization_read。'
-            : location === 'params.parentAssignmentId' ? '核对你经办的本地原单号。勿用当前消息号或其他岗位的单号。'
-            : location?.includes('executionScope')
-            ? '普通节点用世界范围。只有承载预算或凭据的节点才能作为 node 执行范围。' : undefined;
+          const hint = location && correctionHint(wire, location);
           const correction = pluginTool && viaDiscovery && location?.startsWith('params.input')
             ? tools.describe(toolName)?.tools_call : undefined;
           const content = [{ type: 'text', text: JSON.stringify(hint || correction
-            ? { ...result as object, ...(hint && { hint }), ...(correction && { tools_call: correction }) } : result) }];
+            ? { ...result as object, ...(hint && { hint }), ...(correction && { [narrow ? collaborationName : 'tools_call']: correction }) } : shown) }];
           // Keep the raw chunk intact for clients that decode it. The model still
           // gets evidence from the same authorized bytes, without copying Base64.
           const proof = fullResult && wire.method === 'artifacts.read' ? artifactProof(result) : undefined;
@@ -334,7 +391,7 @@ async function rpc(tools: ReturnType<typeof createSessionTools>, session: Sessio
         }
       };
 
-      const discovery = tools.discoveryByName.get(params.name);
+      const discovery = tools.discoveryByName.get(narrow ? 'tools_call' : params.name);
       if (discovery) {
         const rawArgs = params.arguments === undefined ? {} : params.arguments;
         if (!object(rawArgs)) return rpcError(id, -32602, 'Expected an object at /arguments');
@@ -348,14 +405,14 @@ async function rpc(tools: ReturnType<typeof createSessionTools>, session: Sessio
           const query = String(rawArgs.query);
           const limit = typeof rawArgs.limit === 'number' ? rawArgs.limit : 5;
           const result = tools.search(query, limit);
-          return reply({ content: [{ type: 'text', text: JSON.stringify(result) }], isError: false });
+          return reply({ content: [{ type: 'text', text: JSON.stringify(collaboration ? { ...result, tools: result.tools.map(routeExample) } : result) }], isError: false });
         }
         if (discovery.name === 'tools_describe') {
           const result = tools.describeMany(rawArgs.names as string[]);
-          return reply({ content: [{ type: 'text', text: JSON.stringify(result) }], isError: false });
+          return reply({ content: [{ type: 'text', text: JSON.stringify(collaboration ? { ...result, tools: result.tools.map(routeExample) } : result) }], isError: false });
         }
         const targetName = String(rawArgs.name);
-        if (tools.discoveryByName.has(targetName)) {
+        if (targetName === collaborationName || tools.discoveryByName.has(targetName)) {
           return replyCommandError(invalid('/name', callCommandId, 'Cannot recursively invoke discovery tools via tools_call'));
         }
         return executeNamedTool(targetName, rawArgs, callCommandId, true);
@@ -420,6 +477,7 @@ export async function sessionHttpReply(tools: ReturnType<typeof createSessionToo
   const session = authenticatePath(line[2]!);
   if (!session) return httpReply('403 Forbidden');
   if (line[1] !== 'POST') return httpReply('405 Method Not Allowed');
-  const result = await rpc(tools, session, request.commandId, bytes.subarray(split + 4), verifyWorkspace);
+  const collaboration = /(?:^|\r\n)x-rawdesk-collaboration:[ \t]*1[ \t]*(?:\r\n|$)/i.test(bytes.toString('latin1', 0, split));
+  const result = await rpc(tools, session, request.commandId, bytes.subarray(split + 4), verifyWorkspace, collaboration);
   return result === undefined ? httpReply('202 Accepted') : httpReply('200 OK', result);
 }

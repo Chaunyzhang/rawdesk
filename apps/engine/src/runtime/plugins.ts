@@ -2,9 +2,10 @@ import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { createWorldConstraintPort, orgSnapshotFromState } from '@rawdesk/command-runtime/constraint-port';
 import { checkHarnessCaller } from '@rawdesk/command-runtime/harness-ports';
+import type { OrganizationPluginCall } from '@rawdesk/command-runtime/organization-commands';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import type { Receipt, WireCommandEnvelope, WorldAddress } from '@rawdesk/contracts/base';
-import type { OrganizationObject, OrganizationRelation, PluginSource } from '@rawdesk/contracts/organization';
+import type { OrganizationObject, OrganizationRelation } from '@rawdesk/contracts/organization';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import type { Diagnostics } from '@rawdesk/diagnostics/log';
 import type { createPluginHost } from '@rawdesk/extensions/host';
@@ -66,7 +67,7 @@ export function worldPluginRuntime(deps: {
   diagnostics?: Diagnostics | undefined;
 }) {
   const { db, world, pluginHost, diagnostics } = deps;
-  const pluginCallers = new WeakMap<AuthenticatedCaller, PluginSource>();
+  const pluginCallers = new WeakMap<AuthenticatedCaller, OrganizationPluginCall>();
   const dbReader: Pick<OrganizationReader, 'world' | 'readRow'> = {
     world,
     readRow(ref) {
@@ -81,7 +82,7 @@ export function worldPluginRuntime(deps: {
     pluginHost.constraintPort().check,
   );
 
-  function callerPlugin(caller: AuthenticatedCaller): PluginSource | undefined {
+  function callerPlugin(caller: AuthenticatedCaller): OrganizationPluginCall | undefined {
     return pluginCallers.get(caller);
   }
 
@@ -118,9 +119,9 @@ export function worldPluginRuntime(deps: {
             caller.subjectId,
             caller.sourceGeneration,
           ]),
-          async applyOrganization({ asPlugin, requestId, steps }) {
+          async applyOrganization({ asPlugin, requestId, steps, inheritCreatorAgentFor }) {
             const taggedCaller: AuthenticatedCaller = { ...caller };
-            pluginCallers.set(taggedCaller, asPlugin);
+            pluginCallers.set(taggedCaller, { ...asPlugin, ...(inheritCreatorAgentFor && { inheritCreatorAgentFor }) });
             const applyCommand: WireCommandEnvelope = {
               protocolMajor: 1,
               commandId: requestId,

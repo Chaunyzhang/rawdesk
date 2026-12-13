@@ -117,6 +117,8 @@ terminal: false
 
 ---
 
+预装模板可以在 `requires` 中另列 `organization.inheritCreatorAgent@1`，由同样预装且明确提供该能力的运行器处理。通过已认证的岗位会话创建新岗时，宿主按发起岗位的有效任命和新岗的执行范围，在建岗事务内初始化绑定，保留原权限。该能力只适用于这次创建的岗位。已有岗位不改任，未提供该能力的模板、用户同名覆盖或没有发起岗位的操作不取得自动绑定权限。建岗后以返回的 `readiness` 判断是否能派单。
+
 ## 三、约束怎么写（`constraints`）
 
 不写约束或写 `constraints: []` 时，模板运行器对所有操作都放行。
@@ -198,7 +200,7 @@ terminal: false
   "name": "公司模板",
   "description": "【待产品定】按业务、部门与 Leader / PM / Worker 协作的公司组织模板。",
   "kind": "template",
-  "requires": ["template-runner@1"]
+  "requires": ["template-runner@1", "organization.inheritCreatorAgent@1"]
 }
 ```
 

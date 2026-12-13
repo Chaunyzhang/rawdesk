@@ -33,7 +33,9 @@ function assignmentView(value: AssignmentView, self: RoleAddress) {
   const hint = proof?.status === 'changed' ? '关联交付已变更，原凭据不可用于本次验收。请经办岗复核后重新交付。'
     : proof?.status === 'pending' ? '指定子单仍待验收，收到交付后按子单最新版本核对，勿重派。'
     : last?.review === 'pending' && local(assignment.origin.role)
-    ? '尚未验收。核对本次交付，符合要求后用 assignments_put_todo 验收本单。'
+    ? '核对通过后用 assignments_put_todo，顶层 expectedVersion=0，params 传 assignmentId、todoId（accept: 加 lastDelivery.deliveryId）、title、status="accepted" 和非空 acceptance。'
+    : last?.review === 'returned' && state?.assignee && local(state.assignee)
+      ? `返工交货如传版本，顶层 expectedVersion=${value.version}，params.stateVersion=${state.version}。`
     : !last && !claim && (!state || state.status === 'offered') && assignment.offeredTo && local(assignment.offeredTo)
       ? '未领取。领单用 assignments_claim，expectedVersion 取本单 version。' : undefined;
   // The authoritative pointer wins over storage or lexical order. Do not

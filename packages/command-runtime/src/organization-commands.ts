@@ -10,6 +10,7 @@ import {
   accountBindingChange, accountBindingRef, deleteScopeBindingChanges, inheritedBindingChange, inheritedBindingRef,
   readAccountBinding, readRegisteredAccount, seatExecutionScope, type ModelFacts,
 } from '@rawdesk/occupancy/accounts';
+import { currentRef, type Occupant } from '@rawdesk/occupancy/attempt';
 import type {
   ObjectSettings, OrganizationObject, OrganizationRevision, OrganizationSubject, RevisionList, RoleAvatarRef, RoleSettings,
 } from '@rawdesk/contracts/organization';
@@ -18,7 +19,7 @@ import type { SessionToken } from '@rawdesk/contracts/work';
 import type {
   ApplyOrganizationOutcome,
 } from '@rawdesk/organization/org';
-import { applyOrganizationSteps, orgIndexChange } from '@rawdesk/organization/org';
+import { applyOrganizationSteps, orgIndexChange, readOrg } from '@rawdesk/organization/org';
 import {
   organizationObject, organizationRef, organizationValue, organizationWorker, validateOrganizationValues, type OrganizationReader,
 } from '@rawdesk/organization/relations';
@@ -36,7 +37,7 @@ import {
   worldAddressFor,
 } from '@rawdesk/organization/world';
 import type { PluginSource } from '@rawdesk/contracts/organization';
-import { hasRole } from '@rawdesk/organization/workers';
+import { canAppointRole, hasRole } from '@rawdesk/organization/workers';
 import { record } from '@rawdesk/owner-inbox/item';
 import { inboxItemRef, isQuestion, withdrawQuestion } from '@rawdesk/owner-inbox/questions';
 import { organizationName } from '@rawdesk/owner-inbox/system-messages';
@@ -47,9 +48,11 @@ import {
   checkOrganizationCreate, revisionRef, skillVersionRef, type OrganizationReadPort, type OrganizationRequest,
 } from './organization-ports.js';
 import type { AuthenticatedCaller, DomainChanges } from './ports.js';
-import { sameInstance } from './session-caller.js';
+import { sameInstance, tokenRef } from './session-caller.js';
 
 type OrganizationCaller = AuthenticatedCaller & { session?: SessionToken };
+// This grant exists only on the host's tagged caller, never in wire parameters or stored plugin identity.
+export type OrganizationPluginCall = PluginSource & { inheritCreatorAgentFor?: string };
 type Mutation = OrganizationRequest<'organization.update' | 'organization.archive' | 'organization.reviseSettings'>;
 type RowChange = NonNullable<DomainChanges['rows']>[number];
 type WriteReader = Parameters<CommandHandler['decide']>[0];
@@ -93,6 +96,31 @@ function canAccess(tx: OrganizationReader, target: WorldAddress, caller: Organiz
   if (caller.principal === 'owner') return sameInstance(caller.source, tx.world);
   const session = caller.session;
   return !!session && !session.revoked && session.role.roleId === caller.subjectId && hasRole(tx, session.role);
+}
+
+function canInheritThroughPlugin(tx: WriteReader, caller: OrganizationCaller, plugin: PluginSource,
+  inherited: HarnessSelection, targetOrg: string | undefined, scope: ExecutionScope) {
+  const session = caller.session;
+  if (!session || caller.sourceGeneration !== session.occupancyGeneration || !sameInstance(caller.source, session.execution) ||
+      !isDeepStrictEqual(tx.readRow(tokenRef(session.tokenDigest))?.value, session) || !canAppointRole(tx, session.role)) return false;
+
+  // Recheck the live seat inside the creation transaction. A stale session must
+  // not pass on a replacement login or a permission change pending next round.
+  const current = tx.readRow(currentRef(session.role))?.value as Occupant | undefined;
+  const registered = readRegisteredAccount(tx, inherited.accountRef);
+  if (!current || !registered || registered.suspectedIdentitySourceRef ||
+      current.occupancyGeneration !== session.occupancyGeneration || current.sessionId !== session.sessionId ||
+      current.accountRef !== inherited.accountRef || !sameInstance(registered.account.registration.execution, session.execution) ||
+      current.permissionMode !== (inherited.permissionMode ?? undefined)) return false;
+
+  const origin = targetOrg && readOrg(tx, targetOrg)?.plugin;
+  if (!origin || origin.id !== plugin.id || origin.version !== plugin.version) return false;
+  const sourceOrg = subjectOrgId(tx, { kind: 'role', id: session.role.roleId });
+  if (sourceOrg && sourceOrg !== targetOrg) return false;
+  if (scope.scope === 'node' && subjectOrgId(tx, { kind: 'node', id: scope.scopeId }) !== targetOrg) return false;
+  const source = seatExecutionScope(tx, session.role);
+  return session.worldId === tx.world.worldId && session.scope === source.scope && session.scopeId === source.scopeId &&
+    (source.scope === 'world' || isDeepStrictEqual(source, scope));
 }
 
 function failure(commandId: string, code: 'INVALID_ARGUMENT' | 'ACCESS_DENIED' | 'NOT_FOUND' | 'WRITE_CONFLICT' | 'EFFECT_UNKNOWN',
@@ -540,7 +568,7 @@ export function reviseRoleSettings(tx: WriteReader, request: { commandId: string
 export function organizationHandlers(
   prepareAvatar?: PrepareAvatar,
   creatorSelection: CreatorAgent = (tx, role, scope) => readAccountBinding(tx, role, scope)?.selection,
-  callerPlugin?: (caller: OrganizationCaller) => PluginSource | undefined,
+  callerPlugin?: (caller: OrganizationCaller) => OrganizationPluginCall | undefined,
   constraints?: ConstraintPort,
 ) {
   // Use the same account validation and provenance for a new seat in either
@@ -675,7 +703,8 @@ export function organizationHandlers(
       const states = outcome.touchedSubjects.map(subject => organizationObject(seeded, subject)!).filter(Boolean);
       const change = recordChange(seeded, request, caller, states, subject => organizationObject(tx, subject));
       if (!change) return failure(wire.commandId, 'INVALID_ARGUMENT', 'organization.sourceRole');
-      if (plugin === undefined && caller.principal === 'role') {
+      const mayInherit = !plugin || plugin.inheritCreatorAgentFor !== undefined;
+      if (mayInherit && caller.principal === 'role') {
         const callerOrg = subjectOrgId(tx, { kind: 'role', id: caller.subjectId });
         const memberOrgIds: (string | undefined)[] = [];
         const memberTargets: string[] = [];
@@ -726,17 +755,22 @@ export function organizationHandlers(
         if (blockedLink) return blockedLink;
       }
 
-      // Only a direct role session has a creator's appointment. An apply may
-      // also revise existing seats. Never rebind them, or bind on replay.
+      // A delegated call can nominate one new role only. Helper edits also
+      // touch existing seats, which keep their own appointments.
       const bindings: RowChange[] = [];
-      if (plugin === undefined && caller.principal === 'role' && caller.session) {
-        const created = outcome.rows.filter(row => row.ref.domain === 'organization.role' && row.expectedVersion === 0);
+      if (mayInherit && caller.principal === 'role' && caller.session) {
+        const nominated = plugin?.inheritCreatorAgentFor;
+        const created = outcome.rows.filter(row => row.ref.domain === 'organization.role' && row.expectedVersion === 0 &&
+          (!plugin || (nominated && row.ref.id === outcome.result.keys[nominated])));
         if (created.length) {
           const creator = caller.session.role;
           const inherited = creatorSelection(tx, creator, seatExecutionScope(tx, creator));
           if (inherited) for (const row of created) {
             const role = { ...tx.world, roleId: row.ref.id };
-            const appointment = initialBinding(tx, wire.commandId, role, seatExecutionScope(seeded, role), inherited);
+            const scope = seatExecutionScope(seeded, role);
+            if (plugin && !canInheritThroughPlugin(tx, caller, plugin, inherited,
+              subjectOrgId(seeded, { kind: 'role', id: role.roleId }), scope)) continue;
+            const appointment = initialBinding(tx, wire.commandId, role, scope, inherited);
             if ('error' in appointment) return appointment;
             bindings.push(...appointment.rows);
           }

@@ -13,6 +13,7 @@ import type {
   InstalledPlugin,
   OrgSnapshot,
   PluginManifest,
+  PluginHost,
   PluginModule,
   ToolDef,
 } from './plugin-api.js';
@@ -36,6 +37,7 @@ export type PluginCallerContext = {
     asPlugin: { id: string; version: string };
     requestId: string;
     steps: ApplyStep[];
+    inheritCreatorAgentFor?: string;
   }): Promise<ApplyReceipt>;
   readOrganization(orgId: string): Promise<OrgSnapshot>;
 };
@@ -243,8 +245,8 @@ export function createPluginHost(options: { preinstalledDir?: string; userDir: s
       };
       activeSet.set(id, { plugin, info });
       if (available && plugin.manifest.kind === 'template') {
-        for (const req of plugin.manifest.requires ?? []) {
-          const provider = nextProviders.get(req);
+        // Multiple interfaces of the same provider still identify one dependent.
+        for (const provider of new Set(plugin.manifest.requires?.map(req => nextProviders.get(req)))) {
           if (provider) {
             dependentsByProvider.get(provider.plugin.manifest.id)!.push({
               manifest: plugin.manifest,
@@ -481,9 +483,19 @@ export function createPluginHost(options: { preinstalledDir?: string; userDir: s
       };
 
       let applySeq = 0;
-      const hostPort = {
-        async apply(asPlugin: string, steps: ApplyStep[]) {
+      const hostPort: PluginHost = {
+        async apply(asPlugin, steps, options) {
           const acting = resolveAsPlugin(asPlugin);
+          // Permission comes from both installed packages and the selected provider.
+          // A copied user manifest, a module acting for itself or a second provider
+          // advertising the same interface must not acquire a caller's appointment.
+          const capability = 'organization.inheritCreatorAgent@1';
+          const roleKey = options?.inheritCreatorAgentFor;
+          const inherit = caller.principal === 'role' && typeof roleKey === 'string' &&
+            acting.kind === 'template' && acting.requires?.includes(capability) &&
+            activePlugins.get(acting.id)?.plugin.source === 'preinstalled' &&
+            interfaceProviders.get(capability) === loaded && loaded.plugin.source === 'preinstalled' &&
+            steps.some(step => step.op === 'role' && step.key === roleKey);
           applySeq += 1;
           const requestId = createHash('sha256')
             .update(JSON.stringify([
@@ -497,6 +509,7 @@ export function createPluginHost(options: { preinstalledDir?: string; userDir: s
             asPlugin: { id: acting.id, version: acting.version },
             requestId,
             steps,
+            ...(inherit && { inheritCreatorAgentFor: roleKey }),
           });
         },
         async readOrg(orgId: string) {

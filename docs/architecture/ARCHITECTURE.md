@@ -514,7 +514,9 @@ SQLite 在线备份从持有该读事务的同一源连接导出一致副本。�
 
 **按需发现与调用。** 内置工具全名用空格分隔，全部命中时按输入顺序去重并遵守数量上限，不枚举插件。关键词或混合搜索仍走完整目录。每次批量取参数最多读取一次插件清单，下次重新取。内置参数展开时去掉共享地址、范围和附件记录的重复说明，保留字段、验证规则和跨世界分支。
 
-内置调用可直接写 `tools_call({name, params, target, expectedVersion})`，可选字段按目标操作省略。兼容原有 `arguments` 对象，插件参数仍放入该对象。`fullResult`、`waitMs` 在外层。只有 `assignments_read` 与 `artifacts_read` 可校正单层多包的 `arguments` 或外置的 `target`，校正后仍走原有校验和鉴权。冲突字段、错层写入和额外嵌套均报错。
+内置调用可直接写 `tools_call({name, params, target, expectedVersion})`，可选字段按目标操作省略。兼容原有 `arguments` 对象，插件参数仍放入该对象。`fullResult`、`waitMs` 在外层。只有 `assignments_read` 与 `artifacts_read` 可校正单层多包的 `arguments` 或外置的 `target`，校正后仍走原有校验和鉴权。冲突字段、错层写入和额外嵌套均报错。无参插件单独传空 `params: {}` 时与省略参数等价，不能和 `arguments` 混传。`conversation_read` 指定了会话号又省略目标时，用当前认证岗位。显式目标仍须鉴权。
+
+**本地协作。** Codex 只读会话在本轮树代理端点声明 `tools_search`、`tools_describe`、`organization_read` 和 `tools_collaborate` 的按工具授权。目录协商头只选择展示方式，不作为身份凭据。协作入口限制为本世界的组织查询与普通创建、岗位配置查询、纯文本消息与委托、交付与验收、交付等待，以及预装模块显式声明的本地协作工具。每次调用重新检查解析后的方法和入参，继续执行原有会话鉴权、版本校验、约束与审批。敏感操作和未声明的工具仍走原入口与厂商审批，不能把空表单一律视为同意。
 
 Codex 的内置批量脚本指南按技能快照提供，`RAWDESK_BATCH_SKILL` 指向当次快照内的实际文件，缺失时为空。同一连接复用相同的根注册，重连、快照变更或清空时重新设置。系统提示不附加技能路径或正文。
 

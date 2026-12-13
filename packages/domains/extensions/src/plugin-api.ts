@@ -71,6 +71,8 @@ export type InstalledPlugin = {
 };
 
 export type ToolDef = {
+  /** Preinstalled modules only. Local collaboration, without external actions or privilege changes. */
+  localCollaboration?: true;
   name: string;
   description: string;
   inputSchema: object;
@@ -165,7 +167,8 @@ export type OrgSnapshot = {
 
 /** Restricted host port provided to loaded module plugins. */
 export type PluginHost = {
-  apply(asPlugin: string, steps: ApplyStep[]): Promise<ApplyReceipt>;
+  /** Only the local key of a newly created role can be nominated. No account or permission inputs. */
+  apply(asPlugin: string, steps: ApplyStep[], options?: { inheritCreatorAgentFor: string }): Promise<ApplyReceipt>;
   readOrg(orgId: string): Promise<OrgSnapshot>;
 };
 

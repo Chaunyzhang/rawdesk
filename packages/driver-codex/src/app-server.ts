@@ -31,7 +31,9 @@ export async function initializeCodex(io: CodexStdio) {
   return response;
 }
 export type ThreadSettings = { cwd: string; model?: string; developerInstructions: string;
-  skillRoots?: readonly string[]; roleMcp: { name: string; url: string };
+  skillRoots?: readonly string[];
+  // Only the host marks the endpoint returned by its verified tree launch.
+  roleMcp: { name: string; url: string; source?: 'treeProxy' };
   // The role's chosen servers, credentials already in place, next to RawDesk's own.
   mcpServers?: readonly RoleMcpServer[];
   // The role's chosen preset (codexPermissionModes). Absent runs Full Access, as before.
@@ -67,11 +69,32 @@ function registerSkillRoots(io: CodexStdio, roots: readonly string[] = []) {
   return ready;
 }
 
+// Keep the native policy attached to this thread's authenticated endpoint.
+// The header selects a catalog. The engine checks each collaboration operation
+// and its arguments. The unrestricted tools_call must still go through Codex.
+function collaborationConfig({ roleMcp, mcpServers, permissionMode }: ThreadSettings) {
+  if (permissionMode !== 'read-only' || roleMcp.source !== 'treeProxy' || roleMcp.name !== 'rawdesk' ||
+      mcpServers?.some(server => server.name.toLowerCase() === 'rawdesk')) return;
+  // Endpoint::bind issues a 32-byte base64url path on a fresh loopback port.
+  const endpoint = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/([A-Za-z0-9_-]{43})$/.exec(roleMcp.url);
+  if (!endpoint || Number(endpoint[1]) > 65535 || Buffer.from(endpoint[2]!, 'base64url').toString('base64url') !== endpoint[2]) return;
+  return {
+    http_headers: { 'X-RawDesk-Collaboration': '1' },
+    tools: {
+      tools_search: { approval_mode: 'approve' },
+      tools_describe: { approval_mode: 'approve' },
+      tools_collaborate: { approval_mode: 'approve' },
+      organization_read: { approval_mode: 'approve' },
+    },
+  };
+}
+
 export async function openCodexThread(io: CodexStdio, settings: ThreadSettings, resumeId?: string) {
   const { roleMcp, developerInstructions, skillRoots, shellEnv } = settings;
   await registerSkillRoots(io, skillRoots);
   const pinnedEnv = Object.fromEntries(Object.entries(shellEnv ?? {}).map(([key, value]) => [`shell_environment_policy.set.${key}`, value]));
   const { sandbox, approvalPolicy } = codexThreadSettings(settings.permissionMode);
+  const collaboration = collaborationConfig(settings);
   const { result, evidence } = await io.request(resumeId ? 'thread/resume' : 'thread/start', {
     ...(resumeId && { threadId: resumeId }), cwd: settings.cwd, ...(settings.model && { model: settings.model }),
     approvalPolicy, sandbox, developerInstructions,
@@ -79,7 +102,7 @@ export async function openCodexThread(io: CodexStdio, settings: ThreadSettings, 
       ...Object.fromEntries((settings.mcpServers ?? []).map(server => ['mcp_servers.' + server.name, server.transport === 'stdio'
         ? { command: server.command, args: server.args, env: server.env, enabled: true }
         : { url: server.url, http_headers: server.headers, enabled: true }])),
-      ['mcp_servers.' + roleMcp.name]: { url: roleMcp.url, enabled: true },
+      ['mcp_servers.' + roleMcp.name]: { url: roleMcp.url, enabled: true, ...collaboration },
       'features.default_mode_request_user_input': false,
       'tools.experimental_request_user_input': { enabled: false },
       ...pinnedEnv,
@@ -89,6 +112,7 @@ export async function openCodexThread(io: CodexStdio, settings: ThreadSettings, 
   const threadId = string(thread.id);
   if (resumeId && threadId !== resumeId) throw new CodexResumeRefused('sessionMismatch', evidence.sourceRef);
   return { threadId, persisted: typeof thread.path === 'string' && thread.path.length > 0, history: Array.isArray(thread.turns) ? thread.turns : [], evidence,
+    collaboration: !!collaboration,
     cliVersion: thread.cliVersion, model: result.model, cwd: result.cwd, sandbox: result.sandbox,
     approvalPolicy: result.approvalPolicy, approvalsReviewer: result.approvalsReviewer };
 }

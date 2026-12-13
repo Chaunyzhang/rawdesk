@@ -166,13 +166,17 @@ it('discovers role commands and plugins through authenticated CLI without loadin
     expect(template).toMatchObject({ command: 'rawdesk tools call', inputSchema: plugin.inputSchema,
       params: { pluginId: 'templates', name: 'create', input: { templateId: '<templateId>' } } });
     const claim = await run('describe', 'assignments_claim') as { exampleArgs: string[] };
+    const accept = await run('describe', 'assignments_put_todo') as { exampleArgs: string[] };
     const send = vi.fn(async (_cmd: WireCommandEnvelope) => ({}));
-    for (const args of [template.exampleArgs, claim.exampleArgs]) {
+    for (const args of [template.exampleArgs, claim.exampleArgs, accept.exampleArgs]) {
       await runToolCli(async () => ({ instance, call: send }), args, env);
     }
     expect(send.mock.calls.map(([wire]) => wire)).toMatchObject([
       { method: 'tools.call', params: { pluginId: 'templates', name: 'create', input: { templateId: '<templateId>' } } },
       { method: 'assignments.claim', expectedVersion: 1, params: { assignmentId: '<assignmentId>' } },
+      { method: 'assignments.putTodo', expectedVersion: 0, params: {
+        assignmentId: '<assignmentId>', todoId: 'accept:<deliveryId>', status: 'accepted', acceptance: '<验收依据>',
+      } },
     ]);
     expect(JSON.stringify(await run('describe', 'occupancy_select_agent'))).not.toContain('"permissionMode"');
     await expect(run('describe', 'missing')).rejects.toMatchObject({ error: { code: 'NOT_FOUND' } });

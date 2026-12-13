@@ -42,6 +42,10 @@ function reject(command: WireCommandEnvelope, { path, hint }: ReturnType<typeof 
   if (path === '/target/roleId' && command?.method === 'artifacts.read')
     hint = '读附件请去掉 target.roleId，保留 deviceId、instanceId、worldId。读当前世界可省略 target。';
   if (path === '/target/roleId' && command?.method === 'conversation.deliveryStatus') hint = '请补齐岗位地址 deviceId、instanceId、worldId、roleId。';
+  if (command?.method === 'conversation.read' && (path === '/target' || path.startsWith('/target/')))
+    hint = 'target 与 params 同级，填岗位地址 {deviceId,instanceId,worldId,roleId}。会话号放 params.conversationId。';
+  if (command?.method === 'assignments.putTodo' && (path === '/expectedVersion' || path === '/params/expectedVersion'))
+    hint = 'expectedVersion 与 params 同级。验收或新建待办填 0，更新填该待办的当前版本。';
   if (command?.method === 'assignments.dispatch' || command?.method === 'conversation.send') {
     if (path === '/target/roleId') hint = command.method === 'assignments.dispatch'
       ? 'target 填派单岗位的完整地址，roleId 用自己的岗位 ID。' : '发信的 target 填世界地址（deviceId、instanceId、worldId）。';
@@ -338,6 +342,10 @@ export function toolsCallArguments(input: Fields, method: string | undefined, co
   const { name, commandId: outerId, fullResult, waitMs, arguments: args, ...flat } = input;
   const field = Object.keys(flat)[0];
   if (!method) {
+    // The model can send an empty built-in envelope for a no-input plugin.
+    // Treat only that as omission. The plugin still validates {} itself.
+    if (args === undefined && field === 'params' && Object.keys(flat).length === 1 &&
+        object(flat.params) && !Object.keys(flat.params).length) return {};
     if (field) throw invalid('/' + field, commandId, '插件参数请全部放入 arguments。');
     return object(args) ? args : {};
   }
@@ -378,16 +386,17 @@ export function toolDescription(method: string, fallback: string) {
 
 const descriptions: Record<string, string> = {
   'agents.bindings': '查当前任命用 params.view="agents"，省略 scope。provenance 表示继承或显式任命。指定范围时顶层是该范围配置，有 effective 则按它判断实际绑定。改任用同范围的版本。',
-  'assignments.delegate': '派单，交货来信唤醒。to 填岗位 roleId，省略则按 baseRoleId（默认 defaultHelperRoleId）建临时岗并代领。' +
-    '子单用 parentAssignmentId 继承原单目录，parentVersion 可锁版本，须先验子单加 requireReview:true。已收单看 reasonCode、reason、retryAtMs，勿重派。',
+  'assignments.delegate': '顶级派单省略 requireReview，交货唤醒。to 填 roleId，省略则按 baseRoleId（默认 defaultHelperRoleId）建临时岗并代领。' +
+    '子单用 parentAssignmentId 继承目录，可选 parentVersion 锁版本、requireReview:true 先验子单。收单看 reasonCode、reason、retryAtMs，勿重派。',
   'assignments.claim': '领单用 params.assignmentId 和 expectedVersion（取 assignments_read 的 version）。单号取派单信 causeId。已领取或返工不重领。',
-  'assignments.putTodo': '维护待办。派单岗验收用 assignments_read 查原单最新交付，传 expectedVersion=0，params 示例 {"assignmentId":"原单ID","todoId":"accept:交付ID","title":"验收","status":"accepted","acceptance":"验收依据"}。按 deliveryId 核对原单 todos，claimed 仅表示归属。',
+  'assignments.putTodo': '派单岗验收须传顶层 expectedVersion=0 和非空 params.acceptance。核对 assignments_read 的最新交付，用 accept: 加 lastDelivery.deliveryId 作 todoId，status 填 accepted。普通待办新建用 0，更新用待办版本。',
   'assignments.read': '本地读单用 params.assignmentId（来信 causeId），可省 target。lastDelivery.review 仅表本单验收，dependencyReview 为关联凭据，sourceReviews 为附件来源凭据，附件下标从 0 起。交货来信唤醒。',
   'wakeups.wait': '登记后结束本轮。condition 填 assignmentId 和 kind（delivery 等交付，acceptance 等验收，可指定 deliveryId）。可选 afterCommitSequence，等返工填退回回执的 commitSequence。',
   'assignments.returnForRework': '原单退回，传 assignmentId 和 body。省略 messageId 自动生成新信，不复用来信号。',
   'artifacts.register': '登记文件用 params.assignmentId 和 executionFile（location 和 SHA256 digest）。位置相对已登记的根且须在任务目录内。将返回的完整引用填入 assignments_deliver 的 attachments，artifacts 留给工作树版本。',
   'artifacts.read': '读附件用 params.asset 传 assignments_read 的完整 attachments[i]，加 params.mode="path" 可同时取校验和只读副本。整份看 verification.matchesAsset，range 仅本段。独立复算直接读 readOnlyCopy.path，勿手抄 Base64。offset、length 分段，fullResult=true 取原始字节。工作树用 params.ref。',
   'assignments.deliver': '本地交货 params 传 assignmentId（派单信 causeId）、messageId、body、artifacts（无工作树成果填 []）。文件完整引用放 attachments。上交子单附件须先验收子单，失败勿删附件交文字。original 仅跨世界。',
+  'conversation.read': 'target 填岗位地址 {deviceId,instanceId,worldId,roleId}，按会话查信传 params.conversationId。派单读 assignments_list，轮次读 conversation_read_rounds。',
   'assignments.dispatch': '派单，交货来信唤醒，勿轮询。新建临时岗并代领用 assignments_delegate。当前世界 params 示例 ' +
     '{"offeredTo":{"deviceId":"设备ID","instanceId":"实例ID","worldId":"世界ID","roleId":"目标岗位ID"},' +
     '"workspace":{"ownerDeviceId":"设备ID","rootId":"已登记的根","relativePath":"."},"messageId":"新消息号","body":"核对需求"}。' +
@@ -484,6 +493,17 @@ function roleInput(method: string, branch: Schema, get: Get, file: string): { sc
   // list. Remove duplicate prose only, leaving validation constraints intact.
   if (method === 'assignments.delegate') {
     for (const field of Object.values<Schema>(schema.properties!.params.properties)) delete field.description;
+  }
+  if (method === 'assignments.putTodo') {
+    const params = schema.properties!.params;
+    delete params.description;
+    params.properties.acceptance.description = 'todoId 以 accept: 开头时必填，写核验依据。';
+  }
+  if (method === 'assignments.deliver') {
+    for (const variant of (schema.properties!.params.oneOf ?? []) as Schema[]) {
+      if (variant.properties?.stateVersion)
+        variant.description = '本地交货版本取 assignments_read。顶层 expectedVersion 取 version，params.stateVersion 只取 state.version，params.claimVersion 取 claim.claimVersion。无 state 时省略 stateVersion。';
+    }
   }
   if (method === 'assignments.returnForRework') {
     const params = schema.properties!.params;

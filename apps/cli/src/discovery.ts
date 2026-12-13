@@ -57,7 +57,7 @@ export function discover(response: unknown, action: string, query: string | unde
     const entry = entries.find(matches);
     if (entry) {
       const details = describe(entry.method, entry.description);
-      const input = toolInputExample(details.inputSchema);
+      const input = toolInputExample(details.inputSchema, entry.method);
       return { ...entry, ...details, ...(input && { exampleArgs: exampleArgs(entry.command, input) }) };
     }
     const plugin = plugins.find(tool => tool.mcpName.toLowerCase() === key);

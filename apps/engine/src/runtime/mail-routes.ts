@@ -6,9 +6,8 @@ import { registered } from '@rawdesk/artifact-store/delivery';
 import { assertSelectableExecutionScope, assignmentHandlers, validateGroupForTargets, workScope, workDirectory } from '@rawdesk/command-runtime/assignment-commands';
 import type { CommandHandler } from '@rawdesk/command-runtime/execute';
 import { enforceConstraints, subjectOrgId, type ConstraintPort } from '@rawdesk/command-runtime/constraint-port';
-import { organizationHandlers, organizationReadPort, type CreatorAgent } from '@rawdesk/command-runtime/organization-commands';
+import { organizationHandlers, organizationReadPort, type CreatorAgent, type OrganizationPluginCall } from '@rawdesk/command-runtime/organization-commands';
 import { seatExecutionScope } from '@rawdesk/occupancy/accounts';
-import type { PluginSource } from '@rawdesk/contracts/organization';
 import { cancelPeerMailHandler } from '@rawdesk/command-runtime/peer-outbox';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import type {
@@ -29,7 +28,7 @@ import { bindAttachments } from '../execution/message-attachments.js';
 import type { ReadContext } from './world-runtime.js';
 
 export function mailHandlers(world: WorldAddress, worldDirectory?: string,
-  creatorSelection?: CreatorAgent, callerPlugin?: (caller: AuthenticatedCaller) => PluginSource | undefined,
+  creatorSelection?: CreatorAgent, callerPlugin?: (caller: AuthenticatedCaller) => OrganizationPluginCall | undefined,
   constraints?: ConstraintPort) {
   const organization = organizationHandlers(
     worldDirectory === undefined ? undefined : roleAvatars(worldDirectory).prepare,

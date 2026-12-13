@@ -18,7 +18,8 @@ const chosen: RoleMcpServer[] = [
 ];
 
 // Drives the production adapter against a fake vendor: the test answers each request frame by frame.
-function fakeVendor(driver: 'codex' | 'agy', mcpServers: readonly RoleMcpServer[]) {
+function fakeVendor(driver: 'codex' | 'agy', mcpServers: readonly RoleMcpServer[],
+  options: { url?: string; permissionMode?: string } = {}) {
   const { tree, permit } = setup('editor', 'fixture');
   const session = { tree, vendorInstanceId: 'instance', driverLaunchId: 'host' };
   const faults: string[] = [];
@@ -26,7 +27,7 @@ function fakeVendor(driver: 'codex' | 'agy', mcpServers: readonly RoleMcpServer[
   let next = Promise.withResolvers<Message>();
   let sequence = 0;
   const adapter = vendorAdapter(driver, { rawdeskFault: reason => faults.push(reason), session, accountRef: permit.binding.accountRef, cwd: '/fixture', systemPrompt: '',
-    url: 'http://localhost/rawdesk', milestone: async () => {}, report: () => {}, mcpServers,
+    url: 'http://localhost/rawdesk', ...options, milestone: async () => {}, report: () => {}, mcpServers,
     live() { throw Error('No execution in this test'); },
     async write(frame) { outgoing.push(frame); next.resolve(frame); next = Promise.withResolvers<Message>(); } });
   const receive = (frame: Message) => {
@@ -53,8 +54,8 @@ async function openAgy(mcpServers: readonly RoleMcpServer[]) {
   return { ...vendor, opening };
 }
 
-async function openCodex(mcpServers: readonly RoleMcpServer[]) {
-  const vendor = fakeVendor('codex', mcpServers);
+async function openCodex(mcpServers: readonly RoleMcpServer[], options?: { url: string; permissionMode: string }) {
+  const vendor = fakeVendor('codex', mcpServers, options);
   const booting = vendor.adapter.initialize();
   vendor.receive({ id: vendor.outgoing[0]!.id, result: {} });
   const thread = await vendor.written(2);
@@ -215,6 +216,25 @@ it('checks the internal MCP even with no role servers, without reporting private
   receive({ method: 'mcpServer/startupStatus/updated', params: {
     threadId: 'thread-A', name: 'rawdesk', status: 'failed', error: 'secret' } });
   expect(faults).toEqual(['missingDiscoveryTools', 'connectionFailed']);
+});
+
+it('requests and checks the collaboration catalog only for the read-only Codex tree endpoint', async () => {
+  const url = 'http://127.0.0.1:51234/' + Buffer.alloc(32, 1).toString('base64url');
+  const { adapter, thread, receive, outgoing, written, faults } = await openCodex(chosen, { url, permissionMode: 'read-only' });
+  expect(thread.params.config['mcp_servers.rawdesk']).toMatchObject({
+    url, http_headers: { 'X-RawDesk-Collaboration': '1' }, tools: { tools_collaborate: { approval_mode: 'approve' } },
+  });
+  expect(thread.params.config['mcp_servers.rawdesk'].tools).not.toHaveProperty('tools_call');
+  for (const server of chosen) expect(thread.params.config['mcp_servers.' + server.name]).not.toHaveProperty('tools');
+  const common = { tools_search: {}, tools_describe: {}, tools_call: {} };
+  for (const tools of [common, { ...common, tools_collaborate: {} }]) {
+    const index = outgoing.length;
+    const status = adapter.mcpStatus();
+    const request = await written(index);
+    receive({ id: request.id, result: { data: [{ name: 'rawdesk', runtimeStatus: 'connected', tools }] } });
+    await status;
+    expect(faults).toEqual(['missingDiscoveryTools']);
+  }
 });
 
 it('retains both sets of proxy exceptions for the child process', () => {

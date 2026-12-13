@@ -7,12 +7,12 @@ import { execute } from '@rawdesk/command-runtime/execute';
 import type { AccountCommandPorts } from '@rawdesk/command-runtime/account-commands';
 import { organizationHandlers } from '@rawdesk/command-runtime/organization-commands';
 import { issueSessionToken, sessionDigest, sessionCaller, checkSessionWrite } from '@rawdesk/command-runtime/session-caller';
-import type { RowRef, TransactionReader } from '@rawdesk/command-runtime/ports';
-import type { RoleAddress, WorkspaceRef, WorldAddress } from '@rawdesk/contracts/base';
+import type { AuthenticatedCaller, RowRef, TransactionReader } from '@rawdesk/command-runtime/ports';
+import type { ExecutionScope, RoleAddress, WorkspaceRef, WorldAddress } from '@rawdesk/contracts/base';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { createPluginHost } from '@rawdesk/extensions/host';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
-import { accountBindingChange, registerAccount } from '@rawdesk/occupancy/accounts';
+import { accountBindingChange, accountBindingRef, inheritedBindingRef, readAccountBinding, registerAccount } from '@rawdesk/occupancy/accounts';
 import { settleRound } from '@rawdesk/command-runtime/admit-round';
 import { companyLikeApplySteps, companyLikeIds } from '@rawdesk/organization/fixtures/company-like';
 import { BUILTIN_RAW_ROLE_ID, worldAddressFor } from '@rawdesk/organization/world';
@@ -25,6 +25,7 @@ import { confirmTree, consumeOpenPermit, prepareDispatch } from '../../src/execu
 import { placementExecution } from '../../src/execution/handoff-worker.js';
 import { ingestInterventionReport } from '../../src/execution/intervene.js';
 import { prepareRound } from '../../src/execution/prepare-round.js';
+import { creatorAgent } from '../../src/execution/round-config.js';
 import { settingsFor } from '../../src/execution/role-input.js';
 import { type IdleRound } from '../../src/execution/round-preparation.js';
 import { prepareMailWake, refreshWake } from '../../src/execution/wake.js';
@@ -94,7 +95,7 @@ function createPluginWorldEnv() {
   const writer = worldTransactions(db, world, checkSessionWrite);
   const pluginHost = createPluginHost({ preinstalledDir: preDir, userDir });
   const runtime = worldPluginRuntime({ db, world, pluginHost, instanceRoot: dir });
-  const mail = mailHandlers(world, dir, undefined, runtime.callerPlugin, runtime.constraints);
+  const mail = mailHandlers(world, dir, creatorAgent(dir), runtime.callerPlugin, runtime.constraints);
   const rawHandlers = organizationHandlers(undefined, undefined, runtime.callerPlugin, runtime.constraints);
   const toolsCall = runtime.toolsCallHandler(async (cmd, caller) => execute(writer, cmd, caller, mail('organization.apply')));
   const commit = worldCommit(writer, world, owner);
@@ -111,14 +112,14 @@ function createPluginWorldEnv() {
     },
   });
 
-  const callTool = async <T = Record<string, unknown>>(commandId: string, name: string, input: unknown): Promise<T> => {
+  const callTool = async <T = Record<string, unknown>>(commandId: string, name: string, input: unknown, caller: AuthenticatedCaller = owner): Promise<T> => {
     const receipt = await toolsCall({
       protocolMajor: 1,
       commandId,
       method: 'tools.call',
       target: world,
       params: { name, input },
-    }, owner);
+    }, caller);
     expect(receipt.status).toBe('applied');
     return ((receipt as unknown) as { result: { output: T } }).result.output;
   };
@@ -128,6 +129,108 @@ function createPluginWorldEnv() {
     pluginHost, runtime, mail, rawHandlers, toolsCall, txReader, callTool,
   };
 }
+
+async function sessionTemplateEnv() {
+  const env = createPluginWorldEnv();
+  await env.pluginHost.ready;
+  cpSync(env.companyStaging, join(env.preDir, 'template-company'), { recursive: true });
+  await env.pluginHost.reload();
+  expect(execute(env.writer, env.createReq, env.owner, env.mail('organization.create')).status).toBe('applied');
+  const execution = env.instance;
+  const driverId = 'codex';
+  const model = 'fixture-model';
+  writeFileSync(join(env.dir, 'execution.json'), JSON.stringify({ accounts: { primary: {
+    driverId, authMode: 'subscription', executable: 'fixture', configDir: env.dir, driverVersion: '1',
+    model, currency: 'USD', estimatedMicros: 0, estimateSource: 'test', windows: [],
+  } } }));
+  refreshExecutionConfig(env.dir);
+  writeFileSync(join(env.dir, 'agent-models.json'), JSON.stringify({ entries: { primary: { driverId, table: {
+    state: 'listed', observedAtMs: 1, sourceRef: 'fixture/1', models: [{ model, efforts: ['low'] }],
+  } } } }));
+  const worldScope = { scope: 'world' as const, worldId: env.world.worldId };
+  const raw = { ...env.world, roleId: BUILTIN_RAW_ROLE_ID };
+  const selection = env.commit('appoint.raw', tx => {
+    const reg = registerAccount(tx, { execution, driverId, authMode: 'subscription', configRef: 'primary' });
+    tx.apply(reg.changes);
+    const selection = { accountRef: reg.result.accountRef, driverId, model, reasoningEffort: 'low', permissionMode: 'read-only' };
+    tx.apply(accountBindingChange({ role: raw, scope: worldScope, version: 1, occupancyGeneration: 0, selection }));
+    return selection;
+  });
+  function session(role: RoleAddress, scope: ExecutionScope) {
+    return env.commit('session.issue', tx => {
+      const sessionId = 'session-' + role.roleId;
+      const tree = { treeId: 'tree-' + role.roleId, launchId: 'launch', treeGeneration: 1 };
+      tx.apply(assignOccupant(tx, role, { ...scope, execution, accountRef: selection.accountRef, sessionId, model,
+        permissionMode: selection.permissionMode, reasoningEffort: selection.reasoningEffort, accountConfigVersion: '1', driverVersion: '1',
+        accountWindowIds: [], settingsVersion: '1', relationVersion: 1, grantVersion: 0, ruleVersion: 0 }, 0));
+      const issued = issueSessionToken({ role, ...scope, execution, occupancyGeneration: 1, sessionId, tree });
+      tx.apply(issued.changes);
+      return sessionCaller(tx.readRow({ domain: 'session.token', id: sessionDigest(issued.secret) })!.value as SessionToken);
+    });
+  }
+  const caller = session(raw, worldScope);
+  const { orgId } = await env.callTool<{ orgId: string }>('org', 'templates.createOrganization',
+    { templateId: 'template-company', name: '试运营' }, caller);
+  const { nodeId: site } = await env.callTool<{ nodeId: string }>('site', 'templates.addNode',
+    { orgId, kind: 'business', name: '业务' }, caller);
+  const { nodeId: dept } = await env.callTool<{ nodeId: string }>('dept', 'templates.addNode',
+    { orgId, kind: 'department', name: '部门', parentNodeId: site }, caller);
+  const scope = { scope: 'node' as const, worldId: env.world.worldId, scopeId: site };
+  const add = (key: string, kind: string, nodeId: string, actor: AuthenticatedCaller = caller) =>
+    env.callTool<{ roleId: string; readiness: unknown }>(key, 'templates.addRole', { orgId, kind, nodeId }, actor);
+  return { ...env, raw, worldScope, selection, session, caller, orgId, site, dept, scope, add };
+}
+
+describe('template creation through a registered role session', () => {
+  it('appoints only the new seats on their own scope, in the same commit, with the live read-only selection', async () => {
+    const env = await sessionTemplateEnv();
+    for (const [kind, nodeId] of [['leader', env.site], ['pm', env.dept], ['worker', env.dept]] as const) {
+      const created = await env.add(kind, kind, nodeId);
+      const role = { ...env.world, roleId: created.roleId };
+      expect(created.readiness).toMatchObject({ ready: true, role, scope: env.scope, bindingVersion: 1, occupancyGeneration: 0,
+        agent: { driverId: env.selection.driverId, execution: env.instance }, model: env.selection.model });
+      expect(JSON.stringify(created)).not.toMatch(/accountRef|configDir|executable|loginRef|permissionMode|tokenDigest/);
+      expect(readAccountBinding(env.txReader(), role, env.scope)?.selection).toEqual(env.selection);
+      expect(readAccountBinding(env.txReader(), role, env.worldScope)).toBeUndefined();
+      const creation = watermark(env.db);
+      for (const ref of [{ domain: 'organization.role', id: role.roleId }, accountBindingRef(role, env.scope), inheritedBindingRef(role, env.scope)]) {
+        expect(env.db.prepare('SELECT commit_sequence FROM current_rows WHERE domain=? AND id=?').get(ref.domain, ref.id)?.commit_sequence).toBe(creation);
+      }
+      if (kind === 'worker') {
+        // Installing the helper changed the graph. Replanning omits the helper
+        // steps and must not overwrite a receipt issued for different steps.
+        expect(await env.toolsCall({ protocolMajor: 1, commandId: kind, method: 'tools.call', target: env.world,
+          params: { name: 'templates.addRole', input: { orgId: env.orgId, kind, nodeId } } }, env.caller))
+          .toMatchObject({ status: 'failed', error: { code: 'WRITE_CONFLICT', location: 'commandId' } });
+      } else {
+        expect(await env.add(kind, kind, nodeId)).toEqual(created);
+      }
+      expect(watermark(env.db)).toBe(creation);
+      expect(env.txReader().readRow({ domain: 'occupancy.current', id: role.roleId })).toBeUndefined();
+    }
+    expect(env.db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='organization.inheritedAgent' AND version=1").get()?.n).toBe(3);
+  });
+
+  it('never lends a login across node scopes, to an owner, a stale session, or an identically named user template', async () => {
+    const env = await sessionTemplateEnv();
+    const lead = await env.add('lead', 'leader', env.site);
+    const agent = env.session({ ...env.world, roleId: lead.roleId }, env.scope);
+    const other = await env.callTool<{ nodeId: string }>('other', 'templates.addNode', { orgId: env.orgId, kind: 'business', name: '另一组' });
+    const missing = { ready: false, reasonCode: 'notConnected', bindingVersion: 0, agent: null };
+    expect((await env.add('foreign', 'leader', other.nodeId, agent)).readiness).toMatchObject(missing);
+    expect((await env.add('owner', 'pm', env.dept, env.owner)).readiness).toMatchObject(missing);
+    const stale = { ...env.caller, session: { ...env.caller.session, sessionId: 'stale' } };
+    const rejected = await env.add('stale', 'pm', env.dept, stale);
+    expect(rejected.readiness).toMatchObject(missing);
+    expect(readAccountBinding(env.txReader(), { ...env.world, roleId: rejected.roleId }, env.scope)).toBeUndefined();
+    expect((await env.add('same', 'pm', env.dept, agent)).readiness).toMatchObject({ ready: true, scope: env.scope });
+    expect(await env.pluginHost.install(env.companyStaging)).toMatchObject({ source: 'user', id: 'template-company' });
+    expect((await env.add('override', 'worker', env.dept)).readiness).toMatchObject(missing);
+    expect(await env.toolsCall({ protocolMajor: 1, commandId: 'inject', method: 'tools.call', target: env.world,
+      params: { name: 'templates.addRole', input: { orgId: env.orgId, kind: 'pm', nodeId: env.dept, permissionMode: 'full-access' } } },
+    env.caller)).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT' } });
+  });
+});
 
 describe('RAW prompt isolation, real template install/uninstall guard, relation omission, and repro-3 continuity', () => {
   it('reports current template seat readiness without inheriting a login or starting work', async () => {

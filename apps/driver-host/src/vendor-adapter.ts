@@ -49,6 +49,7 @@ type Answer = { result: Fields; evidence: Evidence };
 export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
   const pending = new Map<string | number, PromiseWithResolvers<Answer>>();
   let codex: CodexAppServer | undefined;
+  let collaboration = false;
   let actualModel: string | undefined;
   let paragraph: { target: VendorRoundRef; segmentId: string; messageId?: string; chunks: string[] } | undefined;
   // Antigravity streams thinking as agent_thought_chunk; a run of them becomes one thinking record when anything else arrives.
@@ -274,8 +275,9 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
       const thread = await openCodexThread(io, { cwd: p.cwd, ...(p.model && { model: p.model }), ...(p.permissionMode && { permissionMode: p.permissionMode }), developerInstructions: p.systemPrompt,
         ...(p.skillRoots?.length && { skillRoots: p.skillRoots }),
         shellEnv: { ...p.shellEnv, RAWDESK_BATCH_SKILL: codexBatchSkillPath(p.skillRoots, p.skillPaths) },
-        roleMcp: { name: 'rawdesk', url: p.url }, mcpServers: p.mcpServers ?? [] },
+        roleMcp: { name: 'rawdesk', url: p.url, source: 'treeProxy' }, mcpServers: p.mcpServers ?? [] },
         p.resume?.vendorSessionId);
+      collaboration = thread.collaboration;
       codex = new CodexAppServer(io, { session: p.session, accountRef: p.accountRef, vendorConnectionGeneration: generation,
         live: p.live, claim: () => undefined, // SessionEndpoint persisted the claim before dispatch.
         bindTurn(binding) { turn = binding; if (binding.target.vendorRoundId) turns.set(binding.target.vendorRoundId, binding); },
@@ -323,7 +325,7 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
       const own = listed.find(entry => entry.name === 'rawdesk');
       if (!own) p.rawdeskFault?.('statusUnavailable');
       else if (own.toolsError || own.runtimeStatus === 'failed') p.rawdeskFault?.('connectionFailed');
-      else if (own.runtimeStatus === 'connected' && !['tools_search', 'tools_describe', 'tools_call']
+      else if (own.runtimeStatus === 'connected' && !['tools_search', 'tools_describe', 'tools_call', ...(collaboration ? ['tools_collaborate'] : [])]
         .every(name => own.tools && Object.hasOwn(own.tools, name))) p.rawdeskFault?.('missingDiscoveryTools');
       return codexMcpStates(handed.map(server => server.name), listed);
     },
