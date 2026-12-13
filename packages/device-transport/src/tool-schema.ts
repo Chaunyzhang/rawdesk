@@ -38,6 +38,8 @@ function reject(command: WireCommandEnvelope, { path, hint }: ReturnType<typeof 
     }
     if (path === '/params/displayName') hint = '用 displayName 填写节点或岗位的名称（非空字符串）。';
   }
+  if (path === '/target/roleId' && command?.method === 'artifacts.read')
+    hint = '读附件请去掉 target.roleId，保留 deviceId、instanceId、worldId。读当前世界可省略 target。';
   if (path === '/target/roleId' && command?.method === 'conversation.deliveryStatus') hint = '请补齐岗位地址 deviceId、instanceId、worldId、roleId。';
   if (command?.method === 'assignments.dispatch' || command?.method === 'conversation.send') {
     if (path === '/target/roleId') hint = command.method === 'assignments.dispatch'
@@ -162,6 +164,14 @@ function hoistRepeated(root: Schema, defs: Fields, refHints: Map<string, string>
   return Object.keys(defs).length ? { ...current, definitions: defs } : current;
 }
 
+// These shared records recur throughout a single batch of tool descriptions.
+// Drop only their record-level commentary on the expanded copy. Keep field
+// documentation, operation-specific guidance and every validation keyword.
+const structuralRefs = new Set([
+  'ExecutionScope', 'ScopeOwnership', 'MailboxRef', 'ScopedArtifactRef', 'ArtifactVersionRef',
+  'WorkspaceFileVersion', 'WorkspaceLocation', 'PullRequestRef',
+]);
+
 // Clients receive standalone input schemas. Resolve each reference relative to its
 // source document, retaining local definitions for recursive or repeated subtrees.
 function inline(input: Schema, file: string, get: Get, prune?: (schema: Schema) => void): Schema {
@@ -197,6 +207,7 @@ function inline(input: Schema, file: string, get: Get, prune?: (schema: Schema) 
       }
       const match = /#\/definitions\/([^/]+)$/.exec(ref);
       if (match && object(expanded)) {
+        if (structuralRefs.has(match[1]!) && typeof expanded.description === 'string') delete expanded.description;
         const stripped = stripPermissionMode(expanded);
         const sig = JSON.stringify(stripped);
         if (!refHints.has(sig)) refHints.set(sig, match[1]!);
@@ -266,7 +277,7 @@ export function createDiscoveryTools(): readonly DiscoveryToolDef[] {
   cachedDiscoveryTools = [
     makeDiscoveryTool(
       'tools_search',
-      '搜工具，默认 5 项。',
+      '关键词或空格分隔的全名，默认 5 项。',
       {
         type: 'object',
         additionalProperties: false,
@@ -299,7 +310,7 @@ export function createDiscoveryTools(): readonly DiscoveryToolDef[] {
     ),
     makeDiscoveryTool(
       'tools_call',
-      'arguments 见 tools_describe。地址参照 self。fullResult=true 取原文。waitMs 仅限普通 occupancy_status、本地 assignments_read，最多等 10 秒。',
+      '内置 {name,params,target?,expectedVersion?}，插件 {name,arguments}。fullResult 取原文。waitMs 仅普通 occupancy_status、本地 assignments_read，最多 10 秒。',
       {
         type: 'object',
         additionalProperties: false,
@@ -307,7 +318,10 @@ export function createDiscoveryTools(): readonly DiscoveryToolDef[] {
         properties: {
           commandId: headerFields.commandId,
           name: { type: 'string', minLength: 1 },
-          arguments: { type: 'object', additionalProperties: true },
+          params: { type: 'object' },
+          target: { type: 'object' },
+          expectedVersion: headerFields.expectedVersion,
+          arguments: { type: 'object' },
           fullResult: { type: 'boolean' },
           waitMs: { type: 'integer', minimum: 0, maximum: 30000 },
         },
@@ -315,6 +329,40 @@ export function createDiscoveryTools(): readonly DiscoveryToolDef[] {
     ),
   ];
   return cachedDiscoveryTools;
+}
+
+// Called only after the discovery schema has checked all outer fields. The
+// selected tool still validates the resulting arguments, including its target.
+export function toolsCallArguments(input: Fields, method: string | undefined, commandId: string): Fields {
+  const { name, commandId: outerId, fullResult, waitMs, arguments: args, ...flat } = input;
+  const field = Object.keys(flat)[0];
+  if (!method) {
+    if (field) throw invalid('/' + field, commandId, '插件参数请全部放入 arguments。');
+    return object(args) ? args : {};
+  }
+  if (!object(args)) return flat;
+  if (outerId !== undefined && args.commandId !== undefined && outerId !== args.commandId)
+    throw invalid('/arguments/commandId', commandId, '内外层 commandId 不一致，请只传一个。');
+
+  const nested = Object.hasOwn(args, 'arguments');
+  if (!field && !nested) return args;
+  const hint = method === 'artifacts.read' ? '只保留一层 params.asset，mode 放在 params 内，target 与 params 同级。'
+    : method === 'assignments.read' ? '本地单号放在 params.assignmentId，target 与 params 同级，勿重复传地址。'
+      : '内置工具用 {name,params,target?,expectedVersion?}，不要混用或嵌套 arguments。';
+  if ((method !== 'artifacts.read' && method !== 'assignments.read') || (field && nested))
+    throw invalid(nested ? '/arguments/arguments' : '/arguments', commandId, hint);
+
+  // Accept only {target, arguments:{params}} at one of the two levels.
+  const wrapper = nested ? args : flat;
+  const inner = nested ? args.arguments : args;
+  const prefix = nested ? '/arguments' : '';
+  const extra = Object.keys(wrapper).find(key => key !== 'target' && key !== 'arguments');
+  if (extra !== undefined) throw invalid(prefix + '/' + escape(extra), commandId, hint);
+  if (!object(inner)) throw invalid(prefix + '/arguments', commandId, hint);
+  const unexpected = Object.keys(inner).find(key => key !== 'params');
+  if (unexpected !== undefined) throw invalid(prefix + '/arguments/' + escape(unexpected), commandId, hint);
+  if (!Object.hasOwn(inner, 'params')) throw invalid(prefix + '/arguments/params', commandId, hint);
+  return { ...(Object.hasOwn(wrapper, 'target') && { target: wrapper.target }), params: inner.params };
 }
 
 // The session token already proves the caller, so an omitted target means the caller's own world, instance or role.
@@ -331,12 +379,12 @@ const descriptions: Record<string, string> = {
   'agents.bindings': '查当前任命用 params.view="agents"，省略 scope。provenance 表示继承或显式任命。指定范围时顶层是该范围配置，有 effective 则按它判断实际绑定。改任用同范围的版本。',
   'assignments.delegate': '派单，交货来信唤醒。params 示例 {"task":"核算","prompt":"核对总数并交回依据"}。' +
     'to 填已有岗位 roleId，由对方领单。省略则按 baseRoleId（默认 defaultHelperRoleId）新建临时岗并代领。工作目录相对授权根。未派单先报错，已收单查回执 reasonCode、reason、retryAtMs，勿重派。',
-  'assignments.claim': '领单。params.assignmentId 取派单信 causeId，外层 expectedVersion 用 assignments_read 的 version。已领取或返工不重领。',
+  'assignments.claim': '领单用 params.assignmentId 和 expectedVersion（取 assignments_read 的 version）。单号取派单信 causeId。已领取或返工不重领。',
   'assignments.putTodo': '维护待办。派单岗验收用 assignments_read 查原单最新交付，传 expectedVersion=0，params 示例 {"assignmentId":"原单ID","todoId":"accept:交付ID","title":"验收","status":"accepted","acceptance":"验收依据"}。按 deliveryId 核对原单 todos，claimed 仅表示归属。',
-  'assignments.read': 'assignmentId 取来信 causeId。lastDelivery.review 表本单验收，sourceReviews 为随附件交回的子单验收凭据，所有附件下标从 0 起。交货来信唤醒。',
+  'assignments.read': '本地读单用 params.assignmentId（来信 causeId），可省 target。lastDelivery.review 表本单验收，sourceReviews 为随附件交回的子单验收凭据，所有附件下标从 0 起。交货来信唤醒。',
   'assignments.returnForRework': '原单退回，传 assignmentId 和 body。省略 messageId 自动生成新信，不复用来信号。',
-  'artifacts.register': '登记任务文件。params 传 assignmentId、executionFile（location 和 SHA256 digest），位置相对已登记的根且须在任务目录内。将返回的完整引用填入 assignments_deliver 的 attachments，artifacts 留给工作树版本。',
-  'artifacts.read': '读交付附件用 params.asset 传 assignments_read 的完整 attachments[i]（含 scope 和 version），工作树用 params.ref。整份看 verification.matchesAsset，range 仅本段。独立复算用 params.mode="path" 读 readOnlyCopy.path，勿手抄 Base64。offset、length 分段，fullResult=true 取原始字节。',
+  'artifacts.register': '登记文件用 params.assignmentId 和 executionFile（location 和 SHA256 digest）。位置相对已登记的根且须在任务目录内。将返回的完整引用填入 assignments_deliver 的 attachments，artifacts 留给工作树版本。',
+  'artifacts.read': '读附件用 params.asset 传 assignments_read 的完整 attachments[i]，加 params.mode="path" 可同时取校验和只读副本。整份看 verification.matchesAsset，range 仅本段。独立复算直接读 readOnlyCopy.path，勿手抄 Base64。offset、length 分段，fullResult=true 取原始字节。工作树用 params.ref。',
   'assignments.deliver': '本地交货 params 传 assignmentId（派单信 causeId）、messageId、body、artifacts（无工作树成果填 []）。文件完整引用放 attachments。上交子单附件须先验收子单，失败勿删附件交文字。original 仅跨世界。',
   'assignments.dispatch': '派单，交货来信唤醒，勿轮询。新建临时岗并代领用 assignments_delegate。当前世界 params 示例 ' +
     '{"offeredTo":{"deviceId":"设备ID","instanceId":"实例ID","worldId":"世界ID","roleId":"目标岗位ID"},' +
@@ -623,6 +671,18 @@ function buildSearchTerms(query: string): { terms: string[]; bonusTerms: string[
       ? [...singleCjk]
       : [...bonusTerms];
   return { terms, bonusTerms: [...bonusTerms], normalized };
+}
+
+// Skip fuzzy description matches only for an explicit list of known
+// built-ins. A mixed query must still search the live plugin catalog.
+export function exactBuiltins<T>(query: string, index: ReadonlyMap<string, T>): T[] | undefined {
+  const hits: T[] = [];
+  for (const name of new Set(query.trim().split(/[\s,，、]+/))) {
+    const tool = index.get(name);
+    if (tool === undefined) return;
+    hits.push(tool);
+  }
+  return hits;
 }
 
 export function rankTools<T extends { rawName: string; tool: { name: string; description: string } }>(

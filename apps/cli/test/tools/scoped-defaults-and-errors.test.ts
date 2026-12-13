@@ -154,6 +154,9 @@ it('discovers role commands and plugins through authenticated CLI without loadin
     for (const [query, name] of [['组织', 'organization_read'], ['会话', 'conversation_read'], ['派单', 'assignments_delegate']] as const) {
       expect(await run('search', query)).toMatchObject({ tools: expect.arrayContaining([expect.objectContaining({ name })]) });
     }
+    expect(await run('search', 'assignments_read artifacts_read assignments_read')).toMatchObject({
+      totalMatches: 2, tools: [{ name: 'assignments_read' }, { name: 'artifacts_read' }],
+    });
     const result = await run('search', 'assignments');
     expect(JSON.stringify(result)).not.toContain('inputSchema');
     expect(await run('describe', 'assignments_delegate')).toMatchObject({ command: 'rawdesk assignments delegate',

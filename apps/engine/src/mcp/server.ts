@@ -11,7 +11,7 @@ import { isWorkspaceTool, localFailure } from '@rawdesk/device-transport/local';
 import { BUILTIN_RAW_ROLE_ID, BUILTIN_RAW_UPFRONT_TOOLS, rawUpfrontTools, resolveRoleUpfrontTools } from '@rawdesk/organization/world';
 import { mcpToolCommand, mcpToolResult, requireClaimVersion } from '../runtime/operation-groups.js';
 import {
-  createDiscoveryTools, invalid, oneLineSummary, rankTools, sessionTool, validateEnvelope,
+  createDiscoveryTools, exactBuiltins, invalid, oneLineSummary, rankTools, sessionTool, toolsCallArguments, validateEnvelope,
   type DiscoveryToolDef, type MethodBranch, toolDescription,
 } from '@rawdesk/device-transport/tool-schema';
 import type { modelReads } from './model-reads.js';
@@ -146,14 +146,26 @@ export function createSessionTools(
 
   const base = baseTools.map(tool => ({ tool, rawName: byName.get(tool.name) ?? tool.name }));
   const builtin = new Map(baseTools.map(tool => [tool.name, tool]));
-  function catalogEntries() {
-    const plugins = pluginTools
-      ? pluginTools.list().map(tool => ({
-          tool: { name: tool.mcpName, description: tool.description, inputSchema: tool.inputSchema },
-          rawName: tool.name,
-        }))
-      : [];
-    return [...base, ...plugins];
+  function search(query: string, limit: number) {
+    const hits = exactBuiltins(query, builtin) ?? rankTools([...base, ...(pluginTools?.list() ?? []).map(item => ({
+      tool: { name: item.mcpName, description: item.description }, rawName: item.name,
+    }))], query).map(hit => hit.entry.tool);
+    return { totalMatches: hits.length, tools: hits.slice(0, limit).map(tool =>
+      ({ name: tool.name, description: oneLineSummary(tool.description) })) };
+  }
+
+  function describeMany(names: string[]) {
+    let plugins: Map<string, McpToolDefinition> | undefined;
+    const tools: McpToolDefinition[] = [], notFound: string[] = [];
+    for (const name of names) {
+      // One snapshot per request. An install or removal is visible on the next
+      // call, even if the current role's upfront list was frozen at startup.
+      const found = builtin.get(name) ??
+        (plugins ??= new Map(pluginMcpTools().map(tool => [tool.name, tool]))).get(name);
+      if (found) tools.push(found);
+      else notFound.push(name);
+    }
+    return { tools, ...(notFound.length && { notFound }) };
   }
 
   return {
@@ -163,12 +175,8 @@ export function createSessionTools(
     toolsForRole,
     listForSession,
     forgetSession,
-    catalogEntries,
-    describe(name: string) {
-      const tool = builtin.get(name);
-      if (tool) return tool;
-      return pluginMcpTools().find(candidate => candidate.name === name);
-    },
+    search, describeMany,
+    describe(name: string) { return describeMany([name]).tools[0]; },
     discoveryByName,
     byName, pluginTools,
     // MCP only: the address a tool call left out, taken from the authenticated session. CLI envelopes stay as sent.
@@ -243,30 +251,33 @@ async function rpc(tools: ReturnType<typeof createSessionTools>, session: Sessio
         }
         return rpcError(id, -32603, 'Internal error');
       };
-      const executeNamedTool = async (toolName: string, rawArgs: unknown, callCommandId: string, fullResult = false, waitMs?: number) => {
+      const executeNamedTool = async (toolName: string, rawArgs: unknown, callCommandId: string, viaDiscovery = false) => {
         const method = tools.byName.get(toolName);
         const pluginTool = method ? undefined : tools.pluginTools?.findByMcpName(toolName);
         if (!method && !pluginTool) return rpcError(id, -32602, 'Unknown tool');
-        const args = pluginTool && rawArgs === undefined ? {} : rawArgs;
-        if (!object(args)) return rpcError(id, -32602, 'Expected an object at /arguments');
-        if (method) {
-          for (const key of ['protocolMajor', 'method']) {
-            if (Object.hasOwn(args, key)) return rpcError(id, -32602, 'Unexpected tool argument', invalid('/' + key, callCommandId).error);
-          }
-        }
-        const command = pluginTool
-          ? {
-              commandId: callCommandId,
-              protocolMajor: 1,
-              method: 'tools.call',
-              target: { deviceId: session.role.deviceId, instanceId: session.role.instanceId, worldId: session.role.worldId },
-              params: { pluginId: pluginTool.pluginId, name: pluginTool.name, input: args },
-            }
-          : (() => {
-              const target = Object.hasOwn(args, 'target') ? undefined : tools.defaultTarget(method!, session);
-              return { commandId: callCommandId, ...args, ...(target && { target }), protocolMajor: 1, method: method! };
-            })();
+        const input = pluginTool && rawArgs === undefined ? {} : rawArgs;
+        if (!object(input)) return rpcError(id, -32602, 'Expected an object at /arguments');
+        const fullResult = viaDiscovery && input.fullResult === true;
+        const waitMs = viaDiscovery && typeof input.waitMs === 'number' ? input.waitMs : undefined;
         try {
+          const args = viaDiscovery ? toolsCallArguments(input, method, callCommandId) : input;
+          if (method) {
+            for (const key of ['protocolMajor', 'method']) {
+              if (Object.hasOwn(args, key)) return rpcError(id, -32602, 'Unexpected tool argument', invalid('/' + key, callCommandId).error);
+            }
+          }
+          const command = pluginTool
+            ? {
+                commandId: callCommandId,
+                protocolMajor: 1,
+                method: 'tools.call',
+                target: { deviceId: session.role.deviceId, instanceId: session.role.instanceId, worldId: session.role.worldId },
+                params: { pluginId: pluginTool.pluginId, name: pluginTool.name, input: args },
+              }
+            : (() => {
+                const target = Object.hasOwn(args, 'target') ? undefined : tools.defaultTarget(method!, session);
+                return { commandId: callCommandId, ...args, ...(target && { target }), protocolMajor: 1, method: method! };
+              })();
           const wire = command as WireCommandEnvelope;
           const result = await tools.call(mcpToolCommand(wire), session, verifyWorkspace, !fullResult, waitMs);
           const hint = object(result) && object(result.error) && result.error.code === 'INVALID_ARGUMENT' &&
@@ -297,33 +308,18 @@ async function rpc(tools: ReturnType<typeof createSessionTools>, session: Sessio
         if (discovery.name === 'tools_search') {
           const query = String(rawArgs.query);
           const limit = typeof rawArgs.limit === 'number' ? rawArgs.limit : 5;
-          const ranked = rankTools(tools.catalogEntries(), query);
-          const hits = ranked.slice(0, limit).map(({ entry }) => ({
-            name: entry.tool.name,
-            description: oneLineSummary(entry.tool.description),
-          }));
-          return reply({ content: [{ type: 'text', text: JSON.stringify({ tools: hits, totalMatches: ranked.length }) }], isError: false });
+          const result = tools.search(query, limit);
+          return reply({ content: [{ type: 'text', text: JSON.stringify(result) }], isError: false });
         }
         if (discovery.name === 'tools_describe') {
-          const names = rawArgs.names as string[];
-          const described: McpToolDefinition[] = [];
-          const notFound: string[] = [];
-          for (const name of names) {
-            const found = tools.describe(name);
-            if (found) described.push(found);
-            else notFound.push(name);
-          }
-          return reply({
-            content: [{ type: 'text', text: JSON.stringify({ tools: described, ...(notFound.length && { notFound }) }) }],
-            isError: false,
-          });
+          const result = tools.describeMany(rawArgs.names as string[]);
+          return reply({ content: [{ type: 'text', text: JSON.stringify(result) }], isError: false });
         }
         const targetName = String(rawArgs.name);
         if (tools.discoveryByName.has(targetName)) {
           return replyCommandError(invalid('/name', callCommandId, 'Cannot recursively invoke discovery tools via tools_call'));
         }
-        return executeNamedTool(targetName, rawArgs.arguments === undefined ? {} : rawArgs.arguments, callCommandId, rawArgs.fullResult === true,
-          typeof rawArgs.waitMs === 'number' ? rawArgs.waitMs : undefined);
+        return executeNamedTool(targetName, rawArgs, callCommandId, true);
       }
 
       return executeNamedTool(params.name, params.arguments, commandId);

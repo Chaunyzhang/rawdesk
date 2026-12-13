@@ -14,7 +14,7 @@ import { CodexAppServer, initializeCodex, openCodexThread, type CodexStdio } fro
 import { type Fields as CodexFields } from '@rawdesk/driver-codex/events';
 import { managedCliPathFromSearchPath } from '@rawdesk/process-platform/managed-cli';
 import { claudeConfigurationDigest } from '../../src/claude-host.js';
-import { instanceSkillsRoot, stageInstanceSkills, stageTreeSkills } from '../../src/skills.js';
+import { codexBatchSkillPath, instanceSkillsRoot, stageInstanceSkills, stageTreeSkills } from '../../src/skills.js';
 import { vendorAdapter } from '../../src/vendor-adapter.js';
 import { setup as agyFixtureSetup, device as hostDevice, header as hostHeader } from './fixtures.js';
 
@@ -173,16 +173,14 @@ it('stages built-in and role skills inside tree dir only, keeps Claude configura
   await openCodexThread(codexIo, {
     cwd: workspaceDir,
     developerInstructions: 'role prompt',
-    skillPaths: staged1.skillPaths,
     skillRoots: [staged1.skillsRoot],
     shellEnv,
     roleMcp: { name: 'rawdesk', url: 'http://127.0.0.1:9/mcp' },
   });
   rejectExtraRoots = true;
-  await openCodexThread(codexIo, {
+  await openCodexThread({ ...codexIo }, {
     cwd: workspaceDir,
     developerInstructions: 'role prompt',
-    skillPaths: staged1.skillPaths,
     skillRoots: [staged1.skillsRoot],
     shellEnv,
     roleMcp: { name: 'rawdesk', url: 'http://127.0.0.1:9/mcp' },
@@ -192,6 +190,7 @@ it('stages built-in and role skills inside tree dir only, keeps Claude configura
     .toEqual([{ extraRoots: [staged1.skillsRoot] }, { extraRoots: [staged1.skillsRoot] }]);
   for (const method of ['thread/start', 'thread/resume']) {
     const req = codexRequests.find(r => r.method === method)!;
+    expect(req.params.developerInstructions).toBe('role prompt');
     expect(req.params.config).toMatchObject({
       'shell_environment_policy.set.RAWDESK_SESSION_TOKEN': 'secret-codex',
       'shell_environment_policy.set.RAWDESK_INSTANCE': 'i1',
@@ -430,9 +429,13 @@ it('treats rawdesk commands identically to other commands according to each Agen
 it('forwards Codex vendorAdapter skillRoots unconditionally to skills/extraRoots/set and keeps developerInstructions equal to systemPrompt', async () => {
   const root = tempDir('rd-codex-adapter-');
   tempRoots.push(root);
-  const skillsRoot = join(root, 'staged-skills/digest-1/skills');
-  const skillPaths = [join(skillsRoot, 'rawdesk-batch/SKILL.md')];
+  const { skillsRoot, skillPaths } = stageInstanceSkills({ rootDir: join(root, 'staged-skills') });
+  const description = readFileSync(skillPaths[0]!, 'utf8').split('\n').find(line => line.startsWith('description:'));
+  expect(description).toContain('批量操作脚本');
+  expect(description).toContain('$RAWDESK_BATCH_SKILL');
+  expect(description).not.toContain('~/.agents');
   const shellEnv = {
+    RAWDESK_BATCH_SKILL: '/previous/role/SKILL.md',
     RAWDESK_CLI: join(root, 'bin/rawdesk'),
     PATH: `${join(root, 'bin')}:/usr/bin:/bin`,
   };
@@ -483,6 +486,7 @@ it('forwards Codex vendorAdapter skillRoots unconditionally to skills/extraRoots
     developerInstructions: 'role prompt',
     config: {
       'shell_environment_policy.set.RAWDESK_CLI': shellEnv.RAWDESK_CLI,
+      'shell_environment_policy.set.RAWDESK_BATCH_SKILL': join(skillsRoot, 'rawdesk-batch/SKILL.md'),
       'shell_environment_policy.set.PATH': shellEnv.PATH,
     },
   });
@@ -514,7 +518,7 @@ it('shares immutable instanceSkillsRoot snapshots across trees, isolates modifie
     { name: 'single-note', packageId: 'pkg-file', installedPath: singleFile },
   ];
   const first = stageInstanceSkills({ rootDir: stagingRoot, skills });
-  const second = stageInstanceSkills({ rootDir: stagingRoot, skills });
+  const second = stageInstanceSkills({ rootDir: stagingRoot, skills: [...skills, ...skills] });
   expect(second).toEqual(first);
   expect(first.skillPaths).toEqual([
     join(first.skillsRoot, 'rawdesk-batch/SKILL.md'),
@@ -538,6 +542,11 @@ it('shares immutable instanceSkillsRoot snapshots across trees, isolates modifie
   writeFileSync(join(dirSkill, 'SKILL.md'), '# Review PR v2\n');
   const updated = stageInstanceSkills({ rootDir: stagingRoot, skills });
   expect(updated.skillsRoot).not.toBe(first.skillsRoot);
+  expect(codexBatchSkillPath([updated.skillsRoot], updated.skillPaths)).toBe(updated.skillPaths[0]);
+  expect(codexBatchSkillPath([updated.skillsRoot], first.skillPaths)).toBe('');
+  expect(codexBatchSkillPath([updated.skillsRoot], updated.skillPaths.slice(1))).toBe('');
+  rmSync(updated.skillPaths[0]!);
+  expect(codexBatchSkillPath([updated.skillsRoot], updated.skillPaths)).toBe('');
   expect(readFileSync(join(first.skillsRoot, 'review-pr/SKILL.md'), 'utf8')).toBe('# Review PR v1\n');
   expect(readFileSync(join(updated.skillsRoot, 'review-pr/SKILL.md'), 'utf8')).toBe('# Review PR v2\n');
 });

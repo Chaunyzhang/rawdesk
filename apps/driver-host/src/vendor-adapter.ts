@@ -1,5 +1,6 @@
 import type { PreparedInputs } from '@rawdesk/contracts/driver';
 import { isDeepStrictEqual as equal } from 'node:util';
+import { codexBatchSkillPath } from './skills.js';
 import { codexAccountStatus } from './account-probe.js';
 import { randomUUID } from 'node:crypto';
 import type { ApprovalPending, HostSession, TerminalFailure, VendorRoundRef } from '@rawdesk/contracts/driver';
@@ -271,8 +272,9 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
       await initializeCodex(io);
       // Codex discovers skills natively via skills/extraRoots/set, keeping developerInstructions strictly equal to systemPrompt.
       const thread = await openCodexThread(io, { cwd: p.cwd, ...(p.model && { model: p.model }), ...(p.permissionMode && { permissionMode: p.permissionMode }), developerInstructions: p.systemPrompt,
-        skillPaths: [], ...(p.skillRoots?.length && { skillRoots: p.skillRoots }),
-        ...(p.shellEnv && { shellEnv: p.shellEnv }), roleMcp: { name: 'rawdesk', url: p.url }, mcpServers: p.mcpServers ?? [] },
+        ...(p.skillRoots?.length && { skillRoots: p.skillRoots }),
+        shellEnv: { ...p.shellEnv, RAWDESK_BATCH_SKILL: codexBatchSkillPath(p.skillRoots, p.skillPaths) },
+        roleMcp: { name: 'rawdesk', url: p.url }, mcpServers: p.mcpServers ?? [] },
         p.resume?.vendorSessionId);
       codex = new CodexAppServer(io, { session: p.session, accountRef: p.accountRef, vendorConnectionGeneration: generation,
         live: p.live, claim: () => undefined, // SessionEndpoint persisted the claim before dispatch.

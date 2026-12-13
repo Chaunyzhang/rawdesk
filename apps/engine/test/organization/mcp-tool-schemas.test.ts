@@ -304,6 +304,7 @@ it('keeps expectedVersion only on version-checked operations and enforces requir
       [...EXPECTED_VERSION_METHODS].map(m => [...h.tools.byName.entries()].find(([, v]) => v === m)?.[0]).filter(Boolean),
     );
     expect(expectedMcpNames.size).toBe(EXPECTED_VERSION_METHODS.size);
+    expectedMcpNames.add('tools_call'); // Forwards the version to the selected operation, which enforces its own rules.
 
     for (const tool of allCatalogTools) {
       const hasEv = Boolean(tool.inputSchema.properties && 'expectedVersion' in tool.inputSchema.properties);
@@ -349,14 +350,14 @@ it('keeps expectedVersion only on version-checked operations and enforces requir
     });
     expect(sendNoVer.isError).toBe(false);
 
-    const extraVer = await h.callTool('assignments_transfer', {
-      params: { assignmentId: 'a1', toRole: h.pm },
-      expectedVersion: 0,
-    });
-    expect(extraVer.isError).toBe(true);
-    expect(extraVer.payload).toMatchObject({
-      error: { code: 'INVALID_ARGUMENT', location: '/expectedVersion' },
-    });
+    const args = { params: { assignmentId: 'a1', toRole: h.pm }, expectedVersion: 0 };
+    for (const extraVer of [await h.callTool('assignments_transfer', args),
+      await h.callTool('tools_call', { name: 'assignments_transfer', ...args })]) {
+      expect(extraVer.isError).toBe(true);
+      expect(extraVer.payload).toMatchObject({
+        error: { code: 'INVALID_ARGUMENT', location: '/expectedVersion' },
+      });
+    }
   } finally {
     h.db.close();
   }

@@ -1,20 +1,15 @@
 ---
 name: rawdesk-batch
-description: 批量操作或原生工具不可用时，用 rawdesk tools search 查命令，按需取参数。
+description: 仅在编写 RawDesk CLI 批量操作脚本时使用。当前上下文已有同版说明可直接复用。按会话清单定位，Codex 可读 "$RAWDESK_BATCH_SKILL"，勿猜用户目录。
 ---
 
-# 按需查工具
+# RawDesk 批量操作
 
-- 单次优先原生调用。未预载用 `tools_search` 查名、`tools_describe` 取本步参数、`tools_call` 执行。搜索默认 5 项，按 totalMatches 缩小关键词，原生 limit 最多 50。
-- 结果标有 `view=summary` 时可重读完整页，例如 `tools_call` 传 `{"name":"assignments_read","arguments":{"params":{"assignmentId":"原单ID"}},"fullResult":true}`。同世界地址按 self 补全。轮次原文用 `conversation_read_rounds` 传 `params.sourceId`，将 nextPart 填入 part 续读。
-- 派单只带目标、约束、材料引用和验收要求。目录相对授权根，预检失败未派单，先报错。已有岗位自行领取，返工不重领。只等交货就结束本轮，来信唤醒，勿轮询。
-- 逐单核对 lastDelivery。attachmentIndexes 指向本次交付的可读附件。先用 assignments_put_todo 验收子单，再带附件交回原单。挂载失败就报告缺口。总单须由其派单岗单独验收，review=accepted 才算通过。claimed 只表示归属。
-- 总单 lastDelivery.sourceReviews 给出交回时的子单验收号及附件下标。rework 指向被退交付，previousAttachmentIndexes 是当时已有的附件，registeredAfterIndexes 是退回后才登记的附件。登记时间不能证明文件创建时间。
-- 原生 artifacts_read 仅 verification.scope=file 且 matchesChunk、matchesAsset 都为 true 时整份摘要相符。独立复算对 mode="path" 返回的只读文件直接哈希，不转抄 Base64。
+单次调用优先用原生工具。未预载时用 `tools_search` 查名，`tools_describe` 查参数，`tools_call` 执行。要取完整结果可传 `{"name":"assignments_read","params":{"assignmentId":"原单ID"},"fullResult":true}`。
 
-## 命令行与批量操作
+派单后等来信，勿轮询或重派。领取后返工不重领。验收看本单 lastDelivery.review，claimed 只说明归属。核验附件用 artifacts_read 的 params.mode="path" 一次取校验和只读副本，整份须 scope=file 且 matchesChunk、matchesAsset 均为 true。
 
-`rawdesk tools list` 的 builtins 是内建名，tools 是插件。先 `rawdesk tools search assignments`，再 `rawdesk tools describe assignments_read`。内建按 command 传 `--params '<JSON>'`，按需加 `--target`、`--expected-version`。插件用 `rawdesk tools call --params '<JSON>'` 填 params.input。找不到 rawdesk 改用 `"$RAWDESK_CLI"`，无法连接时用原生 tools_call。
+批量脚本先用 `rawdesk tools search assignments` 和 `rawdesk tools describe assignments_read` 核对命令。内建按 command 传 `--params '<JSON>'`，按需加 `--target`、`--expected-version`。插件用 `rawdesk tools call --params '<JSON>'` 填 params.input。找不到 rawdesk 改用 `"$RAWDESK_CLI"`，无法连接时用原生 tools_call。
 
 脚本只输出所需结果，例如查三张单的归属状态。
 

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, posix, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, posix, resolve } from 'node:path';
 import { resolveBuiltInSkill } from '@rawdesk/process-platform/managed-cli';
 
 export interface RoleSkillRef {
@@ -13,6 +13,16 @@ export interface StagedTreeSkills {
   skillsRoot: string;
   skillPaths: string[];
   claudePluginDir?: string;
+}
+
+// Only expose the built-in entry from the active snapshot. An empty override also
+// masks a stale shell setting on resume if this installation lacks the built-in.
+export function codexBatchSkillPath(roots: readonly string[] = [], paths: readonly string[] = []): string {
+  for (const root of roots) {
+    const entry = join(root, 'rawdesk-batch', 'SKILL.md');
+    if (isAbsolute(root) && paths.includes(entry) && lstatSync(entry, { throwIfNoEntry: false })?.isFile()) return entry;
+  }
+  return '';
 }
 
 interface StagedSkillFile {
@@ -88,7 +98,11 @@ function prepareStagedSkills(skills?: readonly RoleSkillRef[] | undefined): Prep
     });
   }
 
+  const seen = new Set<string>();
   for (const [index, skill] of (skills ?? []).entries()) {
+    const key = JSON.stringify([skill.packageId, skill.name, skill.installedPath]);
+    if (seen.has(key)) continue;
+    seen.add(key);
     const loaded = readRoleSkill(skill.installedPath);
     if (!loaded) continue;
     prepared.push({

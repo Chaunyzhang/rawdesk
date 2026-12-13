@@ -1,5 +1,5 @@
 import { localFailure } from '@rawdesk/device-transport/local';
-import { oneLineSummary, rankTools, toolDescription, sessionTool, type MethodBranch } from '@rawdesk/device-transport/tool-schema';
+import { exactBuiltins, oneLineSummary, rankTools, toolDescription, sessionTool, type MethodBranch } from '@rawdesk/device-transport/tool-schema';
 import { catalog } from './tool.js';
 import { getValidator as devices } from '@rawdesk/contracts/devices/validate';
 import { getValidator as base } from '@rawdesk/contracts/base/validate';
@@ -50,9 +50,11 @@ export function discover(response: unknown, action: string, query: string | unde
     if (!plugin) throw localFailure('NOT_FOUND', id);
     return { ...plugin, command: 'rawdesk tools call', params: { pluginId: plugin.pluginId, name: plugin.name, input: {} } };
   }
-  const candidates = [...entries, ...plugins.map(tool => ({ name: tool.mcpName, method: tool.name,
-    command: 'rawdesk tools call', description: tool.description }))];
-  const hits = rankTools(candidates.map(tool => ({ tool, rawName: tool.method })), key);
-  return { totalMatches: hits.length, tools: hits.slice(0, 5).map(({ entry: { tool } }) =>
+  const exact = exactBuiltins(key, new Map(entries.map(tool => [tool.name, tool])));
+  const hits = exact ?? rankTools([
+    ...entries.map(tool => ({ tool, rawName: tool.method })),
+    ...plugins.map(tool => ({ tool: { name: tool.mcpName, description: tool.description, command: 'rawdesk tools call' }, rawName: tool.name })),
+  ], key).map(hit => hit.entry.tool);
+  return { totalMatches: hits.length, tools: hits.slice(0, 5).map(tool =>
     ({ name: tool.name, command: tool.command, description: oneLineSummary(tool.description) })) };
 }

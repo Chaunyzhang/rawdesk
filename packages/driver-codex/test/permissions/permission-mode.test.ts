@@ -59,7 +59,7 @@ it('puts every permission request from Codex asking modes to the owner without g
 });
 
 it('passes native sandbox, approvalPolicy, and developerInstructions without approvalsReviewer to openCodexThread', async () => {
-  const settings = { cwd: '/work', model: 'gpt-5', developerInstructions: 'work', skillPaths: [],
+  const settings = { cwd: '/work', model: 'gpt-5', developerInstructions: 'work',
     roleMcp: { name: 'role', url: 'http://127.0.0.1:1234/mcp' } };
   for (const [permissionMode, sandbox, approvalPolicy] of [
     [undefined, 'danger-full-access', 'never'],
@@ -116,7 +116,7 @@ it('stamps ownerAsk on every approval request in asking modes and rejects forged
 it('relays verbatim Codex multi-option choices across commandExecution, fileChange, and permissions requests and never sends baseInstructions', async () => {
   const { io } = codexRig('auto');
   await openCodexThread(io, { cwd: '/work', model: 'gpt-5', developerInstructions: 'keep built-in instructions',
-    skillPaths: [], roleMcp: { name: 'role', url: 'http://127.0.0.1:1/mcp' } });
+    roleMcp: { name: 'role', url: 'http://127.0.0.1:1/mcp' } });
   const startCall = vi.mocked(io.request).mock.calls[0]!;
   expect(startCall[1]).toHaveProperty('developerInstructions', 'keep built-in instructions');
   expect(startCall[1]).not.toHaveProperty('baseInstructions');

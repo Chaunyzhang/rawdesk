@@ -8,7 +8,6 @@ const evidence = { header, sourceRef: 'raw:mismatch', sequence: 1, observedAtMs:
 const settings = {
   cwd: '/work',
   developerInstructions: 'instructions',
-  skillPaths: [] as readonly string[],
   roleMcp: { name: 'role', url: 'http://127.0.0.1:12345/role' },
 };
 

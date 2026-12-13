@@ -123,9 +123,46 @@ it('replaces account windows from the bound connection and preserves the explici
       secondary: null, credits: { hasCredits: true, unlimited: false } } } });
 });
 
+it('shares pending and applied skill roots only on the same connection and replaces or clears changed snapshots', async () => {
+  const { io } = rig('t');
+  const other = rig('t').io;
+  const response = { result: { thread: { id: 't' } }, evidence };
+  for (const conn of [io, other]) vi.mocked(conn.request).mockResolvedValue(response);
+  const settings = { cwd: '/work', developerInstructions: 'role', skillRoots: ['/a', '/a'],
+    roleMcp: { name: 'role', url: 'http://127.0.0.1:12345/role' } };
+  const roots = (conn: CodexStdio) => vi.mocked(conn.request).mock.calls
+    .filter(([method]) => method === 'skills/extraRoots/set').map(([, params]) => params.extraRoots);
+  await Promise.all([openCodexThread(io, settings), openCodexThread(io, settings, 't')]);
+  await openCodexThread(io, { ...settings, skillRoots: ['/a'] }, 't');
+  await openCodexThread(other, settings);
+  expect(roots(io)).toEqual([['/a']]);
+  expect(roots(other)).toEqual([['/a']]);
+  await openCodexThread(io, { ...settings, skillRoots: ['/b'] });
+  vi.mocked(io.request).mockRejectedValueOnce(Error('failure on replacement'));
+  await expect(openCodexThread(io, settings)).rejects.toThrow('failure on replacement');
+  await openCodexThread(io, { ...settings, skillRoots: [] });
+  await openCodexThread(io, settings);
+  await initializeCodex(io);
+  await openCodexThread(io, settings);
+  expect(roots(io)).toEqual([['/a'], ['/b'], ['/a'], [], ['/a'], ['/a']]);
+});
+
+it('retries failed registrations and keeps an unsupported discovery method non-blocking', async () => {
+  const { io } = rig('t');
+  vi.mocked(io.request).mockRejectedValueOnce(Error('transient failure')).mockRejectedValueOnce(Error('-32601'))
+    .mockResolvedValue({ result: { thread: { id: 't' } }, evidence });
+  const settings = { cwd: '/work', developerInstructions: 'role', skillRoots: ['/a'],
+    roleMcp: { name: 'role', url: 'http://127.0.0.1:12345/role' } };
+  await expect(openCodexThread(io, settings)).rejects.toThrow('transient failure');
+  await openCodexThread(io, settings);
+  await openCodexThread(io, settings, 't');
+  expect(vi.mocked(io.request).mock.calls.map(([method]) => method))
+    .toEqual(['skills/extraRoots/set', 'skills/extraRoots/set', 'thread/start', 'thread/resume']);
+});
+
 it('uses the same thread for settings and resume, returning the history only to the caller', async () => {
   const { io, driver, reports } = rig('t');
-  const settings = { cwd: '/work', model: 'new', developerInstructions: 'new instructions', skillPaths: ['/work/SKILL.md'],
+  const settings = { cwd: '/work', model: 'new', developerInstructions: 'new instructions', skillRoots: ['/work/skills'],
     roleMcp: { name: 'role', url: 'http://127.0.0.1:12345/role' } };
   await initializeCodex(io);
   expect(io.initialized).toHaveBeenCalledOnce();
@@ -134,7 +171,7 @@ it('uses the same thread for settings and resume, returning the history only to 
   const result = await openCodexThread(io, settings, 't');
   expect(result.history).toEqual(history);
   expect(io.request).toHaveBeenCalledWith('thread/resume', expect.objectContaining({ threadId: 't',
-    approvalPolicy: 'never', sandbox: 'danger-full-access', developerInstructions: 'new instructions\n/work/SKILL.md' }));
+    approvalPolicy: 'never', sandbox: 'danger-full-access', developerInstructions: 'new instructions' }));
   await driver.setModel('new');
   await driver.reloadMcp();
   expect(io.request).toHaveBeenCalledWith('thread/settings/update', { threadId: 't', model: 'new' });

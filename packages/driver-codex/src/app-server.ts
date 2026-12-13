@@ -24,13 +24,14 @@ export interface CodexStdio {
   respond(id: RpcId, result: Fields): Promise<SendEvidence>;
 }
 export async function initializeCodex(io: CodexStdio) {
+  registeredSkillRoots.delete(io);
   const response = await io.request('initialize', { clientInfo: { name: 'rawdesk', version: '1' },
     capabilities: { experimentalApi: true } });
   await io.initialized();
   return response;
 }
 export type ThreadSettings = { cwd: string; model?: string; developerInstructions: string;
-  skillPaths: readonly string[]; skillRoots?: readonly string[]; roleMcp: { name: string; url: string };
+  skillRoots?: readonly string[]; roleMcp: { name: string; url: string };
   // The role's chosen servers, credentials already in place, next to RawDesk's own.
   mcpServers?: readonly RoleMcpServer[];
   // The role's chosen preset (codexPermissionModes). Absent runs Full Access, as before.
@@ -44,14 +45,32 @@ function isSkillRootsUnsupported(error: unknown) {
   const message = error instanceof Error ? error.message : String(error);
   return /-32601\b/.test(message) || message.includes('unknown variant `skills/extraRoots/set`');
 }
-export async function openCodexThread(io: CodexStdio, settings: ThreadSettings, resumeId?: string) {
-  const { roleMcp, skillPaths, skillRoots, shellEnv } = settings;
-  if (skillRoots?.length) {
-    try { await io.request('skills/extraRoots/set', { extraRoots: [...skillRoots] }); }
+// Extra roots belong to the app-server connection, not a thread or an account.
+// Share a pending registration, and replace (including clear) when the snapshot changes.
+const registeredSkillRoots = new WeakMap<CodexStdio, { roots?: string[]; ready: Promise<void> }>();
+function registerSkillRoots(io: CodexStdio, roots: readonly string[] = []) {
+  const extraRoots = [...new Set(roots)];
+  const previous = registeredSkillRoots.get(io);
+  if (!previous && !extraRoots.length) return;
+  if (previous && equal(previous.roots, extraRoots)) return previous.ready;
+  const ready = (async () => {
+    if (previous) await previous.ready.catch(() => {});
+    try { await io.request('skills/extraRoots/set', { extraRoots }); }
     catch (error) { if (!isSkillRootsUnsupported(error)) throw error; }
-  }
+  })();
+  const registration = { roots: extraRoots, ready };
+  registeredSkillRoots.set(io, registration);
+  // An RPC failure leaves the previous roots uncertain. Even [] must then be sent.
+  void ready.catch(() => {
+    if (registeredSkillRoots.get(io) === registration) registeredSkillRoots.set(io, { ready: Promise.resolve() });
+  });
+  return ready;
+}
+
+export async function openCodexThread(io: CodexStdio, settings: ThreadSettings, resumeId?: string) {
+  const { roleMcp, developerInstructions, skillRoots, shellEnv } = settings;
+  await registerSkillRoots(io, skillRoots);
   const pinnedEnv = Object.fromEntries(Object.entries(shellEnv ?? {}).map(([key, value]) => [`shell_environment_policy.set.${key}`, value]));
-  const developerInstructions = [settings.developerInstructions, ...skillPaths].join('\n');
   const { sandbox, approvalPolicy } = codexThreadSettings(settings.permissionMode);
   const { result, evidence } = await io.request(resumeId ? 'thread/resume' : 'thread/start', {
     ...(resumeId && { threadId: resumeId }), cwd: settings.cwd, ...(settings.model && { model: settings.model }),
