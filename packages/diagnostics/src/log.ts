@@ -192,8 +192,11 @@ export function createDiagnostics(options: DiagnosticsOptions): Diagnostics {
   };
 }
 
-// A version directory ends in the artifact digest; a short prefix of it is enough to tell builds apart.
-const safeBuild = (build: string) => cleanFields({ result: build.replace(/-([0-9a-f]{12})[0-9a-f]{28,}$/, '-$1') }).result ?? 'unknown';
+// A version directory is <commit>-<artifact digest>; a short prefix of each is enough to tell builds apart.
+// Both must be shortened: a full 40-hex commit looks like a secret and would blank the whole build.
+const safeBuild = (build: string) => cleanFields({ result: build
+  .replace(/^([0-9a-f]{12})[0-9a-f]{28,}(?=-|$)/, '$1')
+  .replace(/-([0-9a-f]{12})[0-9a-f]{28,}$/, '-$1') }).result ?? 'unknown';
 
 // Code deep inside a process reports faults without threading a logger through
 // every call. Entry points install the process instance once.

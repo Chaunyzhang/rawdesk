@@ -91,3 +91,19 @@ it('removes in-window low-priority shards only under disk pressure and tells the
     expect(JSON.parse(readFileSync(join(root, 'logs', 'pressure.json'), 'utf8'))).toMatchObject({ removedLowShards: 1, freeBytes: 100 * MiB });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+it('keeps an installed version directory as the build instead of blanking it as a secret', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'rd-build-'));
+  try {
+    const appended: string[] = [];
+    const commit = 'ae413c879c834f06983ba7736dc2b9266f15e8d7';
+    const digest = '9f3e674c64107ea227215950434a05068814809607c4405de52bbc7c1ace89b5';
+    const diagnostics = createDiagnostics({ root, component: 'desktop', build: `${commit}-${digest}`, launchId: 'l', now: () => now,
+      retention: retention(root, { free: () => 100 * 1024 * MiB, limits: {} }),
+      append: async (_file, text) => { appended.push(text); } });
+    diagnostics.note({ kind: 'process', segment: 'desktop', result: 'started' });
+    await diagnostics.flush();
+    const [line] = appended.join('').trim().split('\n').map(text => JSON.parse(text));
+    expect(line.build).toBe('ae413c879c83-9f3e674c6410');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
