@@ -5,5 +5,6 @@
 import { lazy } from 'react';
 import { registerSkin } from '../../shared/skin/index.js';
 
-const fixed = new URLSearchParams(location.search).has('case');
+declare const __RAWDESK_BROWSER_PREVIEW__: boolean;
+const fixed = typeof __RAWDESK_BROWSER_PREVIEW__ !== 'undefined' && __RAWDESK_BROWSER_PREVIEW__ && new URLSearchParams(location.search).has('case');
 registerSkin({ id: 'pro', label: 'Pro', App: lazy(() => (fixed ? import('./root/ProCase.js') : import('./root/ProApp.js'))) });

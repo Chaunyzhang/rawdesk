@@ -9,7 +9,6 @@ const unavailable = (name: string) =>
 
 export function installPreviewBridge(): void {
   const target = window as unknown as Record<string, unknown>;
-  target['rawdeskPreview'] = true;
   for (const name of globals) target[name] ??= unavailable(name);
   // 预览里读不到本机装的 Agent：没有图标（行首用通用图标），也没有能连的登录，登录接口返回不支持
   target['rawdeskAgents'] ??= {

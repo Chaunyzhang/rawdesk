@@ -1,6 +1,6 @@
 import '../theme/theme.css';
 import { AnimatePresence, MotionConfig, motion, type Variants } from 'motion/react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Globe, CircleAlert, LoaderCircle } from 'lucide-react';
 import {
   ActionsContext,
@@ -12,9 +12,7 @@ import {
   type SetupProps,
   deskActions,
   globalReminders,
-  harnesses,
   inboxView,
-  modelsOf,
   orgView,
   pageNodeOf,
   rolePanelView,
@@ -40,13 +38,15 @@ import { QuickJump } from '../views/jump/QuickJump.js';
 import { OrgPage } from '../views/org/OrgPage.js';
 import { StatsPage } from '../views/stats/StatsPage.js';
 import { CompanySettingsDialog } from '../views/settings/CompanySettingsDialog.js';
-import { demoStats } from '../views/stats/demo.js';
-import { withSkeleton, type StatsView } from '../views/stats/model.js';
+import { withSkeleton } from '../views/stats/model.js';
 import { SettingsDialog } from '../views/settings/SettingsDialog.js';
 import { RoleSettingsDialog } from '../views/settings/RoleSettingsDialog.js';
 import { BusinessSettingsDialog } from '../views/settings/BusinessSettingsDialog.js';
 import { Intro, introOnce, introPlayed, type IntroMode } from '../views/intro/Intro.js';
 import styles from './ProApp.module.css';
+
+// Explicit design previews load separately from live usage, even when using Pro.
+const DemoStatsPage = lazy(() => import('../views/stats/DemoStatsPage.js'));
 
 /** 真引擎还没进公司：读取中 / 还没有公司（选工作目录）/ 连不上 */
 export function Setup({ phase, message, onChoose, onRetry, onStart }: SetupProps) {
@@ -173,20 +173,6 @@ export default function ProApp() {
     addEventListener('keydown', key);
     return () => removeEventListener('keydown', key);
   }, [phase, jumping, act, r.settings]);
-  const names = JSON.stringify([sidebar.orgs.map((g) => g.name ?? '未命名组织'), [...sidebar.top, ...sidebar.orgs.flatMap((g) => g.roles)].map((x) => x.name)]);
-  const demoStats_ = localStorage.getItem('rawdesk.pro.demoStats') === '1';
-  const stats = useMemo<StatsView>(() => {
-    const view = statsView(w, range);
-    // 照数据层给的画（读不到就是骨架 + 原因）。调效果时（老板 2026-12-06：“统计页加点假数据，我们调效果”）浏览器预览和真窗口都能换成
-    // 示例数据：localStorage rawdesk.pro.demoStats = 1，用公司自己的名字出一份，页上写明“示例数据”
-    if (!demoStats_) return withSkeleton(view);
-    let [businesses, roles] = JSON.parse(names) as [string[], string[]];
-    // 真公司往往只有一两个业务、三四个岗位，图画不满：太少时换一组示例名字
-    if (businesses.length < 3) businesses = ['网站', '电商', '自媒体', 'RawDesk 迭代'];
-    if (roles.length < 6) roles = ['RAW', '网站 Leader', '电商 Leader', '自媒体 Leader', 'PM', '设计', '运营', '客服', '内容'];
-    const models = harnesses.flatMap((h) => (modelsOf[h.value]?.length ? (modelsOf[h.value] ?? []) : [h.label]).map((m): [string, string] => [m, h.label]));
-    return demoStats(range, { businesses, roles: [...new Set(roles)].map((name) => ({ name })), models });
-  }, [w, range, names, demoStats_]);
   const kind = r.page === 'inbox' || r.page === 'org' || r.page === 'stats' || r.page === 'business' ? r.page : 'chat';
   // 换页、换岗位、换业务才算换页（见上面 turnMotion）；同一页里换内容（收件箱换一张卡）不算
   const turn = phase !== 'ready' ? phase : kind === 'chat' ? `chat:${r.roleId}` : kind === 'business' ? `business:${r.node}` : kind;
@@ -201,7 +187,10 @@ export default function ProApp() {
       case 'org':
         return <OrgPage sidebar={sidebar} view={orgView(w)} />;
       case 'stats':
-        return <StatsPage sidebar={sidebar} view={stats} range={range} onRange={act.statsRange} demo={demoStats_} />;
+        if (localStorage.getItem('rawdesk.pro.demoStats') === '1') {
+          return <Suspense fallback={null}><DemoStatsPage sidebar={sidebar} range={range} onRange={act.statsRange} /></Suspense>;
+        }
+        return <StatsPage sidebar={sidebar} view={withSkeleton(statsView(w, range))} range={range} onRange={act.statsRange} />;
       case 'business':
         return <BusinessPage sidebar={sidebar} view={businessSettingsView(w, pageNodeOf(w, r.node ?? ''))} />;
       default:

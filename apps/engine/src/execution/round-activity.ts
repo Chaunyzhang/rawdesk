@@ -393,6 +393,10 @@ function buildRoundActivityStmts(db: DatabaseSync) {
     attemptsPage: lazyRoundStmt(db, attemptRowsSql + ' ORDER BY rowid DESC LIMIT ?'),
     attemptsPageBefore: lazyRoundStmt(db, attemptRowsSql + ' AND rowid<? ORDER BY rowid DESC LIMIT ?'),
     vendorTurn: lazyRoundStmt(db, "SELECT value_json,commit_sequence FROM current_rows WHERE domain='execution.roundVendorTurn' AND id=?"),
+    // The attempt index and SQLite's stored byte length keep skipped bodies out
+    // of JS. Stop counting as soon as this round cannot fit in the window.
+    sourceSizes: lazyRoundStmt(db, `SELECT octet_length(value_json) AS bytes FROM current_rows
+      WHERE domain IN ${sourceDomains} AND value_json ->> '$.round.attemptId'=?`),
     sourcesAll: lazyRoundStmt(db, roundActivitySourcesSql(false)),
     sourcesById: lazyRoundStmt(db, roundActivitySourcesSql(true)),
     readRow: lazyRoundStmt(db, 'SELECT value_json FROM current_rows WHERE domain=? AND id=?'),
@@ -434,7 +438,8 @@ export function canReadRound(db: DatabaseSync, caller: AuthenticatedCaller, targ
 // A late original or child report changes its original round at the new watermark.
 export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conversation.readRounds'>, caller: AuthenticatedCaller,
   visible: (source: Pick<Source, 'holder' | 'sourceId'> & Partial<Source>) => boolean = () => true,
-  roundSources?: ReturnType<typeof createSourceAccess>['roundSources']): RoundActivitySnapshot {
+  roundSources?: ReturnType<typeof createSourceAccess>['roundSources'],
+  window?: { maxSourceBytes: number; maxSources: number }): RoundActivitySnapshot {
   const { target, params } = request;
   if (!canReadRound(db, caller, target)) throw localFailure('ACCESS_DENIED', request.commandId);
   const stmts = roundActivityStmts(db);
@@ -471,8 +476,25 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
     attempts = before !== undefined
       ? stmts.attemptsPageBefore().all(role, before, pageSize + 1)
       : stmts.attemptsPage().all(role, pageSize + 1);
-    if (attempts.length > pageSize) {
-      attempts.pop();
+    // Timeline only. Keep an entire attempt (including paired tool calls and
+    // results) even when it alone exceeds the budget. readRounds uses its
+    // own 20-round contract and lossless per-source paging.
+    if (window && attempts.length > 1) {
+      let bytes = 0, count = 0;
+      const sizes = stmts.sourceSizes();
+      scan: for (let i = 0; i < Math.min(pageSize, attempts.length); i++) {
+        for (const row of sizes.iterate(attempts[i]!.id!)) {
+          bytes += Number(row.bytes);
+          if (++count > window.maxSources || bytes > window.maxSourceBytes) {
+            attempts.length = Math.max(1, i);
+            position.complete = false;
+            break scan;
+          }
+        }
+      }
+    }
+    if (!position.complete || attempts.length > pageSize) {
+      if (attempts.length > pageSize) attempts.pop();
       position.complete = false;
       position.nextCursor = String(attempts.at(-1)!.id);
     }

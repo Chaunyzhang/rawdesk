@@ -76,6 +76,23 @@ it('differences raw thread totals across turns, restores the checkpoint, and lea
   expect(early).not.toHaveProperty('reading');
 });
 
+it('charges cache writes once and keeps other deltas when an optional counter disappears across turns', () => {
+  const meter = new CodexMeter({ threadId: 't' }, true);
+  function update(turnId: string, input: number, read: number, output: number, write?: number) {
+    const total = { totalTokens: input + output, inputTokens: input, cachedInputTokens: read, outputTokens: output,
+      ...(write !== undefined && { cacheWriteInputTokens: write, reasoningOutputTokens: 0 }) };
+    return meter.update({ threadId: 't', turnId, tokenUsage: { total } },
+      { target: target('t', turnId), consumptionId: turnId }, evidence)?.tokens;
+  }
+  expect(update('a', 5, 2, 3, 1)).toEqual({ input: 2, cacheRead: 2, cacheCreation: 1, output: 3 });
+  expect(update('b', 5, 2, 3)).toBeUndefined();
+  expect(update('b', 7, 3, 4, 3)).toBeUndefined(); // Impossible cache overlap cannot advance the checkpoint.
+  expect(update('b', 9, 3, 4, 3)).toEqual({ input: 1, cacheRead: 1, cacheCreation: 2, output: 1 });
+  expect(update('c', 12, 4, 5)).toEqual({ input: 2, cacheRead: 1, output: 1 });
+  expect(update('d', 15, 6, 6, 5)).toEqual({ input: 1, cacheRead: 2, output: 1 });
+  expect(update('e', 18, 7, 7, 6)).toEqual({ input: 1, cacheRead: 1, cacheCreation: 1, output: 1 });
+});
+
 it('keeps the interrupted round, declined tool, and late command result on their original rounds', () => {
   const samples = stream('late-item');
   const { driver } = rig('sample-2');

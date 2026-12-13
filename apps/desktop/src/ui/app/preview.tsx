@@ -1,7 +1,9 @@
-// 浏览器预览入口：没有 Electron 的 preload，先装上模拟接口再挂载。
 import { installPreviewBridge } from '../shared/api/index.js';
+import { installPreviewDesk, LiveDesk } from '../features/desk/index.js';
+import { App } from './App.js';
 import { mount } from './mount.js';
 
 installPreviewBridge();
+installPreviewDesk(() => new LiveDesk());
 const root = document.getElementById('root');
-if (root) mount(root);
+if (root) mount(root, <App screen={new URLSearchParams(location.search).get('case') ?? 'live'} />);

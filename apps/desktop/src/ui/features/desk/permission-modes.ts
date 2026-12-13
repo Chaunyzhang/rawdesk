@@ -1,5 +1,5 @@
 import type { AgentPermissionMode } from '@rawdesk/contracts/harness';
-import type { PermissionMode } from './fixtures.js';
+import type { PermissionMode } from './state.js';
 
 export const autoMode = { mode: '', name: '自动批准', description: '自动批准 Agent 的请求，不可逆操作仍需审批。' };
 

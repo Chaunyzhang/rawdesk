@@ -1,5 +1,5 @@
-import type { World } from './fixtures.js';
-import type { Route } from './live.js';
+import type { World } from './state.js';
+import type { Route } from './route.js';
 import { levelOf } from './view.js';
 
 /**

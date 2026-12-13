@@ -9,7 +9,7 @@ import type { BudgetSnapshot, OccupancyStatus } from '@rawdesk/contracts/round';
 import type { OrganizationRelation, PluginScanError, RoleSettings } from '@rawdesk/contracts/organization';
 import type { Stage } from '@rawdesk/contracts/update';
 import type { AssignmentView } from '@rawdesk/contracts/work';
-import type { AgentSeat, AgentSource, OrgChartRoleNode, PermissionMode, TemplateInfo, TemplateNodeKindInfo, TemplatePluginItem, TemplateRoleKindInfo, World } from './fixtures.js';
+import type { AgentSeat, AgentSource, OrgChartRoleNode, PermissionMode, TemplateInfo, TemplateNodeKindInfo, TemplatePluginItem, TemplateRoleKindInfo, World } from './state.js';
 import { latestItems, roundIndex, timelineBlocks } from './timeline.js';
 import { harnesses } from './agents.js';
 import { repeats, type Repeat } from './ops.js';

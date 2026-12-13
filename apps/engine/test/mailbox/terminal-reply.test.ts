@@ -475,3 +475,47 @@ it('reuses only matching authorized entries on a new watermark and falls back wh
   expect(missed.entryOrder).toBeUndefined();
   expect(missed.entries).toEqual(rebuilt);
 });
+
+it('pages large UTF-8 evidence by whole rounds and keeps oversized attempts lossless across a new commit', () => {
+  const f = fixture();
+  const bodies = ['先前', '中'.repeat(128 * 1024), '后'.repeat(128 * 1024), '长'.repeat(360 * 1024)];
+  function add(i: number) {
+    f.sendMail('in-' + i, pm);
+    const round = makeRound(pm, 'pm-' + i);
+    f.prepare(round);
+    f.open(round);
+    f.speak(round, 'segment-' + i, bodies[i]!);
+    f.finish(round, 'done');
+  }
+  add(0); add(1); add(2);
+  const head = f.timeline();
+  expect(head.position.complete).toBe(false);
+  expect(Buffer.byteLength(JSON.stringify(head))).toBeLessThan(1024 * 1024);
+  add(3);
+  const next = f.timeline();
+  expect(next.position.nextCursor).toBe('pm-3');
+  expect(next.entries.find(e => e.kind === 'speech')?.value?.body).toBe(bodies[3]);
+  const entries = [...head.entries];
+  let cursor = head.position.nextCursor;
+  const seen = new Set<string>();
+  while (cursor) {
+    expect(seen.has(cursor)).toBe(false);
+    seen.add(cursor);
+    const previous = f.timeline(pm, true, cursor);
+    entries.unshift(...previous.entries);
+    cursor = previous.position.nextCursor;
+  }
+  expect(entries.filter(e => e.kind === 'message').map(e => e.value?.messageId)).toEqual(['in-0', 'in-1', 'in-2']);
+  expect(entries.filter(e => e.kind === 'speech').map(e => e.value?.body)).toEqual(bodies.slice(0, 3));
+});
+
+it('sends just the arriving letter when small rows and round metadata are unchanged', () => {
+  const f = fixture();
+  const round = f.startPm();
+  f.speak(round, 'short', '收到');
+  const first = f.timeline();
+  f.sendMail('second', pm);
+  const delta = f.timeline(pm, true, undefined, first.historyTag);
+  expect(delta.entries).toMatchObject([{ kind: 'message', value: { messageId: 'second' } }]);
+  expect(delta.entryOrder).toEqual([...first.entries.keys(), -1]);
+});

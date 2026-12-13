@@ -59,6 +59,22 @@ export default defineConfig((): UserConfig => {
     },
     renderer: {
       root: rendererRoot,
+    define: { __RAWDESK_BROWSER_PREVIEW__: 'false' },
+    plugins: [{
+      name: 'rawdesk-no-preview-runtime',
+      generateBundle(_, bundle) {
+        // Check emitted code, not the import graph. Type exports and unused
+        // re-exports through the public desk API do not cost the desktop a byte.
+        const previewOnly = /\/src\/ui\/(?:features\/desk\/(?:fixtures|live|filler)|app\/(?:App|Gallery|preview)|shared\/api\/preview|extensions\/[^/]+\/root\/ProCase)\.tsx?$/;
+        for (const chunk of Object.values(bundle)) {
+          if (chunk.type !== 'chunk') continue;
+          for (const [id, info] of Object.entries(chunk.modules)) {
+            if (info.renderedLength && previewOnly.test(id.replaceAll('\\', '/')))
+              this.error(`Browser preview code in ${chunk.fileName}: ${id}`);
+          }
+        }
+      },
+    }],
       build: {
         outDir: join(desktop, 'target/desktop/renderer'),
         rollupOptions: { input: join(rendererRoot, 'index.html') },

@@ -1,25 +1,25 @@
 import {
-  ActionsContext,
   amounts,
-  assignmentView,
   buildSampleOrgCharts,
+  emptyManage,
+  emptyOrgPreviewWorld,
+  layeredOrgPreviewWorld,
+  samplePlugins,
+  sampleTemplates,
+  worlds,
+  type AmountName,
+  ActionsContext,
+  assignmentView,
   businessSettingsView,
   chatView,
   companySettingsView,
-  emptyManage,
-  emptyOrgPreviewWorld,
   inboxView,
-  layeredOrgPreviewWorld,
   orgView,
-  samplePlugins,
-  sampleTemplates,
   settingsView,
   sidebarView,
   statsView,
-  worlds,
   type Actions,
   type AgentSource,
-  type AmountName,
   type World,
 } from '../features/desk/index.js';
 import { AddTemplateRoleDialog, BusinessSettingsDialog, ChatPage, CompanySettingsDialog, CreateOrgDialog, InboxPage, OrgPage, SettingsDialog, StatsPage } from '../pages/index.js';
@@ -79,6 +79,7 @@ function newWorldPreview(): World {
 
 /** 画面登记：网址的 case 参数 → 画面；不带 case 是可用版（接模拟引擎，见 Live）。同一页面有零 / 常规 / 超多三组数据（<页面>-zero / -typical / -many），数据都是接口类型（features/desk）。 */
 export function App({ screen }: { screen: string }) {
+  if (screen === 'live') return <Live />;
   const [page = '', amount = 'typical'] = screen.split('-');
   const a: AmountName = (amounts as readonly string[]).includes(amount) ? (amount as AmountName) : 'typical';
   const w = worlds[a];

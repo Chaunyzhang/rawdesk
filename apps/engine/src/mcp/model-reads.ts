@@ -29,88 +29,134 @@ export function readRevision(db: DatabaseSync) {
   };
 }
 
-type Seen = { token: string; stamp: string | undefined; hash: string; at: number; hinted?: boolean };
+type Seen = { token: string; stamp: string | undefined; hash: string; at: number; hinted?: boolean; repeatedAt?: number };
+type InFlight = { users: number; loads: Map<string, Promise<unknown>> };
 const limit = 512;
 const ttl = 90_000;
+// Allow one immediate confirmation. Measure from the last reply so alternating
+// targets still qualify even when a previous call waited for its full deadline.
+const burstMs = 30_000;
+const automaticWaitMs = 10_000;
+
+function shareable(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !('error' in value) && !('status' in value) && !('remoteOriginal' in value);
+}
+
+// Only a public local status has a closed set of dependencies. Never share
+// assignments, failures or a receipt tied to another caller's command ID.
+async function loadStatus(loads: InFlight['loads'], key: string, load: () => Promise<unknown>) {
+  const running = loads.get(key);
+  if (running) {
+    const shared = await running.catch(() => undefined);
+    return shareable(shared) ? shared : load();
+  }
+  const reading = load();
+  loads.set(key, reading);
+  try { return await reading; }
+  // Include waiters resumed by the same commit, even when the reader's
+  // promise resolved synchronously just before the notification.
+  finally { queueMicrotask(() => loads.delete(key)); }
+}
 
 // No transcripts or credentials retained. A new round, changed target,
 // explicit full read or cache eviction always allows a fresh answer.
-export function modelReads(revision: ReturnType<typeof readRevision>, now = Date.now) {
+export function modelReads(revision: ReturnType<typeof readRevision>, now = () => performance.now()) {
   const signals = readSignals();
   const seen = new Map<string, Seen>();
-  const loads = new Map<string, Promise<unknown>>();
+  const pending = new Map<string, InFlight>();
   return {
     observe: signals.observe,
     forget(token: string) {
+      pending.delete(token);
       signals.forget(token);
       for (const [key, entry] of seen) if (entry.token === token) seen.delete(key);
     },
-    async read(wire: WireCommandEnvelope, session: SessionToken, load: () => Promise<unknown>, waitMs = 0,
+    async read(wire: WireCommandEnvelope, session: SessionToken, load: () => Promise<unknown>, waitMs?: number,
       active?: (token: string) => boolean): Promise<unknown> {
-      if (!waitMs || !active) return snapshot(wire, session, load);
-      const target = wire.method === 'occupancy.status' ? 'role:' + wire.target.roleId : 'job:' + wire.params.assignmentId;
-      // Arm before the asynchronous read to include commits racing the snapshot.
-      const attempt = revision(session.role.roleId)?.attempt;
-      const watch = signals.watch(session, target, waitMs, attempt);
-      try {
-        const result = await snapshot(wire, session, load);
-        if (!result || typeof result !== 'object' || !('view' in result) || result.view !== 'unchanged') return result;
-        await watch.ready;
-        if (!active(session.tokenDigest) || revision(session.role.roleId)?.attempt !== attempt)
+      const roleId = wire.method === 'occupancy.status' ? wire.target.roleId : undefined;
+      const assignmentId = wire.method === 'assignments.read' ? wire.params.assignmentId : undefined;
+      const caller = session.role.roleId;
+      const token = session.tokenDigest;
+      if (active && !active(token)) throw localFailure('ACCESS_DENIED', wire.commandId);
+      const first = revision(caller, roleId);
+      if (!first) return contextView(wire, await load(), session.role);
+      const { attempt } = first;
+      // Key validated addresses by value, including when the model reorders fields.
+      const { deviceId, instanceId, worldId } = wire.target;
+      const key = JSON.stringify([token, attempt, wire.method, deviceId, instanceId, worldId, wire.target.roleId, assignmentId]);
+      const entry = seen.get(key);
+      const time = now();
+      const repeat = waitMs === undefined && active && entry?.repeatedAt !== undefined && time - entry.repeatedAt <= burstMs;
+      // Refresh at the hard TTL even in an ongoing burst. Only a confirmed
+      // identical answer can carry the backoff and its one-time hint forward.
+      const prior = entry && (time - entry.at < ttl || repeat) ? entry : undefined;
+      const duration = waitMs ?? (repeat && prior?.stamp === first.stamp ? automaticWaitMs : 0);
+      const target = roleId ? 'role:' + roleId : 'job:' + assignmentId;
+      const group = pending.get(token) ?? { users: 0, loads: new Map<string, Promise<unknown>>() };
+      pending.set(token, group);
+      group.users++;
+      const recheck = () => {
+        const current = revision(caller, roleId);
+        if (pending.get(token) !== group || current?.attempt !== attempt || (active && !active(token)))
           throw localFailure('ACCESS_DENIED', wire.commandId);
-        return snapshot(wire, session, load);
-      } finally { watch.close(); }
+        return current;
+      };
+      // Register before any async read. Keep this call's baseline even if an
+      // immediate diagnostic reads the new state before our wake runs.
+      const watch = duration && active && prior ? signals.watch(session, target, duration, attempt) : undefined;
+      try {
+        let current = first;
+        let waited = false;
+        let same = prior;
+        for (;;) {
+          if (!same || !roleId || !current.stamp || current.stamp !== same.stamp || time - same.at >= ttl) {
+            // Visibility of assignment deliveries and attachments can change
+            // without a version bump. Authorize again both before and after waiting.
+            const previous = seen.get(key);
+            const raw = roleId && current.stamp
+              ? await loadStatus(group.loads, JSON.stringify([key, current.stamp]), load) : await load();
+            const after = recheck();
+            const result = contextView(wire, raw, session.role);
+            if (!shareable(result)) return result;
+            if (after.stamp !== current.stamp) {
+              // A commit raced the initial refresh. Spend the single recheck
+              // immediately instead of answering from the superseded revision.
+              if (!watch || waited) return result;
+              waited = true;
+              current = after;
+              continue;
+            }
+            const { commitSequence: _watermark, ...content } = result;
+            const hash = createHash('sha256').update(JSON.stringify(content)).digest('base64');
+            const equal = same?.hash === hash;
+            const latest = seen.get(key);
+            const next: Seen = { ...(equal && same), token, stamp: current.stamp, hash, at: now() };
+            // An earlier read may finish after a newer one. Never roll the
+            // cache back, and only count a burst once for equivalent readers.
+            if (latest === previous) {
+              seen.delete(key);
+              if (seen.size >= limit) seen.delete(seen.keys().next().value!);
+              seen.set(key, next);
+            }
+            if (!equal) return result;
+            same = latest !== previous && latest?.hash === hash && latest.stamp === current.stamp ? latest : next;
+          }
+          if (watch && !waited) {
+            await watch.ready;
+            current = recheck();
+            waited = true;
+            continue;
+          }
+          const hint = !same.hinted;
+          same.hinted = true;
+          if (waitMs === undefined) same.repeatedAt = now();
+          return { view: 'unchanged', roleId, assignmentId,
+            ...(hint && { next: '来信会唤醒。短时重复查询可等更新最多 10 秒。立即查用 tools_call(waitMs=0)，原文用 fullResult=true' }) };
+        }
+      } finally {
+        watch?.close();
+        if (--group.users === 0 && pending.get(token) === group) pending.delete(token);
+      }
     },
   };
-
-  async function snapshot(wire: WireCommandEnvelope, session: SessionToken, load: () => Promise<unknown>) {
-    const roleId = wire.method === 'occupancy.status' ? wire.target.roleId : undefined;
-    const assignmentId = wire.method === 'assignments.read' ? wire.params.assignmentId : undefined;
-    const current = revision(session.role.roleId, roleId);
-    if (!current) return contextView(wire, await load(), session.role);
-    const token = session.tokenDigest;
-    const key = JSON.stringify([token, current.attempt, wire.method, wire.target, wire.params]);
-    const prior = seen.get(key);
-    const recent = prior && now() - prior.at < ttl ? prior : undefined;
-    // Return the guidance once per unchanged run, including after an explicit wait.
-    const unchanged = (entry: Seen) => {
-      const hint = !entry.hinted;
-      entry.hinted = true;
-      return { view: 'unchanged', roleId, assignmentId,
-        ...(hint && { next: '等交货可结束本轮，来信唤醒。诊断用 waitMs，重读用 fullResult=true' }) };
-    };
-    if (current.stamp && recent?.stamp === current.stamp) return unchanged(recent);
-
-    // Assignment visibility depends on grants, corrections and attachments.
-    // Always run that authorized reader, even on an identical request.
-    // Parallel requests for the same public status share a single load until that revision changes.
-    // Never share an error or a receipt tied to another command ID.
-    const loadKey = roleId && current.stamp ? JSON.stringify([key, current.stamp]) : undefined;
-    if (loadKey) {
-      const running = loads.get(loadKey);
-      if (running) {
-        const shared = await running.catch(() => undefined);
-        if (shared && typeof shared === 'object' && !('error' in shared) && !('status' in shared) && !('remoteOriginal' in shared))
-          return contextView(wire, shared, session.role);
-      }
-    }
-    const reading = load();
-    if (loadKey) loads.set(loadKey, reading);
-    let raw: unknown;
-    try { raw = await reading; }
-    finally { if (loadKey && loads.get(loadKey) === reading) loads.delete(loadKey); }
-    const result = contextView(wire, raw, session.role);
-    if (!result || typeof result !== 'object' || 'error' in result || 'status' in result || 'remoteOriginal' in result)
-      return result;
-    const { commitSequence: _watermark, ...content } = result as Record<string, unknown>;
-    const hash = createHash('sha256').update(JSON.stringify(content)).digest('base64');
-    const after = revision(session.role.roleId, roleId);
-    if (!after || after.attempt !== current.attempt || after.stamp !== current.stamp) return result;
-    const equal = recent?.hash === hash;
-    seen.delete(key);
-    if (seen.size >= limit) seen.delete(seen.keys().next().value!);
-    const entry: Seen = { token, stamp: after.stamp, hash, at: equal ? recent.at : now(), hinted: equal && !!recent?.hinted };
-    seen.set(key, entry);
-    return equal ? unchanged(entry) : result;
-  }
 }

@@ -42,21 +42,29 @@ export class CodexMeter {
         params.turnId !== binding.target.vendorRoundId) throw Error('Codex meter target mismatch');
     const total = totals(fields(params.tokenUsage).total);
     const before = this.checkpoint.total;
-    if (before && (Object.keys(before) as (keyof Totals)[]).some(k => total[k] === undefined || total[k]! < before[k]!)) return;
+    // Optional breakdowns can disappear across a resume. Do not move a missing
+    // counter's delta to a later turn or discard the other counters with it.
+    if (before && (total.totalTokens < before.totalTokens || total.inputTokens < before.inputTokens ||
+        total.cachedInputTokens < before.cachedInputTokens || total.outputTokens < before.outputTokens)) return;
     const input = total.inputTokens - (before?.inputTokens ?? 0);
     const cacheRead = total.cachedInputTokens - (before?.cachedInputTokens ?? 0);
-    if (input < cacheRead) return;
     const output = total.outputTokens - (before?.outputTokens ?? 0);
     const cacheCreation = total.cacheWriteInputTokens === undefined || (before && before.cacheWriteInputTokens === undefined)
       ? undefined : total.cacheWriteInputTokens - (before?.cacheWriteInputTokens ?? 0);
+    // Codex reports both cache reads and writes inside inputTokens. Our price
+    // table charges three disjoint input categories. Without a write breakdown
+    // all non-read input stays at the ordinary rate and cacheCreation is absent.
+    const ordinary = input - cacheRead - (cacheCreation ?? 0);
+    if (ordinary < 0 || (cacheCreation !== undefined && cacheCreation < 0)) return;
+    if (before && !input && !output) return;
     this.checkpoint = { threadId: this.checkpoint.threadId, total };
-    if ((!before && !this.freshThread) || (!input && !output && !cacheCreation)) return;
+    if (!before && (!this.freshThread || (!input && !output))) return;
     // A model may be learned later from turn_context. Never price a requested
     // model as though it had been observed.
     return { consumptionId: binding.consumptionId, model: binding.model ?? 'unknown',
       sourceId: JSON.stringify(['codex.thread.total', params.threadId, total]),
       sourceSequence: evidence.sequence, basis: { kind: 'reported', sourceRef: evidence.sourceRef, observedAtMs: evidence.observedAtMs },
-      tokens: { input: input - cacheRead, cacheRead, output, ...(cacheCreation !== undefined && { cacheCreation }) } };
+      tokens: { input: ordinary, cacheRead, output, ...(cacheCreation !== undefined && { cacheCreation }) } };
   }
 }
 

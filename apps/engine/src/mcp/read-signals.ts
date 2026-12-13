@@ -1,8 +1,8 @@
-import type { TransactionPort } from '@rawdesk/command-runtime/ports';
+import type { RowRef, TransactionPort } from '@rawdesk/command-runtime/ports';
 import type { SessionToken } from '@rawdesk/contracts/work';
 
-// Opt-in diagnostics only. Normal delivery uses the durable mailbox. A
-// notification is a hint to recheck visibility, never a source of contents.
+// Waiting reads never take or acknowledge mail. A committed notification is
+// a hint to recheck visibility, never a source of contents.
 export function readSignals() {
   const listeners = new Map<string, Set<() => void>>();
   // Coalesce the notification only. Each caller still checks its session and reads its own authorized snapshot.
@@ -23,25 +23,31 @@ export function readSignals() {
       if (!listeners.size) return writer.commit(command, caller, run);
       const keys = new Set<string>();
       const record = (key: string) => { if (listeners.has(key)) keys.add(key); };
+      function changed(ref: RowRef, value?: Record<string, unknown>) {
+        if (ref.domain === 'session.token') record('session:' + ref.id);
+        if (ref.domain === 'occupancy.attempt') {
+          const binding = value?.binding as { round?: { role?: { roleId?: string } } } | undefined;
+          if (binding?.round?.role?.roleId) record('role:' + binding.round.role.roleId);
+        } else if (ref.domain.startsWith('occupancy.')) record('role:' + ref.id);
+        if (ref.domain.startsWith('assignments.')) record('job:' + (value?.assignmentId ?? ref.id));
+        if ((ref.domain === 'workspaces.worktree' || ref.domain === 'artifacts.version') && value?.assignmentId)
+          record('job:' + value.assignmentId);
+      }
       const result = writer.commit(command, caller, tx => run({ ...tx, apply(changes) {
+        // Attempts and delivery rows are keyed by their own ids. Resolve the
+        // parent before deletion, then notify only after a successful commit.
+        for (const { ref } of changes.deletes ?? []) {
+          const nested = ref.domain === 'occupancy.attempt' || ref.domain.startsWith('assignments.') ||
+            ref.domain === 'workspaces.worktree' || ref.domain === 'artifacts.version';
+          changed(ref, nested ? tx.readRow(ref)?.value : undefined);
+        }
         tx.apply(changes);
         for (const { ref, next } of changes.rows ?? []) {
-          const value = next.value;
-          if (ref.domain === 'session.token') record('session:' + ref.id);
-          if (ref.domain === 'conversations.roundDelivery' && value.state === 'queued') {
-            const message = value.message as { role?: { roleId?: string } } | undefined;
+          changed(ref, next.value);
+          if (ref.domain === 'conversations.roundDelivery' && next.value.state === 'queued') {
+            const message = next.value.message as { role?: { roleId?: string } } | undefined;
             if (message?.role?.roleId) record('mail:' + message.role.roleId);
           }
-          if (ref.domain === 'occupancy.attempt') {
-            const binding = value.binding as { round?: { role?: { roleId?: string } } } | undefined;
-            if (binding?.round?.role?.roleId) record('role:' + binding.round.role.roleId);
-          } else if (ref.domain.startsWith('occupancy.')) record('role:' + ref.id);
-          if (ref.domain.startsWith('assignments.')) record('job:' + (value.assignmentId ?? ref.id));
-        }
-        for (const { ref } of changes.deletes ?? []) {
-          if (ref.domain.startsWith('occupancy.')) record('role:' + ref.id);
-          if (ref.domain.startsWith('assignments.')) record('job:' + ref.id);
-          if (ref.domain === 'session.token') record('session:' + ref.id);
         }
       } }));
       if (!('error' in result)) keys.forEach(notify);

@@ -1,5 +1,5 @@
 import type { SnapshotPosition } from '@rawdesk/contracts/base';
-import type { ManageData } from './fixtures.js';
+import type { ManageData } from './state.js';
 
 // Unloaded pages have no authoritative target, generation or commit yet.
 export const emptyPosition = (snapshotId: string): SnapshotPosition => ({

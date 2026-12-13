@@ -232,3 +232,78 @@ it('ignores a refresh started before a page request lost access', async () => {
   expect(view().error).toContain('无权');
   expect(world().chat.timeline.entries).toEqual([]);
 });
+
+it('publishes the new head while history is pending and ignores late history after revocation', async () => {
+  const { desk, timeline, world, read } = setup();
+  const delayed = Promise.withResolvers<unknown>();
+  timeline.mockResolvedValueOnce(ok(page('old', 'cursor')))
+    .mockResolvedValueOnce(ok(page('earlier')))
+    .mockResolvedValueOnce(ok(page('arrived', 'cursor')))
+    .mockReturnValueOnce(delayed.promise)
+    .mockResolvedValueOnce({ ok: false, error: { code: 'ACCESS_DENIED' } });
+  await read();
+  await desk.earlier('ceo');
+  const refresh = read();
+  await Promise.resolve();
+  expect(world().chat.timeline.entries).toMatchObject([{ value: { body: 'earlier' } }, { value: { body: 'arrived' } }]);
+  expect(world().chat.timeline.historyTag).toBeUndefined();
+  await read();
+  delayed.resolve(ok(page('stale')));
+  await refresh;
+  expect(world().chat.timeline.entries).toEqual([]);
+  expect(world().chat.error).toContain('无权');
+});
+
+it('coalesces pushes during a poll and never waits for a slow role status to start the next message read', async () => {
+  const { desk, timeline, world, read } = setup();
+  const first = Promise.withResolvers<unknown>();
+  const status = Promise.withResolvers<void>();
+  desk['readStatus'] = vi.fn(() => status.promise);
+  desk['pull'] = RealDesk.prototype['pull'];
+  timeline.mockReturnValueOnce(first.promise).mockResolvedValueOnce(ok(page('updated'))).mockResolvedValueOnce(ok(page('newest')));
+  const poll = read();
+  await Promise.all([desk['pull'](), desk['pull'](), desk['pull']()]);
+  expect(timeline).toHaveBeenCalledTimes(1);
+  first.resolve(ok(page('old')));
+  await poll;
+  expect(timeline).toHaveBeenCalledTimes(2);
+  expect(world().chat.timeline.entries).toMatchObject([{ value: { body: 'updated' } }]);
+  await desk['pull']();
+  expect(world().chat.timeline.entries).toMatchObject([{ value: { body: 'newest' } }]);
+  expect(desk['readStatus']).toHaveBeenCalledTimes(1);
+  status.resolve();
+});
+
+it('allows a push to update the head during manual pagination and prepends only at the same boundary', async () => {
+  const { desk, timeline, world, read } = setup();
+  const older = Promise.withResolvers<unknown>();
+  timeline.mockResolvedValueOnce(ok(page('old', 'cursor'))).mockReturnValueOnce(older.promise)
+    .mockResolvedValueOnce(ok(page('new', 'cursor')));
+  await read();
+  const paging = desk.earlier('ceo');
+  await read();
+  expect(world().chat.timeline.entries).toMatchObject([{ value: { body: 'new' } }]);
+  older.resolve(ok(page('older')));
+  await paging;
+  expect(world().chat.timeline.entries).toMatchObject([{ value: { body: 'older' } }, { value: { body: 'new' } }]);
+});
+
+it('ignores a retired subscription after switching away and back to the same role', async () => {
+  const { desk, timeline, read } = setup();
+  const follow = vi.fn(() => () => {});
+  Object.assign(window.rawdeskMail, { follow });
+  timeline.mockResolvedValue(ok(page('ready')));
+  await read();
+  desk.route.page = 'inbox';
+  desk['watch']();
+  desk.route.page = 'chat';
+  desk['watch']();
+  expect(follow).toHaveBeenCalledTimes(2);
+  const refresh = vi.spyOn(desk as unknown as { refresh(): Promise<void> }, 'refresh');
+  const callbacks = follow.mock.calls as unknown as [unknown, unknown, number, (update: unknown) => void][];
+  const push = { messages: [], deliveries: [], roundsChanged: true, commitSequence: 10 };
+  callbacks[0]![3](push);
+  expect(refresh).not.toHaveBeenCalled();
+  callbacks[1]![3](push);
+  expect(refresh).toHaveBeenCalledTimes(1);
+});

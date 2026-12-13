@@ -1,12 +1,10 @@
 import { useSyncExternalStore } from 'react';
 import type { Actions } from './actions.js';
-import type { World } from './fixtures.js';
+import type { World } from './state.js';
 import { entering } from './levels.js';
-import { LiveDesk, type Route } from './live.js';
+import type { LiveDesk } from './live.js';
+import type { Route } from './route.js';
 import { RealDesk, type Phase } from './real.js';
-
-/** 浏览器预览没有 Electron 的 preload，装的是假的（shared/api/preview），这时接模拟引擎；Electron 里接真引擎 */
-const preview = () => (window as unknown as { rawdeskPreview?: boolean }).rawdeskPreview === true;
 
 export type Desk = LiveDesk | RealDesk;
 
@@ -15,7 +13,15 @@ export type Desk = LiveDesk | RealDesk;
  * 所有界面共用它：设置里换界面时停在同一页、同一个岗位，不刷新窗口。
  */
 let desk: Desk | undefined;
-export const theDesk = (): Desk => (desk ??= preview() ? new LiveDesk() : new RealDesk());
+let createDesk: () => Desk = () => new RealDesk();
+
+/** Only the browser preview supplies a different data source, before mounting. */
+export function installPreviewDesk(factory: () => LiveDesk): void {
+  if (desk) throw new Error('Desk already mounted');
+  createDesk = factory;
+}
+
+export const theDesk = (): Desk => (desk ??= createDesk());
 
 /** 每个动作对应一个接口操作；和引擎一样全窗口一份 */
 let actions: Actions | undefined;

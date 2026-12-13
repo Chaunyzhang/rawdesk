@@ -298,3 +298,39 @@ it('sends the graph budget privately to the read worker only for default model r
   expect(await tools.call(wire, session)).toMatchObject({ items: [{ body: 'root' }] });
   expect(request).toHaveBeenLastCalledWith(expect.not.objectContaining({ preview: true }));
 });
+
+it('shares automatic waits across direct and discovered status calls while diagnostics and non-model clients stay immediate', async () => {
+  vi.useFakeTimers();
+  try {
+    const reads = modelReads(() => ({ attempt: 'same', stamp: '1' }));
+    const load = vi.fn(() => ({ paused: false, occupancyGeneration: 7 }));
+    const call = harness('occupancy.status', load, reads, () => true);
+    const request = { name: 'occupancy_status', arguments: { target: other, params: {} } };
+    expect((await call(request.name, request.arguments)).value.occupancyGeneration).toBe(7);
+    const confirmation = await call('tools_call', request);
+    expect(confirmation.value.next).toContain('waitMs=0');
+    const direct = call(request.name, request.arguments);
+    await vi.advanceTimersByTimeAsync(3000);
+    const discovered = call('tools_call', { ...request, arguments: { params: {}, target: { roleId: other.roleId, ...execution, worldId: role.worldId } } });
+    expect(vi.getTimerCount()).toBe(1);
+    expect((await call('tools_call', { ...request, waitMs: 0 })).value).toEqual({ view: 'unchanged', roleId: other.roleId });
+    expect((await call('tools_call', { ...request, fullResult: true })).value.occupancyGeneration).toBe(7);
+    const tools = createSessionTools(groups, new Map([['occupancy.status', async () => load()]]), undefined, undefined, () => true, reads);
+    const wire = { ...request.arguments, method: 'occupancy.status', protocolMajor: 1, commandId: 'cli' };
+    expect(await tools.call(wire, session)).toEqual({ paused: false, occupancyGeneration: 7 });
+    expect(load).toHaveBeenCalledTimes(3);
+    const manual = call('tools_call', { ...request, waitMs: 125 });
+    expect(vi.getTimerCount()).toBe(2);
+    await vi.advanceTimersByTimeAsync(125);
+    expect((await manual).value.view).toBe('unchanged');
+    await vi.advanceTimersByTimeAsync(6874);
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    for (const result of await Promise.all([direct, discovered]))
+      expect(result.value).toEqual({ view: 'unchanged', roleId: other.roleId });
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(30_001);
+    expect((await call(request.name, request.arguments)).value.view).toBe('unchanged');
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
+});

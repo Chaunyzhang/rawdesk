@@ -179,7 +179,7 @@ export function createSessionTools(
       if (kind === 'instance') return { deviceId, instanceId };
       return undefined;
     },
-    async call(command: WireCommandEnvelope, session: SessionToken, verifyWorkspace?: SessionTargetCheck, forModel = false, waitMs = 0) {
+    async call(command: WireCommandEnvelope, session: SessionToken, verifyWorkspace?: SessionTargetCheck, forModel = false, waitMs?: number) {
       validateEnvelope(command);
       const entry = byMethod.get(command.method);
       if (!entry) throw localFailure('ACCESS_DENIED', command.commandId);
@@ -233,7 +233,7 @@ async function rpc(tools: ReturnType<typeof createSessionTools>, session: Sessio
         }
         return rpcError(id, -32603, 'Internal error');
       };
-      const executeNamedTool = async (toolName: string, rawArgs: unknown, callCommandId: string, fullResult = false, waitMs = 0) => {
+      const executeNamedTool = async (toolName: string, rawArgs: unknown, callCommandId: string, fullResult = false, waitMs?: number) => {
         const method = tools.byName.get(toolName);
         const pluginTool = method ? undefined : tools.pluginTools?.findByMcpName(toolName);
         if (!method && !pluginTool) return rpcError(id, -32602, 'Unknown tool');
@@ -308,7 +308,7 @@ async function rpc(tools: ReturnType<typeof createSessionTools>, session: Sessio
           return replyCommandError(invalid('/name', callCommandId, 'Cannot recursively invoke discovery tools via tools_call'));
         }
         return executeNamedTool(targetName, rawArgs.arguments === undefined ? {} : rawArgs.arguments, callCommandId, rawArgs.fullResult === true,
-          Number(rawArgs.waitMs ?? 0));
+          typeof rawArgs.waitMs === 'number' ? rawArgs.waitMs : undefined);
       }
 
       return executeNamedTool(params.name, params.arguments, commandId);

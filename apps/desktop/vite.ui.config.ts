@@ -9,6 +9,7 @@ const desktop = import.meta.dirname;
 // manifest 供 bundle-budget 计算首屏体积；hidden sourcemap 只用来列出每个块里的库，不会被页面引用
 export default defineConfig({
   root: join(desktop, 'src/ui'),
+  define: { __RAWDESK_BROWSER_PREVIEW__: 'true' },
   base: './',
   plugins: [react()],
   build: {

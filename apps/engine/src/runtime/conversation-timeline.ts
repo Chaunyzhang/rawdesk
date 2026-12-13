@@ -16,6 +16,11 @@ import { createSourceAccess } from '@rawdesk/sqlite-store/source-visibility';
 import { canReadRound, readRoundActivity } from '../execution/round-activity.js';
 import type { RoundUpdates } from './round-updates.js';
 
+// Charge stored UTF-8 bytes (including evidence copies) before projection.
+// A long turn is indivisible. Subsequent requests can page back further.
+const initialWindow = { maxSourceBytes: 1024 * 1024, maxSources: 500 };
+const olderWindow = { maxSourceBytes: 2 * 1024 * 1024, maxSources: 1000 };
+
 // Cache only digests, never bodies or visibility decisions. A changed
 // watermark always rebuilds the entire authorized page, including removals.
 // Another reader, an eviction or a missed response simply causes a full send.
@@ -28,8 +33,7 @@ function encodePage(key: string, historyTag: string, entries: TimelineEntry[], i
   const changed: TimelineEntry[] = [];
   for (const [i, entry] of entries.entries()) {
     let old: number | undefined;
-    if ((entry.kind === 'activity' || entry.kind === 'speech') &&
-        (entry.value?.body?.length ?? 0) >= 1024 && indices.size < 4096) {
+    if (indices.size < 4096) {
       const digest = createHash('sha256').update(serialize(entry)).digest('base64url');
       indices.set(digest, i);
       old = base?.get(digest);
@@ -57,7 +61,7 @@ export function readTimeline(db: DatabaseSync, tx: Pick<TransactionReader, 'worl
   // A tag can only reuse an exact first-page snapshot of this role under the
   // same writer epoch. Re-check the live draft even without a durable commit.
   const historyTag = (epoch: number, seq: number) => createHash('sha256').update(JSON.stringify([
-    target.deviceId, target.instanceId, target.worldId, target.roleId, epoch, seq,
+    'timeline-v2', target.deviceId, target.instanceId, target.worldId, target.roleId, epoch, seq,
   ])).digest('base64url');
   if (params.ifTag && !params.cursor) {
     const { world, watermark, connectionGeneration } = readWorldHeader(db, target);
@@ -70,7 +74,8 @@ export function readTimeline(db: DatabaseSync, tx: Pick<TransactionReader, 'worl
   }
   const access = createSourceAccess(db, tx.world, viewer, { staticSnapshot: true });
   const { rounds, position } = readRoundActivity(db, { ...request, method: 'conversation.readRounds', params: params.cursor ? { cursor: params.cursor } : {} }, caller,
-    source => access.canRead({ ...source, recordId: originalId(source) }), access.roundSources);
+    source => access.canRead({ ...source, recordId: originalId(source) }), access.roundSources,
+    params.cursor ? olderWindow : initialWindow);
   const started = db.prepare(`SELECT commit_sequence FROM current_rows WHERE domain IN ('execution.mailIntent','occupancy.attempt')
     AND id=? ORDER BY domain LIMIT 1`);
   function start(attemptId: string) {

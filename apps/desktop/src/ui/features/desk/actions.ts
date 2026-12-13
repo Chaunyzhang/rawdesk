@@ -1,7 +1,7 @@
 import type { PendingFile } from '../../shared/api/index.js';
 import { createContext, useContext } from 'react';
 import type { WorkspaceRef } from '@rawdesk/contracts/base';
-import type { Page, SettingsSection } from './live.js';
+import type { Page, SettingsSection } from './route.js';
 import type { BusinessTarget, CompanySection, DockPanel, EngineOp, RoleSection } from './ops.js';
 import type { StatsRange } from './view.js';
 
