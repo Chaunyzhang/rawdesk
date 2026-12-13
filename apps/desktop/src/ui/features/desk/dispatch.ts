@@ -143,7 +143,11 @@ const parse = (s: string): unknown => {
 
 /** 验收只对这一次交付生效。旧版验收留在原单的 todos 里。 */
 export function acceptedDeliveryId(a: AssignmentView) {
-  const id = a.lastDelivery?.deliveryId ?? a.deliveries.at(-1)?.delivery.deliveryId;
+  const last = a.lastDelivery;
+  // Match the writer's revision token. Older writers return the historical
+  // acceptance id even after rework. dispatchDelivery checks its currency.
+  if (last?.review && last.review !== 'accepted') return;
+  const id = last?.deliveryId ?? a.deliveries.at(-1)?.delivery.deliveryId;
   return id && a.todos?.some(t => t.assignmentId === a.assignment.assignmentId && t.todoId === `accept:${id}` && t.status === 'accepted')
     ? id : undefined;
 }
@@ -166,6 +170,8 @@ export function dispatchDelivery(a: CachedDispatch) {
   const last = a.lastDelivery;
   const delivery = last ? a.deliveries.find(d => d.delivery.deliveryId === last.deliveryId)?.delivery : a.deliveries.at(-1)?.delivery;
   if (!delivery) return;
+  if (last?.review === 'superseded') return;
+  if (last?.review === 'returned') return 'returned';
   if (a.returnedDeliveryId && a.returnedDeliveryId === delivery.deliveryId) return 'returned';
   const returned = a.lastRework;
   if (returned && returned.deliveryId === delivery.deliveryId && (!last || returned.assignmentVersion > last.assignmentVersion)) return 'returned';

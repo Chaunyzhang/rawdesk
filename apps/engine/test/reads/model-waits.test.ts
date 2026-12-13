@@ -112,6 +112,49 @@ it('arms before the authorized assignment read, handles deletion during the read
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it('wakes an expanded read on the matching receipt and preserves changes outside the summary', async () => {
+  const reads = modelReads(() => ({ attempt: 'one', stamp: undefined }));
+  const { put } = commits(reads);
+  const snapshot = (tail: string) => ({
+    assignment: { origin: { role }, assignmentId: 'task' }, version: 1,
+    deliveries: [{ delivery: { deliveryId: 'v', sender: { role }, mail: { role } },
+      message: { messageId: 'm', body: 'x'.repeat(4096) + tail } }],
+  });
+  let current = snapshot('before');
+  const load = vi.fn(async () => current);
+  const first = await reads.read(job, session, load, 0, active);
+  expect(first).toMatchObject({ view: 'summary', truncated: true });
+  const full = reads.read(job, session, load, 30_000, active, true);
+  await vi.advanceTimersByTimeAsync(0);
+  put('artifacts.deliveryReceipt', 'another', { assignmentId: 'other' });
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(load).toHaveBeenCalledTimes(2);
+  const separate = { ...session, tokenDigest: 'second' };
+  expect(await reads.read(job, separate, load, 30_000, active, true)).toEqual(current);
+  current = snapshot('after');
+  put('artifacts.deliveryReceipt', 'v', { assignmentId: 'task' });
+  expect(await full).toEqual(current);
+  expect(vi.getTimerCount()).toBe(0);
+  // Both projections are identical, but the prior original is no longer current.
+  expect(await reads.read(job, session, load, 0, active)).toEqual(first);
+  expect(await reads.read(job, session, load, 0, active)).toHaveProperty('view', 'unchanged');
+});
+
+it('rechecks an original changed before the wait when its attachment disappears during the first load', async () => {
+  const reads = modelReads(() => ({ attempt: 'one', stamp: undefined }));
+  const { remove } = commits(reads);
+  await reads.read(job, session, async () => ({ version: 1 }), 0, active);
+  const delayed = Promise.withResolvers<{ version: number; attachments: string[] }>();
+  const load = vi.fn<() => typeof delayed.promise>().mockImplementationOnce(() => delayed.promise)
+    .mockResolvedValue({ version: 2, attachments: [] });
+  const pending = reads.read(job, session, load, 30_000, active, true);
+  remove('artifacts.deliveryReceipt', 'receipt');
+  delayed.resolve({ version: 2, attachments: ['withdrawn'] });
+  expect(await pending).toEqual({ version: 2, attachments: [] });
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it('rejects a session revoked during the final asynchronous refresh and never caches its result', async () => {
   let stamp = '1', valid = true;
   const reads = modelReads(() => ({ attempt: 'a', stamp }));

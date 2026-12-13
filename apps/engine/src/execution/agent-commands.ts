@@ -19,6 +19,7 @@ import { readAccountStatus } from '@rawdesk/occupancy/account-status';
 import { organizationObject } from '@rawdesk/organization/relations';
 import type { WorldSnapshot } from '@rawdesk/sqlite-store/read-worker';
 import type { EngineAssembly } from '../server.js';
+import type { ReadContext } from '../runtime/world-runtime.js';
 import type { Start } from '../runtime/writer-config.js';
 import type { Commit } from '../runtime/writer-commands.js';
 import { installedAgent, refreshExecutionConfig, defaultLogin, verifyLocalLogin, watchRoundProfiles } from './account-config.js';
@@ -117,25 +118,35 @@ function defaultFullAccessMode(driverId: string): string | undefined {
   return undefined;
 }
 
+function displayedAgent({ agent, model, reasoningEffort, permissionMode }: ReturnType<typeof roleAgent>) {
+  if (!agent) return {};
+  const mode = permissionMode ?? defaultFullAccessMode(agent.driverId);
+  return { agent, ...(model !== undefined && { model }), ...(reasoningEffort !== undefined && { reasoningEffort }),
+    ...(mode !== undefined && { permissionMode: mode }) };
+}
+
 export function roleAgentBindings(_root: string, world: WorldAddress, page: WorldSnapshot,
-  requestedScope?: HarnessRequest<'agents.bindings'>['params']['scope'], agentView = false): AgentBindings {
+  requestedScope?: HarnessRequest<'agents.bindings'>['params']['scope'], agentView = false, modelBindings = false): AgentBindings {
   const tx = snapshotTx(world, page);
   const roles: AgentBindings['roles'] = [];
+  const scope = requestedScope && readExecutionScope(world.worldId, requestedScope);
   for (const { ref } of page.rows) {
     if (ref.domain !== 'organization.role') continue;
     const role = { ...world, roleId: ref.id };
     const info = organizationObject(tx, { kind: 'role', id: ref.id });
     if (!info || info.archived) continue;
     const { current } = occupancyOf(tx, role, false);
-    const scope = requestedScope && readExecutionScope(world.worldId, requestedScope);
-    const effective = roleAgent(tx, role, scope);
-    const { agent, model, reasoningEffort, permissionMode, selection } = effective;
-    const displayedPermissionMode = permissionMode ?? (agent && defaultFullAccessMode(agent.driverId));
-    roles.push({ ...(agentView && agent && { agent, ...(model !== undefined && { model }),
-      ...(reasoningEffort !== undefined && { reasoningEffort }),
-      ...(displayedPermissionMode !== undefined && { permissionMode: displayedPermissionMode }) }), role, scope: effective.selectionScope,
-      displayName: info.values.displayName ?? '未命名岗位', source: effective.source,
-      ...(!agentView && selection && { selection }), bindingVersion: effective.version,
+    const configured = roleAgent(tx, role, scope);
+    // A role's organizational parent can differ from its execution scope. Keep the exact
+    // scope/version pair intact, even if there is an old binding outside the current seat.
+    const home = modelBindings && scope && seatExecutionScope(tx, role);
+    const effective = home && !isDeepStrictEqual(home, configured.selectionScope) && roleAgent(tx, role, home);
+    roles.push({ ...(agentView && displayedAgent(configured)), role, scope: configured.selectionScope,
+      displayName: info.values.displayName ?? '未命名岗位', source: configured.source,
+      ...(!agentView && configured.selection && { selection: configured.selection }), bindingVersion: configured.version,
+      ...(modelBindings && configured.provenance && { provenance: configured.provenance }),
+      ...(effective && { effective: { scope: effective.selectionScope, source: effective.source, bindingVersion: effective.version,
+        ...(effective.provenance && { provenance: effective.provenance }), ...displayedAgent(effective) } }),
       occupancyGeneration: current?.sessionId ? Number(current.occupancyGeneration) : 0 });
   }
   return { roles };
@@ -257,13 +268,13 @@ export function agentReaders(options: Start): NonNullable<EngineAssembly['reader
       if (!launch) throw localFailure('PROTOCOL_UNSUPPORTED', wire.commandId);
       yield launch;
     },
-    async *'agents.bindings'(wire, ctx) {
+    async *'agents.bindings'(wire, ctx: ReadContext & { modelBindings?: boolean }) {
       const request = wire as HarnessRequest<'agents.bindings'>;
       const error = checkHarnessCaller(request, ctx.caller);
       if (error) throw localFailure(error, wire.commandId);
       if (request.params.scope && request.params.scope.worldId !== request.target.worldId) throw localFailure('INVALID_ARGUMENT', wire.commandId);
       const page = await ctx.world(request.target.worldId).read({ domains: bindingDomains });
-      yield roleAgentBindings(options.endpoint.instanceRoot, request.target, page, request.params.scope, !!request.params.view);
+      yield roleAgentBindings(options.endpoint.instanceRoot, request.target, page, request.params.scope, !!request.params.view, ctx.modelBindings);
     },
   };
 }

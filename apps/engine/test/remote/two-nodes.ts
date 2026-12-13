@@ -339,7 +339,22 @@ export async function twoNodes(
     await Promise.all(waits);
   }
   const attemptOf = (open: Open) => open.frame.launch.permit.binding.round.attemptId;
-  return { fixture, opens, calls, lookups, callback, live, waitTreeDead, left, executor, execRoot, configDir, attemptOf,
+  // A terminal either links its existing final speech or records a standalone
+  // reply. Reading only the latter misses successful streamed continuations.
+  function terminalReply(attemptId: string) {
+    const link = fixture.row('execution.roundReplyLink', attemptId);
+    const replies = fixture.rows('execution.finalEvidence').filter(row => row.value.kind === 'reply' &&
+      row.value.round.attemptId === attemptId);
+    if (!link) {
+      expect(replies.length).toBeLessThanOrEqual(1);
+      return replies[0]?.value.body;
+    }
+    expect(replies).toHaveLength(0);
+    const speech = fixture.row('execution.finalEvidence', link.sourceId);
+    expect(speech).toMatchObject({ round: { attemptId, role: { roleId: link.roleId } }, activity: { kind: 'speech' } });
+    return speech.body;
+  }
+  return { fixture, opens, calls, lookups, callback, live, waitTreeDead, left, executor, execRoot, configDir, attemptOf, terminalReply,
     events(): Record<string, any>[] {
       const file = join(configDir, 'vendor-events');
       return existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
@@ -363,7 +378,7 @@ export async function twoNodes(
       const opened = opens.at(-1)!, id = attemptOf(opened);
       await callback(v => v.launch.permit.binding.round.attemptId === id && (v.params?.report ?? v.params)?.kind === 'driver.terminal', 'terminal of ' + body);
       await waitCheckpointSettled(join(execRoot, 'trees', opened.frame.launch.tree.launchId, 'driver.json'), stop.signal);
-      return { ...opened, id, reply: fixture.rows('execution.finalEvidence').find(row => row.value.kind === 'reply' && row.value.round.attemptId === id)?.value.body };
+      return { ...opened, id, reply: terminalReply(id) };
     },
     close,
   };

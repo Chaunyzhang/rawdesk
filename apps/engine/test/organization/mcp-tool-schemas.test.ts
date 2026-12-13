@@ -53,7 +53,7 @@ const OTHER_TARGET_TOOLS = [
 ];
 
 const CURATED_DESCRIPTIONS = new Set([
-  'assignments.read', 'assignments.putTodo', 'artifacts.register',
+  'agents.bindings', 'assignments.read', 'assignments.claim', 'assignments.putTodo', 'artifacts.register',
   'assignments.delegate', 'assignments.deliver', 'assignments.dispatch', 'conversation.send',
   'organization.spawnWorker', 'organization.create', 'organization.update', 'occupancy.replace',
   'occupancy.reset', 'occupancy.selectAgent', 'occupancy.close', 'organization.archive',
@@ -468,6 +468,7 @@ it('preserves all public peer-world branches and passes tool descriptions throug
     // Cross-world / remote-executor branches remain exposed on public Role sessions.
     expect(JSON.stringify(byName.get('conversation_send')!.inputSchema)).toContain('"destination"');
     expect(JSON.stringify(byName.get('assignments_deliver')!.inputSchema)).toContain('"original"');
+    expect(byName.get('assignments_claim')!.inputSchema.required).toContain('expectedVersion');
     expect(JSON.stringify(byName.get('assignments_dispatch')!.inputSchema)).toContain('"dispatch"');
     const regJson = JSON.stringify(byName.get('artifacts_register')!.inputSchema);
     expect(regJson).toContain('"executionFile"');

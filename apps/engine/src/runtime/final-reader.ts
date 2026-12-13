@@ -598,8 +598,19 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string; in
               append(page, byKey.get(ref.domain, ref.id));
             }
             const view = workViews(page, source => workRecordId(db, source, grants))['assignments.read'](local);
-            return original ? { ...view, remoteOriginal: original, ...assignmentAttachments(db, world, query.caller, original) } :
-              { ...view, ...executionAttachments(db, world, query.caller, id) };
+            if (original) return { ...view, remoteOriginal: original, ...assignmentAttachments(db, world, query.caller, original) };
+            const files = executionAttachments(db, world, query.caller, id);
+            const last = view.lastDelivery;
+            if (last && view.deliveries.some(entry => entry.delivery.deliveryId === last.deliveryId && !entry.remoteSource)) {
+              // Map only references already authorized for this reader. A text-only
+              // revision must never inherit the previous delivery's attachments.
+              const receipt = row<{ assignmentId: string; deliveryId: string; attachments: ScopedArtifactRef[] }>(
+                'artifacts.deliveryReceipt', last.deliveryId);
+              const attached = receipt?.assignmentId === id && receipt.deliveryId === last.deliveryId ? receipt.attachments : [];
+              last.attachmentIndexes = (files.attachments ?? []).flatMap((asset, index) =>
+                attached.some(item => isDeepStrictEqual(item, asset)) ? [index] : []);
+            }
+            return { ...view, ...files };
           } catch (error) { throw failure(error, query.request.commandId); }
         }
       }

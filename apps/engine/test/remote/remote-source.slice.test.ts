@@ -76,7 +76,7 @@ it.each(['failed', 'lookup'])('resumes only after the executor shows the source 
     expect(resumed.context.resume).toEqual(resume);
     expect(fixture.row('execution.sourcePending', pending)).toBeUndefined();
     await nodes.callback(call => call.launch.permit.binding.round.attemptId === next && (call.params?.report ?? call.params)?.kind === 'driver.terminal', 'terminal of recall');
-    expect(fixture.rows('execution.finalEvidence').find(row => row.value.kind === 'reply' && row.value.round.attemptId === next)?.value.body).toBe('word: 青柠');
+    expect(nodes.terminalReply(next)).toBe('word: 青柠');
     expect(nodes.launchRecord(source.launchId)).toMatchObject({ phase: 'retired' });
     expect(nodes.events().filter(entry => entry.event === 'resumed')).toEqual([expect.objectContaining({ thread: session.vendorSessionId, otherHolders: [] })]);
   } finally {

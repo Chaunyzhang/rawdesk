@@ -179,7 +179,7 @@ export function createSessionTools(
       if (kind === 'instance') return { deviceId, instanceId };
       return undefined;
     },
-    async call(command: WireCommandEnvelope, session: SessionToken, verifyWorkspace?: SessionTargetCheck, forModel = false, waitMs?: number) {
+    async call(command: WireCommandEnvelope, session: SessionToken, verifyWorkspace?: SessionTargetCheck, summarize = false, waitMs?: number) {
       validateEnvelope(command);
       const entry = byMethod.get(command.method);
       if (!entry) throw localFailure('ACCESS_DENIED', command.commandId);
@@ -191,15 +191,17 @@ export function createSessionTools(
       if (target.worldId !== undefined && target.worldId !== session.role.worldId) {
         throw localFailure('ACCESS_DENIED', command.commandId);
       }
+      const waitable = (command.method === 'occupancy.status' && !Object.keys(command.params).length) ||
+        (command.method === 'assignments.read' && typeof command.params.assignmentId === 'string');
+      if (waitMs !== undefined && !waitable)
+        throw invalid('/waitMs', command.commandId, 'Only a plain occupancy_status or local assignments_read can wait');
       if (isWorkspaceTool(command.method)) await verifyWorkspace?.(command, session);
-      const load = () => forModel && command.method === 'memory.graph'
-        ? entry.handler(command, sessionCaller(session), true) : entry.handler(command, sessionCaller(session));
-      if (forModel && reads && ((command.method === 'occupancy.status' && !Object.keys(command.params).length) ||
-          (command.method === 'assignments.read' && typeof command.params.assignmentId === 'string')))
-        return reads.read(command, session, load, waitMs, isActiveSession);
-      if (waitMs) throw invalid('/waitMs', command.commandId, 'Only a summary status or assignment read can wait');
-      const result = mcpToolResult(command, await load());
-      return forModel ? contextView(command, result, session.role) : result;
+      const load = async () => mcpToolResult(command, summarize && command.method === 'memory.graph'
+        ? await entry.handler(command, sessionCaller(session), true) : await entry.handler(command, sessionCaller(session)));
+      if (waitable && reads && (summarize || waitMs !== undefined))
+        return reads.read(command, session, load, waitMs, isActiveSession, !summarize);
+      const result = await load();
+      return summarize ? contextView(command, result, session.role) : result;
     },
   };
 }

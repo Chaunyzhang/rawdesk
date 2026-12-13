@@ -1,4 +1,4 @@
-import { executionFileRef, type ExecutionFile } from './peer-delivery.js';
+import { executionFileDeliveries, executionFileRef, type ExecutionFile } from './peer-delivery.js';
 import { locateMessageAttachment } from './message-attachments.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
@@ -128,14 +128,7 @@ function locate(db: DatabaseSync, tx: Reader, asset: ScopedArtifactRef, caller: 
       const a = value<Assignment>(tx, 'assignments.assignment', received.assignmentId);
       if (!a || !equal(received.asset, asset) || !equal(asset.scope, readExecutionScope(tx.world.worldId, a)) ||
           (session && session.scope !== 'world' && (a.scope !== 'node' || session.scopeId !== a.scopeId))) denied();
-      const v = view();
-      if (!v.canReadId(version.artifactId) || !v.canReadId(a.assignmentId) || !v.mailIsVisible(a.origin.messageId)) denied();
-      for (const r of db.prepare("SELECT value_json FROM current_rows WHERE domain='artifacts.deliveryReceipt' AND value_json->>'$.assignmentId'=?").iterate(a.assignmentId)) {
-        const link = JSON.parse(String(r.value_json));
-        if (!link.attachments?.some((item: ScopedArtifactRef) => equal(item, asset))) continue;
-        const delivery = value<Delivery>(tx, 'assignments.delivery', link.deliveryId);
-        if (!delivery || !v.canReadId(delivery.deliveryId) || !v.mailIsVisible(delivery.mail.messageId)) denied();
-      }
+      executionFileDeliveries(db, tx, view(), a, asset);
       return { contentRef: received.contentRef, byteLength: received.byteLength, peers: [] };
     }
     const artifact = registered(tx, version);
@@ -186,8 +179,15 @@ function readableAttachments(db: DatabaseSync, world: WorldAddress, caller: Auth
 }
 export function executionAttachments(db: DatabaseSync, world: WorldAddress, caller: AuthenticatedCaller, assignmentId: string) {
   const evidence: PeerAttachmentEvidence[] = [];
-  for (const row of db.prepare("SELECT value_json FROM current_rows WHERE domain='artifacts.deliveryReceipt' AND value_json->>'$.assignmentId'=?").iterate(assignmentId)) {
+  let view: ReturnType<typeof visible> | undefined;
+  for (const row of db.prepare(`SELECT r.value_json, d.value_json AS delivery FROM current_rows r JOIN current_rows d
+    ON d.domain='assignments.delivery' AND d.id=r.id WHERE r.domain='artifacts.deliveryReceipt' AND r.value_json->>'$.assignmentId'=?`).iterate(assignmentId)) {
     const link = JSON.parse(String(row.value_json));
+    const delivery = JSON.parse(String(row.delivery)) as Delivery;
+    // A returned attachment also has an original source letter. Its readability
+    // alone does not authorize disclosing it on a hidden destination delivery.
+    view ??= visible(db, world, caller);
+    if (delivery.assignmentId !== assignmentId || delivery.deliveryId !== link.deliveryId || !view.workIsVisible(delivery)) continue;
     for (const asset of link.attachments ?? []) evidence.push({ asset, state: 'ready' });
   }
   return readableAttachments(db, world, caller, evidence);

@@ -203,7 +203,7 @@ function workReaders(options: Start, control: ReturnType<typeof controls>, final
 }
 
 type SessionHandler = (command: WireCommandEnvelope, caller: ReturnType<typeof sessionCaller>, graphPreview?: boolean) => Promise<unknown>;
-export function readTools(readers: Record<string, Reader>, context: Omit<ReadContext, 'caller'>) {
+export function readTools(readers: Record<string, Reader>, context: Omit<ReadContext, 'caller'>, surface: 'mcp' | 'cli' = 'mcp') {
   const handlers = new Map<string, SessionHandler>();
   handlers.set('organization.read', async (_command, caller) => {
     const { deviceId, instanceId, worldId } = caller.session.role;
@@ -214,7 +214,10 @@ export function readTools(readers: Record<string, Reader>, context: Omit<ReadCon
     const reader = readers[method];
     if (op.kind !== 'query' || !reader) continue;
     handlers.set(method, async (command, caller, graphPreview) => {
-      for await (const value of reader(command, { ...context, caller, ...(graphPreview && { graphPreview }) })) return value;
+      // Both full and summary MCP results distinguish an exact binding from the seat's appointment.
+      const modelBindings = surface === 'mcp' && method === 'agents.bindings';
+      for await (const value of reader(command, { ...context, caller, ...(graphPreview && { graphPreview }),
+        ...(modelBindings && { modelBindings }) })) return value;
       throw localFailure('HOST_OFFLINE', command.commandId);
     });
   }
@@ -349,7 +352,7 @@ export function worldReaders(options: Start, control: ReturnType<typeof controls
       const secret = String(wire.params.secret);
       const snapshot = await world.read({ domains: ['session.token'] });
       const identity = createSessionIdentity(d => snapshot.rows.find(r => r.ref.id === d)?.row.value as SessionToken | undefined, () => []);
-      const tools = createSessionTools(groups, readTools({ ...readers, ...ctx.instanceReaders }, ctx));
+      const tools = createSessionTools(groups, readTools({ ...readers, ...ctx.instanceReaders }, ctx, 'cli'));
       yield await callCli(tools, identity, secret, ctx.caller.source, options.instance, command, async (command, session) => {
         const { deviceId, instanceId, worldId } = session.role;
         if (worldId !== wire.target.worldId) throw localFailure('ACCESS_DENIED', command.commandId);

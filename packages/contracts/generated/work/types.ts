@@ -905,9 +905,25 @@ export type DispatchParams = {
 
 export type LastDelivery = {
     assignmentVersion: number;
-    deliveryId:        string;
-    stateVersion:      number;
+    /**
+     * Zero-based positions in the assignment's readable attachments for this delivery only.
+     * Omitted when unavailable.
+     */
+    attachmentIndexes?: number[];
+    deliveryId:         string;
+    /**
+     * Review of this exact delivery at the current assignment and ownership versions.
+     * Independent of claim status.
+     */
+    review?:      Review;
+    stateVersion: number;
 }
+
+/**
+ * Review of this exact delivery at the current assignment and ownership versions.
+ * Independent of claim status.
+ */
+export type Review = "pending" | "accepted" | "returned" | "superseded";
 
 export type LastRework = {
     assignmentVersion: number;

@@ -9,11 +9,14 @@ import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands
 import { sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { type AgentBindings, type HarnessSelection } from '@rawdesk/contracts/harness';
-import type { Worker } from '@rawdesk/contracts/work';
+import { getValidator as harnessValidator } from '@rawdesk/contracts/harness/validate';
+import type { SessionToken, Worker } from '@rawdesk/contracts/work';
 import { accountBindingChange, accountBindingRef, readRegisteredAccount, registerAccount } from '@rawdesk/occupancy/accounts';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
+import { groups, readTools, sessionReadContext } from '../../src/runtime/readers.js';
+import { createSessionTools, sessionHttpReply } from '../../src/mcp/server.js';
 import { missingAccountNotice } from '../../src/execution/account-config.js';
 import { readOriginalAccountSnapshot } from '../../src/execution/account-recovery.js';
 import { mailHandlers } from '../../src/server.js';
@@ -182,6 +185,113 @@ function applyTeam(f: ReturnType<typeof setup>, { creator = editor, withNodeScop
   return { review: { ...world, roleId: keys.review! }, data: { ...world, roleId: keys.data! },
     node: business(keys.team!), seq, replay: () => apply('again') };
 }
+
+function bindingTools(f: ReturnType<typeof setup>) {
+  const session: SessionToken = { ...global, role: { ...world, roleId: 'raw' }, tokenDigest: 'b'.repeat(64), execution: host,
+    revoked: false, occupancyGeneration: 1, sessionId: 'raw', tree: { treeId: 't', launchId: 'l', treeGeneration: 1 } };
+  const readers = agentReaders(f.deps.options), snapshot = snapshotReader(f.db);
+  let reads = 0;
+  const context = sessionReadContext(world, async query => { reads++; return snapshot(query); });
+  const tools = createSessionTools(groups, readTools(readers, context));
+  const args = (scope?: typeof global) => ({ target: world, params: { view: 'agents', ...(scope && { scope }) } });
+  async function mcp(scope?: typeof global, fullResult = false) {
+    const call = { name: 'agents_bindings', arguments: args(scope) };
+    const params = fullResult ? { name: 'tools_call', arguments: { ...call, fullResult } } : call;
+    const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params });
+    const bytesBase64 = Buffer.from('POST /fixture HTTP/1.1\r\n\r\n' + body).toString('base64');
+    const before = reads;
+    const response = await sessionHttpReply(tools, { bytesBase64, commandId: 'read' }, () => session);
+    const reply = JSON.parse(Buffer.from(response, 'base64').toString().split('\r\n\r\n')[1]!);
+    expect(reply).toMatchObject({ result: { isError: false } });
+    expect(reads - before).toBe(1);
+    const text = reply.result.content[0].text;
+    expect(text).not.toMatch(/accountRef|configRef|configDir|credentials|loginRef|registration|selection|WORK_KEY/);
+    const result = JSON.parse(text) as AgentBindings;
+    return (role: typeof editor) => result.roles.find(row => row.role.roleId === role.roleId)!;
+  }
+  async function cli(scope: typeof global) {
+    const wire = { ...args(scope), protocolMajor: 1, commandId: 'read', method: 'agents.bindings' };
+    return await readTools(readers, context, 'cli').get(wire.method)!(wire, sessionCaller(session)) as AgentBindings;
+  }
+  return { mcp, cli };
+}
+
+it('separates exact node values from the inherited world appointment in direct and full MCP reads', async () => {
+  const f = setup(), accountRef = f.configure();
+  const { review, data, node } = applyTeam(f);
+  const { mcp, cli } = bindingTools(f);
+  const agent = { driverId: 'codex', execution: host };
+  const inherited = { scope: global, source: 'explicit', bindingVersion: 1, provenance: 'inherited', agent, model: f.profile.model };
+  expect(f.offer(global, 'first-offer', office, review, editor).status).toBe('applied');
+  expect(prepareRound(f.deps, review)).toMatchObject({ scope: global, config: { accountRef } });
+  const plain = await cli(node);
+  expect(harnessValidator('#/definitions/AgentBindings')(plain)).toBe(true);
+  for (const full of [false, true]) {
+    const scoped = await mcp(node, full);
+    for (const role of [review, data]) {
+      const exact = plain.roles.find(row => row.role.roleId === role.roleId)!;
+      expect(exact).toEqual({ role, displayName: role === review ? 'review' : 'data', scope: node, source: 'missing',
+        bindingVersion: 0, occupancyGeneration: role === review ? 1 : 0 });
+      expect(scoped(role)).toEqual({ ...exact, effective: { ...inherited, permissionMode: 'full-access' } });
+    }
+    expect(scoped(ceo)).toMatchObject({ effective: { scope: global, source: 'missing', bindingVersion: 0 } });
+    expect(scoped(editor)).toMatchObject({ effective: { scope: home, provenance: 'explicit', agent } });
+  }
+  const defaults = await mcp();
+  expect(defaults(data)).toMatchObject(inherited);
+  expect(defaults(data)).not.toHaveProperty('effective');
+  expect(defaults(ceo)).not.toHaveProperty('provenance');
+  const select = accountHandlers({ agentLogin: () => ({ registration: f.registration, accountRef }) })['occupancy.selectAgent'];
+  const replace = (commandId: string, { scope, bindingVersion, occupancyGeneration }: AgentBindings['roles'][number]) =>
+    execute(f.writer, { protocolMajor: 1, method: 'occupancy.selectAgent', target: data, commandId, expectedVersion: bindingVersion,
+      params: { scope, occupancyGeneration, agent } }, owner, select);
+  expect(replace('wrong-node', (await mcp(node))(data))).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.scope.scopeId' } });
+  expect(replace('wrong-generation', { ...defaults(data), occupancyGeneration: 1 }))
+    .toMatchObject({ error: { code: 'WRITE_CONFLICT', location: 'params.occupancyGeneration' } });
+  expect(replace('replace', defaults(data))).toMatchObject({ status: 'applied' });
+  expect(replace('stale', defaults(data))).toMatchObject({ error: { code: 'WRITE_CONFLICT', location: 'expectedVersion' } });
+  expect((await mcp(node, true))(data)).toMatchObject({ scope: node, source: 'missing', bindingVersion: 0,
+    effective: { scope: global, source: 'explicit', provenance: 'explicit', bindingVersion: 2, agent } });
+});
+
+it('reports the seat even if a different scope has its own binding and keeps unavailable inheritance distinct from missing', async () => {
+  const f = setup(), accountRef = f.configure();
+  const { review, data, node } = applyTeam(f, { withNodeScope: true });
+  const { mcp } = bindingTools(f);
+  f.write(tx => tx.apply(accountBindingChange({ role: review, scope: node, occupancyGeneration: 0, version: 1,
+    selection: { driverId: 'codex', accountRef, model: 'other' } })));
+  const scoped = await mcp(node);
+  expect(scoped(review)).toMatchObject({ scope: node, model: 'other', provenance: 'explicit',
+    effective: { scope: global, provenance: 'inherited', model: f.profile.model } });
+  expect(scoped(data)).toMatchObject({ scope: node, provenance: 'inherited', model: f.profile.model });
+  expect(scoped(data)).not.toHaveProperty('effective');
+  expect((await mcp(global))(data)).toMatchObject({ source: 'missing', effective: { scope: node, provenance: 'inherited' } });
+  const route = { domain: 'occupancy.agentLoginRoute', id: JSON.stringify([host.deviceId, host.instanceId, 'codex', accountBindingRef(data, node).id]) };
+  f.write(tx => tx.apply({ deletes: [{ ref: route, expectedVersion: 1 }] }));
+  expect((await mcp(global, true))(data)).toMatchObject({ source: 'missing', bindingVersion: 0,
+    effective: { scope: node, source: 'unavailable', provenance: 'inherited', bindingVersion: 1 } });
+});
+
+it('normalizes RAW to the world seat and never lends its appointment to unbound or archived roles', async () => {
+  const f = setup(), accountRef = f.configure();
+  const raw = { ...world, roleId: 'raw' };
+  const { review, data, node } = applyTeam(f, { creator: ceo });
+  f.write(tx => {
+    put(tx, { domain: 'organization.role', id: raw.roleId }, { ...global, address: raw,
+      organization: { archived: false, values: { executionScope: global, displayName: 'RAW' } } });
+    tx.apply(accountBindingChange({ role: raw, scope: global, occupancyGeneration: 0, version: 1,
+      selection: { driverId: 'codex', accountRef, model: 'raw-model' } }));
+    const ref = { domain: 'organization.role', id: data.roleId };
+    const row = tx.readRow(ref)!.value;
+    put(tx, ref, { ...row, organization: { ...row.organization as object, archived: true } });
+  });
+  const scoped = await bindingTools(f).mcp(node, true);
+  expect(scoped(raw)).toMatchObject({ scope: global, model: 'raw-model', provenance: 'explicit', bindingVersion: 1 });
+  expect(scoped(raw)).not.toHaveProperty('effective');
+  expect(scoped(review)).toMatchObject({ scope: node, source: 'missing', bindingVersion: 0 });
+  expect(scoped(review)).toHaveProperty('effective', { scope: global, source: 'missing', bindingVersion: 0 });
+  expect(scoped(data)).toBeUndefined();
+});
 
 it('binds both new seats in the batch commit so the first assignment can start without a manual selection', () => {
   const f = setup(), accountRef = f.configure();

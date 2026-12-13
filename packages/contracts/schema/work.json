@@ -693,6 +693,8 @@
       "properties": {
         "deliveryId": {"type": "string", "minLength": 1},
         "assignmentVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "review": {"type": "string", "enum": ["pending", "accepted", "returned", "superseded"], "description": "Review of this exact delivery at the current assignment and ownership versions. Independent of claim status."},
+        "attachmentIndexes": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}, "description": "Zero-based positions in the assignment's readable attachments for this delivery only. Omitted when unavailable."},
         "stateVersion": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
       },
       "required": ["deliveryId", "assignmentVersion", "stateVersion"]

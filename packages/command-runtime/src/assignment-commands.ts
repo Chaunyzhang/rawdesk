@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { readExecutionScope, type WorldAddress, type ExecutionScope, type CommandError, type FailedReceipt, type Message, type MessageAuthor, type RequestEnvelope,
   type RoleAddress, type WireCommandEnvelope, type WorkspaceRef } from '@rawdesk/contracts/base';
-import type { ArtifactVersion, ArtifactVersionRef, Assignment, AssignmentAction, AssignmentParticipant, AssignmentView, Delivery,
+import type { ArtifactVersion, ArtifactVersionRef, Assignment, AssignmentAction, AssignmentParticipant, AssignmentState, AssignmentView, Delivery, LastDelivery, LastRework,
   PeerDeliverParams, PeerDispatchParams, RemoteAssignmentRef, RoleNotReadyReason, SessionToken, Todo, TodoGraph, Worker, WorkerList, WorkerView, Worktree } from '@rawdesk/contracts/work';
 import { sameInstance, type DirectDispatchParams, type PeerMailRecord } from '@rawdesk/contracts/devices';
 import type { RemoteDeliveryLink, PeerSendParams } from '@rawdesk/contracts/collaboration';
@@ -367,15 +367,30 @@ function returnPeerDelivery(tx: TransactionReader, services: AssignmentServices,
 const lastDelivery = (id: string) => ({ domain: 'assignments.lastDelivery', id });
 const lastRework = (id: string) => ({ domain: 'assignments.lastRework', id });
 
+function currentDelivery(last: LastDelivery, version: number, state?: AssignmentState) {
+  return state?.status !== 'withdrawn' && last.stateVersion === (state?.version ?? 0) && last.assignmentVersion === version;
+}
+
+function reviewState(last: LastDelivery, version: number, state: AssignmentState | undefined, returned: LastRework | undefined,
+  todos: Todo[]): NonNullable<LastDelivery['review']> {
+  if (!currentDelivery(last, version, state)) {
+    return state?.status !== 'withdrawn' && last.stateVersion === (state?.version ?? 0) &&
+      returned?.deliveryId === last.deliveryId && returned.assignmentVersion > last.assignmentVersion ? 'returned' : 'superseded';
+  }
+  return todos.some(t => t.todoId === 'accept:' + last.deliveryId && t.status === 'accepted') ? 'accepted' : 'pending';
+}
+
 // Only the latest delivery can acquire a new acceptance. The assignment and
 // ownership rows advance independently, including on rework and transfer.
 export function assignmentRevision(tx: Pick<TransactionReader, 'readRow'>, assignmentId: string) {
   const assignment = tx.readRow(work.assignmentRef(assignmentId));
   if (!assignment) return;
-  const stateVersion = work.readState(tx, assignmentId)?.version ?? 0;
-  const id = tx.readRow(lastDelivery(assignmentId))?.value.deliveryId;
-  const accepted = typeof id === 'string' && tx.readRow(todoRef({ assignmentId, todoId: 'accept:' + id }))?.value.status === 'accepted';
-  return { assignmentId, version: assignment.version, stateVersion, ...(accepted && { acceptedDeliveryId: id }) };
+  const state = work.readState(tx, assignmentId);
+  const last = tx.readRow(lastDelivery(assignmentId))?.value as LastDelivery | undefined;
+  const accepted = last && currentDelivery(last, assignment.version, state) &&
+    tx.readRow(todoRef({ assignmentId, todoId: 'accept:' + last.deliveryId }))?.value.status === 'accepted';
+  return { assignmentId, version: assignment.version, stateVersion: state?.version ?? 0,
+    ...(accepted && { acceptedDeliveryId: last.deliveryId }) };
 }
 
 function putTodo(tx: TransactionReader, request: CollaborationRequest<'assignments.putTodo'>, caller: AuthenticatedCaller,
@@ -388,11 +403,22 @@ function putTodo(tx: TransactionReader, request: CollaborationRequest<'assignmen
     if (!isDeepStrictEqual(assignment.origin.role, request.target)) {
       throw Object.assign(new Error('target.roleId'), { code: 'ACCESS_DENIED', location: 'target.roleId', retry: 'none' });
     }
-    const last = tx.readRow(lastDelivery(assignmentId))?.value;
+    const last = tx.readRow(lastDelivery(assignmentId))?.value as LastDelivery | undefined;
     const state = work.readState(tx, assignmentId);
-    if (!last || last.assignmentVersion !== version || state?.status === 'withdrawn' ||
-        last.stateVersion !== (state?.version ?? 0) || todo.todoId !== 'accept:' + last.deliveryId) throw invalid('params.todoId');
+    if (!last || !currentDelivery(last, version, state) ||
+        todo.todoId !== 'accept:' + last.deliveryId) throw invalid('params.todoId');
     if (request.expectedVersion !== 0 || todo.status !== 'accepted' || !todo.acceptance?.trim()) throw invalid('params.acceptance');
+    // Acceptance can cite only files actually attached to this delivery, never
+    // evidence from a sibling assignment or an earlier (returned) version.
+    if (todo.artifacts?.length) {
+      const delivery = tx.readRow({ domain: 'assignments.delivery', id: last.deliveryId })?.value as Delivery | undefined;
+      const receipt = tx.readRow({ domain: 'artifacts.deliveryReceipt', id: last.deliveryId })?.value;
+      const attached = receipt?.assignmentId === assignmentId && receipt.deliveryId === last.deliveryId &&
+        Array.isArray(receipt.attachments) ? receipt.attachments.map(item => item.version) : [];
+      if (!delivery || delivery.assignmentId !== assignmentId ||
+          !todo.artifacts.every(ref => delivery.artifacts.some(item => isDeepStrictEqual(item, ref)) ||
+            attached.some(item => isDeepStrictEqual(item, ref)))) throw invalid('params.artifacts');
+    }
     return updateTodo(todoRef(todo), { ...todo, source: assignment.origin }, 0);
   }
   if (todo.artifacts) registeredArtifacts(tx, services, assignmentId, todo.artifacts);
@@ -837,7 +863,8 @@ export function workViews(snapshot: Snapshot, recordId: (source: Assignment | De
       const last = reader.readRow(lastDelivery(id))?.value as AssignmentView['lastDelivery'];
       const returned = reader.readRow(lastRework(id))?.value as AssignmentView['lastRework'];
       return { assignment, version, worktrees, deliveries,
-        ...(last && { lastDelivery: { deliveryId: last.deliveryId, assignmentVersion: last.assignmentVersion, stateVersion: last.stateVersion } }),
+        ...(last && { lastDelivery: { deliveryId: last.deliveryId, assignmentVersion: last.assignmentVersion, stateVersion: last.stateVersion,
+          review: reviewState(last, version, state, returned, todos) } }),
         ...(returned && { lastRework: returned }), ...issue, ...(claim && { claim }), ...(original && { recordId: original }),
         ...(state && { state }), ...(actions.length && { actions }), ...(todos.length && { todos }), ...(graph && { graph }) };
     },

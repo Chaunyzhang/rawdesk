@@ -21,27 +21,71 @@ function address(role: RoleAddress, self: RoleAddress) {
   return sameWorld(role, self) ? { roleId: role.roleId } : role;
 }
 
+// The original remains available via fullResult. Trim only the model-facing
+// summary, keeping the latest delivery and its own acceptance together.
 function assignmentView(value: AssignmentView, self: RoleAddress) {
   if (!value.assignment || !Array.isArray(value.deliveries) || value.remoteOriginal) return value;
-  const { assignment, state, claim } = value;
-  // Keep the original mailbox, delivery text, attachment references, todos,
-  // reasons and versions. Only the reader needs the execution provenance.
-  return { ...value, ...summary,
-    assignment: { ...assignment, ...(assignment.offeredTo && { offeredTo: address(assignment.offeredTo, self) }),
+  const { assignment, state, claim, lastDelivery: last, deliveries, todos, attachments, recordId: _record, ...rest } = value;
+  const local = (role: RoleAddress) => sameWorld(role, self) && role.roleId === self.roleId;
+  const hint = last?.review === 'pending' && local(assignment.origin.role)
+    ? '尚未验收。核对本次交付，符合要求后用 assignments_put_todo 验收本单。'
+    : !last && !claim && (!state || state.status === 'offered') && assignment.offeredTo && local(assignment.offeredTo)
+      ? '未领取。领单用 assignments_claim，expectedVersion 取本单 version。' : undefined;
+  // The authoritative pointer wins over storage or lexical order. Do not
+  // duplicate a large delivery history just to check one version.
+  function recent<T>(items: T[], limit: number, pinned?: T) {
+    if (items.length <= limit) return items;
+    const tail = items.slice(-limit);
+    if (pinned && !tail.includes(pinned)) tail[0] = pinned;
+    return tail;
+  }
+  const selected = recent(deliveries, 3, last && deliveries.find(d => d.delivery.deliveryId === last.deliveryId));
+  const tasks = todos && recent(todos, 6, last && todos.find(t => t.todoId === 'accept:' + last.deliveryId));
+  let clipped = selected.length !== deliveries.length || tasks?.length !== todos?.length;
+  function preview(body: string) {
+    if (body.length <= 1024) return body;
+    clipped = true;
+    return body.slice(0, 1024).replace(/[\uD800-\uDBFF]$/, '') + '…';
+  }
+  const entries = selected.map(entry => {
+    if (entry.remoteSource) return entry;
+    const { delivery, message, artifacts } = entry;
+    const { sender, initiator, deliveryId, stateVersion, claimVersion, reported, mail } = delivery;
+    // The return mailbox is fixed by the original. Preserve a proxy actor
+    // but avoid repeating the sender and origin addresses in every item.
+    const proxy = initiator && (initiator.kind !== 'role' || initiator.subjectId !== sender.role.roleId ||
+      !sameWorld(initiator, sender.role));
+    return { delivery: { deliveryId, stateVersion, claimVersion, reported,
+      sender: { role: address(sender.role, self), occupancyGeneration: sender.occupancyGeneration },
+      ...(proxy && { initiator }), ...(!message && { mail }) },
+      ...(artifacts?.length && { artifacts }),
+      ...(message && { message: { messageId: message.messageId, body: preview(message.body),
+        attachments: message.attachments, commitSequence: message.commitSequence } }) };
+  });
+  const compactTasks = tasks?.map(({ source, artifacts, acceptance, assignmentId: _id, ...todo }) => ({
+    ...todo, ...(source && { source: { role: address(source.role, self), messageId: source.messageId } }),
+    ...(acceptance !== undefined && { acceptance: preview(acceptance) }),
+    ...(artifacts && { artifactCount: artifacts.length }),
+  }));
+  // Limit the whole response as well: a single graph, attachment list or
+  // worktree can be larger than the delivery history. Keep identifiers intact.
+  const { dispatchCommandId: _command, worldId: _world, ...details } = assignment;
+  const core = { ...summary, version: value.version, ...(hint && { hint }),
+    assignment: { ...details, ...(assignment.offeredTo && { offeredTo: address(assignment.offeredTo, self) }),
       origin: { ...assignment.origin, role: address(assignment.origin.role, self) } },
-    ...(state?.assignee && { state: { ...state, assignee: address(state.assignee, self) } }),
-    ...(claim && { claim: { ...claim, claimant: { role: address(claim.claimant.role, self),
+    ...(state && { state: { status: state.status, version: state.version, ...(state.assignee && { assignee: address(state.assignee, self) }) } }),
+    ...(claim && { claim: { claimVersion: claim.claimVersion, claimant: { role: address(claim.claimant.role, self),
       occupancyGeneration: claim.claimant.occupancyGeneration } } }),
-    deliveries: value.deliveries.map(entry => {
-      if (entry.remoteSource) return entry;
-      const { delivery, message } = entry;
-      return { ...entry, delivery: { ...delivery,
-        sender: { role: address(delivery.sender.role, self), occupancyGeneration: delivery.sender.occupancyGeneration },
-        mail: { ...delivery.mail, role: address(delivery.mail.role, self) } },
-        ...(message && { message: { messageId: message.messageId, conversationId: message.conversationId,
-          body: message.body, attachments: message.attachments, recordId: message.recordId, commitSequence: message.commitSequence } }) };
-    }),
   };
+  const totals = { deliveries: deliveries.length, todos: todos?.length ?? 0, attachments: attachments?.length ?? 0 };
+  const view = { ...rest, ...core, deliveries: entries, ...(last && { lastDelivery: last }),
+    ...(attachments && { attachments }), ...(compactTasks && { todos: compactTasks }),
+    ...(clipped && { truncated: true, totals }) };
+  if (Buffer.byteLength(JSON.stringify(view)) <= 16000) return view;
+  const { attachmentIndexes, ...latest } = last ?? {};
+  return { ...core, truncated: true, totals, ...(last && { lastDelivery: { ...latest, readableAttachmentCount: attachmentIndexes?.length } }),
+    lastRework: value.lastRework, reasonCode: value.reasonCode, retryAtMs: value.retryAtMs,
+    next: '附件、正文或历史较长，按需用 fullResult=true 核对原单。' };
 }
 
 function conversationView(value: ConversationSnapshot) {

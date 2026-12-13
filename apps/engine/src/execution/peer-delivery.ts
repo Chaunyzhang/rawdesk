@@ -4,14 +4,16 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { registered } from '@rawdesk/artifact-store/delivery';
-import { needsExecutionDelivery } from '@rawdesk/command-runtime/assignment-commands';
+import { readState } from '@rawdesk/assignments/work';
+import { assignmentRevision, needsExecutionDelivery } from '@rawdesk/command-runtime/assignment-commands';
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller, DomainChanges, TransactionPort, TransactionReader } from '@rawdesk/command-runtime/ports';
 import { isLocalOwner } from '@rawdesk/command-runtime/session-caller';
+import { originalId } from '@rawdesk/command-runtime/work-ports';
 import { canonicalJson, readExecutionScope, type WorldAddress, type Receipt, type RoleAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { sameWorld, sameInstance } from '@rawdesk/contracts/devices';
 import { getValidator as deviceValidator } from '@rawdesk/contracts/devices/validate';
-import type { RemoteLaunchPermit } from '@rawdesk/contracts/round';
+import type { RemoteLaunchPermit, RoundRef } from '@rawdesk/contracts/round';
 import type { Assignment, AssignmentState, Delivery, DeliverParams, RegisterExecutionFileParams, ScopedArtifactRef, SessionToken, Worktree } from '@rawdesk/contracts/work';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { openRoleActivityRead } from '@rawdesk/sqlite-store/role-activity-read';
@@ -21,7 +23,7 @@ import { broker } from './broker.js';
 import { hasOriginalPermitUse } from './peer-approval.js';
 import { launchRef, placementTrustError } from './peer-placement.js';
 import { abandonedRequest } from './provider-requests.js';
-import { put } from './wake.js';
+import { intentRef, put, type MailIntent } from './wake.js';
 
 type Launch = RemoteLaunchPermit;
 export type ExecutionFile = { asset: ScopedArtifactRef; contentRef: string; byteLength: number; assignmentId: string };
@@ -35,6 +37,80 @@ const digest = (value: unknown) => createHash('sha256').update(canonicalJson(val
 const conflict = (): never => { throw localFailure('WRITE_CONFLICT'); };
 const denied = (): never => { throw localFailure('ACCESS_DENIED'); };
 const row = (ref: { domain: string; id: string }, value: Record<string, unknown>) => ({ ref, expectedVersion: 0, next: { version: 1, value } });
+type View = ReturnType<typeof openRoleActivityRead>;
+
+// The registration stays bound to its original assignment. Reads and returns must
+// check the same source letters, including earlier deliveries of this exact version.
+export function executionFileDeliveries(db: DatabaseSync, tx: Pick<TransactionReader, 'readRow'>, view: View,
+  source: Assignment, asset: ScopedArtifactRef) {
+  if (!view.canReadId(asset.version.artifactId) || !view.canReadId(source.assignmentId) ||
+      !view.mailIsVisible(source.origin.messageId)) return denied();
+  const deliveries: Delivery[] = [];
+  for (const r of db.prepare("SELECT id,value_json FROM current_rows WHERE domain='artifacts.deliveryReceipt' AND value_json->>'$.assignmentId'=?").iterate(source.assignmentId)) {
+    const link = JSON.parse(String(r.value_json));
+    if (!link.attachments?.some((item: ScopedArtifactRef) => equal(item, asset))) continue;
+    const delivery = tx.readRow({ domain: 'assignments.delivery', id: link.deliveryId })?.value as Delivery | undefined;
+    if (r.id !== link.deliveryId || !delivery || delivery.assignmentId !== source.assignmentId ||
+        !equal(delivery.mail.role, source.origin.role) || delivery.mail.conversationId !== source.origin.conversationId ||
+        !view.canReadId(delivery.deliveryId) || !view.mailIsVisible(delivery.mail.messageId)) return denied();
+    deliveries.push(delivery);
+  }
+  return deliveries;
+}
+
+function dispatchedFor(db: DatabaseSync, tx: TransactionReader, source: Assignment, target: Assignment) {
+  const dispatch = db.prepare(`SELECT s.event_json ->> '$.causeId' AS cause FROM events s JOIN events t
+    ON t.event_id=? AND t.event_json ->> '$.kind'='assignments.dispatched' AND t.commit_sequence < s.commit_sequence
+    WHERE s.event_id=? AND s.event_json ->> '$.kind'='assignments.dispatched' AND s.event_json ->> '$.commandId'=?`)
+    .get(target.assignmentId, source.assignmentId, source.dispatchCommandId);
+  if (!dispatch) return false;
+  if (dispatch.cause !== null) return dispatch.cause === target.assignmentId;
+
+  // delegate has no causeId. Use the round recorded by the writer at dispatch,
+  // never the current session, proximity in time, or a shared folder alone.
+  const id = originalId({ holder: tx.world, sourceId: source.assignmentId });
+  const original = tx.readRow({ domain: 'memory.original', id });
+  const round = original?.value.round as RoundRef | undefined;
+  const attemptId = original ? round?.attemptId : db.prepare(`SELECT attempt_id FROM memory_pending_sources
+    WHERE category='assignment' AND record_id=? AND message_id=?`).get(id, source.origin.messageId)?.attempt_id;
+  if (typeof attemptId !== 'string') return false;
+  const intent = tx.readRow(intentRef(attemptId))?.value as MailIntent | undefined;
+  return !!intent && equal(intent.round.role, source.origin.role) && (!original || equal(intent.round, round)) &&
+    intent.causeId === target.origin.messageId && intent.messageIds.includes(target.origin.messageId);
+}
+
+function returnEvidence(db: DatabaseSync, tx: TransactionReader, caller: Caller, role: RoleAddress, view: View,
+  target: Assignment, file: ExecutionFile) {
+  const source = tx.readRow({ domain: 'assignments.assignment', id: file.assignmentId })?.value as Assignment | undefined;
+  const state = readState(tx, target.assignmentId);
+  const token = caller.session;
+  if (caller.principal !== 'role' || !token || !source || !equal(source.origin.role, role) ||
+      (state ? state.status !== 'claimed' || !equal(state.assignee, role) : !equal(target.offeredTo, role)) ||
+      !sameWorld(target.origin.role, tx.world) || !equal(source.workspace, target.workspace) ||
+      !equal(readExecutionScope(tx.world.worldId, source), file.asset.scope) ||
+      (token.scope !== 'world' && !equal(readExecutionScope(tx.world.worldId, token), file.asset.scope)) ||
+      !dispatchedFor(db, tx, source, target)) return denied();
+  const from = assignmentRevision(tx, source.assignmentId), to = assignmentRevision(tx, target.assignmentId);
+  if (!from?.acceptedDeliveryId || !to || to.acceptedDeliveryId) return denied();
+  const assignee = readState(tx, source.assignmentId)?.assignee ?? source.offeredTo;
+  const accepted = tx.readRow({ domain: 'assignments.delivery', id: from.acceptedDeliveryId })?.value as Delivery | undefined;
+  const delivered = (d: Delivery) => {
+    // Collection removes roundDelivery. The writer's original retains the
+    // committed sender, recipient set and link to this exact delivery.
+    const mail = tx.readMessageOrigin?.(d.mail.messageId);
+    return d.assignmentId === source.assignmentId && equal(d.mail.role, role) &&
+      d.mail.conversationId === source.origin.conversationId && equal(d.sender.role, assignee) &&
+      (d.stateVersion ?? 0) === from.stateVersion && view.canReadId(d.deliveryId) && view.mailIsVisible(d.mail.messageId) &&
+      mail?.sourceId === d.deliveryId && mail.causeKind === 'assignment' && mail.causeId === source.assignmentId &&
+      mail.commandId === d.commandId && mail.conversationId === d.mail.conversationId && sameInstance(mail.holder, tx.world) &&
+      equal(mail.sender, d.initiator) && mail.recipients.some(recipient => equal(recipient, role));
+  };
+  if (!accepted || !delivered(accepted)) return denied();
+  const delivery = executionFileDeliveries(db, tx, view, source, file.asset).find(delivered);
+  if (!delivery) return denied();
+  // Pin review and both ownership versions across the asynchronous digest check.
+  return { from, to, deliveryId: delivery.deliveryId };
+}
 
 export function executionDeliveries(options: Start, world: WorldAddress, db: DatabaseSync, commit: Commit, writer: TransactionPort,
   transfer = (request: object) => broker<Verified | GitReceipt>(options, { peerDelivery: request })) {
@@ -51,6 +127,15 @@ export function executionDeliveries(options: Start, world: WorldAddress, db: Dat
     if (!('executionFile' in p) && !needsExecutionDelivery(tx, wire, caller, assignment)) return;
     if (!validate(wire)) throw localFailure('INVALID_ARGUMENT');
     const scope = readExecutionScope(world.worldId, assignment);
+    const attachmentFiles = (view: View, attachments: ScopedArtifactRef[] = []) => {
+      return attachments.map(asset => {
+        const saved = tx.readRow(executionFileRef(asset))?.value as ExecutionFile | undefined;
+        if (!saved || !equal(saved.asset, asset) || !equal(asset.scope, scope) || !sameInstance(asset.version.holder, host) ||
+            !view.canReadId(asset.version.artifactId)) return denied();
+        if (saved.assignmentId === assignment.assignmentId) return saved;
+        return { ...saved, evidence: returnEvidence(db, tx, caller, role, view, assignment, saved) };
+      });
+    };
     const seat = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value;
     const launch = typeof seat?.attemptId === 'string' ? tx.readRow(launchRef(seat.attemptId))?.value as Launch | undefined : undefined;
     if (sameInstance(caller.source, host) && seat?.execution && sameInstance(seat.execution as typeof host, host) && !launch) {
@@ -77,12 +162,7 @@ export function executionDeliveries(options: Start, world: WorldAddress, db: Dat
           version: 1, digest: p.executionFile.digest } };
         return { ...base, request: { ...request, file: p.executionFile }, attachments: [], expectedAsset: asset };
       }
-      const files = (p.attachments ?? []).map(asset => {
-        const saved = tx.readRow(executionFileRef(asset))?.value as ExecutionFile | undefined;
-        if (!saved || !equal(saved.asset, asset) || !equal(asset.scope, scope) || !sameInstance(asset.version.holder, host) ||
-            saved.assignmentId !== assignment.assignmentId || !view.canReadId(asset.version.artifactId)) return denied();
-        return saved;
-      });
+      const files = attachmentFiles(view, p.attachments);
       return { ...base, request: { ...request, destination: undefined }, attachments: files };
     }
     if (!launch) return conflict();
@@ -118,13 +198,7 @@ export function executionDeliveries(options: Start, world: WorldAddress, db: Dat
         version: 1, digest: p.executionFile.digest } };
       return { key, input, remoteSource, request: { ...request, file: p.executionFile }, attachments: [], legacy: [], expectedAsset: asset };
     }
-    const attachments = p.attachments ?? [];
-    const files = attachments.map(asset => {
-      const saved = tx.readRow(executionFileRef(asset))?.value as ExecutionFile | undefined;
-      if (!saved || !equal(saved.asset, asset) || !equal(asset.scope, scope) || !sameInstance(asset.version.holder, host) ||
-          saved.assignmentId !== assignment.assignmentId || !view.canReadId(asset.version.artifactId)) return denied();
-      return saved;
-    });
+    const files = attachmentFiles(view, p.attachments);
     const legacy = p.artifacts.map(ref => {
       const file = registered(tx, ref);
       if (!file || file.assignmentId !== p.assignmentId || !sameInstance(ref.holder, host) ||

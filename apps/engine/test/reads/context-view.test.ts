@@ -181,6 +181,60 @@ it('rechecks assignment visibility and compares the actual deliveries even when 
   expect((await call('assignments_read', args)).failed).toBe(true);
 });
 
+it('caps assignment waits, shares the deadline and returns fresh originals even on timeout', async () => {
+  vi.useFakeTimers();
+  try {
+    const reads = modelReads(() => ({ attempt: 'current', stamp: undefined }));
+    const data = { assignment: { origin: { role }, assignmentId: 'job' }, version: 1, deliveries: [] };
+    let sequence = 0;
+    const load = vi.fn((wire: WireCommandEnvelope) => {
+      expect(wire).not.toHaveProperty('waitMs');
+      expect(wire).not.toHaveProperty('fullResult');
+      return { ...data, commitSequence: ++sequence };
+    });
+    const call = harness('assignments.read', load, reads, () => true);
+    const read = (waitMs: number, fullResult = true) => call('tools_call', {
+      name: 'assignments_read', arguments: { params: { assignmentId: 'job' } }, waitMs, fullResult,
+    });
+    expect((await read(30_000, false)).value.view).toBe('summary');
+    expect(vi.getTimerCount()).toBe(0);
+    const short = read(1000);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(load).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await short).toEqual({ failed: false, value: { ...data, commitSequence: 3 } });
+    const long = read(30_000);
+    const same = read(10_000);
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(vi.getTimerCount()).toBe(1);
+    expect(load).toHaveBeenCalledTimes(5);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await long).value).toEqual({ ...data, commitSequence: 6 });
+    expect((await same).value).toEqual({ ...data, commitSequence: 7 });
+    const revoked = read(10_000);
+    reads.forget(session.tokenDigest);
+    expect(await revoked).toMatchObject({ failed: true, value: { error: { code: 'ACCESS_DENIED' } } });
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
+});
+
+it('rejects invalid wait arguments and disallows waiting on mutations even for immediate or expanded requests', async () => {
+  const reads = modelReads(() => ({ attempt: 'current', stamp: undefined }));
+  const load = vi.fn();
+  const read = harness('assignments.read', load, reads, () => true);
+  const write = harness('assignments.claim', load, reads, () => true);
+  const params = { assignmentId: 'job' };
+  const invalidWait = { failed: true, value: { error: { code: 'INVALID_ARGUMENT', location: '/waitMs' } } };
+  for (const waitMs of [-1, 1.5, '1000', null, true, 30001]) {
+    expect(await read('tools_call', { name: 'assignments_read', arguments: { params }, waitMs })).toMatchObject(invalidWait);
+  }
+  for (const waitMs of [0, 1, 30000]) {
+    expect(await write('tools_call', { name: 'assignments_claim', arguments: { target: role, expectedVersion: 1, params },
+      waitMs, fullResult: true })).toMatchObject(invalidWait);
+  }
+  expect(load).not.toHaveBeenCalled();
+});
+
 it('keeps roster versions and addresses without injecting other roles’ settings', async () => {
   const item = { address: other, displayName: '校对', settingsVersion: 7, settings: { prompt: 'private', soul: 'personal' } };
   const roster = { worlds: [{ structure: { objects: [item], relations: [] } }] };
@@ -227,13 +281,19 @@ it('arms a targeted wait before reading, verifies access on wake and releases ti
     const mail = call('tools_call', request);
     commit('conversations.roundDelivery', 'letter', { state: 'queued', message: { role } });
     expect((await mail).value.view).toBe('unchanged');
-    expect((await call('tools_call', { ...request, waitMs: 10001 })).failed).toBe(true);
-    expect((await call('tools_call', { ...request, fullResult: true })).failed).toBe(true);
+    expect((await call('tools_call', { ...request, waitMs: 30001 })).failed).toBe(true);
+    const handoff = { ...request.arguments, params: { handoffId: 'handoff' } };
+    expect((await call('tools_call', { ...request, arguments: handoff, fullResult: true })).failed).toBe(true);
+    const expanded = call('tools_call', { ...request, fullResult: true, waitMs: 10001 });
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(calls).toBe(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await expanded).value).toEqual({ paused: false, occupancyGeneration: 2 });
     const revoked = call('tools_call', request);
     valid = false;
     commit('session.token', session.tokenDigest);
     expect(await revoked).toMatchObject({ failed: true, value: { error: { code: 'ACCESS_DENIED' } } });
-    expect(calls).toBe(2);
+    expect(calls).toBe(3);
     expect(vi.getTimerCount()).toBe(0);
   } finally { vi.useRealTimers(); }
 });
@@ -371,4 +431,29 @@ it('shares automatic waits across direct and discovered status calls while diagn
     expect((await call(request.name, request.arguments)).value.view).toBe('unchanged');
     expect(vi.getTimerCount()).toBe(0);
   } finally { vi.useRealTimers(); }
+});
+
+it('keeps the actual latest delivery and its review when a long history is out of order', async () => {
+  const deliveries = Array.from({ length: 80 }, (_, i) => ({
+    delivery: { deliveryId: 'v' + i, sender: round, mail: { role } },
+    message: { messageId: 'm' + i, body: '🤖'.repeat(4000), round },
+  }));
+  const lastDelivery = { deliveryId: 'v1', assignmentVersion: 83, stateVersion: 0, review: 'pending', attachmentIndexes: [] };
+  const data = { assignment: { origin: { role }, assignmentId: 'job' }, version: 83, lastDelivery, deliveries,
+    todos: Array.from({ length: 24 }, (_, i) => ({ todoId: 'accept:v' + i, status: 'accepted' })).filter(t => t.todoId !== 'accept:v1') };
+  const call = harness('assignments.read', () => data);
+  const args = { params: { assignmentId: 'job' } };
+  const { value } = await call('assignments_read', args);
+  expect(value).toMatchObject({ truncated: true, totals: { deliveries: 80, todos: 23 }, lastDelivery });
+  expect(value.hint).toContain('assignments_put_todo');
+  expect(value.deliveries).toHaveLength(3);
+  expect(value.deliveries[0].delivery.deliveryId).toBe('v1');
+  expect(Buffer.byteLength(JSON.stringify(value))).toBeLessThanOrEqual(16000);
+  expect((await call('tools_call', { name: 'assignments_read', arguments: args, fullResult: true })).value).toEqual(data);
+  const big = harness('assignments.read', () => ({ ...data, attachments: Array(1200).fill('test'.repeat(40)) }));
+  const compact = (await big('assignments_read', args)).value;
+  expect(compact).toMatchObject({ truncated: true, totals: { attachments: 1200 },
+    lastDelivery: { deliveryId: 'v1', readableAttachmentCount: 0, review: 'pending' } });
+  expect(compact).not.toHaveProperty('attachments');
+  expect(compact.lastDelivery).not.toHaveProperty('attachmentIndexes');
 });

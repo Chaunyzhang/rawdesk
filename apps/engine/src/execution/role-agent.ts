@@ -14,8 +14,10 @@ export function roleAgent(tx: TransactionReader, role: RoleAddress, scope?: Exec
     const agent = result.source === 'unavailable' ? result.agent : registration
       ? { driverId: registration.driverId, execution: registration.execution }
       : undefined;
-    const version = binding?.version ?? 0;
-    const inherited = !!binding &&
+    // An appointment can survive the loss of its login route. Its origin still
+    // follows the version of the appointment, independently of availability.
+    const version = result.source === 'unavailable' ? result.version : binding?.version ?? 0;
+    const inherited = version > 0 &&
       tx.readRow(inheritedBindingRef(role, selectionScope))?.value.bindingVersion === version;
     const provenance: RoundAppointment['provenance'] | undefined = inherited ? 'inherited' : 'binding' in result ? 'explicit' : undefined;
     return { selectionScope, selection, agent, execution: agent?.execution, version, provenance, model: selection?.model,

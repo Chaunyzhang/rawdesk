@@ -4,6 +4,7 @@ import type { AssignmentView } from '@rawdesk/contracts/work';
 import type { ChatWorld } from '../../src/ui/features/desk/fixtures.js';
 import { RealDesk } from '../../src/ui/features/desk/real.js';
 import { dispatchStatus } from '../../src/ui/features/desk/view.js';
+import { acceptedDeliveryId, dispatchDelivery } from '../../src/ui/features/desk/dispatch.js';
 
 const world = { deviceId: 'D', instanceId: 'I', worldId: 'W' };
 const role = (roleId: string): RoleAddress => ({ ...world, roleId });
@@ -25,6 +26,16 @@ const v2 = {
   ...returned, version: 5, deliveries: [...v1.deliveries, delivery('v2')],
   lastDelivery: { deliveryId: 'v2', assignmentVersion: 5, stateVersion: 2 },
 } as unknown as AssignmentView;
+
+it('separates current review from the old acceptance retained after rework', () => {
+  const read = { ...returned, lastDelivery: { ...returned.lastDelivery!, review: 'returned' as const } };
+  expect(acceptedDeliveryId(read)).toBeUndefined();
+  expect(dispatchDelivery(read)).toBe('returned');
+  const newer = { ...v2, lastDelivery: { ...v2.lastDelivery!, review: 'pending' as const } };
+  expect(dispatchDelivery(newer)).toBe('delivered');
+  expect(acceptedDeliveryId(newer)).toBeUndefined();
+  expect(dispatchDelivery({ ...newer, todos: [accepted('v2')], lastDelivery: { ...newer.lastDelivery, review: 'accepted' } })).toBe('accepted');
+});
 
 function setup() {
   vi.spyOn(RealDesk.prototype as unknown as { start(): Promise<void> }, 'start').mockResolvedValue();

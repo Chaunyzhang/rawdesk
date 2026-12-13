@@ -8,16 +8,22 @@ export function readSignals() {
   // Coalesce the notification only. Each caller still checks its session and reads its own authorized snapshot.
   type Signal = { ready: Promise<void>; users: number; finish: () => void };
   const waiting = new Map<string, Signal>();
-  function lease(signal: Signal) {
+  function lease(id: string, signal: Signal) {
     signal.users++;
     let released = false;
-    return { ready: signal.ready, close() {
-      if (released) return;
-      released = true;
-      if (--signal.users === 0) signal.finish();
-    } };
+    return {
+      ready: signal.ready,
+      get settled() { return waiting.get(id) !== signal; },
+      close() {
+        if (released) return;
+        released = true;
+        if (--signal.users === 0) signal.finish();
+      },
+    };
   }
   const notify = (key: string) => listeners.get(key)?.forEach(finish => finish());
+  const assignmentChild = (domain: string) => domain === 'workspaces.worktree' || domain === 'artifacts.version' ||
+    domain === 'artifacts.deliveryReceipt';
   function observe(writer: TransactionPort): TransactionPort {
     return { commit(command, caller, run) {
       if (!listeners.size) return writer.commit(command, caller, run);
@@ -30,15 +36,14 @@ export function readSignals() {
           if (binding?.round?.role?.roleId) record('role:' + binding.round.role.roleId);
         } else if (ref.domain.startsWith('occupancy.')) record('role:' + ref.id);
         if (ref.domain.startsWith('assignments.')) record('job:' + (value?.assignmentId ?? ref.id));
-        if ((ref.domain === 'workspaces.worktree' || ref.domain === 'artifacts.version') && value?.assignmentId)
+        if (assignmentChild(ref.domain) && value?.assignmentId)
           record('job:' + value.assignmentId);
       }
       const result = writer.commit(command, caller, tx => run({ ...tx, apply(changes) {
         // Attempts and delivery rows are keyed by their own ids. Resolve the
         // parent before deletion, then notify only after a successful commit.
         for (const { ref } of changes.deletes ?? []) {
-          const nested = ref.domain === 'occupancy.attempt' || ref.domain.startsWith('assignments.') ||
-            ref.domain === 'workspaces.worktree' || ref.domain === 'artifacts.version';
+          const nested = ref.domain === 'occupancy.attempt' || ref.domain.startsWith('assignments.') || assignmentChild(ref.domain);
           changed(ref, nested ? tx.readRow(ref)?.value : undefined);
         }
         tx.apply(changes);
@@ -62,7 +67,7 @@ export function readSignals() {
       // waitMs is an upper bound. A later joiner can wake sooner but never extends an existing deadline.
       const id = JSON.stringify([session.tokenDigest, attempt, target, ms]);
       const existing = waiting.get(id);
-      if (existing) return lease(existing);
+      if (existing) return lease(id, existing);
       const keys = new Set([target, 'session:' + session.tokenDigest, 'mail:' + session.role.roleId, 'role:' + session.role.roleId]);
       const ready = Promise.withResolvers<void>();
       const finish = () => {
@@ -84,7 +89,7 @@ export function readSignals() {
       }
       const signal = { ready: ready.promise, users: 0, finish };
       waiting.set(id, signal);
-      return lease(signal);
+      return lease(id, signal);
     },
   };
 }

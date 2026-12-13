@@ -356,13 +356,13 @@ it('returns a directed delivery before claim and lets only its issuer accept the
   const draft = f.view(assignmentId).deliveries[0]!.delivery.deliveryId;
   const revision = () => f.write(tx => assignmentRevision(tx, assignmentId));
   expect(revision()).toEqual({ assignmentId, version: 2, stateVersion: 0 });
-  expect(f.view(assignmentId).lastDelivery).toEqual({ deliveryId: draft, assignmentVersion: 2, stateVersion: 0 });
+  expect(f.view(assignmentId).lastDelivery).toEqual({ deliveryId: draft, assignmentVersion: 2, stateVersion: 0, review: 'pending' });
   expect(review(editor, draft, 'self').status).toBe('failed');
   expect(f.command('assignments.returnForRework', 'redo', ceo, { assignmentId, messageId: 'again', body: 'revise' }))
     .toMatchObject({ status: 'applied', result: { role: editor } });
   expect(revision()).toEqual({ assignmentId, version: 3, stateVersion: 0 });
   expect(f.view(assignmentId)).toMatchObject({
-    lastDelivery: { deliveryId: draft, assignmentVersion: 2, stateVersion: 0 },
+    lastDelivery: { deliveryId: draft, assignmentVersion: 2, stateVersion: 0, review: 'returned' },
     lastRework: { deliveryId: draft, assignmentVersion: 3, messageId: 'again' },
   });
   expect(review(ceo, draft, 'stale').status).toBe('failed');
@@ -374,8 +374,40 @@ it('returns a directed delivery before claim and lets only its issuer accept the
   });
   expect(revision()).toEqual({ assignmentId, version: 4, stateVersion: 0 });
   const accepted = review(ceo, final, 'accept');
+  expect(f.view(assignmentId).lastDelivery?.review).toBe('accepted');
   expect(revision()).toEqual({ assignmentId, version: 4, stateVersion: 0, acceptedDeliveryId: final });
   expect(accepted.status).toBe('applied');
   expect(review(ceo, final, 'accept')).toEqual(accepted);
   expect(f.view(assignmentId).todos).toMatchObject([{ status: 'accepted', todoId: 'accept:' + final, source: { role: ceo } }]);
+  expect(f.command('assignments.returnForRework', 'redo-again', ceo,
+    { assignmentId, messageId: 'again2', body: 'review again' }).status).toBe('applied');
+  expect(f.view(assignmentId).lastDelivery?.review).toBe('returned');
+  expect(revision()).not.toHaveProperty('acceptedDeliveryId');
+  expect(deliver('v3').status).toBe('applied');
+  expect(f.view(assignmentId).lastDelivery?.review).toBe('pending');
+  expect(f.view(assignmentId).todos).toMatchObject([{ todoId: 'accept:' + final, status: 'accepted' }]);
+  expect(revision()).not.toHaveProperty('acceptedDeliveryId');
+}));
+
+it('accepts references only from the exact delivery and does not carry them into a later text-only submission', () => proof(f => {
+  const { assignmentId } = f.offer(editor);
+  const asset = { version: { holder: host, artifactId: 'csv', digest: 'a'.repeat(64), version: 1 }, scope };
+  function submit(messageId: string) {
+    expect(f.command('assignments.deliver', messageId, editor,
+      { assignmentId, messageId, body: 'review', artifacts: [] }, undefined, roleCaller(editor)).status).toBe('applied');
+    return f.view(assignmentId).lastDelivery!.deliveryId;
+  }
+  function accept(deliveryId: string, commandId: string, version = asset.version) {
+    return f.command('assignments.putTodo', commandId, ceo, { assignmentId, todoId: 'accept:' + deliveryId,
+      title: 'Review', status: 'accepted', acceptance: 'Verified bytes', artifacts: [version] }, 0, roleCaller(ceo));
+  }
+  const first = submit('with-file');
+  f.write(tx => put(tx, { domain: 'artifacts.deliveryReceipt', id: first }, { assignmentId, deliveryId: first, attachments: [asset] }));
+  expect(accept(first, 'bad-digest', { ...asset.version, digest: 'b'.repeat(64) })).toMatchObject({
+    status: 'failed', error: { location: 'params.artifacts' },
+  });
+  expect(accept(first, 'valid').status).toBe('applied');
+  const second = submit('no-files');
+  expect(accept(second, 'invalid-carry')).toMatchObject({ status: 'failed', error: { location: 'params.artifacts' } });
+  expect(f.view(assignmentId).lastDelivery?.review).toBe('pending');
 }));

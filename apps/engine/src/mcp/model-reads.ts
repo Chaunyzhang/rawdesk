@@ -36,7 +36,9 @@ const ttl = 90_000;
 // Allow one immediate confirmation. Measure from the last reply so alternating
 // targets still qualify even when a previous call waited for its full deadline.
 const burstMs = 30_000;
-const automaticWaitMs = 10_000;
+// The discovery schema accepts a 30s request. Manual and automatic waits
+// share one shorter deadline, including the initial authorized refresh.
+const maxWaitMs = 10_000;
 
 function shareable(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !('error' in value) && !('status' in value) && !('remoteOriginal' in value);
@@ -72,25 +74,34 @@ export function modelReads(revision: ReturnType<typeof readRevision>, now = () =
       for (const [key, entry] of seen) if (entry.token === token) seen.delete(key);
     },
     async read(wire: WireCommandEnvelope, session: SessionToken, load: () => Promise<unknown>, waitMs?: number,
-      active?: (token: string) => boolean): Promise<unknown> {
+      active?: (token: string) => boolean, fullResult = false): Promise<unknown> {
       const roleId = wire.method === 'occupancy.status' ? wire.target.roleId : undefined;
       const assignmentId = wire.method === 'assignments.read' ? wire.params.assignmentId : undefined;
       const caller = session.role.roleId;
       const token = session.tokenDigest;
+      const present = (raw: unknown) => fullResult ? raw : contextView(wire, raw, session.role);
       if (active && !active(token)) throw localFailure('ACCESS_DENIED', wire.commandId);
       const first = revision(caller, roleId);
-      if (!first) return contextView(wire, await load(), session.role);
+      if (!first) {
+        const raw = await load();
+        if (active && !active(token)) throw localFailure('ACCESS_DENIED', wire.commandId);
+        return present(raw);
+      }
       const { attempt } = first;
       // Key validated addresses by value, including when the model reorders fields.
       const { deviceId, instanceId, worldId } = wire.target;
-      const key = JSON.stringify([token, attempt, wire.method, deviceId, instanceId, worldId, wire.target.roleId, assignmentId]);
-      const entry = seen.get(key);
+      const query = JSON.stringify([token, attempt, wire.method, deviceId, instanceId, worldId, wire.target.roleId, assignmentId]);
+      // A diagnostic can wait on an earlier summary. Its refresh must not
+      // consume a change for a subsequent summary or reset the hint budget.
+      const key = fullResult ? query + ':full' : query;
+      const entry = seen.get(key) ?? (fullResult ? seen.get(query) : undefined);
       const time = now();
       const repeat = waitMs === undefined && active && entry?.repeatedAt !== undefined && time - entry.repeatedAt <= burstMs;
       // Refresh at the hard TTL even in an ongoing burst. Only a confirmed
       // identical answer can carry the backoff and its one-time hint forward.
       const prior = entry && (time - entry.at < ttl || repeat) ? entry : undefined;
-      const duration = waitMs ?? (repeat && prior?.stamp === first.stamp ? automaticWaitMs : 0);
+      const duration = waitMs !== undefined ? Math.min(waitMs, maxWaitMs)
+        : repeat && prior?.stamp === first.stamp ? maxWaitMs : 0;
       const target = roleId ? 'role:' + roleId : 'job:' + assignmentId;
       const group = pending.get(token) ?? { users: 0, loads: new Map<string, Promise<unknown>>() };
       pending.set(token, group);
@@ -109,24 +120,30 @@ export function modelReads(revision: ReturnType<typeof readRevision>, now = () =
         let waited = false;
         let same = prior;
         for (;;) {
-          if (!same || !roleId || !current.stamp || current.stamp !== same.stamp || time - same.at >= ttl) {
+          // A matching public status stamp can skip a pre-wait read, but an
+          // explicit original always needs a fresh result, even on timeout.
+          const needOriginal = fullResult && (!watch || waited);
+          if (needOriginal || !same || !roleId || !current.stamp || current.stamp !== same.stamp || time - same.at >= ttl) {
             // Visibility of assignment deliveries and attachments can change
             // without a version bump. Authorize again both before and after waiting.
             const previous = seen.get(key);
             const raw = roleId && current.stamp
-              ? await loadStatus(group.loads, JSON.stringify([key, current.stamp]), load) : await load();
+              ? await loadStatus(group.loads, JSON.stringify([query, current.stamp]), load) : await load();
             const after = recheck();
-            const result = contextView(wire, raw, session.role);
-            if (!shareable(result)) return result;
-            if (after.stamp !== current.stamp) {
-              // A commit raced the initial refresh. Spend the single recheck
-              // immediately instead of answering from the superseded revision.
-              if (!watch || waited) return result;
+            // Hash the authorized assignment before projecting. Older deliveries,
+            // clipped text and attachment visibility can change independently.
+            // Status summaries can skip hashing the entire hidden launch prompt.
+            const snapshot = roleId ? present(raw) : raw;
+            if (!shareable(snapshot)) return snapshot;
+            if (after.stamp !== current.stamp || (!roleId && !waited && watch?.settled)) {
+              // An assignment has no reliable stamp. If the signal raced its
+              // first read, recheck once even if that result already changed.
+              if (!watch || waited) return present(raw);
               waited = true;
               current = after;
               continue;
             }
-            const { commitSequence: _watermark, ...content } = result;
+            const { commitSequence: _watermark, ...content } = snapshot;
             const hash = createHash('sha256').update(JSON.stringify(content)).digest('base64');
             const equal = same?.hash === hash;
             const latest = seen.get(key);
@@ -138,7 +155,7 @@ export function modelReads(revision: ReturnType<typeof readRevision>, now = () =
               if (seen.size >= limit) seen.delete(seen.keys().next().value!);
               seen.set(key, next);
             }
-            if (!equal) return result;
+            if (!equal || needOriginal) return roleId ? snapshot : present(raw);
             same = latest !== previous && latest?.hash === hash && latest.stamp === current.stamp ? latest : next;
           }
           if (watch && !waited) {

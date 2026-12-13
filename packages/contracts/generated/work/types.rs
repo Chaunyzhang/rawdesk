@@ -1539,9 +1539,33 @@ pub struct DispatchParams {
 pub struct LastDelivery {
     pub assignment_version: i64,
 
+    /// Zero-based positions in the assignment's readable attachments for this delivery only.
+    /// Omitted when unavailable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachment_indexes: Option<Vec<i64>>,
+
     pub delivery_id: String,
 
+    /// Review of this exact delivery at the current assignment and ownership versions.
+    /// Independent of claim status.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<Review>,
+
     pub state_version: i64,
+}
+
+/// Review of this exact delivery at the current assignment and ownership versions.
+/// Independent of claim status.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Review {
+    Accepted,
+
+    Pending,
+
+    Returned,
+
+    Superseded,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

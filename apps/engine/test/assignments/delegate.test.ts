@@ -390,10 +390,10 @@ it('lets a lead delegate, request rework and return the second delivery on its o
     f.write(tx => put(tx, { domain: 'occupancy.current', id: role.roleId },
       { role, sessionId: 'seat/' + role.roleId, occupancyGeneration: 1 }));
   }
-  function act(target: RoleAddress, method: 'assignments.claim' | 'assignments.returnForRework' | 'assignments.deliver',
+  function act(target: RoleAddress, method: 'assignments.claim' | 'assignments.returnForRework' | 'assignments.deliver' | 'assignments.putTodo',
     commandId: string, params: Record<string, unknown>) {
     const result = execute(f.writer, { protocolMajor: 1, commandId, target, method, params,
-      ...(method === 'assignments.claim' && { expectedVersion: 1 }) },
+      ...(method === 'assignments.claim' && { expectedVersion: 1 }), ...(method === 'assignments.putTodo' && { expectedVersion: 0 }) },
       { source: host, principal: 'role', subjectId: target.roleId, sourceGeneration: 1 }, handlers[method]);
     expect(result).toMatchObject({ status: 'applied' });
   }
@@ -407,6 +407,16 @@ it('lets a lead delegate, request rework and return the second delivery on its o
   act(worker, 'assignments.deliver', 'first', { ...delivery, messageId: 'draft', body: '11人' });
   act(editor, 'assignments.returnForRework', 'rework', { assignmentId, messageId: 'revise', body: '核对退订与递补' });
   act(worker, 'assignments.deliver', 'second', { ...delivery, messageId: 'final', body: '9人' });
+  function accept(role: RoleAddress, id: string, commandId: string) {
+    const latest = rows('assignments.lastDelivery').find(entry => entry.id === id)!.value;
+    act(role, 'assignments.putTodo', commandId, { assignmentId: id, todoId: 'accept:' + latest.deliveryId,
+      title: '验收', acceptance: '按最新交付核对', status: 'accepted' });
+  }
+  accept(editor, assignmentId, 'review-child');
   act(editor, 'assignments.deliver', 'report', { ...delivery, assignmentId: parentId, messageId: 'report', body: '核验通过，9人' });
   expect(rows('assignments.delivery').filter(row => row.value.assignmentId === assignmentId)).toHaveLength(2);
+  expect(rows('assignments.todo').map(t => t.value.assignmentId)).toEqual([assignmentId]);
+  occupy(ceo);
+  accept(ceo, parentId, 'review-parent');
+  expect(rows('assignments.todo').map(t => t.value.assignmentId).sort()).toEqual([assignmentId, parentId].sort());
 });

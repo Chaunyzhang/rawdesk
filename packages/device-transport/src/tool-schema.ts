@@ -299,7 +299,7 @@ export function createDiscoveryTools(): readonly DiscoveryToolDef[] {
     ),
     makeDiscoveryTool(
       'tools_call',
-      'arguments 见 tools_describe。地址参照 self。fullResult=true 取原文。waitMs 仅限 occupancy_status、assignments_read。',
+      'arguments 见 tools_describe。地址参照 self。fullResult=true 取原文。waitMs 仅限普通 occupancy_status、本地 assignments_read，最多等 10 秒。',
       {
         type: 'object',
         additionalProperties: false,
@@ -309,7 +309,7 @@ export function createDiscoveryTools(): readonly DiscoveryToolDef[] {
           name: { type: 'string', minLength: 1 },
           arguments: { type: 'object', additionalProperties: true },
           fullResult: { type: 'boolean' },
-          waitMs: { type: 'integer', minimum: 0, maximum: 10000 },
+          waitMs: { type: 'integer', minimum: 0, maximum: 30000 },
         },
       },
     ),
@@ -328,13 +328,15 @@ export function toolDescription(method: string, fallback: string) {
 }
 
 const descriptions: Record<string, string> = {
-  'assignments.delegate': '派单并代领，交货会来信唤醒。params 示例 {"task":"核算","prompt":"核对总数并交回依据"}。' +
-    'to 填已有岗位 roleId，省略则按 baseRoleId（默认 defaultHelperRoleId）新建临时岗。暂不能开工仍收单，查回执 reasonCode、reason、retryAtMs，勿重派。',
+  'agents.bindings': '查当前任命用 params.view="agents"，省略 scope。provenance 表示继承或显式任命。指定范围时顶层是该范围配置，有 effective 则按它判断实际绑定。改任用同范围的版本。',
+  'assignments.delegate': '派单，交货来信唤醒。params 示例 {"task":"核算","prompt":"核对总数并交回依据"}。' +
+    'to 填已有岗位 roleId，由对方领单。省略则按 baseRoleId（默认 defaultHelperRoleId）新建临时岗并代领。暂不能开工仍收单，查回执 reasonCode、reason、retryAtMs，勿重派。',
+  'assignments.claim': '领单。params.assignmentId 取派单信 causeId，外层 expectedVersion 用 assignments_read 的 version。已领取或返工不重领。',
   'assignments.putTodo': '维护待办。派单岗验收用 assignments_read 查原单最新交付，传 expectedVersion=0，params 示例 {"assignmentId":"原单ID","todoId":"accept:交付ID","title":"验收","status":"accepted","acceptance":"验收依据"}。按 deliveryId 核对原单 todos，claimed 仅表示归属。',
-  'assignments.read': '读取派单。params.assignmentId 取派单信 causeId。按最新 deliveryId 核对 todos 中的 accept:交付ID，state 仅表示归属。返工不重领。交货来信唤醒，勿轮询。',
+  'assignments.read': 'params.assignmentId 取来信 causeId。state 表归属，lastDelivery.review 表本单验收，attachmentIndexes 为本次可读附件在 attachments 的下标（从 0 起）。派单岗逐单用 assignments_put_todo 验收。交货来信唤醒，勿轮询。',
   'artifacts.register': '登记任务文件。params 传 assignmentId、executionFile（location 和 SHA256 digest），位置相对已登记的根且须在任务目录内。将返回的完整引用填入 assignments_deliver 的 attachments，artifacts 留给工作树版本。',
-  'assignments.deliver': '交货回原单。assignmentId 是叫醒你的那封派单信的 causeId；若同时回复派单人的来信，把那封信的 messageId 填入 replyToMessageId。没有登记的成果 artifacts 填 []。不用填 target。',
-  'assignments.dispatch': '派单，交货来信唤醒，勿轮询。想同时代领用 assignments_delegate。当前世界 params 示例 ' +
+  'assignments.deliver': '本地交货 params 传 assignmentId（派单信 causeId）、messageId、body、artifacts（无工作树成果填 []）。文件完整引用放 attachments。上交子单附件须先验收子单，失败勿删附件交文字。original 仅跨世界。',
+  'assignments.dispatch': '派单，交货来信唤醒，勿轮询。新建临时岗并代领用 assignments_delegate。当前世界 params 示例 ' +
     '{"offeredTo":{"deviceId":"设备ID","instanceId":"实例ID","worldId":"世界ID","roleId":"目标岗位ID"},' +
     '"workspace":{"ownerDeviceId":"设备ID","rootId":"已登记的根","relativePath":"."},"messageId":"新消息号","body":"核对需求"}。' +
     '本世界定向派单可省略 conversationId，公开招领和跨世界须指定。回执 result.assignment.assignmentId 用于领单和向原单交货。' +
@@ -415,7 +417,8 @@ function roleInput(method: string, branch: Schema, get: Get, file: string): { sc
     ...constraints,
     type: 'object',
     additionalProperties: false,
-    required: [...(target ? [] : ['target']), 'params', ...(branch.required ?? [])],
+    required: [...new Set([...(target ? [] : ['target']), 'params', ...(branch.required ?? []),
+      ...(method === 'assignments.claim' ? ['expectedVersion'] : [])])],
     properties: { commandId: headerFields.commandId, ...(keepVersion && { expectedVersion: headerFields.expectedVersion }), ...visibleFields },
   };
   const schema = inline(input, file, get, method === 'inbox.reply'
