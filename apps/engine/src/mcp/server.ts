@@ -15,7 +15,7 @@ import {
   type DiscoveryToolDef, type MethodBranch, toolDescription,
 } from '@rawdesk/device-transport/tool-schema';
 import type { modelReads } from './model-reads.js';
-import { contextView } from './context-view.js';
+import { artifactProof, contextView } from './context-view.js';
 import { authenticateSession, checkProxyRequest } from './identity.js';
 
 interface Operation {
@@ -272,8 +272,13 @@ async function rpc(tools: ReturnType<typeof createSessionTools>, session: Sessio
           const hint = object(result) && object(result.error) && result.error.code === 'INVALID_ARGUMENT' &&
               typeof result.error.location === 'string' && result.error.location.includes('executionScope')
             ? '普通节点用世界范围。只有承载预算或凭据的节点才能作为 node 执行范围。' : undefined;
-          return reply({ content: [{ type: 'text', text: JSON.stringify(hint ? { ...result as object, hint } : result) }],
-            isError: object(result) && (result.status === 'failed' || result.status === 'needsReconciliation') });
+          const content = [{ type: 'text', text: JSON.stringify(hint ? { ...result as object, hint } : result) }];
+          // Keep the raw chunk intact for clients that decode it. The model still
+          // gets evidence from the same authorized bytes, without copying Base64.
+          const proof = fullResult && wire.method === 'artifacts.read' ? artifactProof(result) : undefined;
+          if (proof) content.push({ type: 'text', text: JSON.stringify(proof) });
+          return reply({ content, isError: (proof && 'status' in proof && proof.status === 'failed') ||
+            (object(result) && (result.status === 'failed' || result.status === 'needsReconciliation')) });
         } catch (reason) {
           return replyCommandError(reason);
         }

@@ -1,8 +1,10 @@
+import { isUtf8 } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import type { ConversationSnapshot, OrganizationSnapshot, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { sameWorld } from '@rawdesk/contracts/devices';
 import type { GraphResult, OriginalRecord, OriginalRelation, RoundActivityItem, RoundActivitySnapshot } from '@rawdesk/contracts/original';
 import type { OccupancyStatus } from '@rawdesk/contracts/round';
-import type { AssignmentView, DelegateResult } from '@rawdesk/contracts/work';
+import type { AssignmentView, DelegateResult, PeerArtifactChunk } from '@rawdesk/contracts/work';
 
 // Only project the result of a fresh, authorized read. Never reuse a previous
 // caller's result or suppress a state change because the request was repeated.
@@ -213,6 +215,36 @@ export function graphView(value: GraphResult) {
   return view;
 }
 
+// Verify the exact authorized response, never a retyped string or a second file read.
+// "complete" means EOF. A suffix (even an empty suffix) is not the whole file.
+export function artifactProof(result: unknown) {
+  if (!result || typeof result !== 'object' || 'error' in result ||
+      !('asset' in result) || !('bytesBase64' in result)) return;
+  const { asset, offset, nextOffset, byteLength, complete, digest, bytesBase64 } = result as PeerArtifactChunk;
+  const invalid = { status: 'failed', verification: { scope: 'invalid' }, hint: '附件字节或范围无效，无法核验。' };
+  if (!asset?.version?.digest || !Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(nextOffset) ||
+      !Number.isSafeInteger(byteLength) || nextOffset > byteLength || complete !== (nextOffset === byteLength) ||
+      typeof bytesBase64 !== 'string' || bytesBase64.length > 4 * Math.ceil(65536 / 3)) return invalid;
+  const bytes = Buffer.from(bytesBase64, 'base64');
+  if (bytes.length > 65536 || bytes.length !== nextOffset - offset || bytes.toString('base64') !== bytesBase64) return invalid;
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const matchesChunk = sha256 === digest;
+  const whole = offset === 0 && complete;
+  const verification = whole
+    ? { scope: 'file', sha256, matchesChunk, matchesAsset: sha256 === asset.version.digest }
+    : { scope: 'range', sha256, matchesChunk };
+  const view = { verification };
+  if (!matchesChunk || verification.matchesAsset === false)
+    return { ...view, status: 'failed', hint: '附件摘要不一致，暂停验收。' };
+  if (!whole) return { ...view, hint: '仅核验本段。整份复算可用 mode="path" 读取只读副本。' };
+  // Preserve BOM and line endings. Do not turn binary files into text or flood context.
+  if (bytes.length <= 4096 && isUtf8(bytes)) {
+    const text = bytes.toString('utf8');
+    if (!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(text)) return { ...view, text };
+  }
+  return view;
+}
+
 /** Model-facing MCP text only. Raw commands, CLI, saved inputs and UI reads keep the public contract. */
 export function contextView(command: WireCommandEnvelope, result: unknown, self: RoleAddress): unknown {
   if (!result || typeof result !== 'object' || 'error' in result) return result;
@@ -231,6 +263,12 @@ export function contextView(command: WireCommandEnvelope, result: unknown, self:
       '无权连接时用 conversation_send 告知发起岗位需连接哪一岗，老板发起则在本轮回复说明。' };
   }
   switch (command.method) {
+    case 'artifacts.read': {
+      const proof = artifactProof(result);
+      if (!proof) return result;
+      const { bytesBase64: _bytes, ...metadata } = result as PeerArtifactChunk;
+      return { ...summary, ...metadata, ...proof };
+    }
     case 'organization.read': return rosterView(result as OrganizationSnapshot);
     case 'occupancy.status': return statusView(result as OccupancyStatus);
     case 'assignments.read': return assignmentView(result as AssignmentView, self);

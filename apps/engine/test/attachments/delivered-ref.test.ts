@@ -42,7 +42,7 @@ async function setup() {
     for await (const data of reader({ protocolMajor: 1, commandId: 'read', method: 'artifacts.read', target: world, params },
       { ...context, caller: viewer })) return data;
   }
-  return { f, read, caller, ref, asset, deliver, assignmentId, contentRef };
+  return { f, read, caller, ref, asset, deliver, assignmentId, contentRef, path };
 }
 
 it('reads the exact delivered version through the scoped range reader and rechecks authorization on continuation', async () => {
@@ -90,4 +90,11 @@ it('keeps a worktree version authoritative even on digest mismatch', async () =>
     { ref: tree, assignmentId, contentRef, byteLength: 11 }));
   await expect(read({ ref })).rejects.toMatchObject(conflict);
   expect(await read({ ref: tree })).toMatchObject({ artifact: { ref: tree } });
+});
+
+it('rejects a matching registered prefix when the archived file has extra bytes', async () => {
+  const { read, asset, path, deliver } = await setup();
+  await deliver();
+  writeFileSync(path, 'example.csv\n');
+  await expect(read({ asset })).rejects.toMatchObject({ error: { code: 'WRITE_CONFLICT', location: 'transfer' } });
 });

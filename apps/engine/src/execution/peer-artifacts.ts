@@ -217,7 +217,7 @@ export function assignmentAttachments(db: DatabaseSync, world: WorldAddress, cal
   return readableAttachments(db, world, caller, evidence);
 }
 
-async function readRange(file: string, offset: number, count: number) {
+async function readRange(file: string, offset: number, count: number, expectedEnd?: number) {
   const fd = await open(file, 'r').catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') throw localFailure('NOT_FOUND');
     throw error;
@@ -230,6 +230,8 @@ async function readRange(file: string, offset: number, count: number) {
       if (!bytesRead) transferConflict();
       at += bytesRead;
     }
+    // A valid prefix must not pass for the registered file if it has grown.
+    if (expectedEnd !== undefined && (await fd.stat()).size !== expectedEnd) transferConflict();
     return bytes;
   } finally { await fd.close(); }
 }
@@ -308,7 +310,8 @@ export async function readPeerArtifact(options: Start, world: WorldAddress, para
   const source = join(root, file.contentRef);
   const { asset, offset = 0, length = 64 * 1024 } = params;
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > file.byteLength || !Number.isSafeInteger(length) || length < 1) invalid();
-  const bytes = await readRange(source, offset, Math.min(length, 64 * 1024, file.byteLength - offset));
+  const count = Math.min(length, 64 * 1024, file.byteLength - offset);
+  const bytes = await readRange(source, offset, count, offset + count === file.byteLength ? file.byteLength : undefined);
   const nextOffset = offset + bytes.length;
   const result: PeerArtifactChunk = { asset, offset, byteLength: file.byteLength, bytesBase64: bytes.toString('base64'),
     nextOffset, complete: nextOffset === file.byteLength, digest: digest(bytes) };

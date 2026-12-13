@@ -336,7 +336,7 @@ const descriptions: Record<string, string> = {
   'assignments.read': 'assignmentId 取来信 causeId。lastDelivery.review 表本单验收，sourceReviews 为随附件交回的子单验收凭据，所有附件下标从 0 起。交货来信唤醒。',
   'assignments.returnForRework': '原单退回，传 assignmentId 和 body。省略 messageId 自动生成新信，不复用来信号。',
   'artifacts.register': '登记任务文件。params 传 assignmentId、executionFile（location 和 SHA256 digest），位置相对已登记的根且须在任务目录内。将返回的完整引用填入 assignments_deliver 的 attachments，artifacts 留给工作树版本。',
-  'artifacts.read': '读交付附件时，把 assignments_read 返回的完整 attachments[i]（含 scope 和 version）传给 params.asset。读工作树版本用 params.ref。可传 offset、length 分段读取。',
+  'artifacts.read': '读交付附件用 params.asset 传 assignments_read 的完整 attachments[i]（含 scope 和 version），工作树用 params.ref。整份看 verification.matchesAsset，range 仅本段。独立复算用 params.mode="path" 读 readOnlyCopy.path，勿手抄 Base64。offset、length 分段，fullResult=true 取原始字节。',
   'assignments.deliver': '本地交货 params 传 assignmentId（派单信 causeId）、messageId、body、artifacts（无工作树成果填 []）。文件完整引用放 attachments。上交子单附件须先验收子单，失败勿删附件交文字。original 仅跨世界。',
   'assignments.dispatch': '派单，交货来信唤醒，勿轮询。新建临时岗并代领用 assignments_delegate。当前世界 params 示例 ' +
     '{"offeredTo":{"deviceId":"设备ID","instanceId":"实例ID","worldId":"世界ID","roleId":"目标岗位ID"},' +
