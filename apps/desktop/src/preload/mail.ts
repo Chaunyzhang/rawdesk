@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, type IpcRenderer, type IpcRendererEvent } from 'electron';
 import type {
+  ActivityUpdate, WorldAddress,
   BlindReplyView, CommandError, ConversationEntry, ConversationSnapshot, ConversationUpdate, CreatedOrganization,
   FactPosition, Message, MessageAttachment, Receipt, RecipientReceipt, RoleAddress, RoundReply, SentMessage, SnapshotPosition, SpeechDraft,
 } from '@rawdesk/contracts/base';
@@ -12,6 +13,7 @@ export const mailChannels = {
   read: 'mail:read',
   follow: 'mail:follow',
   unfollow: 'mail:unfollow',
+  watchWorld: 'mail:watch-world',
   update: 'mail:update',
   end: 'mail:end',
 } as const;
@@ -87,6 +89,14 @@ function splitEntries(entries: readonly ConversationEntry[], speechDraft: Speech
 export const mailSnapshot = (snapshot: ConversationSnapshot): MailSnapshot =>
   ({ ...splitEntries(snapshot.entries, snapshot.speechDraft), position: snapshot.position });
 
+// Something was committed in the world: how many events and through which commit. The page reads again.
+export interface WorldChange {
+  events: number;
+  commitSequence: number;
+}
+
+export const worldChange = (update: ActivityUpdate): WorldChange => ({ events: update.events.length, commitSequence: update.through.commitSequence });
+
 export const mailUpdate = (update: ConversationUpdate): MailUpdate => ({
   ...splitEntries(update.entries, update.speechDraft),
   commitSequence: update.through.commitSequence,
@@ -132,6 +142,8 @@ export interface MailApi {
     onUpdate: (update: MailUpdate) => void,
     onEnd: (error?: CommandError) => void,
   ): () => void;
+  // Calls onChange each time something is committed in the world after the given watermark. The returned function stops it.
+  watchWorld(world: WorldAddress, afterSequence: number, onChange: (change: WorldChange) => void, onEnd: (error?: CommandError) => void): () => void;
 }
 
 declare global {
@@ -142,44 +154,48 @@ declare global {
 
 type Ipc = Pick<IpcRenderer, 'invoke' | 'on' | 'removeListener'>;
 
+// Starts one stream on the given channel and routes mail:update / mail:end with its id to the callbacks.
+function listen<T>(ipc: Ipc, channel: string, args: unknown[], onUpdate: (value: T) => void, onEnd: (error?: CommandError) => void): () => void {
+  const id = crypto.randomUUID();
+  let ended = false;
+  const update = (_: IpcRendererEvent, from: string, value: T) => {
+    if (from === id) onUpdate(value);
+  };
+  const end = (_: IpcRendererEvent, from: string, error?: CommandError) => {
+    if (from !== id) return;
+    ended = true;
+    detach();
+    onEnd(error);
+  };
+  const detach = () => {
+    ipc.removeListener(mailChannels.update, update);
+    ipc.removeListener(mailChannels.end, end);
+  };
+  ipc.on(mailChannels.update, update);
+  ipc.on(mailChannels.end, end);
+  // A rejected call ends the stream like a closed one.
+  ipc.invoke(channel, id, ...args).catch(() => {
+    if (ended) return;
+    ended = true;
+    detach();
+    onEnd();
+  });
+  return () => {
+    if (ended) return;
+    ended = true;
+    detach();
+    ipc.invoke(mailChannels.unfollow, id).catch(() => {});
+  };
+}
+
 export function createMailApi(ipc: Ipc): MailApi {
   return {
     current: action => ipc.invoke(mailChannels.current, action),
     chooseWorkspace: () => ipc.invoke(mailChannels.chooseWorkspace),
     send: draft => ipc.invoke(mailChannels.send, draft),
     read: (role, view, cursor) => ipc.invoke(mailChannels.read, role, view, cursor),
-    follow(role, view, afterSequence, onUpdate, onEnd) {
-      const id = crypto.randomUUID();
-      let ended = false;
-      const update = (_: IpcRendererEvent, from: string, value: MailUpdate) => {
-        if (from === id) onUpdate(value);
-      };
-      const end = (_: IpcRendererEvent, from: string, error?: CommandError) => {
-        if (from !== id) return;
-        ended = true;
-        detach();
-        onEnd(error);
-      };
-      const detach = () => {
-        ipc.removeListener(mailChannels.update, update);
-        ipc.removeListener(mailChannels.end, end);
-      };
-      ipc.on(mailChannels.update, update);
-      ipc.on(mailChannels.end, end);
-      // A rejected call ends the stream like a closed one.
-      ipc.invoke(mailChannels.follow, id, role, view, afterSequence).catch(() => {
-        if (ended) return;
-        ended = true;
-        detach();
-        onEnd();
-      });
-      return () => {
-        if (ended) return;
-        ended = true;
-        detach();
-        ipc.invoke(mailChannels.unfollow, id).catch(() => {});
-      };
-    },
+    follow: (role, view, afterSequence, onUpdate, onEnd) => listen(ipc, mailChannels.follow, [role, view, afterSequence], onUpdate, onEnd),
+    watchWorld: (world, afterSequence, onChange, onEnd) => listen(ipc, mailChannels.watchWorld, [world, afterSequence], onChange, onEnd),
   };
 }
 

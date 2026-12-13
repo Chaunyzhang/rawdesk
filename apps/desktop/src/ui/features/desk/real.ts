@@ -61,6 +61,10 @@ const validStatus = (status: OccupancyStatus) => status?.role && typeof status.r
   Number.isSafeInteger(status.commitSequence) && status.commitSequence >= 0 && typeof status.paused === 'boolean';
 
 const pollMs = 1500;
+/** 订着整个世界的推送（activity.subscribe）时，轮询只兜底没提交的变化（账号登录状态这类），放慢到 5 秒 */
+const fallbackMs = 5000;
+/** 推送来了以后，离上一遍整读结束至少隔这么久再读：一轮里接连提交时合成一遍读，不连轴转 */
+const pushGapMs = 250;
 const windowHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
 
 /** 驳回不问理由（老板 2026-12-04 定），接口要求理由不能为空，先写明是老板没写理由（Spec §3 接口缺） */
@@ -100,6 +104,11 @@ export class RealDesk {
   private listeners = new Set<() => void>();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private reading = false;
+  /** 订着的世界推送：世界里有新提交就再读一遍（不用等轮询）；断了下一遍整读结束时重订 */
+  private worldWatch: { worldId: string; stop: () => void; live: boolean } | undefined;
+  /** 整遍读的时候推送来了：读完隔 pushGapMs 再读 */
+  private pushed = false;
+  private readEndedAt = 0;
   /** 整遍读的时候又要读（发了话、换了页、推送来了）：读完马上再读一遍，不丢、也不等下一个 1.5 秒 */
   private again = false;
   /** 正订着推送的岗位；切岗位、离开对话页时退订，断了下一遍整读时重订 */
@@ -266,6 +275,8 @@ export class RealDesk {
     if (!company || !this.company || !sameWorld(this.company.world, company.world)) {
       this.following?.stop();
       this.following = undefined;
+      this.worldWatch?.stop();
+      this.worldWatch = undefined;
       this.chats.clear();
       this.pageCount.clear();
       this.draftSeq.clear();
@@ -341,9 +352,48 @@ export class RealDesk {
       reportFault(error, 'refresh');
     } finally {
       this.reading = false;
-      this.timer = setTimeout(() => void this.refresh(), this.again ? 0 : pollMs);
+      this.readEndedAt = Date.now();
+      const pushed = this.pushed;
+      this.pushed = false;
+      this.timer = setTimeout(() => void this.refresh(), this.again ? 0 : pushed ? pushGapMs : this.worldWatch?.live ? fallbackMs : pollMs);
       this.watch();
+      this.watchWorld();
     }
+  }
+
+  /** 订上整个世界的提交（activity.subscribe），从读过的那一版往后；已经订着这个世界就不动 */
+  private watchWorld() {
+    const company = this.company;
+    const after = this.world.workers.position?.watermark;
+    if (!company || after === undefined) return;
+    if (this.worldWatch?.worldId === company.world.worldId) return;
+    const api = desk.mail();
+    if (typeof api.watchWorld !== 'function') return;
+    const watching = { worldId: company.world.worldId, stop: () => {}, live: false };
+    this.worldWatch = watching;
+    watching.stop = api.watchWorld(
+      company.world,
+      after,
+      (change) => {
+        if (this.worldWatch !== watching) return;
+        watching.live = true;
+        if (change.events > 0) this.nudge();
+      },
+      () => {
+        // 推送断了（引擎重启、连接掉了）：回到 1.5 秒轮询，下一遍整读结束时重订
+        if (this.worldWatch === watching) this.worldWatch = undefined;
+      },
+    );
+  }
+
+  /** 世界里有新提交：正在读就读完隔一下再读；没在读就等到离上一遍结束满 pushGapMs 时读 */
+  private nudge() {
+    if (this.reading) {
+      this.pushed = true;
+      return;
+    }
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => void this.refresh(), Math.max(0, this.readEndedAt + pushGapMs - Date.now()));
   }
 
   // ---------- 推送：当前对话的岗位 ----------

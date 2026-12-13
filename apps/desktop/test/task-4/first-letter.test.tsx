@@ -3,9 +3,9 @@ import { join } from 'node:path';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, expectTypeOf, it, vi } from 'vitest';
 import type {
-  CommandError, CreatedOrganization, Receipt, RoleAddress, SentMessage,
+  CommandError, CreatedOrganization, Receipt, RoleAddress, SentMessage, WorldAddress,
 } from '@rawdesk/contracts/base';
-import type { Draft, MailApi, MailSnapshot, MailUpdate, MailView, Outcome, WorldOutcome } from '../../src/preload/mail.js';
+import type { Draft, MailApi, MailSnapshot, MailUpdate, MailView, Outcome, WorldChange, WorldOutcome } from '../../src/preload/mail.js';
 
 const exposed = vi.hoisted(() => ({ name: '', api: undefined as unknown }));
 vi.mock('electron', () => ({
@@ -13,9 +13,9 @@ vi.mock('electron', () => ({
   ipcRenderer: { invoke: async () => undefined, on: () => undefined, removeListener: () => undefined },
 }));
 
-const { createMailApi, exposeMailApi, mailChannels, mailGlobal } = await import('../../src/preload/mail.js');
+const { createMailApi, exposeMailApi, mailChannels, mailGlobal, worldChange } = await import('../../src/preload/mail.js');
 const {
-  followRequest, readOrganizationRequest, readRequest, selectInstance, sendRequest,
+  followRequest, readOrganizationRequest, readRequest, selectInstance, sendRequest, watchWorldRequest,
 } = await import('../../src/main/shell.js');
 const {
   ChatBody, applySnapshot, applyUpdate, draftFor, editDraft, emptyChat, settleDraft, startPass, takePage,
@@ -167,7 +167,7 @@ it('exposes only the fixed mail channels with the declared types', async () => {
 
   exposeMailApi();
   expect(exposed.name).toBe(mailGlobal);
-  expect(Object.keys(exposed.api as object).sort()).toEqual(['chooseWorkspace', 'current', 'follow', 'read', 'send']);
+  expect(Object.keys(exposed.api as object).sort()).toEqual(['chooseWorkspace', 'current', 'follow', 'read', 'send', 'watchWorld']);
 
   expectTypeOf<Window['rawdeskMail']>().toEqualTypeOf<MailApi>();
   expectTypeOf<MailApi['current']>().returns.resolves.toEqualTypeOf<WorldOutcome>();
@@ -177,6 +177,30 @@ it('exposes only the fixed mail channels with the declared types', async () => {
   expectTypeOf<MailApi['follow']>().parameters.toEqualTypeOf<[
     RoleAddress, MailView, number, (update: MailUpdate) => void, (error?: CommandError) => void,
   ]>();
+  expectTypeOf<MailApi['watchWorld']>().parameters.toEqualTypeOf<[
+    WorldAddress, number, (change: WorldChange) => void, (error?: CommandError) => void,
+  ]>();
+});
+
+it('follows the whole world with activity.subscribe after the read watermark and tells the page how much changed', async () => {
+  const calls: unknown[][] = [];
+  const listeners = new Map<string, (event: unknown, ...args: unknown[]) => void>();
+  const api = createMailApi({
+    invoke: async (...args: unknown[]) => { calls.push(args); },
+    on: ((channel: string, listener: (event: unknown, ...args: unknown[]) => void) => { listeners.set(channel, listener); }) as never,
+    removeListener: ((channel: string) => { listeners.delete(channel); }) as never,
+  });
+  const world: WorldAddress = company;
+  const changes: WorldChange[] = [];
+  const stop = api.watchWorld(world, 41, change => changes.push(change), () => undefined);
+  const [channel, id, target, after] = calls[0] as [string, string, unknown, number];
+  expect([channel, target, after]).toEqual([mailChannels.watchWorld, world, 41]);
+  listeners.get(mailChannels.update)?.({}, 'someone-else', { events: 9, commitSequence: 99 });
+  listeners.get(mailChannels.update)?.({}, id, worldChange({ events: [{} as never, {} as never], from: { commitSequence: 41, atCommitEnd: true }, through: { commitSequence: 43, atCommitEnd: true }, caughtUp: true }));
+  expect(changes).toEqual([{ events: 2, commitSequence: 43 }]);
+  stop();
+  expect(calls[1]).toEqual([mailChannels.unfollow, id]);
+  expect(watchWorldRequest(world, 41)).toMatchObject({ method: 'activity.subscribe', target: world, params: { after: { commitSequence: 41, atCommitEnd: true } } });
 });
 
 it('lets the renderer consume only public state', () => {

@@ -617,6 +617,7 @@
 | 2026-12-13 | 首屏 JS 从 228.6 KB 降到 163.7 KB（预算 170）：MD 渲染（react-markdown、remark-gfm 一整套）拆成 `MarkdownRender` 按需加载，没到时先按原文分行显示；设置、公司、业务、岗位设置四个弹窗和架构、统计、业务三页经 `pages/deferred.tsx` 按需加载，各包自己的 Suspense（没到时那一块空一下，不挡整页），窗口空下来先取好；设置和公司设置的分区表挪到 `pages/sections.ts`，搜索列分区不再把整个设置弹窗拉进首屏 | 1 工程 | 老板 2026-12-13「都修」 |
 | 2026-12-13 | 接上引擎已有、界面没用的几块（两套皮肤都有）：设置 › 通用（本机名称 devices.rename；Agent 工作时防止休眠 power.configure，本机不支持就不显示这一行）；世界设置 › MCP 服务器（mcp.list / setServer / removeServer，本机命令或远程，环境变量和请求头可填文字或选凭据）、凭据（privacy.listCredentials，值经主进程 owner.applySettings 本人确认后进钥匙串，界面拿不到值）；岗位设置 › MCP 服务器（逐个开关，写 RoleSettings.mcpServers） | 1 工程 | 老板 2026-12-13「都修」 |
 | 2026-12-13 | 岗位头像：岗位设置 › 基本 第一行“头像”，“更换…”挑一张 PNG / JPEG / WebP（256 KB 以内），“移除”回到 Agent 图标（organization.update avatar）；设了头像的岗位，侧栏、架构、业务成员、收件箱和通知卡上原来放 Agent 图标的位置换成它（organization.readAvatar，按内容摘要缓存，同一张图只读一次） | 1 工程 | 老板 2026-12-13「都修」 |
+| 2026-12-13 | 推送代替轮询：主进程照对话推送的做法订整个世界的提交（activity.subscribe，从侧栏读过的那一版往后），世界里一有新提交就再整读一遍（接连提交时隔 250 毫秒合成一遍）；订着时轮询放慢到 5 秒，只兜底没提交的变化（账号登录状态这类），推送断了回到 1.5 秒并在下一遍重订。当前对话的轮活动早已经对话推送带回（includeRoundActivity） | 1 工程 | 老板 2026-12-13「都修」 |
 
 ## 8. Verification Log
 

@@ -7,10 +7,10 @@ import {
   macOSLayout, operations as baseOperations,
   type CommandEnvelope, type CommandError, type ConversationUpdate, type CreateWorldRequest, type CreatedOrganization, type ErrorCode,
   type FailedReceipt, type InstanceAddress, type MethodOfKind, type OperationTypes, type Receipt,
-  type RegisteredWorkspaceRoot, type Retry, type RoleAddress, type SentMessage,
+  type RegisteredWorkspaceRoot, type Retry, type RoleAddress, type SentMessage, type ActivityUpdate, type WorldAddress,
 } from '@rawdesk/contracts/base';
 import { operations as organizationOperations } from '@rawdesk/contracts/organization/operations';
-import { mailChannels, mailSnapshot, mailUpdate, type DeskState, type Draft, type MailSnapshot, type MailView, type Outcome, type WorldAction, type WorldOutcome } from '../preload/mail.js';
+import { mailChannels, mailSnapshot, mailUpdate, worldChange, type DeskState, type Draft, type MailSnapshot, type MailView, type Outcome, type WorldAction, type WorldOutcome } from '../preload/mail.js';
 import { loadWorld } from './world-connection.js';
 import type { PickedFolder } from '../preload/desk.js';
 import { carriedHint } from '../shared/hint.js';
@@ -171,6 +171,13 @@ export function followRequest(
     protocolMajor, commandId: randomUUID(), method: 'conversation.subscribe', target: role,
     // The desk resumes after whole commits: everything up to the end of commit afterSequence is shown.
     params: { ...viewFilter(role, view), after: { commitSequence: afterSequence, atCommitEnd: true } },
+  };
+}
+
+export function watchWorldRequest(world: WorldAddress, afterSequence: number): CommandEnvelope<'activity.subscribe'> {
+  return {
+    protocolMajor, commandId: randomUUID(), method: 'activity.subscribe', target: world,
+    params: { after: { commitSequence: afterSequence, atCommitEnd: true } },
   };
 }
 
@@ -437,7 +444,8 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
     );
   }
 
-  async function follow(sender: WebContents, id: string, role: RoleAddress, view: MailView, afterSequence: number) {
+  // One subscription stream per id: each value goes to the page on mail:update, the end (with its error) on mail:end.
+  async function stream(sender: WebContents, id: string, open: (local: LocalClient) => AsyncIterable<unknown>, map: (value: unknown) => unknown) {
     const end = (error?: CommandError) => {
       if (!sender.isDestroyed()) sender.send(mailChannels.end, id, error);
     };
@@ -451,14 +459,14 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
     }
     let ended: CommandError | undefined;
     try {
-      const updates = local.subscribe(followRequest(role, view, afterSequence))[Symbol.asyncIterator]();
+      const updates = open(local)[Symbol.asyncIterator]();
       following.set(id, updates);
       for (let next = await updates.next(); !next.done && following.has(id); next = await updates.next()) {
         if (sender.isDestroyed()) {
           stopIterator(updates);
           break;
         }
-        sender.send(mailChannels.update, id, mailUpdate(next.value as ConversationUpdate));
+        sender.send(mailChannels.update, id, map(next.value));
       }
     } catch (reason) {
       ended = failure(local, reason) ?? localError('HOST_OFFLINE', 'sameCommand');
@@ -466,6 +474,13 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
     following.delete(id);
     end(ended);
   }
+
+  const follow = (sender: WebContents, id: string, role: RoleAddress, view: MailView, afterSequence: number) =>
+    stream(sender, id, local => local.subscribe(followRequest(role, view, afterSequence)), value => mailUpdate(value as ConversationUpdate));
+
+  // Committed changes anywhere in the world (activity.subscribe): the page reads again on each, instead of waiting for its poll.
+  const watchWorld = (sender: WebContents, id: string, world: WorldAddress, afterSequence: number) =>
+    stream(sender, id, local => local.subscribe(watchWorldRequest(world, afterSequence)), value => worldChange(value as ActivityUpdate));
 
   function unfollow(id: string) {
     const updates = following.get(id);
@@ -510,6 +525,9 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
   handle(mailChannels.read, (_, role: RoleAddress, view: MailView, cursor?: string) => read(role, view, cursor));
   handle(mailChannels.follow, (event, id: string, role: RoleAddress, view: MailView, afterSequence: number) => {
     void follow(event.sender, id, role, view, afterSequence);
+  });
+  handle(mailChannels.watchWorld, (event, id: string, world: WorldAddress, afterSequence: number) => {
+    void watchWorld(event.sender, id, world, afterSequence);
   });
   handle(mailChannels.unfollow, (_, id: string) => unfollow(id));
   handle(organizationChannels.query, (_, request: unknown) => organizationQuery(request));
