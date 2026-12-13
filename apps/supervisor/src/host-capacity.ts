@@ -16,6 +16,27 @@ import { inventoryKey, processIsLive, publishRecord, readLaunch, readRecord, rec
 import * as probeProcess from './probe-process.js';
 import { fault } from '@rawdesk/diagnostics/log';
 
+type MacCapacity = {
+  maxProc: number; processes: number; maxFiles: number; files: number;
+  pressure?: number; free?: number; inactive?: number; fileBacked?: number; speculative?: number; pageSize?: number;
+};
+
+// A file-backed page can still be active or dirty. Treat the smaller of the
+// two counters as an upper bound, discount it, and keep room for control IPC.
+// Never treat compressed memory, swap or all inactive pages as available.
+export function macLaunchBytes(sample: Partial<MacCapacity>, fallback: number) {
+  const { pressure, free, inactive, fileBacked, speculative, pageSize } = sample;
+  if (pressure === 4) return 0;
+  if ((pressure !== 1 && pressure !== 2) || free === undefined || inactive === undefined ||
+      fileBacked === undefined || speculative === undefined || !pageSize ||
+      ![free, inactive, fileBacked, speculative, pageSize].every(n => Number.isSafeInteger(n) && n >= 0) ||
+      speculative > free) return fallback;
+  const cache = Math.min(inactive, Math.max(0, fileBacked - speculative));
+  const credit = Math.floor(cache * (pressure === 1 ? 0.75 : 0.5));
+  const bytes = (free + credit) * pageSize;
+  return Number.isSafeInteger(bytes) ? Math.max(0, bytes - 64 * 1024 ** 2) : fallback;
+}
+
 type Sample = ProcessIdentity & { rssBytes: number | null; threads?: number | null; fileDescriptors?: number | null };
 
 export function cliVersionProbe(executable: string, platform: NodeJS.Platform, environment: NodeJS.ProcessEnv = {}) {
@@ -36,7 +57,7 @@ export function cliVersionProbe(executable: string, platform: NodeJS.Platform, e
 }
 
 export function holderCapacity(instanceRoot: string, versionRoot: string,
-  { platform = process.platform, availableBytes = freemem }: { platform?: NodeJS.Platform; availableBytes?: () => number } = {}) {
+  { platform = process.platform, availableBytes }: { platform?: NodeJS.Platform; availableBytes?: () => number } = {}) {
   const directory = join(instanceRoot, 'host-measurements');
   const helper = join(versionRoot, 'bin/process-identity');
   async function executableKey(request: HostRequest) {
@@ -83,7 +104,12 @@ export function holderCapacity(instanceRoot: string, versionRoot: string,
     return pending;
   }
   return {
-    availableBytes,
+    async availableBytes() {
+      // Diagnostics can be requested before the native helper is installed.
+      // Admission itself must still pass the full kernel probe in measure().
+      if (platform !== 'darwin' || !existsSync(helper)) return (availableBytes ?? freemem)();
+      return (await availableKernelResources()).bytes;
+    },
     async hostSessions(driverId: string, compatibilityVersion: string, request: HostRequest) {
       const file = join(versionRoot, 'sdk-capacity.json');
       if (!request.sessionConfiguration || !request.executable || !existsSync(file)) return;
@@ -109,8 +135,7 @@ export function holderCapacity(instanceRoot: string, versionRoot: string,
       }
     },
     async measure(request: HostRequest) {
-      const [kernel, key] = await Promise.all([availableKernelResources(), executableKey(request)]);
-      const available = { bytes: availableBytes(), ...kernel };
+      const [available, key] = await Promise.all([availableKernelResources(), executableKey(request)]);
       if (!Object.values(available).every(Number.isFinite)) throw Error('Incomplete holder capacity reading');
       const version = await readRecord<string>(key);
       const measured = version && await readRecord<{ idleTree: Resources; openRound: Resources }>(
@@ -128,13 +153,24 @@ export function holderCapacity(instanceRoot: string, versionRoot: string,
   };
 
   async function availableKernelResources() {
-    if (platform !== 'darwin') return {};
-    const [limits, count] = await Promise.all([
-      probeProcess.runExecFile('/usr/sbin/sysctl', ['-n', 'kern.maxproc', 'kern.maxfiles', 'kern.num_files']),
-      probeProcess.runExecFile(helper, ['--count']),
-    ]);
-    const [maxProc, maxFiles, usedFiles] = limits.stdout.trim().split(/\s+/).map(Number);
-    return { processes: maxProc! - Number(count.stdout), fileDescriptors: maxFiles! - usedFiles! };
+    if (platform !== 'darwin') return { bytes: (availableBytes ?? freemem)() };
+    const { stdout } = await probeProcess.runExecFile(helper, ['--capacity'], { maxBuffer: 8 * 1024 ** 2 });
+    const sample: MacCapacity | unknown[] = JSON.parse(stdout);
+    // An older, still-pinned helper returns its normal process listing for an
+    // unknown flag. Keep the original count probe and conservative byte limit.
+    if (Array.isArray(sample)) {
+      const [limits, count] = await Promise.all([
+        probeProcess.runExecFile('/usr/sbin/sysctl', ['-n', 'kern.maxproc', 'kern.maxfiles', 'kern.num_files']),
+        probeProcess.runExecFile(helper, ['--count']),
+      ]);
+      const [maxProc, maxFiles, usedFiles] = limits.stdout.trim().split(/\s+/).map(Number);
+      return { bytes: (availableBytes ?? freemem)(), processes: maxProc! - Number(count.stdout), fileDescriptors: maxFiles! - usedFiles! };
+    }
+    const { maxProc, processes, maxFiles, files } = sample;
+    if (![maxProc, processes, maxFiles, files].every(n => Number.isSafeInteger(n) && n >= 0))
+      throw Error('Invalid kernel capacity sample');
+    return { bytes: availableBytes?.() ?? macLaunchBytes(sample, freemem()),
+      processes: Math.floor(maxProc * 0.7) - processes, fileDescriptors: Math.floor(maxFiles * 0.7) - files };
   }
 }
 

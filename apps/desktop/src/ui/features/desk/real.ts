@@ -14,7 +14,7 @@ import { dispatchedIn } from './dispatch.js';
 import { staleDraft, type SeenDraft } from './draft-gate.js';
 import { latestItems, roundIndex, type Timeline } from './timeline.js';
 import type { NotificationStatus, WakeStatus } from '@rawdesk/contracts/collaboration';
-import type { AgentPermissionMode, RecoveryStatus } from '@rawdesk/contracts/harness';
+import type { AgentPermissionMode, CapacityStatus, RecoveryStatus } from '@rawdesk/contracts/harness';
 import type { AssignmentView } from '@rawdesk/contracts/work';
 import type { OrganizationRelation, PluginInfo, PluginListResult, PluginToolList, RevisionSummary } from '@rawdesk/contracts/organization';
 import type { Route } from './live.js';
@@ -129,7 +129,11 @@ export class RealDesk {
     // 窗口又露出来：藏着时只读了弹通知要用的几样（见 refresh），马上整遍读一次，不等下一个 1.5 秒。没有页面（单元测试里）就不订
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') void this.refresh();
+        if (document.visibilityState === 'visible') {
+          // Coming back from an offline window is an explicit retry.
+          if (!this.world.permissionModes?.size) this.catalogRefreshAt = 0;
+          void this.refresh();
+        }
       });
     }
     void this.start();
@@ -240,6 +244,7 @@ export class RealDesk {
     if (this.company?.world.worldId !== company?.world.worldId) {
       ++this.bindingRead;
       delete this.world.bindingFailed;
+      delete this.world.waitingLaunch;
       this.catalogRefreshAt = 0;
       delete this.world.seats;
       delete this.world.agents;
@@ -448,6 +453,8 @@ export class RealDesk {
     // 目录探测可能等待厂商超时，不让它挡住已绑定的模型、权限或整页刷新。
     if (!this.catalogPending && Date.now() >= this.catalogRefreshAt) {
       this.catalogPending = true;
+      // A failed or empty catalog must not re-launch probes on every push.
+      this.catalogRefreshAt = Date.now() + 30_000;
       void this.readPermissionCatalog(company).catch(error => console.error('读取权限模式失败', error))
         .finally(() => { this.catalogPending = false; });
     }
@@ -499,7 +506,6 @@ export class RealDesk {
       );
       if (available.size) {
         this.world.permissionModes = new Map([...(this.world.permissionModes ?? []), ...available]);
-        this.catalogRefreshAt = Date.now() + 30_000;
         this.changed();
       }
     }
@@ -522,6 +528,48 @@ export class RealDesk {
       if (r.ok && role && this.fresh(`status:${role.roleId}`, seq)) this.world.occupancy.set(role.roleId, r.value as unknown as OccupancyStatus);
     });
     this.trackDispatchWork();
+    if (roles.some(r => r.roleId === this.route.roleId)) void this.readStartQueue();
+  }
+
+  private capacityPending = false;
+  private nextCapacityRead = 0;
+
+  // 只查当前对话的本机启动。容量采样可能慢，不阻塞时间线、状态和推送。
+  private async readStartQueue() {
+    const roleId = this.route.roleId;
+    const attempt = this.world.occupancy.get(roleId)?.attempt;
+    const world = this.company?.world;
+    const launchId = attempt?.tree?.launchId;
+    if (this.route.page !== 'chat' || !world || !launchId || attempt?.state !== 'starting' ||
+        attempt.binding.execution.deviceId !== world.deviceId || attempt.binding.execution.instanceId !== world.instanceId) {
+      delete this.world.waitingLaunch;
+      this.nextCapacityRead = 0;
+      return;
+    }
+    if (this.capacityPending || Date.now() < this.nextCapacityRead || windowHidden()) return;
+    this.capacityPending = true;
+    this.nextCapacityRead = Date.now() + 3000;
+    const attemptId = attempt.binding.round.attemptId;
+    const { deviceId, instanceId } = world;
+    let queued = false;
+    try {
+      const answer = await desk.harness().query({ method: 'occupancy.capacity', target: { deviceId, instanceId }, params: {} });
+      if (answer.ok) {
+        const sample = answer.value as CapacityStatus;
+        queued = sample.execution.deviceId === deviceId && sample.execution.instanceId === instanceId &&
+          sample.queuedLaunchIds.includes(launchId);
+      }
+    } catch (error) {
+      reportFault(error, 'occupancy.capacity');
+    } finally {
+      this.capacityPending = false;
+    }
+    const current = this.world.occupancy.get(roleId)?.attempt;
+    if (this.route.roleId !== roleId || this.route.page !== 'chat' || current?.state !== 'starting' ||
+        current.binding.round.attemptId !== attemptId || current.tree?.launchId !== launchId) return;
+    if (queued) this.world.waitingLaunch = { attemptId, launchId };
+    else delete this.world.waitingLaunch;
+    this.changed();
   }
 
   /** 记录每张派单的目标岗位是否已经开过工（见过运行，或出现不同于派单初见基线的新 attemptId） */
@@ -604,6 +652,7 @@ export class RealDesk {
       const result = await desk.originals().timeline(role, { cursor });
       if (!result.ok) return;
       const page = result.value as Timeline;
+      delete chat.timeline.historyTag;
       chat.timeline.entries = [...page.entries, ...chat.timeline.entries];
       delete chat.timeline.position.nextCursor;
       if (page.position.nextCursor) chat.timeline.position.nextCursor = page.position.nextCursor;
@@ -626,7 +675,18 @@ export class RealDesk {
     return read;
   }
 
-  private async loadChat(roleId: string, ahead: boolean) {
+  // A draft can finish without advancing the durable watermark. A newer
+  // push arriving during this read still takes precedence over an empty page.
+  private applyLiveDraft(chat: ChatWorld, roleId: string, page: Timeline, seq: number) {
+    if (page.speechDraft) this.draft(roleId, page);
+    else if ((this.draftTicket.get(roleId) ?? 0) <= seq) {
+      const seen = this.draftSeq.get(roleId);
+      delete chat.timeline.speechDraft;
+      if (seen && !seen.closed) this.draftSeq.set(roleId, { ...seen, closed: true });
+    }
+  }
+
+  private async loadChat(roleId: string, ahead: boolean): Promise<void> {
     const role = this.address(roleId);
     if (!role || (!ahead && this.route.page !== 'chat')) return;
     const chat = this.chatOf(roleId);
@@ -636,33 +696,54 @@ export class RealDesk {
     const pages: Timeline[] = [];
     let cursor: string | undefined;
     do {
-      const result = await desk.originals().timeline(role, cursor ? { cursor } : {});
+      const ifTag = !cursor && limit === 1 ? chat.timeline.historyTag : undefined;
+      const result = await desk.originals().timeline(role, cursor ? { cursor } : ifTag ? { ifTag } : {});
       // 等待上页时可能已切到后台，停止沿游标补读，露出后重取完整窗口。
       if (!result.ok || windowHidden()) return;
       const page = result.value as Timeline;
-      pages.push(page);
+      if (page.unchanged) {
+        if (!ifTag || ifTag !== page.historyTag || chat.timeline.historyTag !== ifTag || chat.paging ||
+            limit !== (this.pageCount.get(roleId) ?? 1) || !this.fresh(`chat:${roleId}`, seq)) return;
+        delete chat.loading;
+        const previous = chat.timeline.speechDraft;
+        this.applyLiveDraft(chat, roleId, page, seq);
+        if (previous !== chat.timeline.speechDraft && this.route.roleId === roleId && this.route.page === 'chat') this.changed();
+        await this.readDispatches(chat);
+        return;
+      }
+      if (page.entryOrder) {
+        if (!ifTag || chat.timeline.historyTag !== ifTag || chat.paging) return;
+        let next = 0;
+        const prior = chat.timeline.entries;
+        const restored = page.entryOrder.map(i => i === -1 ? page.entries[next++] : prior[i]);
+        if (next !== page.entries.length || restored.some(entry => !entry)) {
+          // Never publish a partial list. Retry once without the base tag.
+          delete chat.timeline.historyTag;
+          return this.loadChat(roleId, ahead);
+        }
+        pages.push({ ...page, entries: restored as Timeline['entries'] });
+      } else pages.push(page);
       cursor = page.position.nextCursor;
     } while (cursor && pages.length < limit);
     // 只补在途状态标签，信件内容、位置和读轮一律来自时间线。
     const latest = pages[0]!;
     const entries = pages.reverse().flatMap(p => p.entries);
-    const pending = new Set(entries.flatMap(e => e.kind === 'message' && e.status && e.status !== 'consumed' ? [e.value.conversationId] : []));
+    // Current engines include the pending state in the timeline snapshot. Only
+    // query legacy rows that lack it, avoiding one extra IPC per conversation.
+    const pending = new Set(entries.flatMap(e => e.kind === 'message' && !e.deliveryState &&
+      e.status && e.status !== 'consumed' ? [e.value.conversationId] : []));
     if (chat.paging || limit !== (this.pageCount.get(roleId) ?? 1) || !this.fresh(`chat:${roleId}`, seq)) return;
     const position = { ...latest.position };
     if (cursor) position.nextCursor = cursor;
     else delete position.nextCursor;
     const previous = chat.timeline.speechDraft;
-    chat.timeline = { entries, position };
+    chat.timeline = { entries, position, ...(pages.length === 1 && latest.historyTag && { historyTag: latest.historyTag }) };
     delete chat.loading;
     this.pageCount.set(roleId, pages.length);
     const seen = this.draftSeq.get(roleId);
     if (previous && entries.some(e => e.kind === 'round' && e.round.attemptId === seen?.attemptId &&
       (e.state === 'starting' || e.state === 'inRound'))) chat.timeline.speechDraft = previous;
-    if (latest.speechDraft) this.draft(roleId, latest);
-    else if ((this.draftTicket.get(roleId) ?? 0) <= seq) {
-      delete chat.timeline.speechDraft;
-      if (seen) this.draftSeq.set(roleId, { ...seen, closed: true });
-    }
+    this.applyLiveDraft(chat, roleId, latest, seq);
     if (chat.sending?.length) {
       const known = new Set(entries.flatMap(e => e.kind === 'message' ? [e.value.messageId] : []));
       for (const p of chat.sending) if (known.has(p.messageId) && p.files?.length) adoptPreviews(p.files, p.attachments);
@@ -673,6 +754,7 @@ export class RealDesk {
       desk.intervention().query({ method: 'conversation.deliveryStatus', target: role, params: { conversationId } })));
     if (chat.timeline.entries !== entries) return;
     chat.deliveryStates = new Map(states.flatMap(s => s.ok ? s.value.messages.map(d => [d.message.messageId, d.state] as const) : []));
+    if (pending.size && this.route.roleId === roleId && this.route.page === 'chat') this.changed();
     await this.readDispatches(chat);
   }
 

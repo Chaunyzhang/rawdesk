@@ -148,6 +148,15 @@ it('isolates pending blind replies, blocks collector reveal with WRITE_CONFLICT 
     expect(canReadMailSource(db, viewerOf(collectorRole), { holder: host, sourceId: 'tc-blind' })).toBe(true);
     expect(canReadMailSource(db, viewerOf(collectorRole), { holder: host, sourceId: 'tr-blind' })).toBe(true);
 
+    for (const role of [collectorRole, recipientA, outsiderRole]) {
+      const snapshot = createSourceAccess(db, world, viewerOf(role), { staticSnapshot: true });
+      const prefetched = createSourceAccess(db, world, viewerOf(role), { staticSnapshot: true });
+      expect(prefetched.roundSources!(['att-p']).filter(row => row.parsed)).toHaveLength(2);
+      for (const sourceId of ['tc-blind', 'tr-blind']) {
+        expect(snapshot.canReadId(sourceId)).toBe(role === collectorRole);
+        expect(prefetched.canReadId(sourceId)).toBe(role === collectorRole);
+      }
+    }
     const actPendingCollector = openRoleActivityRead(db, { world, roleId: collectorRole.roleId }, viewerOf(collectorRole));
     expect(actPendingCollector.mailIsVisible('cited-msg')).toBe(true);
     expect(actPendingCollector.canReadAction('act-pending-cited')).toBe(true);

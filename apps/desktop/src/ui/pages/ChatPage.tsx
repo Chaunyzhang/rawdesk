@@ -22,7 +22,7 @@ export const roundWindow = 20;
  * 用简短的标准产品用语（老板 2026-12-06）：排队中只在真的排队时出——岗位正忙着上一轮；等它下次开工、它又没在忙的写“未读”（2026-12-08）。
  * 指到上面有说明（deliveryHint）。
  */
-const deliveries = { inject: '待插入', afterRound: '排队中', unread: '未读', waitStart: '未开始', unconfirmed: '送达待核实', failed: '未发送' } as const;
+const deliveries = { pending: '待接收', queued: '排队中', inject: '待插入', afterRound: '排队中 · 下一轮', unread: '未读', waitStart: '未开始', unconfirmed: '送达待核实', failed: '未发送' } as const;
 
 /**
  * 岗位之间的传话默认收起，只露 3 行（老板 2026-12-10「像这种长气泡，默认折叠，就露个3行就行」）。
@@ -494,7 +494,7 @@ export function ChatPage({ sidebar, chat, detail, role, modal, focus = 0 }: { si
               {chat.queued.map((ask) => (
                 <Ask key={ask.id} ask={ask} />
               ))}
-              {/* 正在为这批话开轮、轮还没出来：气泡下面就出“思考中”和三个起伏的点，不等轮出来 */}
+              {/* 正在为这批话开轮、轮还没出来：气泡下面就出“等待启动”和三个起伏的点，不等轮出来 */}
               {chat.starting && <TypingDots text={startingStatus} />}
             </section>
           )}

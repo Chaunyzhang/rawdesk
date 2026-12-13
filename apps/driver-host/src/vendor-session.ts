@@ -342,8 +342,17 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
       if (!adapter) await start();
       else { await sampling; await call('resume'); }
       sampling = undefined;
-      // What the vendor says of each chosen server as this round opens.
-      const mcpServers = roleMcp && mcpReport(roleMcp, await adapter!.mcpStatus());
+      // RawDesk's internal health check supplies no configurable-server rows.
+      // Do not hold turn/start behind unrelated global MCP startup in Codex.
+      let mcpServers: ReturnType<typeof mcpReport> | undefined;
+      if (roleMcp) {
+        const status = adapter!.mcpStatus();
+        if (driver === 'codex' && !roleMcp.servers.length) {
+          void status.catch(() => fault(new Error('statusUnavailable'),
+            { segment: 'rawdesk-mcp', callId: tree.launchId, category: 'vendor' }));
+          mcpServers = mcpReport(roleMcp, []);
+        } else mcpServers = mcpReport(roleMcp, await status);
+      }
       current();
       const observed = runtime!;
       const target = { round: frame.permit.binding.round, vendorSessionId: observed.sessionId, vendorConnectionGeneration: initial.resume?.generation ?? 1 };

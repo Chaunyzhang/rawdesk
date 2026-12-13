@@ -1,16 +1,47 @@
+import { createHash } from 'node:crypto';
+import { serialize } from 'node:v8';
 import type { DatabaseSync } from 'node:sqlite';
 import type { AuthenticatedCaller, TransactionReader } from '@rawdesk/command-runtime/ports';
 import type { WorkRequest } from '@rawdesk/command-runtime/work-ports';
 import type { Message } from '@rawdesk/contracts/base';
 import type { RoundActivityItem, TimelineEntry, TimelineSnapshot } from '@rawdesk/contracts/original';
+import type { MessageDelivery } from '@rawdesk/contracts/intervention';
+import { roundDeliveryRef } from '@rawdesk/conversations/delivery';
 import { sameWorld } from '@rawdesk/conversations/members';
 import { isTrustedOwner, type ConversationViewer } from '@rawdesk/conversations/visibility';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { originalId } from '@rawdesk/memory/originals';
-import { readTimelineMailbox } from '@rawdesk/sqlite-store/group-read';
+import { readTimelineMailbox, readWorldHeader } from '@rawdesk/sqlite-store/group-read';
 import { createSourceAccess } from '@rawdesk/sqlite-store/source-visibility';
-import { readRoundActivity } from '../execution/round-activity.js';
+import { canReadRound, readRoundActivity } from '../execution/round-activity.js';
 import type { RoundUpdates } from './round-updates.js';
+
+// Cache only digests, never bodies or visibility decisions. A changed
+// watermark always rebuilds the entire authorized page, including removals.
+// Another reader, an eviction or a missed response simply causes a full send.
+const lastPages = new Map<string, { tag: string; indices: Map<string, number> }>();
+function encodePage(key: string, historyTag: string, entries: TimelineEntry[], ifTag?: string) {
+  const previous = lastPages.get(key);
+  const base = previous && previous.tag === ifTag ? previous.indices : undefined;
+  const indices = new Map<string, number>();
+  const entryOrder: number[] = [];
+  const changed: TimelineEntry[] = [];
+  for (const [i, entry] of entries.entries()) {
+    let old: number | undefined;
+    if ((entry.kind === 'activity' || entry.kind === 'speech') &&
+        (entry.value?.body?.length ?? 0) >= 1024 && indices.size < 4096) {
+      const digest = createHash('sha256').update(serialize(entry)).digest('base64url');
+      indices.set(digest, i);
+      old = base?.get(digest);
+    }
+    if (old === undefined) changed.push(entry);
+    entryOrder.push(old ?? -1);
+  }
+  lastPages.delete(key);
+  if (indices.size) lastPages.set(key, { tag: historyTag, indices });
+  if (lastPages.size > 16) lastPages.delete(lastPages.keys().next().value!);
+  return changed.length < entries.length ? { historyTag, entries: changed, entryOrder } : { historyTag, entries };
+}
 
 function mainSpeech({ activity, body }: RoundActivityItem) {
   return activity.kind === 'speech' && !activity.taskId && !activity.parentToolCallId && body.length > 0;
@@ -20,10 +51,26 @@ export function readTimeline(db: DatabaseSync, tx: Pick<TransactionReader, 'worl
   request: WorkRequest<'conversation.timeline'>, caller: AuthenticatedCaller, viewer: ConversationViewer,
   live?: RoundUpdates): TimelineSnapshot {
   const { target, params, commandId } = request;
-  if (!sameWorld(tx.world, target) || !isTrustedOwner(viewer)) throw localFailure('ACCESS_DENIED', commandId);
+  if (!sameWorld(tx.world, target) || !sameWorld(tx.world, viewer.author) ||
+      !isTrustedOwner(viewer) || !canReadRound(db, caller, target))
+    throw localFailure('ACCESS_DENIED', commandId);
+  // A tag can only reuse an exact first-page snapshot of this role under the
+  // same writer epoch. Re-check the live draft even without a durable commit.
+  const historyTag = (epoch: number, seq: number) => createHash('sha256').update(JSON.stringify([
+    target.deviceId, target.instanceId, target.worldId, target.roleId, epoch, seq,
+  ])).digest('base64url');
+  if (params.ifTag && !params.cursor) {
+    const { world, watermark, connectionGeneration } = readWorldHeader(db, target);
+    if (sameWorld(world, target) && params.ifTag === historyTag(connectionGeneration, watermark)) {
+      const speechDraft = live?.read(db, target, viewer, false, false).speechDraft;
+      return { unchanged: true, historyTag: params.ifTag, entries: [],
+        position: { target, filter: {}, complete: true, watermark, connectionGeneration, snapshotId: commandId },
+        ...(speechDraft && { speechDraft }) };
+    }
+  }
   const access = createSourceAccess(db, tx.world, viewer, { staticSnapshot: true });
-  const { rounds, position } = readRoundActivity(db, { ...request, method: 'conversation.readRounds' }, caller,
-    source => access.canRead({ ...source, recordId: originalId(source) }));
+  const { rounds, position } = readRoundActivity(db, { ...request, method: 'conversation.readRounds', params: params.cursor ? { cursor: params.cursor } : {} }, caller,
+    source => access.canRead({ ...source, recordId: originalId(source) }), access.roundSources);
   const started = db.prepare(`SELECT commit_sequence FROM current_rows WHERE domain IN ('execution.mailIntent','occupancy.attempt')
     AND id=? ORDER BY domain LIMIT 1`);
   function start(attemptId: string) {
@@ -69,8 +116,12 @@ export function readTimeline(db: DatabaseSync, tx: Pick<TransactionReader, 'worl
     } else if (value.recipients.some(role => sameWorld(role, target) && role.roleId === target.roleId)) {
       const input = mail.inputs.get(messageId);
       const status = input ? 'consumed' : entry.deliveries?.find(receipt => receipt.recipient.roleId === target.roleId)?.status;
+      // The owner has already passed mailbox visibility. Project only the addressed
+      // recipient's in-flight state in this snapshot, never another recipient's proof.
+      const delivery = status === 'pending' || status === 'received'
+        ? tx.readRow(roundDeliveryRef(messageId, target))?.value as MessageDelivery | undefined : undefined;
       entries.push({ kind: 'message', commitSequence: input?.readMode === 'insert' ? input.commitSequence : commitSequence,
-        value, ...(status && { status }),
+        value, ...(status && { status }), ...(delivery && { deliveryState: delivery.state }),
         ...(input && { readRound: input.readRound, readMode: input.readMode }) });
     }
   }
@@ -90,5 +141,8 @@ export function readTimeline(db: DatabaseSync, tx: Pick<TransactionReader, 'worl
   const speechDraft = !params.cursor && live?.read(db, target, viewer, false, false).speechDraft;
   const order = (entry: TimelineEntry) => entry.kind === 'card' ? 2 : entry.kind === 'round' ? 0 : 1;
   entries.sort((left, right) => left.commitSequence - right.commitSequence || order(left) - order(right));
-  return { entries, position: { ...position, connectionGeneration: mail.connectionGeneration }, ...(speechDraft && { speechDraft }) };
+  const page = params.cursor ? { entries } : encodePage(historyTag(mail.connectionGeneration, -1),
+    historyTag(mail.connectionGeneration, position.watermark), entries, params.ifTag);
+  return { ...page, position: { ...position, connectionGeneration: mail.connectionGeneration },
+    ...(speechDraft && { speechDraft }) };
 }

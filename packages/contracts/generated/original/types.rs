@@ -4,9 +4,15 @@ use serde::{Serialize, Deserialize};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TimelineParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+
+    /// Previously retained first-page tag. Opts into unchanged or entryOrder responses. Drafts
+    /// are always read live.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub if_tag: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -14,10 +20,24 @@ pub struct TimelineParams {
 pub struct TimelineSnapshot {
     pub entries: Vec<TimelineEntry>,
 
+    /// Only with ifTag. Rebuild the entire first page in this order. A nonnegative index
+    /// references that exact prior page, -1 consumes the next returned entry. All other prior
+    /// entries are discarded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entry_order: Option<Vec<i64>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history_tag: Option<String>,
+
     pub position: SnapshotPosition,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speech_draft: Option<SpeechDraft>,
+
+    /// Reuse prior history and pagination. Empty entries carry no replacement. Apply the speech
+    /// draft independently.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unchanged: Option<bool>,
 }
 
 /// An inserted letter is placed at its confirmed input commit. value.commitSequence remains
@@ -45,6 +65,9 @@ pub struct TimelineEntry {
     pub value: Option<ValueClass>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery_state: Option<DeliveryState>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub read_mode: Option<ReadMode>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -69,6 +92,25 @@ pub enum Action {
     Rework,
 
     Send,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DeliveryState {
+    Consumed,
+
+    Dispatching,
+
+    #[serde(rename = "needsReconciliation")]
+    NeedsReconciliation,
+
+    #[serde(rename = "nextRound")]
+    NextRound,
+
+    Queued,
+
+    #[serde(rename = "vendorAccepted")]
+    VendorAccepted,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -801,6 +843,9 @@ pub struct RoundActivityItem {
 #[serde(rename_all = "camelCase")]
 pub struct TimelineMessage {
     pub commit_sequence: i64,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery_state: Option<DeliveryState>,
 
     pub kind: TimelineMessageKind,
 

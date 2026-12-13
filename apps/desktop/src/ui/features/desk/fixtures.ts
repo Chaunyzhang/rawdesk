@@ -445,6 +445,8 @@ export interface World {
   organization: OrganizationSnapshot;
   /** 每个岗位、Worker 的 occupancy.status（接口要一个一个查） */
   occupancy: Map<string, OccupancyStatus>;
+  /** 仅在本机守护确认该次启动仍在排队时记录。 */
+  waitingLaunch?: { attemptId: string; launchId: string };
   /**
    * 每个岗位选的 Agent 从哪来（agents.bindings 的 source）：missing = 还没选 Agent，unavailable = 选的那家这台机器上用不了；
    * 没读到（模拟引擎、旧数据）就没有这一项

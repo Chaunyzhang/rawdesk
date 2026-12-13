@@ -8,7 +8,7 @@ import type { MailUpdate } from '../../src/preload/mail.js';
 import { staleDraft } from '../../src/ui/features/desk/draft-gate.js';
 import { item, message, occupancy, position, reportTimeline, roundRef, sampleTimeline } from '../../src/ui/features/desk/fixtures.js';
 import { RealDesk } from '../../src/ui/features/desk/real.js';
-import { chatView, globalReminders, inboxItems } from '../../src/ui/features/desk/view.js';
+import { chatView, globalReminders, inboxItems, roundStatus } from '../../src/ui/features/desk/view.js';
 
 const worldAddr = { deviceId: 'dev-1', instanceId: 'inst-1', worldId: 'world-1' };
 const rawRole: RoleAddress = { ...worldAddr, roleId: 'raw' };
@@ -41,7 +41,7 @@ interface Harness {
   setAssignment: (id: string, view: AssignmentView) => void;
   setOccupancy: (roleId: string, status: ReturnType<typeof occupancy>) => void;
   holdAssignmentRead: () => () => void;
-  counts: { timelineRead: number; orgRead: number; assignmentRead: number };
+  counts: { deliveryRead: number; timelineRead: number; orgRead: number; assignmentRead: number };
   commands: unknown[];
   cleanup: () => void;
 }
@@ -56,7 +56,7 @@ async function flush(n = 30) {
   for (let i = 0; i < n; i++) await Promise.resolve();
 }
 
-async function mountRealDesk(initial: { timeline?: (role: RoleAddress, params: { cursor?: string }) => Timeline; draft?: SpeechDraft; rounds?: RoundActivityView[]; system?: SystemMessage[]; inbox?: InboxItem[] } = {}): Promise<Harness> {
+async function mountRealDesk(initial: { capacity?: () => Promise<string[]>; timeline?: (role: RoleAddress, params: { cursor?: string; ifTag?: string }) => Timeline; draft?: SpeechDraft; rounds?: RoundActivityView[]; system?: SystemMessage[]; inbox?: InboxItem[] } = {}): Promise<Harness> {
   vi.useFakeTimers();
   let draft = initial.draft;
   let roundsList: RoundActivityView[] = initial.rounds ?? [];
@@ -71,7 +71,7 @@ async function mountRealDesk(initial: { timeline?: (role: RoleAddress, params: {
   const occupancies = new Map<string, ReturnType<typeof occupancy>>();
   let assignmentGate: Promise<void> | undefined;
   let onUpdate: ((u: MailUpdate) => void) | undefined;
-  const counts = { timelineRead: 0, orgRead: 0, assignmentRead: 0 };
+  const counts = { deliveryRead: 0, timelineRead: 0, orgRead: 0, assignmentRead: 0 };
 
   const commands: unknown[] = [];
   const win: Record<string, unknown> = {
@@ -114,7 +114,10 @@ async function mountRealDesk(initial: { timeline?: (role: RoleAddress, params: {
       command: async () => ({ commandId: 'c', status: 'applied', result: {} }),
     },
     rawdeskIntervention: {
-      query: async () => ({ ok: true, value: { messages: [], corrections: [], processed: [], position: position('d') } }),
+      query: async () => {
+        counts.deliveryRead++;
+        return { ok: true, value: { messages: [], corrections: [], processed: [], position: position('d') } };
+      },
       command: async () => ({ commandId: 'c', status: 'applied', result: {} }),
     },
     rawdeskOriginals: {
@@ -143,6 +146,10 @@ async function mountRealDesk(initial: { timeline?: (role: RoleAddress, params: {
     },
     rawdeskHarness: {
       query: async (req: { method: string }) => {
+        if (req.method === 'occupancy.capacity' && initial.capacity) return { ok: true, value: {
+          execution: { deviceId: worldAddr.deviceId, instanceId: worldAddr.instanceId },
+          queuedLaunchIds: await initial.capacity(),
+        } };
         if (req.method === 'agents.bindings') return { ok: true, value: { roles: [] } };
         return { ok: true, value: {} };
       },
@@ -577,4 +584,115 @@ it('does not show an empty prefetch while refreshing a newly assigned role', asy
   await flush();
   expect(h.counts.timelineRead - before).toBe(1);
   expect(chatView(h.desk.worldFor('leader')).rounds[0]?.id).toBe(round.roundId);
+});
+
+it('groups unplaced project peers only with matching link and folder, preserving explicit placement', async () => {
+  const { rolePlacements } = await import('../../src/ui/features/desk/placement.js');
+  const company = structuredClone(org);
+  const objects = company.structure!.objects;
+  const folder = { ...company.workspace!, relativePath: '验收' };
+  const leader = objects.find(o => o.subject.id === 'leader')!;
+  leader.values.defaultRoot = folder;
+  company.roles.push({ address: { ...leaderRole, roleId: 'data' }, displayName: '数据岗' });
+  objects.push({ ...leader, subject: { kind: 'role', id: 'data' }, values: { ...leader.values, displayName: '数据岗' } });
+  objects.push({ subject: { kind: 'node', id: 'lab' }, version: 1, archived: false, values: {
+    displayName: '专项验收', roots: { preferredRoot: folder, roots: [{ kind: 'folder', workspace: folder }] },
+  } });
+  const lab = objects.at(-1)!;
+  const groups = () => rolePlacements(company).roleGroupOf;
+  expect(groups().get('leader')).toBeUndefined();
+  lab.values.relations = [{ relationId: 'pair', kind: 'link', from: { kind: 'role', id: 'leader' },
+    to: { kind: 'role', id: 'data' }, responsibility: '验收' }];
+  expect([...groups().values()]).toEqual([undefined, 'lab', 'lab']);
+  objects.push({ ...lab, subject: { kind: 'node', id: 'other' } });
+  expect(groups().get('leader')).toBeUndefined();
+  leader.nodeId = 'lab';
+  expect(groups().get('leader')).toBe('lab');
+});
+
+
+it('matches local launch queue evidence to the current attempt without blocking chat', async () => {
+  const sample = Promise.withResolvers<string[]>();
+  const capacity = vi.fn(() => sample.promise);
+  const seat = occupancy('raw', 'starting');
+  const attempt = seat.attempt!;
+  attempt.binding.execution = { deviceId: worldAddr.deviceId, instanceId: worldAddr.instanceId };
+  attempt.tree = { treeId: 'tree', treeGeneration: 1, launchId: 'launch' };
+  const h = await mountRealDesk({ capacity, rounds: [{ round: attempt.binding.round,
+    state: 'starting', items: [], unavailable: [] }] });
+  const status = () => roundStatus(chatView(h.desk.worldFor('raw')).rounds.at(-1)!, []);
+  expect(capacity).not.toHaveBeenCalled();
+  h.setOccupancy('raw', seat);
+  h.push({ roundsChanged: true });
+  await flush();
+  expect(status()).toBe('启动中');
+  sample.resolve(['launch']);
+  await flush();
+  expect(status()).toBe('等待启动资源');
+  expect(capacity).toHaveBeenCalledTimes(1);
+  h.setRounds([{ round: attempt.binding.round, state: 'inRound', items: [], unavailable: [] }]);
+  h.setOccupancy('raw', { ...seat, attempt: { ...attempt, state: 'inRound' } });
+  h.push({ roundsChanged: true });
+  await flush();
+  expect(status()).toBe('思考中');
+  expect(h.desk.world.waitingLaunch).toBeUndefined();
+});
+
+it('retains a tagged conversation and reads pending status from the same snapshot without another query', async () => {
+  const history = sampleTimeline([]);
+  history.historyTag = 'snapshot-a';
+  history.entries.push({ kind: 'message', status: 'pending', deliveryState: 'queued', commitSequence: 1,
+    value: message('incoming', 'owner/raw', '测试消息', 'raw') });
+  const timeline = vi.fn((_role: RoleAddress, params: { ifTag?: string }) =>
+    params.ifTag === history.historyTag ? { ...history, unchanged: true, entries: [] } : history);
+  const h = await mountRealDesk({ timeline });
+  const view = () => h.desk.worldFor('raw');
+  const initial = view().chat.timeline.entries;
+  h.setOccupancy('raw', occupancy('raw', 'inRound'));
+  h.push({ roundsChanged: true });
+  await flush(50);
+  expect(timeline).toHaveBeenCalledWith(expect.anything(), { ifTag: 'snapshot-a' });
+  expect(view().chat.timeline.entries).toBe(initial);
+  expect(chatView(view()).queued[0]?.delivery).toBe('queued');
+  expect(h.counts.deliveryRead).toBe(0);
+  history.historyTag = 'snapshot-b';
+  history.entries = [];
+  h.push({ roundsChanged: true });
+  await flush(50);
+  expect(view().chat.timeline.entries).toEqual([]);
+});
+
+it('reorders retained timeline rows, removes absent ones and recovers from a stale reference', async () => {
+  const history = sampleTimeline([]);
+  const row = (id: string): Timeline['entries'][number] => ({ kind: 'message', commitSequence: 1,
+    value: message(id, 'owner/raw', id, 'raw') });
+  const first = row('first'), second = row('second'), third = row('third');
+  let stage = 0;
+  const h = await mountRealDesk({ timeline: (_role, params: { ifTag?: string }) => {
+    if (stage === 0) return { ...history, historyTag: 'a', entries: [first, second] };
+    if (stage === 1 && params.ifTag === 'a') return { ...history, historyTag: 'b', entries: [third], entryOrder: [-1, 0] };
+    if (stage === 1) return { ...history, historyTag: 'b', unchanged: true, entries: [] };
+    if (params.ifTag) return { ...history, historyTag: 'c', entries: [], entryOrder: [100] };
+    return { ...history, historyTag: 'c', entries: [third] };
+  } });
+  stage = 1;
+  h.push({ roundsChanged: true });
+  await flush(50);
+  expect(h.desk.worldFor('raw').chat.timeline.entries).toEqual([third, first]);
+  stage = 2;
+  h.push({ roundsChanged: true });
+  await flush(50);
+  expect(h.desk.worldFor('raw').chat.timeline.entries).toEqual([third]);
+});
+
+it('clears a completed draft even when durable history has not changed', async () => {
+  const ref = roundRef('raw', 1);
+  const history = sampleTimeline([{ round: ref, state: 'inRound', items: [], unavailable: [] }]);
+  const h = await mountRealDesk({ timeline: (_role, params) => params.ifTag
+    ? { ...history, entries: [], unchanged: true, historyTag: 'same' }
+    : { ...history, historyTag: 'same', speechDraft: { roundId: ref.roundId, sequence: 1, text: 'draft' } } });
+  expect(h.desk.worldFor('raw').chat.timeline.speechDraft?.text).toBe('draft');
+  h.push({ draftCleared: true });
+  await flush(50);
+  expect(h.desk.worldFor('raw').chat.timeline.speechDraft).toBeUndefined();
 });

@@ -170,9 +170,9 @@ function fixture(sourceRole = pm, otherRole = worker) {
       kind: 'driver.terminal', header: header('interrupt'), target: vendorTarget(round), sourceRef: 'stop', state: 'interrupted',
     }));
   }
-  function timeline(target = pm, trustedOwner = true, cursor?: string) {
+  function timeline(target = pm, trustedOwner = true, cursor?: string, ifTag?: string) {
     const snapshot = write(tx => readWorldView(db, tx, { request: { method: 'conversation.timeline', target,
-      protocolMajor: 1, commandId: 'timeline', params: cursor ? { cursor } : {} }, caller: owner, trustedOwner })) as TimelineSnapshot;
+      protocolMajor: 1, commandId: 'timeline', params: { ...(cursor && { cursor }), ...(ifTag && { ifTag }) } }, caller: owner, trustedOwner })) as TimelineSnapshot;
     const valid = getValidator('#/definitions/TimelineSnapshot');
     expect(valid(snapshot), JSON.stringify(valid.errors)).toBe(true);
     return snapshot;
@@ -212,12 +212,21 @@ it('places the test Leader delivery between RAW speech segments and releases one
   const engine = fixture(raw, leader);
   const round = engine.startPm();
   expect(() => engine.timeline(raw, false)).toThrow();
+  const tag = engine.timeline().historyTag!;
+  expect(tag).toBeTruthy();
+  expect(engine.timeline(raw, true, undefined, tag)).toMatchObject({ unchanged: true, historyTag: tag, entries: [] });
+  expect(() => engine.timeline(raw, false, undefined, tag)).toThrow();
+  expect(engine.timeline(leader, true, undefined, tag).unchanged).toBeUndefined();
   engine.speak(round, 'first', '正在核实');
+  expect(engine.timeline(raw, true, undefined, tag).historyTag).not.toBe(tag);
   expect(engine.card(round)).toMatchObject({ result: { questionState: 'held' } });
   const deliver = engine.askLeader(round);
   expect(engine.timeline().entries.map(entry => entry.kind)).toEqual(['message', 'round', 'speech', 'action', 'action']);
   expect(engine.timeline().entries.at(-1)).toMatchObject({ action: 'ask', value: { round, askStatus: 'pending' } });
   deliver();
+  expect(engine.timeline().entries.at(-1)).toMatchObject({
+    kind: 'message', status: 'pending', deliveryState: 'queued', value: { messageId: 'delivery' },
+  });
   engine.consumeIntervention(round, 'delivery');
   engine.speak(round, 'last', '已通过，可以上线');
   expect(engine.questions()).toMatchObject({ items: [] });
@@ -447,4 +456,22 @@ it('keeps an alternate owner wake and its consumption while routing the report t
     commandId: 'send/owner-return', messageIds: ['owner-return'] });
   f.open(back);
   expect(f.read(deliveryRef(workerReply, pm.roleId))).toBeUndefined();
+});
+
+it('reuses only matching authorized entries on a new watermark and falls back when the base is missed', () => {
+  const f = fixture();
+  const round = f.startPm();
+  f.speak(round, 'big', '长内容'.repeat(1024));
+  const first = f.timeline();
+  f.speak(round, 'more', '新的一条');
+  const delta = f.timeline(pm, true, undefined, first.historyTag);
+  expect(delta.historyTag).not.toBe(first.historyTag);
+  expect(delta.entryOrder).toContain(first.entries.findIndex(e => e.kind === 'speech'));
+  expect(delta.entries.filter(e => e.kind === 'speech')).toHaveLength(1);
+  let i = 0;
+  const rebuilt = delta.entryOrder!.map(j => j === -1 ? delta.entries[i++] : first.entries[j]);
+  expect(rebuilt).toEqual(f.timeline().entries);
+  const missed = f.timeline(pm, true, undefined, first.historyTag);
+  expect(missed.entryOrder).toBeUndefined();
+  expect(missed.entries).toEqual(rebuilt);
 });

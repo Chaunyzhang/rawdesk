@@ -30,8 +30,8 @@ const roundWindow = 20;
  * waitStart = 没进任何一轮、它也没在干活；unconfirmed = 没有送达的证据。指到那行字上有说明（数据层的 deliveryHint）。
  * 岗位没连上 Agent 时（AgentGate，这时它一定没在忙）waitStart、afterRound、unread 都写“等待连接”：哪一句都要连上才处理，原因在消息流中间那张卡上。
  */
-const deliveries = { inject: '待插入', afterRound: '排队中', unread: '未读', waitStart: '未开始', unconfirmed: '送达待核实', failed: '未发送' } as const;
-const waiting = new Set<AskView['delivery']>(['waitStart', 'afterRound', 'unread']);
+const deliveries = { pending: '待接收', queued: '排队中', inject: '待插入', afterRound: '排队中 · 下一轮', unread: '未读', waitStart: '未开始', unconfirmed: '送达待核实', failed: '未发送' } as const;
+const waiting = new Set<AskView['delivery']>(['waitStart', 'queued', 'afterRound', 'unread']);
 
 const ends = { terminated: '已中止', needsReconciliation: '待核对' } as const;
 
@@ -427,7 +427,7 @@ export function ChatPage({ sidebar, chat, detail, role, focus }: { sidebar: Side
                 {chat.queued.map((ask) => (
                   <Ask key={ask.id} ask={ask} fresh={!opened.ids.has(ask.id)} gated={!!gate} />
                 ))}
-                {/* 发出去了、正在为这批话开轮（数据层 starting）：不等轮出来，马上出“思考中”和三个点 */}
+                {/* 发出去了、正在为这批话开轮（数据层 starting）：不等轮出来，马上出“等待启动”和三个点 */}
                 {chat.starting && (
                   <div className={styles['agent']}>
                     <Thinking text={startingStatus} />

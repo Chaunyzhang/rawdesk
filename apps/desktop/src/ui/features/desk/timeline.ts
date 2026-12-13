@@ -36,6 +36,7 @@ const segment = (): RoundSegment => ({ asks: [], flow: [], reply: [], work: [] }
 
 /** 一次遍历决定屏幕顺序。跨轮交错时同一轮可以有多块，结束信息只挂在最后一块。 */
 export function timelineBlocks(timeline: Timeline, index: Map<string, RoundActivityView>, render: {
+  waitingAttemptId?: string;
   incoming(entry: TimelineMessage | TimelineBlindReply): AskView;
   work: Map<string, Map<string, WorkView>>;
   action(entry: TimelineAction): WorkView;
@@ -119,6 +120,7 @@ export function timelineBlocks(timeline: Timeline, index: Map<string, RoundActiv
     const round = last.get(attempt)!;
     round.changes = render.changes(all);
     round.live = all.state === 'starting' || all.state === 'inRound';
+    if (all.state === 'starting') round.startPhase = render.waitingAttemptId === attempt ? 'queued' : 'starting';
     if (all.state === 'terminated' || all.state === 'needsReconciliation') round.end = all.state;
     const d = timeline.speechDraft;
     if (round.live && d?.roundId === all.round.roundId && d.text) {

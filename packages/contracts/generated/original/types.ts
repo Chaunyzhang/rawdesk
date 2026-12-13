@@ -2,12 +2,29 @@
 
 export type TimelineParams = {
     cursor?: string;
+    /**
+     * Previously retained first-page tag. Opts into unchanged or entryOrder responses. Drafts
+     * are always read live.
+     */
+    ifTag?: string;
 }
 
 export type TimelineSnapshot = {
-    entries:      TimelineEntry[];
+    entries: TimelineEntry[];
+    /**
+     * Only with ifTag. Rebuild the entire first page in this order. A nonnegative index
+     * references that exact prior page, -1 consumes the next returned entry. All other prior
+     * entries are discarded.
+     */
+    entryOrder?:  number[];
+    historyTag?:  string;
     position:     SnapshotPosition;
     speechDraft?: SpeechDraft;
+    /**
+     * Reuse prior history and pagination. Empty entries carry no replacement. Apply the speech
+     * draft independently.
+     */
+    unchanged?: boolean;
 }
 
 /**
@@ -22,6 +39,7 @@ export type TimelineEntry = {
     state?:            State;
     terminalSourceId?: string;
     value?:            ValueClass;
+    deliveryState?:    DeliveryState;
     readMode?:         ReadMode;
     readRound?:        RoundRef;
     status?:           TimelineEntryStatus;
@@ -29,6 +47,8 @@ export type TimelineEntry = {
 }
 
 export type Action = "send" | "ask" | "dispatch" | "deliver" | "rework";
+
+export type DeliveryState = "queued" | "dispatching" | "vendorAccepted" | "consumed" | "nextRound" | "needsReconciliation";
 
 export type TimelineEntryKind = "round" | "speech" | "activity" | "message" | "action" | "card" | "blindReply";
 
@@ -367,6 +387,7 @@ export type RoundActivityItem = {
  */
 export type TimelineMessage = {
     commitSequence: number;
+    deliveryState?: DeliveryState;
     kind:           TimelineMessageKind;
     readMode?:      ReadMode;
     readRound?:     RoundRef;

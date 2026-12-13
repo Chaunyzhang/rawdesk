@@ -1,9 +1,9 @@
-import { mkdir, symlink } from 'node:fs/promises';
+import { mkdir, stat, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { ColdStarts, withAccountConfiguration } from '../../src/cold-start.js';
 import { HostPool } from '../../src/host-pool.js';
-import { deviceInventoryRoot, readInventory, reserveLaunch, saveEntry } from '../../src/inventory.js';
+import { deviceInventoryRoot, inventoryKey, readInventory, reserveLaunch, saveEntry } from '../../src/inventory.js';
 import { tree, usage, ownProcess, fixture, account, coldHolder, room, generousCapacity, hostRequest } from './allocation-fixture.js';
 
 const unitFixture = (run: Parameters<typeof fixture>[0]) => fixture(run, { testInProcessLock: true });
@@ -28,6 +28,11 @@ it('reserves one slot per launch, shares only compatible hosts and queues only n
     expect(two.tree).not.toEqual(one.tree); // One official vendor process per tree.
     expect((await other.reserve(request('remote', '1', b))).state).toBe('queued');
     expect((await first.reserve(request('three'))).state).toBe('queued');
+    const record = join(deviceInventoryRoot(a.instanceRoot, a.execution.instanceId), 'host-pool',
+      inventoryKey([a.execution.deviceId]), inventoryKey([a.execution.instanceId, 'three']) + '.json');
+    const before = await stat(record, { bigint: true });
+    expect((await first.reserve(request('three'))).state).toBe('queued');
+    expect((await stat(record, { bigint: true })).mtimeNs).toBe(before.mtimeNs);
     expect(await first.reserve(request('one'))).toEqual(one);
     await expect(first.reserve(request('one', '2'))).rejects.toThrow('allocation differs');
 

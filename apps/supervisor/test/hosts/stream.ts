@@ -92,7 +92,15 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
           expect(receipts.get(id)!.has('consumed') || mailStates.get(id)?.has('processed'),
             id + ' ' + JSON.stringify([...receipts.get(id)!]) + ' ' + JSON.stringify([...mailStates.get(id) ?? []])).toBe(true);
           const finished = await query('conversation.readRounds', { attemptId: change.attemptId });
-          expect(finished.rounds[0].items).toContainEqual(expect.objectContaining({ body: '收到。', activity: { kind: 'speech', speechSource: 'reply' } }));
+          // The terminal reply links to the last spoken segment. Verify the
+          // published reply and its original instead of expecting a second copy.
+          const spoken = finished.rounds[0].items.filter((item: { activity: { kind: string } }) => item.activity.kind === 'speech');
+          expect(spoken).toMatchObject([{ body: '收到。', activity: { speechSource: 'action' } }]);
+          expect((await read()).entries).toContainEqual(expect.objectContaining({
+            kind: 'roundReply', value: expect.objectContaining({ body: '收到。', sourceId: spoken[0].sourceId }),
+          }));
+          const timeline = await query('conversation.timeline', {});
+          expect(timeline.entries.filter((e: { kind: string }) => e.kind === 'speech')).toHaveLength(i + 1);
           const deliveryStatus = await query('conversation.deliveryStatus', { commandId: sendReq.commandId }) as DeliveryStatus;
           expect(deliveryStatus.messages).toEqual([]);
           expect(deliveryStatus.processed).toContainEqual(expect.objectContaining({ messageId: id, conversationId }));

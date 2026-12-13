@@ -12,7 +12,7 @@ import type { InstanceAddress, TreeChallenge, TreeIdentityReport } from '@rawdes
 import { recordObservedModels } from './agent-inventory.js';
 import type { ColdMilestone } from './cold-start.js';
 import { holderCapacity } from './host-capacity.js';
-import { HostPool, type Resources } from './host-pool.js';
+import { HostPool, type ReservationBlock, type Resources } from './host-pool.js';
 import type { HostPeer, OpenRound } from './host-session.js';
 import type { startTree } from './start-tree.js';
 import { fault, note } from '@rawdesk/diagnostics/log';
@@ -72,6 +72,33 @@ function sharedProcess(versionRoot: string, hostLaunchId: string, instanceId: st
   return { child, registered, bind(id: string) { const peer = new TreePeer(id); sessions.set(id, peer); return peer; } };
 }
 
+// A local allocation transition can free a slot immediately. Other holders and
+// external programs are observed by the bounded timer, even if no event arrives.
+export class CapacityWaiters {
+  private readonly pending = new Set<() => void>();
+  private revision = 0;
+
+  get version() { return this.revision; }
+
+  changed() {
+    this.revision++;
+    for (const ready of this.pending) ready();
+  }
+
+  wait(version: number, retry: number) {
+    if (this.revision !== version) return Promise.resolve();
+    return new Promise<void>(resolve => {
+      const ready = () => {
+        this.pending.delete(ready);
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(ready, Math.min(1000, 100 * 2 ** Math.min(retry, 4)));
+      this.pending.add(ready);
+    });
+  }
+}
+
 export function vendorHosts(instanceRoot: string, local: InstanceAddress, recordHost?: RecordHost) {
   const holders = new Map<string, Promise<{ pool: HostPool; capacity: ReturnType<typeof holderCapacity> }>>();
   const children = new Map<string, ReturnType<typeof sharedProcess>>();
@@ -103,12 +130,13 @@ export function vendorHosts(instanceRoot: string, local: InstanceAddress, record
     return shared;
   }
   const queued = new Set<string>();
+  const waiters = new CapacityWaiters();
   async function capacityStatus(directory: string) {
     const { pool, capacity } = await capacityFor(directory);
-    const reservations = await pool.liveReservations();
+    const [reservations, availableBytes] = await Promise.all([pool.liveReservations(), capacity.availableBytes()]);
     const sizes = reservations.flatMap(entry => entry.state === 'reserved'
       ? [entry.idleTree?.bytes, entry.openRound?.bytes] : [entry.openRound?.bytes]);
-    return { availableBytes: capacity.availableBytes(), queuedLaunchIds: [...queued],
+    return { availableBytes, queuedLaunchIds: [...queued],
       ...(sizes.every(size => size !== undefined) && { reservedBytes: sizes.reduce((sum, size) => sum + size, 0) }) };
   }
   async function allocate(config: VendorConfig, versionRoot: string, open: Pick<OpenRound, 'tree' | 'permit'>, challenge: TreeChallenge, cancelled: () => boolean) {
@@ -127,25 +155,44 @@ export function vendorHosts(instanceRoot: string, local: InstanceAddress, record
         ...(config.permissionMode && { permissionMode: config.permissionMode }) }) };
     async function reserve(resume: boolean, stopped: () => boolean) {
       const launchId = open.tree.launchId;
+      let reason: keyof Resources | undefined;
+      let retries = 0;
+      const start = performance.now();
+      const onBlocked = ({ resource, available, reserved, required }: ReservationBlock) => {
+        if (reason === resource) return;
+        reason = resource;
+        note({ kind: 'process', segment: 'host-capacity-wait', callId: launchId, result: resource,
+          readings: { available, reserved, required, resume: Number(resume) } });
+      };
       try {
-        let entry = await pool.reserve(request, resume);
-        while (entry.state === 'queued' && !stopped()) {
+        for (;;) {
+          const version = waiters.version;
+          const entry = await pool.reserve(request, resume, onBlocked);
+          if (entry.state !== 'queued' || stopped()) {
+            note({ kind: 'process', segment: 'host-capacity-result', callId: launchId, result: entry.state,
+              durationMs: performance.now() - start, readings: { retries, resume: Number(resume) } });
+            return entry;
+          }
           queued.add(launchId);
-          await delay(100);
-          if (!stopped()) entry = await pool.reserve(request, resume);
+          await waiters.wait(version, retries++);
+          if (stopped()) return entry;
         }
-        return entry;
       } finally { queued.delete(launchId); }
     }
     const allocation = await reserve(false, cancelled);
-    if (cancelled()) { await pool.release(open.tree); throw Error('Vendor allocation closed'); }
+    async function release() {
+      const released = await pool.release(open.tree);
+      waiters.changed();
+      return released;
+    }
+    if (cancelled()) { await release(); throw Error('Vendor allocation closed'); }
     if (!allocation.hostLaunchId || allocation.state === 'released') throw Error('Vendor allocation closed');
     let id = allocation.hostLaunchId;
     const existing = children.get(id);
     const shared = existing?.child.connected ? existing : startShared(versionRoot, id, pool);
     const peer = new SharedTreePeer(shared.bind(open.tree.launchId));
     peer.once('exit', () => transfers.delete(open.tree.launchId));
-    try { await shared.registered; } catch (error) { await pool.release(open.tree); throw error; }
+    try { await shared.registered; } catch (error) { await release(); throw error; }
     let identity: TreeIdentityReport | undefined, idle: Resources | undefined;
     const proof = { binding: { request: challenge, expectedRound: open.permit.binding.round, proxyHeader: challenge.header } };
     let moving: Promise<void> | undefined;
@@ -218,15 +265,20 @@ export function vendorHosts(instanceRoot: string, local: InstanceAddress, record
         driverVersion: config.driverVersion }, observed),
       async milestone(step: ColdMilestone) { if (capabilities.coldStartSerialization) await pool.cold.advance(open.tree.launchId, step, proof); },
       async sample(phase: 'idle' | 'hot' | 'finished', version?: string) {
-        if (phase === 'finished') { await pool.observe(open.tree.launchId, 'idle', proof); return; }
+        if (phase === 'finished') {
+          await pool.observe(open.tree.launchId, 'idle', proof);
+          waiters.changed();
+          return;
+        }
         if (!identity) throw Error('Missing verified tree for resource sample');
         const sample = await capacity.usage(identity).catch(error => { fault(error, { segment: 'vendor-tree-sample', category: 'vendor' }); return undefined; });
         if (phase === 'idle') idle = sample;
         else if (sample && version && idle) await capacity.record(request, version, idle, sample)
           .catch(error => fault(error, { segment: 'vendor-sample-persistence', category: 'disk' }));
         await pool.observe(open.tree.launchId, phase === 'idle' ? 'openingRound' : 'hot', proof);
+        waiters.changed();
       },
-      release: () => pool.release(open.tree),
+      release,
     };
   }
   function detach() {

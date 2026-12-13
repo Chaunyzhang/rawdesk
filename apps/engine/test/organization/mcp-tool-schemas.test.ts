@@ -486,3 +486,19 @@ it('preserves all public peer-world branches and passes tool descriptions throug
     h.db.close();
   }
 });
+
+it('creates a world-executed role inside a standalone project through MCP', async () => {
+  const h = createMcpHarness();
+  try {
+    const params = { executionScope: { scope: 'world', worldId: h.world.worldId } };
+    const create = (input: Record<string, unknown>) => h.callTool('organization_create', {
+      target: h.world, expectedVersion: 0, params: { ...params, ...input },
+    });
+    const node = await create({ kind: 'node', id: 'project', displayName: '专项验收', carriesBudget: false, carriesCredentials: false });
+    expect(node.payload).toMatchObject({ status: 'applied' });
+    const role = await create({ kind: 'role', id: 'data', displayName: '数据岗', nodeId: 'project' });
+    expect(role.payload).toMatchObject({ status: 'applied' });
+    const row = h.db.prepare("SELECT value_json FROM current_rows WHERE domain='organization.role' AND id='data'").get();
+    expect(JSON.parse(String(row?.value_json))).toMatchObject({ scope: 'world', organization: { nodeId: 'project' } });
+  } finally { h.db.close(); }
+});

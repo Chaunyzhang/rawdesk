@@ -1,7 +1,7 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
-import { expect, it, onTestFinished } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import type { RoleMcpServer } from '@rawdesk/contracts/harness';
 import type { ToolServer } from '@rawdesk/contracts/organization';
 import { withLoopback, findCommand, mcpLauncher, mcpReport, roleMcpPlan } from '../../src/role-mcp.js';
@@ -221,4 +221,22 @@ it('retains both sets of proxy exceptions for the child process', () => {
   const env = { NO_PROXY: 'a,localhost', no_proxy: 'b', HTTPS_PROXY: 'proxy' };
   expect(withLoopback(env)).toEqual({ HTTPS_PROXY: 'proxy', NO_PROXY: 'a,localhost,b,127.0.0.1,::1', no_proxy: 'a,localhost,b,127.0.0.1,::1' });
   expect(env.NO_PROXY).toBe('a,localhost');
+});
+
+it('bounds a stalled Codex MCP listing, ignores its late answer and accepts the next live status', async () => {
+  const { adapter, outgoing, receive, written, faults } = await openCodex(chosen);
+  vi.useFakeTimers();
+  try {
+    const offset = outgoing.length;
+    const stalled = adapter.mcpStatus();
+    const first = await written(offset);
+    await vi.advanceTimersByTimeAsync(1501);
+    expect((await stalled).map(item => item.state)).toEqual(['unknown', 'unknown']);
+    expect(faults).toContain('statusUnavailable');
+    const current = adapter.mcpStatus();
+    const latest = await written(offset + 1);
+    receive({ id: first.id, result: { data: [{ name: 'notes', runtimeStatus: 'failed' }] } });
+    receive({ id: latest.id, result: { data: [{ name: 'notes', runtimeStatus: 'connected' }] } });
+    expect((await current)[0]?.state).toBe('connected');
+  } finally { vi.useRealTimers(); }
 });

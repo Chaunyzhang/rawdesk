@@ -339,6 +339,10 @@ export function takeHarnessMail(db: DatabaseSync, tx: WriteTransaction, round: R
   if (!intent || !session || !currentRoundLink(tx, round.attemptId, link) ||
       !isDeepStrictEqual(session.tree, intent.tree) || !isDeepStrictEqual(link.peer, intent.execution) ||
       link.local.deviceId !== tx.world.deviceId || link.local.instanceId !== tx.world.instanceId) return;
+  // Codex reports the session before turn/start supplies expectedTurnId. Taking
+  // the letters now would freeze an unusable target and defer them to another round.
+  if (mode === 'inRound' && intent.launchProfile?.account?.registration.driverId === 'codex' &&
+      !tx.readRow(vendorRef(round.attemptId))?.value.vendorRoundId) return;
   const batch = takeInterventionMail(db, tx, round, mode);
   if (!batch) return;
   const stored = tx.readRow(batchRef(batch.promptId))!.value as Batch;

@@ -151,7 +151,7 @@ function decodeCursor(
   }
 }
 
-function readWorldHeader(db: DatabaseSync, fallback: WorldAddress): {
+export function readWorldHeader(db: DatabaseSync, fallback: WorldAddress): {
   watermark: number;
   world: WorldAddress;
   connectionGeneration: number;

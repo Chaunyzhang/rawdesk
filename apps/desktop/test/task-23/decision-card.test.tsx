@@ -214,7 +214,7 @@ it('leaves signing to the main process: the renderer sends an unsigned change an
 
   // The renderer bridge can prepare and confirm, nothing else touches the owner key.
   const api = createOwnerApi({ invoke: async () => undefined });
-  expect(Object.keys(api)).toEqual(['inboxList', 'systemMessages', 'inboxRead', 'budget', 'grants', 'prepare', 'confirm']);
+  expect(Object.keys(api)).toEqual(['inboxList', 'systemMessages', 'inboxRead', 'budget', 'usageHistory', 'grants', 'prepare', 'confirm']);
 
   const { control, sent, signed } = fakeControl();
   const shown = control.prepare(change);

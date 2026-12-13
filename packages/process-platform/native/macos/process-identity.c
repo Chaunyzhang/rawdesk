@@ -1,5 +1,6 @@
 #include <inttypes.h>
 #include <libproc.h>
+#include <mach/mach.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -7,6 +8,33 @@
 #include <sys/sysctl.h>
 #include <sys/un.h>
 #include <unistd.h>
+
+static int kernel_int(const char *name, int *value) {
+    size_t size = sizeof(*value);
+    return sysctlbyname(name, value, &size, NULL, 0) == 0 && size == sizeof(*value);
+}
+
+// Collect kernel limits and the memory-pressure sample in one short-lived helper.
+// free_count already includes speculative pages. Never count them twice.
+static int capacity_sample(int processes) {
+    int maxproc, maxfiles, files;
+    if (!kernel_int("kern.maxproc", &maxproc) || !kernel_int("kern.maxfiles", &maxfiles) ||
+        !kernel_int("kern.num_files", &files)) return EXIT_FAILURE;
+    printf("{\"maxProc\":%d,\"processes\":%d,\"maxFiles\":%d,\"files\":%d",
+           maxproc, processes, maxfiles, files);
+    vm_statistics64_data_t vm = {0};
+    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+    int pressure;
+    if (kernel_int("kern.memorystatus_vm_pressure_level", &pressure) &&
+        host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&vm, &count) == KERN_SUCCESS &&
+        count >= HOST_VM_INFO64_REV1_COUNT) {
+        printf(",\"pressure\":%d,\"free\":%u,\"inactive\":%u,\"fileBacked\":%u,"
+               "\"speculative\":%u,\"pageSize\":%u", pressure, vm.free_count, vm.inactive_count,
+               vm.external_page_count, vm.speculative_count, (unsigned)vm_page_size);
+    }
+    puts("}");
+    return EXIT_SUCCESS;
+}
 
 int main(int argc, char **argv) {
     if (argc == 2 && strcmp(argv[1], "--peer-pid") == 0) {
@@ -43,6 +71,10 @@ int main(int argc, char **argv) {
         capacity *= 2;
     }
 
+    if (argc == 2 && strcmp(argv[1], "--capacity") == 0) {
+        free(pids);
+        return capacity_sample(count);
+    }
     if (argc == 2 && strcmp(argv[1], "--count") == 0) {
         printf("%d\n", count);
         free(pids);

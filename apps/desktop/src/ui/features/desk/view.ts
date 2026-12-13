@@ -854,13 +854,15 @@ export interface AskView {
   side: 'owner' | 'agent';
   /**
    * 话下面那行小字（老板 2026-12-06 定，用标准产品用语）：
+   * pending 忙碌时收到新来信，时间线已确认尚未接收，投递详情未返回。
+   * queued 已入队，尚未决定插入本轮还是留待下一轮。
    * inject 进行中这一轮里后插的话还没插进去（待插入）；afterRound 岗位正忙着别的轮，这轮做完再看（排队中）；
    * unread 引擎说等它下次开工再给它（nextRound）、它现在又没在忙（未读）：多半是群里没 @ 它的话，按规矩不叫醒它（引擎 requestsWake），
    * 它下次因为别的事开工时一起读到（老板 2026-12-08：RAW 发的群公告下面写“排队中”，“明明都已经发过来了”）；
    * waitStart 还没进任何一轮、岗位没在忙（未开始）；unconfirmed 没确认送到（送达待核实）；failed 发送回执报错、引擎没收到（未发送，旁边“重试”）。
    * 开轮那句话、已经送到的、刚发出去还在等回执的都不写。
    */
-  delivery?: 'inject' | 'afterRound' | 'unread' | 'waitStart' | 'unconfirmed' | 'failed';
+  delivery?: 'pending' | 'queued' | 'inject' | 'afterRound' | 'unread' | 'waitStart' | 'unconfirmed' | 'failed';
   /** 发送失败原因（如插件约束拒绝时携带的插件提示） */
   failReason?: string;
   /** 这句话带的图片和文件：发出去的是引擎里的附件；刚发、还没进引擎数据的用托盘里的本地预览 */
@@ -887,7 +889,9 @@ const pendingFile = (f: PendingFile): AskFile =>
 
 /** 指到那行小字上时的说明（两个版本同一套）：“排队中”“未读”这两个最容易看不懂（老板 2026-12-08：“我不太理解是什么意思”） */
 export const deliveryHint: Partial<Record<NonNullable<AskView['delivery']>, string>> = {
-  afterRound: '它正忙着上一轮，做完就会读到',
+  pending: '消息已到达工作台，尚未确认岗位接收',
+  queued: '消息已入队，岗位还没读到',
+  afterRound: '这条消息将在下一轮处理',
   unread: '它还没读到：这句话不会叫醒它，下次开工时一起读到',
 };
 
@@ -937,6 +941,7 @@ export interface RoundView {
   /** 这一轮改过的文件，按第一次改的先后（见 FileChangeView）；轮结束后画在最后 */
   changes: FileChangeView[];
   live: boolean;
+  startPhase?: 'queued' | 'starting';
   /** 这轮说的话：一条 speech（回复）一项，按发生先后 */
   reply: ReplyView[];
   /**
@@ -993,7 +998,7 @@ export interface ChatView {
   paged?: boolean;
   /** 已发出、还没进任何一轮的话 */
   queued: AskView[];
-  /** queued 里有开轮那批话：岗位正在为它们开轮（attempt starting）、轮还没出来，或者岗位空闲时老板刚发出去、还在等回执。页面在它们下面出“思考中” */
+  /** queued 里有开轮那批话：岗位正在为它们开轮（attempt starting）、轮还没出来，或者岗位空闲时老板刚发出去、还在等回执。页面在它们下面出“等待启动” */
   starting: boolean;
   /** 输入框里正在纠正的那件事 */
   correcting?: string;
@@ -1082,7 +1087,7 @@ const doingWords: Record<WorkKind, string> = {
 };
 
 /** 还没开轮、正在为刚发的话开轮（ChatView.starting）时三个点前面写的字 */
-export const startingStatus = '思考中';
+export const startingStatus = '等待启动';
 
 /**
  * 这一轮现在在干什么：三个点前面那几个字（老板 2026-12-10：“三个点加载时期没显示状态，比如思考，命令等”）。
@@ -1092,6 +1097,7 @@ export const startingStatus = '思考中';
  */
 export function roundStatus(round: RoundView, asks: readonly CardView[]): string | undefined {
   if (!round.live || round.draft !== undefined) return undefined;
+  if (round.startPhase) return round.startPhase === 'queued' ? '等待启动资源' : '启动中';
   if (asks.some((c) => c.status === 'open' && c.kind === permissionAsk)) return '等你批准';
   const flow = round.segments.findLast((p) => p.flow.length > 0)?.flow;
   const tail = flow?.at(-1);
@@ -1227,6 +1233,10 @@ export function analyzeSubagents(all: RoundActivityView): SubagentAnalysis {
     }
   }
 
+  // 普通工具结果可能有几 MB。没有子代理时无需为关联任务解析它们。
+  if (!calls.size && !all.items.some(i => i.activity.kind === 'subagent' && !i.activity.toolName)) {
+    return { echo: () => false, taskToCall: new Map(), failedByCall: new Set() };
+  }
   const taskToCall = new Map<string, string>();
   const callToTasks = new Map<string, Set<string>>();
   const bind = (taskId: string, callId: string) => {
@@ -1585,13 +1595,17 @@ export function chatView(w: World): ChatView {
     }
     work.set(attempt, steps);
   }
-  const attempt = w.occupancy.get(c.roleId)?.attempt?.state;
+  const current = w.occupancy.get(c.roleId)?.attempt;
+  const attempt = current?.state;
+  const wait = w.waitingLaunch;
   const busy = attempt === 'starting' || attempt === 'inRound';
   const status = agentStatus(w.occupancy.get(c.roleId));
   const source = w.agents?.get(c.roleId);
   const ready = status !== 'paused' && status !== 'blocked' && status !== 'attention' && source !== 'missing' && source !== 'unavailable' && !w.manage?.dispatch.get(c.roleId)?.paused;
   const { rounds, queued, messages } = timelineBlocks(c.timeline, index, {
     work, cards, changes: changesOf,
+    ...(wait && current?.state === 'starting' && current.tree?.launchId === wait.launchId &&
+      current.binding.round.attemptId === wait.attemptId && { waitingAttemptId: wait.attemptId }),
     fallbackAttempt(id) {
       const i = items.get(id)!;
       const ref = w.approvals.get(id)?.round ?? i.permissionRequest?.round ?? i.round ??
@@ -1614,10 +1628,12 @@ export function chatView(w: World): ChatView {
       const base = { text: e.value.body, from, side: owner ? 'owner' as const : 'agent' as const };
       if (e.kind === 'blindReply') return { ...base, id: 'blind:' + e.value.replyId };
       const m = e.value;
-      const state = c.deliveryStates?.get(m.messageId);
+      const state = e.deliveryState ?? c.deliveryStates?.get(m.messageId);
       let delivery: AskView['delivery'];
       if (!e.readRound && (e.status === 'pending' || e.status === 'received')) {
         if (state === 'needsReconciliation') delivery = 'unconfirmed';
+        else if (state === undefined && e.status === 'pending' && busy) delivery = 'pending';
+        else if (state === 'queued' && busy) delivery = 'queued';
         else if (state === 'nextRound') delivery = busy ? 'afterRound' : 'unread';
         else if (state === 'dispatching' && busy) delivery = 'inject';
         else if (!busy && !ready) delivery = 'waitStart';

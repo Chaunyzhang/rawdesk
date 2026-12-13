@@ -9,6 +9,7 @@ import type { AuthenticatedCaller, WriteTransaction } from '@rawdesk/command-run
 import type { WorkRequest } from '@rawdesk/command-runtime/work-ports';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { originalId } from '@rawdesk/memory/originals';
+import { roundActivitySourcesSql, type createSourceAccess } from '@rawdesk/sqlite-store/source-visibility';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
 import { originalOwnership } from '../memory/consume-final.js';
 import { messageSource } from './message-source.js';
@@ -149,7 +150,7 @@ function toolFact(body: string): { kind?: string; subtype?: string; toolCallId?:
 }
 
 function detail(source: Source): ActivityDetail {
-  if (source.activity) return source.activity;
+  if (source.activity) return { ...source.activity };
   if (source.kind === 'correction') return { kind: 'intervention' };
   if (source.kind === 'approval' || source.kind === 'rejection') return { kind: 'approval' };
   if ((source.kind === 'message' && source.author?.kind === 'role' && source.author.subjectId === source.round.role.roleId) ||
@@ -360,13 +361,7 @@ const lazyRoundStmt = (db: DatabaseSync, sql: string) => {
   return () => (compiled ??= db.prepare(sql));
 };
 const sourceDomains = "('execution.finalEvidence','execution.mailSource','memory.original','execution.toolProgress')";
-
-export function roundActivitySourcesSql(bySourceId = false) {
-  return `SELECT s.id,s.value_json,s.commit_sequence,s.domain FROM json_each(?) a CROSS JOIN current_rows s
-    WHERE s.domain IN ${sourceDomains} AND s.value_json ->> '$.round.attemptId'=a.value
-    ${bySourceId ? "AND (s.value_json ->> '$.sourceId'=? OR (s.domain='execution.toolProgress' AND s.id=?))" : ''}
-    ORDER BY s.commit_sequence,s.domain='memory.original',s.id`;
-}
+export { roundActivitySourcesSql };
 
 export const roundInterventionEventsSql = `SELECT value_json ->> '$.body' AS body FROM current_rows
   WHERE domain IN ${sourceDomains} AND value_json ->> '$.round.attemptId'=?
@@ -438,7 +433,8 @@ export function canReadRound(db: DatabaseSync, caller: AuthenticatedCaller, targ
 // Called inside the world's read transaction. Source commits give the order.
 // A late original or child report changes its original round at the new watermark.
 export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conversation.readRounds'>, caller: AuthenticatedCaller,
-  visible: (source: Pick<Source, 'holder' | 'sourceId'> & Partial<Source>) => boolean = () => true): RoundActivitySnapshot {
+  visible: (source: Pick<Source, 'holder' | 'sourceId'> & Partial<Source>) => boolean = () => true,
+  roundSources?: ReturnType<typeof createSourceAccess>['roundSources']): RoundActivitySnapshot {
   const { target, params } = request;
   if (!canReadRound(db, caller, target)) throw localFailure('ACCESS_DENIED', request.commandId);
   const stmts = roundActivityStmts(db);
@@ -501,7 +497,7 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
   if (!rounds.size) return { position, rounds: [] };
   const rows = params.sourceId
     ? stmts.sourcesById().iterate(JSON.stringify([...rounds.keys()]), params.sourceId, params.sourceId)
-    : stmts.sourcesAll().iterate(JSON.stringify([...rounds.keys()]));
+    : roundSources?.([...rounds.keys()]) ?? stmts.sourcesAll().iterate(JSON.stringify([...rounds.keys()]));
   const readRowStmt = stmts.readRow();
   const attemptBatchStmt = stmts.attemptBatch();
   const interventionEventsStmt = stmts.interventionEvents();
@@ -604,7 +600,7 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
       group.sequence = Math.max(group.sequence, Number(r.commit_sequence));
       continue;
     }
-    const source = JSON.parse(String(r.value_json)) as Source;
+    const source = (r.parsed ?? JSON.parse(String(r.value_json))) as Source;
     if (!visible(source)) continue;
     if (source.kind === 'correction' && !isDeliveredCorrection(source.round.attemptId, source.sourceId)) continue;
     const group = rounds.get(source.round.attemptId);

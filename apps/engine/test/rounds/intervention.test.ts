@@ -12,7 +12,7 @@ import { InvalidDriverReport } from '../../src/execution/ingest.js';
 import { interventionAssembly, interventionMailHandler, interruptHandler, interruptUnconfirmed, mailNotSent, mailUnconfirmed, recordMailSend,
   takeHarnessInterrupt, takeHarnessMail } from '../../src/execution/intervene.js';
 import { takePermissionReply } from '../../src/execution/provider-requests.js';
-import { inputRef, deliveryRef, put } from '../../src/execution/wake.js';
+import { inputRef, deliveryRef, intentRef, put } from '../../src/execution/wake.js';
 import { mailHandlers } from '../../src/server.js';
 import { ceo, world, editor, host, owner, repo } from '../support/world.js';
 import { header, link, running, scope } from '../support/role-commands.js';
@@ -243,4 +243,27 @@ it('retains separate child requests when their source, child and event coincide'
     expect(f.row('execution.providerRequest', JSON.stringify([f.round.attemptId, requestId]))?.child).toEqual(child);
   }
   expect(f.db.prepare("SELECT id FROM current_rows WHERE domain='execution.finalEvidence' AND value_json ->> '$.originalRef'='raw/child'").all()).toHaveLength(2);
+});
+
+
+it('keeps Codex mail queued until turn/start supplies the target, then takes the batch exactly once', () => {
+  const f = running();
+  const ref = intentRef(f.round.attemptId);
+  f.write(tx => put(tx, ref, { ...tx.readRow(ref)!.value,
+    launchProfile: { account: { registration: { driverId: 'codex' } } } }));
+  for (const id of ['side', 'msg1', 'msg2']) f.post(scope, id, repo, editor);
+  const take = () => f.write(tx => takeHarnessMail(f.db, tx, f.round, link, 'inRound'));
+  expect(take()).toBeUndefined();
+  const receiptId = JSON.stringify(['msg1', editor.roleId]);
+  expect(f.row('conversations.roundDelivery', receiptId)).toMatchObject({ state: 'queued' });
+  const target = { ...f.target, vendorRoundId: 'turn-1' };
+  const vendorRequestId = f.row('execution.openInput', f.round.attemptId)?.vendorRequestId;
+  if (typeof vendorRequestId !== 'string') throw new Error('Missing initial request');
+  f.report({ kind: 'driver.accepted', target, header: header('turn-open'),
+    vendorRequestId, messageIds: ['start'], evidenceRef: 'vendor/open' });
+  const batch = take();
+  expect(batch?.target).toEqual(target);
+  expect(batch?.intent.kind === 'intervene' && batch.intent.inputs.map(i => i.messageId)).toEqual(['side', 'msg1', 'msg2']);
+  expect(take()).toBeUndefined();
+  expect(f.row('conversations.roundDelivery', receiptId)).toMatchObject({ state: 'dispatching' });
 });

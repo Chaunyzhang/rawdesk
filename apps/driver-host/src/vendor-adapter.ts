@@ -295,12 +295,27 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
       if (!codex) return [];
       const listed: Fields[] = [];
       try {
+        // One deadline for all pages. Forget expired IDs so a late health
+        // response cannot resolve a future request or pin a session forever.
+        const deadline = performance.now() + 1500;
+        const cursors = new Set<string>();
         let cursor: unknown;
         do {
-          const { result } = await io.request('mcpServerStatus/list', { threadId: codex.threadId, ...(typeof cursor === 'string' && { cursor }) });
-          if (Array.isArray(result.data)) listed.push(...result.data.map(fields));
-          cursor = result.nextCursor;
-        } while (typeof cursor === 'string');
+          const remaining = deadline - performance.now();
+          if (remaining <= 0) break;
+          const id = randomUUID();
+          const resultPromise = io.request('mcpServerStatus/list', {
+            threadId: codex.threadId, ...(typeof cursor === 'string' && { cursor }),
+          }, id);
+          const timer = setTimeout(() => pending.get(id)?.reject(Error('MCP status timed out')), remaining).unref();
+          try {
+            const { result } = await resultPromise;
+            if (Array.isArray(result.data)) listed.push(...result.data.map(fields));
+            cursor = result.nextCursor;
+            if (typeof cursor !== 'string' || !cursor || cursors.has(cursor)) break;
+            cursors.add(cursor);
+          } finally { clearTimeout(timer); pending.delete(id); }
+        } while (true);
       } catch { /* The vendor gave no state: each server reads unknown. */ }
       // Internal MCP is separate from the role's configurable servers. Never log vendor error text.
       const own = listed.find(entry => entry.name === 'rawdesk');

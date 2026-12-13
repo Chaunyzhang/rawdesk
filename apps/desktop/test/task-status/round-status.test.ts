@@ -26,7 +26,8 @@ const read = (path: string, id: string) => at('toolCall', JSON.stringify({ file_
 
 it('says 思考中 while the round is open and the model has not done anything yet', () => {
   expect(statusOf(withRound([]))).toBe('思考中');
-  expect(startingStatus).toBe('思考中');
+  expect(startingStatus).toBe('等待启动');
+  expect(statusOf(withRound([], 'starting'))).toBe('启动中');
 });
 
 it('says what the model is doing while its latest step has no result yet', () => {

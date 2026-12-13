@@ -16,8 +16,11 @@ const seated = (permissionMode?: string): World => ({
 });
 
 it('offers the mode button only when the engine reports the Agent\'s modes', () => {
-  expect(chatView({ ...base, permissionModes: new Map() }).permission).toBeUndefined();
-  expect(chatView({ ...seated(), permissionModes: new Map() }).permission).toBeUndefined();
+  expect(chatView({ ...base, seats: new Map(), permissionModes: new Map() }).permission).toBeUndefined();
+  expect(chatView({ ...seated(), permissionModes: new Map() }).permission)
+    .toEqual({ modes: [], current: '', pendingLabel: '默认权限' });
+  expect(chatView({ ...seated('plan'), permissionModes: new Map() }).permission)
+    .toMatchObject({ modes: [], current: 'plan', pendingLabel: expect.any(String) });
   expect(chatView(seated()).permission).toEqual({ modes, current: '' });
   expect(chatView(seated('plan')).permission).toEqual({ modes, current: 'plan' });
 });

@@ -56,3 +56,24 @@ it('leaves out rounds that left nothing behind, so the conversation does not ope
     entries: [...sampleTimeline([empty(1), empty(2)]).entries, ...base.chat.timeline.entries.slice(0, -1), ...sampleTimeline([empty(3)]).entries, ...base.chat.timeline.entries.slice(-1)] } } };
   expect(chatView(crashed).rounds.map((r) => r.id)).toEqual(before);
 });
+
+it('shows queue status during startup before the engine chooses insertion or the next round', () => {
+  const w = fromGroup(true);
+  w.occupancy.set(roleId, occupancy(roleId, 'starting'));
+  for (const [state, label] of [
+    ['queued', 'queued'], ['dispatching', 'inject'], ['nextRound', 'afterRound'], ['vendorAccepted', undefined],
+  ] as const) {
+    w.chat.deliveryStates!.set('g-1', state);
+    expect(chatView(w).queued[0]?.delivery).toBe(label);
+  }
+});
+
+it('does not leave an incoming pending bubble blank while fine-grained delivery is still loading', () => {
+  const w = fromGroup(true);
+  w.chat.deliveryStates!.clear();
+  expect(chatView(w).queued[0]?.delivery).toBe('pending');
+  w.chat.deliveryStates!.set('g-1', 'queued');
+  expect(chatView(w).queued[0]?.delivery).toBe('queued');
+  w.chat.deliveryStates!.set('g-1', 'needsReconciliation');
+  expect(chatView(w).queued[0]?.delivery).toBe('unconfirmed');
+});

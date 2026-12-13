@@ -64,15 +64,24 @@ export type HostAllocation = {
 const resources = ['bytes', 'threads', 'processes', 'fileDescriptors'] as const;
 const active = (entry: HostAllocation) => entry.state !== 'queued' && entry.state !== 'released';
 
-export function fitsHostReservation({ available, idleTree, openRound }: CapacityReading,
+export type ReservationBlock = { resource: keyof Resources; available: number; required: number; reserved: number };
+
+export function reservationBlocker({ available, idleTree, openRound }: CapacityReading,
   entries: readonly Pick<HostAllocation, 'state' | 'openRound' | 'idleTree'>[], resume: boolean) {
   const pending = entries.filter(entry => entry.state === 'reserved' || entry.state === 'openingRound');
-  return resources.every(resource => {
+  for (const resource of resources) {
     const reserved = pending.reduce((sum, entry) => sum + (entry.openRound?.[resource] ?? 0) +
       (entry.state === 'reserved' ? (entry.idleTree?.[resource] ?? 0) : 0), 0);
     const room = available[resource];
-    return room === undefined || (room > 0 && room >= reserved + (resume ? 0 : idleTree?.[resource] ?? 0) + (openRound?.[resource] ?? 0));
-  });
+    const required = (resume ? 0 : idleTree?.[resource] ?? 0) + (openRound?.[resource] ?? 0);
+    if (room !== undefined && (room <= 0 || room < reserved + required))
+      return { resource, available: room, required, reserved };
+  }
+  return undefined;
+}
+
+export function fitsHostReservation(...args: Parameters<typeof reservationBlocker>) {
+  return !reservationBlocker(...args);
 }
 
 export class HostPool {
@@ -201,7 +210,7 @@ export class HostPool {
     return [...counts].find(([, count]) => limit === undefined || count < limit)?.[0] ?? randomUUID();
   }
 
-  async reserve(request: HostRequest, resume = false): Promise<HostAllocation> {
+  async reserve(request: HostRequest, resume = false, onBlocked?: (block: ReservationBlock) => void): Promise<HostAllocation> {
     const { execution, bootId } = this.local;
     const { registration, version: accountVersion, accountRef } = request.account;
     const { authMode, configRef, driverId } = registration;
@@ -224,7 +233,9 @@ export class HostPool {
 
       const reading = await this.capacity.measure(request);
       const { idleTree, openRound } = reading;
-      const fits = fitsHostReservation(reading, entries, resume);
+      const block = reservationBlocker(reading, entries, resume);
+      if (block) onBlocked?.(block);
+      const fits = !block;
       if (resume && previous && active(previous)) {
         if (!fits) return { ...previous, state: 'queued' };
         const opening = { ...previous, ...(openRound && { openRound }), state: 'openingRound' } as const;
@@ -232,7 +243,9 @@ export class HostPool {
         return opening;
       }
       if (!fits) {
+        // Polling must recheck capacity, but an identical queued reservation is already durable.
         const queued = { ...identity, bootId, state: 'queued' } as const;
+        if (previous && isDeepStrictEqual(previous, queued)) return previous;
         await this.publish(file, queued);
         return queued;
       }

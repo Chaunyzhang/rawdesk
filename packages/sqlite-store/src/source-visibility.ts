@@ -20,8 +20,18 @@ const lazy = (db: DatabaseSync, sql: string): (() => StatementSync) => {
   return () => (compiled ??= db.prepare(sql));
 };
 
+const sourceDomains = "('execution.finalEvidence','execution.mailSource','memory.original','execution.toolProgress')";
+
+export function roundActivitySourcesSql(bySourceId = false) {
+  return `SELECT s.id,s.value_json,s.commit_sequence,s.domain FROM json_each(?) a CROSS JOIN current_rows s
+    WHERE s.domain IN ${sourceDomains} AND s.value_json ->> '$.round.attemptId'=a.value
+    ${bySourceId ? "AND (s.value_json ->> '$.sourceId'=? OR (s.domain='execution.toolProgress' AND s.id=?))" : ''}
+    ORDER BY s.commit_sequence,s.domain='memory.original',s.id`;
+}
+
 function buildStatements(db: DatabaseSync) {
   return {
+    roundSources: lazy(db, roundActivitySourcesSql()),
     worldState: lazy(db, 'SELECT device_id, instance_id, world_id FROM world_state'),
     totalChanges: lazy(db, 'SELECT total_changes() AS n'),
     byKey: lazy(db, 'SELECT version, value_json, commit_sequence FROM current_rows WHERE domain=? AND id=?'),
@@ -280,11 +290,16 @@ function buildStatements(db: DatabaseSync) {
   };
 }
 
+type EvidenceRow = { value_json: unknown; parsed?: Evidence };
+function decodeEvidence(row: EvidenceRow | Record<string, SQLOutputValue>): Evidence {
+  return (row as EvidenceRow).parsed ?? JSON.parse(String(row.value_json));
+}
+
 interface SourceAccessCaches {
-  callsForTool?(attempt: string, id: string): readonly { value_json: unknown }[];
+  callsForTool?(attempt: string, id: string): readonly EvidenceRow[];
   readonly hasBlindHits?: boolean;
   getBlindByRecord(recordId: string, blindKnown?: boolean): { author_json: unknown; collector_json: unknown } | undefined;
-  getEvidenceExact(sourceId: string, deviceId: string, instanceId: string): { value_json: unknown } | undefined;
+  getEvidenceExact(sourceId: string, deviceId: string, instanceId: string): EvidenceRow | undefined;
   getMessageRow(messageId: string): { value: Message; version: number; commitSequence: number } | undefined;
   getRevealRows(messageId: string): { delivery: unknown; author_json: unknown; collector_json: unknown }[] | undefined;
   getMappedByMsgHolder(messageId: string, deviceId: string, instanceId: string): Record<string, SQLOutputValue> | null | undefined;
@@ -758,7 +773,7 @@ function canReadMailSourceParts(
   if (activeVisiting.has(key)) return true;
   activeVisiting.add(key);
   const evidence: Evidence = row
-    ? JSON.parse(String(row.value_json))
+    ? decodeEvidence(row)
     : (evSource ?? { holder: { deviceId: holderDeviceId, instanceId: holderInstanceId }, sourceId });
   if (evidence.replyTo && !canReadMailSourceParts(db, viewer, evidence.replyTo.holder.deviceId, evidence.replyTo.holder.instanceId,
       evidence.replyTo.sourceId, evidence.replyTo.recordId, evidence.replyTo as Evidence, activeVisiting, flags, caches)) return false;
@@ -768,7 +783,7 @@ function canReadMailSourceParts(
   const id = evidence.activity?.toolCallId, attempt = evidence.round?.attemptId;
   if (!id || !attempt || evidence.activity?.kind === 'toolCall') return true;
   for (const callRow of caches?.callsForTool?.(attempt, id) ?? s.callsByAttemptTool().all(attempt, id)) {
-    const call: Evidence = JSON.parse(String(callRow.value_json));
+    const call = decodeEvidence(callRow);
     if (!directMailSource(db, viewer, call, flags) ||
         !visibleEvidenceInput(db, viewer, call, activeVisiting, flags, caches) ||
         !visibleEvidenceInput(db, viewer, evidence, activeVisiting, flags, caches, call.activity?.toolName)) return false;
@@ -957,7 +972,7 @@ export function createSourceAccess(
     if (!blindByRecordCache.get(recId)) blindHitCount++;
     blindByRecordCache.set(recId, value);
   };
-  const evidenceByIdCache = new Map<string, { value_json: unknown; holder_device_id: unknown; holder_instance_id: unknown } | null>();
+  const evidenceByIdCache = new Map<string, EvidenceRow & { holder_device_id: unknown; holder_instance_id: unknown } | null>();
   const cloneRef = (ref: RecordSourceRef | undefined): RecordSourceRef | undefined =>
     ref && {
       holder: { deviceId: ref.holder.deviceId, instanceId: ref.holder.instanceId },
@@ -1106,7 +1121,38 @@ export function createSourceAccess(
     return r;
   };
   // Cache raw rows only within one immutable read. Keep duplicate calls and check each edge.
-  const calls = new Map<string, Map<string, { value_json: unknown }[]>>();
+  const calls = new Map<string, Map<string, EvidenceRow[]>>();
+  // Only a complete round read in a fixed transaction can populate the
+  // tool-call lists. Keep every matching call. Never cache an access decision
+  // from the bulk query or accept externally supplied evidence.
+  function roundSources(attempts: string[]) {
+    type SourceRow = { id: SQLOutputValue; domain: SQLOutputValue; commit_sequence: SQLOutputValue;
+      value_json: SQLOutputValue; parsed?: Evidence };
+    const rows: SourceRow[] = [];
+    for (const attempt of attempts) calls.set(attempt, new Map());
+    for (const result of s.roundSources().iterate(JSON.stringify(attempts))) {
+      const row: SourceRow = { id: result.id!, domain: result.domain!,
+        commit_sequence: result.commit_sequence!, value_json: result.value_json! };
+      rows.push(row);
+      if (row.domain !== 'execution.finalEvidence') continue;
+      const ev = decodeEvidence(row);
+      // Drop the serialized copy as we stream. Projection and access checks
+      // share this parsed record for the lifetime of this single transaction.
+      row.parsed = ev;
+      row.value_json = null;
+      evidenceByIdCache.set(String(row.id), {
+        parsed: ev, value_json: null, holder_device_id: ev.holder?.deviceId, holder_instance_id: ev.holder?.instanceId,
+      });
+      const id = ev.activity?.toolCallId;
+      const byId = ev.round && calls.get(ev.round.attemptId);
+      if (byId && ev.activity?.kind === 'toolCall' && typeof id === 'string') {
+        const sameId = byId.get(id) ?? [];
+        sameId.push({ parsed: ev, value_json: null });
+        byId.set(id, sameId);
+      }
+    }
+    return rows;
+  }
   const accessCaches: SourceAccessCaches = {
     ...(staticSnapshot && {
       callsForTool(attempt: string, id: string) {
@@ -1140,7 +1186,7 @@ export function createSourceAccess(
       if (hit !== undefined) {
         if (!hit) return undefined;
         return hit.holder_device_id === deviceId && hit.holder_instance_id === instanceId
-          ? { value_json: hit.value_json }
+          ? hit
           : undefined;
       }
       if (prefetchedMailIds.has(sourceId) || extraEvidencePrefetched.has(sourceId)) return undefined;
@@ -1902,6 +1948,7 @@ export function createSourceAccess(
   };
 
   return {
+    ...(staticSnapshot && { roundSources }),
     canRead,
     canReadId,
     canReadAction,
