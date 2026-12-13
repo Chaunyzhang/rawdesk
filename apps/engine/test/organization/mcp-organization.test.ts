@@ -74,8 +74,9 @@ it('RAW builds Skill实验室 and its reporting lines, appoints an Agent and del
       return payload;
     }
     const { tools: advertised } = await rpc('tools/list', {});
-    const create = advertised.find((tool: { name: string }) => tool.name === 'organization_create');
-    expect(create.description).toContain('新建节点时 id 与 executionScope.scopeId 填同一值');
+    expect(advertised.map((tool: { name: string }) => tool.name)).toContain('tools_describe');
+    const { tools: [create] } = await call('tools_describe', { names: ['organization_create'] });
+    expect(create.description).toContain('只有承载预算或凭据的节点才能作为 node 执行范围，scopeId 填该节点 id');
     expect(create.inputSchema).toMatchObject({ required: expect.arrayContaining(['expectedVersion']),
       properties: { expectedVersion: { const: 0 }, params: { properties: { kind: { enum: ['node', 'role'] } } } } });
     expect(create.inputSchema.properties.params.required).not.toContain('presetId');

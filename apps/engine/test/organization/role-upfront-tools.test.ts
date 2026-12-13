@@ -314,7 +314,8 @@ describe('Role upfront tool sets, all-tool discovery, and handoff capacity align
     const rawMcp = env.issueMcpFor(BUILTIN_RAW_ROLE_ID);
     const rawListed = ((await rawMcp.rpc('tools/list', {})).result.tools as Array<{ name: string; _meta?: object }>);
     // Guard the actual serialized list, including schema growth and descriptions.
-    for (const listed of [rawListed, plainListed, workerListed, pmListed, leaderListed]) {
+    expect(Buffer.byteLength(JSON.stringify(rawListed))).toBeLessThan(4800);
+    for (const listed of [plainListed, workerListed, pmListed, leaderListed]) {
       expect(Buffer.byteLength(JSON.stringify(listed))).toBeLessThan(8000);
     }
     const rawNames = new Set(rawListed.map(t => t.name));

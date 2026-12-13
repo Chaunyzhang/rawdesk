@@ -7,12 +7,13 @@ import type { AuthenticatedRoundLink } from '@rawdesk/command-runtime/round-port
 import { sameInstance, sessionCaller, sessionDigest } from '@rawdesk/command-runtime/session-caller';
 import { sessionOperations, type SessionCallPort } from '@rawdesk/command-runtime/work-ports';
 import { isWorkspaceTool, localFailure } from '@rawdesk/device-transport/local';
-import { BUILTIN_RAW_ROLE_ID, BUILTIN_RAW_UPFRONT_TOOLS, rawPresetTools, resolveRoleUpfrontTools } from '@rawdesk/organization/world';
+import { BUILTIN_RAW_ROLE_ID, BUILTIN_RAW_UPFRONT_TOOLS, rawUpfrontTools, resolveRoleUpfrontTools } from '@rawdesk/organization/world';
 import { mcpToolCommand, mcpToolResult, requireClaimVersion } from '../runtime/operation-groups.js';
 import {
   createDiscoveryTools, invalid, oneLineSummary, rankTools, sessionTool, validateEnvelope,
   type DiscoveryToolDef, type MethodBranch, type TargetDefault,
 } from '@rawdesk/device-transport/tool-schema';
+import { contextView } from './context-view.js';
 import { authenticateSession, checkProxyRequest } from './identity.js';
 
 interface Operation {
@@ -97,7 +98,7 @@ export function createSessionTools(
   function toolsForRole(role?: RoleAddress, session?: SessionToken, tx?: TransactionReader): McpToolDefinition[] {
     const customUpfront = role ? upfrontForSession?.(role, session, tx) : undefined;
     const effectiveUpfront = customUpfront !== undefined
-      ? (role?.roleId === BUILTIN_RAW_ROLE_ID ? rawPresetTools(customUpfront) : customUpfront)
+      ? (role?.roleId === BUILTIN_RAW_ROLE_ID ? rawUpfrontTools(customUpfront) : customUpfront)
       : upfrontForSession === undefined && role?.roleId === BUILTIN_RAW_ROLE_ID
         ? BUILTIN_RAW_UPFRONT_TOOLS
         : undefined;
@@ -204,7 +205,7 @@ async function rpc(tools: ReturnType<typeof createSessionTools>, session: Sessio
         }
         return rpcError(id, -32603, 'Internal error');
       };
-      const executeNamedTool = async (toolName: string, rawArgs: unknown, callCommandId: string) => {
+      const executeNamedTool = async (toolName: string, rawArgs: unknown, callCommandId: string, fullResult = false) => {
         const method = tools.byName.get(toolName);
         const pluginTool = method ? undefined : tools.pluginTools?.findByMcpName(toolName);
         if (!method && !pluginTool) return rpcError(id, -32602, 'Unknown tool');
@@ -228,7 +229,9 @@ async function rpc(tools: ReturnType<typeof createSessionTools>, session: Sessio
               return { commandId: callCommandId, ...args, ...(target && { target }), protocolMajor: 1, method: method! };
             })();
         try {
-          const result = await callSessionTool(tools, command as WireCommandEnvelope, session, verifyWorkspace);
+          const wire = command as WireCommandEnvelope;
+          const original = await callSessionTool(tools, wire, session, verifyWorkspace);
+          const result = fullResult ? original : contextView(wire, original, session.role);
           const hint = object(result) && object(result.error) && result.error.code === 'INVALID_ARGUMENT' &&
               typeof result.error.location === 'string' && result.error.location.includes('executionScope')
             ? '普通节点用世界范围。只有承载预算或凭据的节点才能作为 node 执行范围。' : undefined;
@@ -278,7 +281,7 @@ async function rpc(tools: ReturnType<typeof createSessionTools>, session: Sessio
         if (tools.discoveryByName.has(targetName)) {
           return replyCommandError(invalid('/name', callCommandId, 'Cannot recursively invoke discovery tools via tools_call'));
         }
-        return executeNamedTool(targetName, rawArgs.arguments === undefined ? {} : rawArgs.arguments, callCommandId);
+        return executeNamedTool(targetName, rawArgs.arguments === undefined ? {} : rawArgs.arguments, callCommandId, rawArgs.fullResult === true);
       }
 
       return executeNamedTool(params.name, params.arguments, commandId);

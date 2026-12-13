@@ -237,9 +237,9 @@ it('keeps MCP default activity_query bounded well under token limit while preser
   const h = createActivityHarness();
   try {
     // 1. Verify MCP tool schema exposes the new filtering & size-cap parameters.
-    const listReply = await h.mcpCallRaw('tools/list', {});
+    const described = await h.mcpCallRaw('tools/call', { name: 'tools_describe', arguments: { names: ['activity_query'] } });
     type ListedTool = { name: string; inputSchema: { properties: { params?: { properties?: Record<string, unknown> } } } };
-    const tool = (listReply.result.tools as ListedTool[]).find(t => t.name === 'activity_query');
+    const tool = (JSON.parse(described.result.content[0].text).tools as ListedTool[]).find(t => t.name === 'activity_query');
     expect(tool).toBeDefined();
     const paramProps = Object.keys(tool!.inputSchema.properties.params?.properties ?? {});
     expect(paramProps).toEqual(expect.arrayContaining(['limit', 'kinds', 'excludeKinds', 'includeRoleSnapshots', 'maxBytes', 'roleId', 'cursor']));

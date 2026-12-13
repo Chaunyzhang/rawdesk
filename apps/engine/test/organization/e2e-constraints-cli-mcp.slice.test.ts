@@ -567,7 +567,10 @@ describe('Template constraints, owner/role CLI subcommands, and live engine MCP 
     expect(beforeMcpNames).toContain('tools_search');
     expect(beforeMcpNames).toContain('tools_describe');
     expect(beforeMcpNames).toContain('tools_call');
-    expect(beforeMcpNames).toContain('assignments_dispatch');
+    expect(beforeMcpNames).toContain('assignments_delegate');
+    expect(beforeMcpNames).not.toContain('assignments_dispatch');
+    const dispatch = await liveMcp.call('tools/call', { name: 'tools_describe', arguments: { names: ['assignments_dispatch'] } }) as { content: Array<{ text: string }> };
+    expect(JSON.parse(dispatch.content[0]!.text).tools).toMatchObject([{ name: 'assignments_dispatch' }]);
 
     const searchBefore = await liveMcp.call('tools/call', { name: 'tools_search', arguments: { query: 'templates_list' } }) as {
       isError: boolean;

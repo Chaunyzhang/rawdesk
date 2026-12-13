@@ -3,22 +3,17 @@ name: rawdesk-batch
 description: 批量操作或原生工具不可用时，用 rawdesk tools search 查命令，按需取参数。
 ---
 
-# 批量操作
+# 按需查工具
 
-## 查找与调用
-- 单次操作优先用原生工具。未预载的工具用 tools_search 查名、tools_describe 查参数、tools_call 调用。
-- 原生工具不可用时，运行 `rawdesk tools search assignments`，再执行 `rawdesk tools describe assignments_read`。只查需要的工具。
-- 按返回的 command 调用。内建命令用 `--params '<JSON>'`，没有默认目标时传 `--target`，需要版本时传 `--expected-version`。插件用 `rawdesk tools call --params '<JSON>'`，把参数填进返回的 params.input。
-- 找不到 rawdesk 时改用 `"$RAWDESK_CLI"`。
+- 单次优先原生调用。未预载用 `tools_search` 查名、`tools_describe` 取本步参数、`tools_call` 执行。搜索默认 5 项，按 totalMatches 缩小关键词，原生 limit 最多 50。
+- 结果标有 `view=summary` 时可重读完整页，例如 `tools_call` 传 `{"name":"assignments_read","arguments":{"params":{"assignmentId":"原单ID"}},"fullResult":true}`。同世界地址按 self 补全。轮次原文用 `conversation_read_rounds` 传 `params.sourceId`，将 nextPart 填入 part 续读。
+- 派单只带目标、约束、材料引用和验收要求。处理开工阻塞后，只等交货就结束本轮，来信唤醒，勿轮询。返工不重领。派单岗搜索“验收”，按 assignments_put_todo 说明记录最新 deliveryId，核对原单 todos。claimed 只表示归属。
 
-- 会话内 `rawdesk tools list` 的 builtins 是内建名，tools 是插件。search 默认只列前 5 项，看 totalMatches 后缩小关键词，describe 用完整工具名。原生搜索 limit 最大 50。
-- 打回后原领取人直接重交。验收请搜索“验收”，派单岗按 assignments_put_todo 说明记录最新 deliveryId，在原单 todos 核对。claimed 表示归属。
+## 命令行与批量操作
 
-## 写成脚本
-- 用 shell 或 node 写一个小脚本：循环调用、筛选、汇总，只打印最后要的结论。
-- 中间结果不要整段打印出来，打印出来就进了你的上下文。
+`rawdesk tools list` 的 builtins 是内建名，tools 是插件。先 `rawdesk tools search assignments`，再 `rawdesk tools describe assignments_read`。内建按 command 传 `--params '<JSON>'`，按需加 `--target`、`--expected-version`。插件用 `rawdesk tools call --params '<JSON>'` 填 params.input。找不到 rawdesk 改用 `"$RAWDESK_CLI"`，无法连接时用原生 tools_call。
 
-例子：看三张单子各自到哪一步了，只要单号和状态。
+脚本只输出所需结果，例如查三张单的归属状态。
 
 ```sh
 for id in 单号1 单号2 单号3; do
@@ -29,10 +24,4 @@ done | node -e '
   });'
 ```
 
-## 改东西时
-- 每个改动带 `--command-id`；同一件事重试时用同一个，不会重复执行。
-- 失败时按返回里的 `retry` 提示处理：`reconcileFirst` 先读最新再改，`correctInput` 改参数再试。
-- 返回说要等老板批准的，停下来等，不要换别的办法绕过去。
-
-## 连不上时
-提示连不上 RawDesk（比如在隔离环境里），改用 RawDesk 工具里的 tools_call 调同一个操作。
+改动带 `--command-id`，同一操作重试复用。按 retry 处理，`reconcileFirst` 先读最新状态，`correctInput` 修正参数。需老板批准时停下等候，不得绕过。

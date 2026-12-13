@@ -265,7 +265,7 @@ export function createDiscoveryTools(): readonly DiscoveryToolDef[] {
   cachedDiscoveryTools = [
     makeDiscoveryTool(
       'tools_search',
-      '按关键词搜索全部可用工具（内建工具与已安装插件工具），返回工具名和一句话说明。查到后用 tools_describe 看完整参数，再用 tools_call 调用。',
+      '查内建及插件工具，默认前 5 项。已知名称直接 tools_describe。',
       {
         type: 'object',
         additionalProperties: false,
@@ -279,7 +279,7 @@ export function createDiscoveryTools(): readonly DiscoveryToolDef[] {
     ),
     makeDiscoveryTool(
       'tools_describe',
-      '按工具名列表获取完整说明和参数 inputSchema（覆盖全部内建工具与已安装插件工具）。',
+      '仅查本步所需工具的完整参数，已查过的复用。',
       {
         type: 'object',
         additionalProperties: false,
@@ -298,7 +298,7 @@ export function createDiscoveryTools(): readonly DiscoveryToolDef[] {
     ),
     makeDiscoveryTool(
       'tools_call',
-      '按工具名调用任意已发现的内建或插件工具；arguments 按 tools_describe 给出的 inputSchema 传入，校验、权限、默认补 target、上限和出错提示与直接调用一致。',
+      '按名称调用，arguments 依 tools_describe。本世界简写地址用 self 补全。摘要可在外层加 fullResult=true 重读。等交货时结束本轮，来信会唤醒，勿轮询。',
       {
         type: 'object',
         additionalProperties: false,
@@ -307,6 +307,7 @@ export function createDiscoveryTools(): readonly DiscoveryToolDef[] {
           commandId: headerFields.commandId,
           name: { type: 'string', minLength: 1 },
           arguments: { type: 'object', additionalProperties: true },
+          fullResult: { type: 'boolean' },
         },
       },
     ),
@@ -325,19 +326,16 @@ export function toolDescription(method: string, fallback: string) {
 }
 
 const descriptions: Record<string, string> = {
-  'assignments.delegate': '把一件事交给临时岗，一次调用完成：不填 to 就在你的执行范围内新建一个临时岗（名字取 task），派单并替它领好单；' +
-    '它做完交货时会作为一封信叫醒你。params 示例 {"task":"查配置文件在哪调","prompt":"只读调查，交回文件位置和改法"}。' +
-    '接着给同一个临时岗派活，to 填上次返回结果里的岗位 roleId；交给已有岗位，to 填它的 roleId。' +
-    'baseRoleId 为可选填的底板岗位 ID；不填时使用发起岗位的 defaultHelperRoleId。不用填 target。' +
-    '定向派给本世界岗位时，若对方暂时不能开工，单子仍会收下，回执会当场附带 reasonCode、reason（额度用完且知道时间时另带 retryAtMs）。',
-  'assignments.putTodo': '维护待办。验收时由派单岗先用 assignments_read 读取最新交付，再传 expectedVersion=0，params 示例 {"assignmentId":"原单ID","todoId":"accept:交付ID","title":"验收","status":"accepted","acceptance":"验收依据"}。按 deliveryId 核对原单 todos，claimed 仅表示归属。',
-  'assignments.read': '读取派单。当前世界用 params.assignmentId。验收结果在 todos 中按 accept:交付ID 核对，state 表示领取归属。返工沿用领取人，无须重复领取。',
+  'assignments.delegate': '派单并代领，交货会来信唤醒。params 示例 {"task":"核算","prompt":"核对总数并交回依据"}。' +
+    'to 填已有岗位 roleId，省略则按 baseRoleId（默认 defaultHelperRoleId）新建临时岗。暂不能开工仍收单，查回执 reasonCode、reason、retryAtMs，勿重派。',
+  'assignments.putTodo': '维护待办。派单岗验收用 assignments_read 查原单最新交付，传 expectedVersion=0，params 示例 {"assignmentId":"原单ID","todoId":"accept:交付ID","title":"验收","status":"accepted","acceptance":"验收依据"}。按 deliveryId 核对原单 todos，claimed 仅表示归属。',
+  'assignments.read': '读取派单。params.assignmentId 取派单信 causeId。按最新 deliveryId 核对 todos 中的 accept:交付ID，state 仅表示归属。返工不重领。交货来信唤醒，勿轮询。',
   'artifacts.register': '登记任务文件。params 传 assignmentId、executionFile（location 和 SHA256 digest），位置相对已登记的根且须在任务目录内。将返回的完整引用填入 assignments_deliver 的 attachments，artifacts 留给工作树版本。',
   'assignments.deliver': '交货回原单。assignmentId 是叫醒你的那封派单信的 causeId；若同时回复派单人的来信，把那封信的 messageId 填入 replyToMessageId。没有登记的成果 artifacts 填 []。不用填 target。',
-  'assignments.dispatch': '只是把一件事交给人做，用 assignments_delegate 更省事。target 可不填。给当前世界岗位派活的 params 示例 ' +
+  'assignments.dispatch': '派单，交货来信唤醒，勿轮询。想同时代领用 assignments_delegate。当前世界 params 示例 ' +
     '{"offeredTo":{"deviceId":"设备ID","instanceId":"实例ID","worldId":"世界ID","roleId":"目标岗位ID"},' +
     '"workspace":{"ownerDeviceId":"设备ID","rootId":"已登记的根","relativePath":"."},"messageId":"新消息号","body":"核对需求"}。' +
-    '本世界定向派单可省略 conversationId，引擎按岗位确定专属会话。给其他岗位（含叫醒你的岗位）传结果用 conversation_send，群里发言用 kind="post"。本轮回复只进你和老板的对话。回执的 result.assignment.assignmentId 用于领单和交货，交货回到原单。公开招领和跨世界派单仍须指定会话。' +
+    '本世界定向派单可省略 conversationId，公开招领和跨世界须指定。回执 result.assignment.assignmentId 用于领单和向原单交货。' +
     '定向派给本世界岗位时，若对方暂时不能开工，单子仍会收下，回执会当场附带 reasonCode、reason（额度用完且知道时间时另带 retryAtMs）。',
   'conversation.send': 'target 可不填。问一个本地岗位并等回复加 ask:true。回复岗位来信只填 messageId、body 和 replyToMessageId（原信的 messageId），收件人和因果由引擎确定。给单个岗位发信的 params 示例 ' +
     '{"recipients":[{"deviceId":"设备ID","instanceId":"实例ID","worldId":"世界ID","roleId":"目标岗位ID"}],"messageId":"新消息号","body":"已接手"}。' +
