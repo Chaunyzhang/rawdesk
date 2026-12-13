@@ -5,7 +5,7 @@ import type { BusinessTarget, CompanySection, DockPanel, RoleSection } from './o
 export type Page = 'chat' | 'inbox' | 'org' | 'stats' | 'business';
 export type InboxTab = 'pending' | 'done';
 /** 本机设置（“设置”窗口，⌘,）的分区：换一个世界还在的（老板 2026-12-06）。agents 是 Agent 登录（原“账号”），files 是文件访问（原本机的“工作目录”），templates 是模板 */
-export type SettingsSection = 'appearance' | 'notifications' | 'agents' | 'files' | 'templates' | 'versions';
+export type SettingsSection = 'general' | 'appearance' | 'notifications' | 'agents' | 'files' | 'templates' | 'versions';
 
 export interface Route {
   page: Page;

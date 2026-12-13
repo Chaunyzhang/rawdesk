@@ -448,6 +448,27 @@ export class RealDesk {
     this.company = mine;
     this.checkPlacements(mine);
     this.world.organization = { ...snapshot, worlds: [mine] };
+    await this.readAvatars(company, mine);
+  }
+
+  /** 岗位头像按内容摘要缓存：同一张图只读一次（organization.readAvatar） */
+  private avatarImages = new Map<string, string>();
+  private async readAvatars(company: CreatedOrganization, mine: World['organization']['worlds'][number]) {
+    const refs = (mine.structure?.objects ?? []).flatMap((o) => (o.subject.kind === 'role' && o.avatar ? [[o.subject.id, o.avatar] as const] : []));
+    await Promise.all(
+      refs
+        .filter(([, ref]) => !this.avatarImages.has(ref.digest))
+        .map(async ([, ref]) => {
+          const x = await desk.organization().query({ method: 'organization.readAvatar', target: company.world, params: { ref } } as never);
+          if (x.ok) this.avatarImages.set(ref.digest, `data:${ref.mediaType};base64,${(x.value as { bytesBase64: string }).bytesBase64}`);
+        }),
+    );
+    const avatars = new Map<string, string>();
+    for (const [roleId, ref] of refs) {
+      const url = this.avatarImages.get(ref.digest);
+      if (url) avatars.set(roleId, url);
+    }
+    this.world.avatars = avatars;
   }
 
   async previewWorkerClose(roleId: string, signal: AbortSignal) {
@@ -1397,7 +1418,11 @@ export class RealDesk {
         }),
       );
       if (r.settings === 'agents') jobs.push(this.readAccountSettings(company));
+      if (r.settings === 'general') jobs.push(this.readPower(company), this.readDeviceName(company));
     }
+    // 工具（MCP）：公司设置里登记、岗位设置里勾；登记时环境变量和请求头可以填凭据名，所以凭据也一起读
+    if (r.company === 'tools' || r.roleSettings === 'tools') jobs.push(this.readMcp(company));
+    if (r.company === 'tools' || r.company === 'credentials') jobs.push(this.readCredentials(company));
     // 公司设置（老板 2026-12-06 按主体分层）：基本要本机目录（挑默认目录），用量读预算，审批规则、修改记录打开时才读
     if (r.company) {
       jobs.push(desk.organization().folders().then((x) => (m.folders = x)));
@@ -1439,6 +1464,51 @@ export class RealDesk {
       if (r.business.section === 'history') jobs.push(this.readRevisions(company, { kind: 'node', id: businessId }));
     }
     await Promise.all(jobs);
+  }
+
+  /** power.status：Agent 干活时不让电脑睡 */
+  private readPower(company: CreatedOrganization) {
+    const m = this.manage;
+    return desk.collaboration().query({ method: 'power.status', target: company.world, params: {} }).then((x) => {
+      if (x.ok) {
+        m.power = x.value as NonNullable<ManageData['power']>;
+        delete m.errors.power;
+      } else m.errors.power = `无法读取防止休眠设置：${errorText(x.error)}`;
+    });
+  }
+
+  /** devices.name：本机名称（按实例，不分世界） */
+  private readDeviceName(company: CreatedOrganization) {
+    const m = this.manage;
+    const { deviceId, instanceId } = company.world;
+    return desk.devices().query({ method: 'devices.name', target: { deviceId, instanceId }, params: {} }).then((x) => {
+      if (x.ok) {
+        m.deviceName = x.value as NonNullable<ManageData['deviceName']>;
+        delete m.errors.device;
+      } else m.errors.device = `无法读取本机名称：${errorText(x.error)}`;
+    });
+  }
+
+  /** mcp.list：世界里登记的 MCP 服务器 */
+  private readMcp(company: CreatedOrganization) {
+    const m = this.manage;
+    return desk.organization().query({ method: 'mcp.list', target: company.world, params: {} }).then((x) => {
+      if (x.ok) {
+        m.mcp = (x.value as { servers: NonNullable<ManageData['mcp']> }).servers;
+        delete m.errors.mcp;
+      } else m.errors.mcp = `无法读取 MCP 服务器：${errorText(x.error)}`;
+    });
+  }
+
+  /** privacy.listCredentials：登记的凭据（只有名字和版本，不含值；老板控制连接才读得到） */
+  private readCredentials(company: CreatedOrganization) {
+    const m = this.manage;
+    return desk.owner().credentials(company.world).then((x) => {
+      if (x.ok) {
+        m.credentials = x.value.credentials;
+        delete m.errors.credentials;
+      } else m.errors.credentials = `无法读取凭据：${errorText(x.error)}`;
+    });
   }
 
   /** revisions.list：岗位、业务、公司的修改记录，按“kind:id”存 */
@@ -1664,9 +1734,9 @@ export class RealDesk {
     this.changed();
   }
 
-  private async command(view: 'organization' | 'harness' | 'collaboration' | 'work', method: string, target: unknown, params: unknown, expectedVersion?: number) {
+  private async command(view: 'organization' | 'harness' | 'collaboration' | 'work' | 'devices', method: string, target: unknown, params: unknown, expectedVersion?: number) {
     const request = { method, target, params, commandId: id(), ...(expectedVersion === undefined ? {} : { expectedVersion }) };
-    const api = view === 'organization' ? desk.organization() : view === 'harness' ? desk.harness() : view === 'collaboration' ? desk.collaboration() : desk.work();
+    const api = view === 'organization' ? desk.organization() : view === 'harness' ? desk.harness() : view === 'collaboration' ? desk.collaboration() : view === 'devices' ? desk.devices() : desk.work();
     const receipt = (await (api.command as (r: unknown) => Promise<{ status?: string; actionId?: string; error?: CommandError; hint?: string; result?: unknown }>)(request)) ?? {};
     return receipt.error
       ? { ok: false as const, error: receipt.error, ...(receipt.hint ? { hint: receipt.hint } : {}) }
@@ -1783,6 +1853,10 @@ export class RealDesk {
       case 'role.defaultRoot':
         outcome = await this.command('organization', 'organization.update', company.world, { subject, changes: { defaultRoot: op.root } }, roleObject?.version);
         done = '已更新默认目录';
+        break;
+      case 'role.avatar':
+        outcome = await this.command('organization', 'organization.update', company.world, { subject, avatar: op.bytesBase64 ? { bytesBase64: op.bytesBase64 } : { clear: true } }, roleObject?.version);
+        done = op.bytesBase64 ? '已更换头像' : '已移除头像';
         break;
       case 'role.settings':
         outcome = await this.command('organization', 'organization.reviseSettings', company.world, { subject, settings: op.settings }, roleObject?.settingsVersion ?? 0);
@@ -2035,6 +2109,52 @@ export class RealDesk {
         outcome = await this.command('collaboration', 'notifications.configure', company.world, { enabled: op.enabled, sound: op.sound });
         done = '已保存';
         break;
+      case 'power.keepAwake':
+      {
+        const x = await this.command('collaboration', 'power.configure', company.world, { keepAwake: op.enabled }, this.manage.power?.version);
+        if (x.ok && x.value) this.manage.power = x.value as NonNullable<ManageData['power']>;
+        outcome = x;
+      }
+        done = op.enabled ? '已开启防止休眠' : '已关闭防止休眠';
+        break;
+      case 'device.rename': {
+        const { deviceId, instanceId } = company.world;
+        const x = await this.command('devices', 'devices.rename', { deviceId, instanceId }, { name: op.name }, this.manage.deviceName?.version);
+        if (x.ok && x.value) this.manage.deviceName = x.value as NonNullable<ManageData['deviceName']>;
+        outcome = x;
+        done = '已更新本机名称';
+        break;
+      }
+      case 'mcp.set': {
+        const current = this.manage.mcp?.find((e) => e.server.name === op.server.name);
+        outcome = await this.command('organization', 'mcp.setServer', company.world, { server: op.server }, current?.version ?? 0);
+        if (outcome.ok) void this.readMcp(company).then(() => this.changed());
+        done = current ? `已保存 ${op.server.name}` : `已添加 ${op.server.name}`;
+        break;
+      }
+      case 'mcp.remove': {
+        const current = this.manage.mcp?.find((e) => e.server.name === op.name);
+        if (!current) return;
+        outcome = await this.command('organization', 'mcp.removeServer', company.world, { name: op.name }, current.version);
+        if (outcome.ok) void this.readMcp(company).then(() => this.changed());
+        done = `已删除 ${op.name}`;
+        break;
+      }
+      case 'credential.save':
+      case 'credential.remove': {
+        const current = this.manage.credentials?.find((c) => c.credentialRef === op.credentialRef);
+        if (op.kind === 'credential.remove' && !current) return;
+        const result = await desk.owner().saveCredential({
+          commandId: id(), company: company.world, credentialRef: op.credentialRef,
+          expectedVersion: current?.version ?? 0, previousValueVersion: current?.valueVersion ?? 0,
+          ...(op.kind === 'credential.save' ? { value: op.value } : {}),
+        });
+        if ('status' in result && result.status === 'cancelled') return;
+        outcome = 'error' in result && result.error ? { ok: false, error: result.error, ...(result.hint ? { hint: result.hint } : {}) } : { ok: true };
+        if (outcome.ok) void this.readCredentials(company).then(() => this.changed());
+        done = op.kind === 'credential.remove' ? `已删除 ${op.credentialRef}` : current ? `已更新 ${op.credentialRef}` : `已添加 ${op.credentialRef}`;
+        break;
+      }
       case 'company.rename': {
         const object = this.object('company', company.world.worldId);
         outcome = await this.command('organization', 'organization.update', company.world, { subject: { kind: 'world', id: company.world.worldId }, changes: { displayName: op.name } }, object?.version);

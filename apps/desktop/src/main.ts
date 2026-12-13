@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { app } from 'electron';
 import { operations as approvalOperations } from '@rawdesk/contracts/approval/operations';
 import { operations as collaborationOperations } from '@rawdesk/contracts/collaboration/operations';
+import { operations as devicesOperations } from '@rawdesk/contracts/devices/operations';
 import { operations as harnessOperations } from '@rawdesk/contracts/harness/operations';
 import type { CommandError, FailedReceipt, Receipt } from '@rawdesk/contracts/base';
 import { operations as interventionOperations } from '@rawdesk/contracts/intervention/operations';
@@ -22,7 +23,7 @@ import { forwarded, rendererReport, startDesktopDiagnostics } from './main/diagn
 import { mountFiles } from './main/files.js';
 import { mountLinks } from './main/links.js';
 import { mountNotify } from './main/notify.js';
-import { mountOwnerControl, nativeFailure, type ConnectOwner } from './main/owner-control.js';
+import { mountOwnerControl, nativeFailure, type ConnectOwner, type DesktopSigner } from './main/owner-control.js';
 import { protocolMajor, startShell, type LocalClient, type Shell } from './main/shell.js';
 import type { Outcome } from './preload/mail.js';
 import { decisionOperations, rulesOperations } from './renderer/approval/operations.js';
@@ -30,13 +31,29 @@ import { carriedHint } from './shared/hint.js';
 
 // The native owner proof ships inside the signed app and loads only in this main process. It is loaded
 // on first use, so a build without it still opens; confirming then fails before anything is submitted.
-interface OwnerProofModule extends OwnerControlPort {
+interface OwnerProofModule {
+  // The release module takes the challenge and the displayed digest only. The development module (dev-* instances) also
+  // takes the full preimage, and the approval binding when there is one, to show them in its own review; it refuses two arguments.
+  confirmAndSign(challenge: Parameters<OwnerControlPort['confirmAndSign']>[0], operationDigest: string, details?: string, binding?: string):
+    ReturnType<OwnerControlPort['confirmAndSign']>;
   enrollControl(): Promise<{ controlId: string; publicKey: JsonWebKey } | 'cancelled'>;
 }
 const ownerProofModule = () => require(join(process.resourcesPath, 'native', 'owner-proof.node')) as OwnerProofModule;
 
-const ownerProof: OwnerControlPort = {
-  confirmAndSign: (challenge, operationDigest) => ownerProofModule().confirmAndSign(challenge, operationDigest),
+// Whichever module is installed: with the preimage first, and when the module refuses that call shape
+// (INVALID_ARGUMENT, before anything is shown), with the digest only. A settings save needs the preimage.
+const ownerProof: DesktopSigner = {
+  async confirmAndSign(challenge, operationDigest, details, binding) {
+    const module = ownerProofModule();
+    if (details === undefined) return module.confirmAndSign(challenge, operationDigest);
+    try {
+      return await (binding === undefined ? module.confirmAndSign(challenge, operationDigest, details)
+        : module.confirmAndSign(challenge, operationDigest, details, binding));
+    } catch (reason) {
+      if ((reason as { code?: unknown } | undefined)?.code !== 'INVALID_ARGUMENT') throw reason;
+      return module.confirmAndSign(challenge, operationDigest);
+    }
+  },
 };
 
 // The engine loads the owner control registration from this file. Until it has one, it reads the file again
@@ -140,6 +157,8 @@ const views = {
   harness: harnessOperations,
   // The owner's side of collaboration: answering an inbox item, conversations, wakeups and notifications.
   collaboration: collaborationOperations,
+  // This instance's name as people see it (settings › general). Pairing stays with the owner control.
+  devices: { 'devices.name': devicesOperations['devices.name'], 'devices.rename': devicesOperations['devices.rename'] },
 } satisfies Record<string, Catalog>;
 
 const kindOf = (catalog: Catalog, method: unknown) =>
@@ -246,6 +265,7 @@ if (shell) {
   mountView(shell, 'approval');
   mountView(shell, 'harness');
   mountView(shell, 'collaboration');
+  mountView(shell, 'devices');
   mountLinks(shell);
   mountFiles(shell, join(shell.instance.instanceRoot, 'attachments'));
   mountNotify(shell);

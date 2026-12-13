@@ -3,12 +3,13 @@ import type { ApprovalCard, RuleSet } from '@rawdesk/contracts/approval';
 import type { ExecutionScope, RegisteredWorkspaceRoot, OrganizationRelation, OrganizationSnapshot, RoleAddress } from '@rawdesk/contracts/base';
 import type { MessageDelivery } from '@rawdesk/contracts/intervention';
 import type { Timeline } from './timeline.js';
-import type { GrantSnapshot, InboxSnapshot, SystemMessage } from '@rawdesk/contracts/owner';
+import type { GrantSnapshot, InboxSnapshot, RegisteredCredential, SystemMessage } from '@rawdesk/contracts/owner';
 import type { UsageRound } from '@rawdesk/contracts/accounting';
 import type { BudgetSnapshot, OccupancyStatus } from '@rawdesk/contracts/round';
-import type { NotificationStatus, WakeStatus } from '@rawdesk/contracts/collaboration';
+import type { KeepAwakeStatus, NotificationStatus, WakeStatus } from '@rawdesk/contracts/collaboration';
+import type { DeviceNameStatus } from '@rawdesk/contracts/devices';
 import type { LiveResource } from '@rawdesk/contracts/driver';
-import type { PluginScanError, RevisionSummary } from '@rawdesk/contracts/organization';
+import type { PluginScanError, RevisionSummary, ToolServerEntry } from '@rawdesk/contracts/organization';
 import type { AssignmentView, WorkerList } from '@rawdesk/contracts/work';
 import type { PendingFile } from '../../shared/api/index.js';
 
@@ -119,6 +120,8 @@ export interface World {
   seats?: Map<string, AgentSeat>;
   /** 每家 Agent 能选的权限模式（agents.list），按 driverId；目录未返回时显示绑定值，暂不开放切换 */
   permissionModes?: Map<string, PermissionMode[]>;
+  /** 岗位自己设的头像（organization.readAvatar 读出的 data URL），按岗位 ID；没设的岗位用 Agent 图标 */
+  avatars?: Map<string, string>;
   workers: WorkerList;
   inbox: InboxSnapshot;
   /** 引擎自己发给老板的系统消息（system.messages：报错、提醒、通知），独立于“找老板的事”（老板 2026-12-06） */
@@ -262,6 +265,14 @@ export interface ManageData {
   runtime?: { desktop?: string; instance?: string; build?: string; stage?: string; updateId?: string; previous?: string };
   /** notifications.status */
   notifications?: NotificationStatus;
+  /** power.status：Agent 干活时不让电脑睡（设置 › 通用开着时读） */
+  power?: KeepAwakeStatus;
+  /** devices.name：本机名称（设置 › 通用开着时读） */
+  deviceName?: DeviceNameStatus;
+  /** mcp.list：这个世界登记的 MCP 服务器，按名字排（公司设置 › 工具、岗位设置 › 工具开着时读） */
+  mcp?: ToolServerEntry[];
+  /** privacy.listCredentials：登记的凭据，不含值（公司设置 › 凭据、工具开着时读） */
+  credentials?: RegisteredCredential[];
   /** 这台机器上登记过的工作目录（主进程 organization:folders） */
   folders: RegisteredWorkspaceRoot[];
   /** budget.read：世界一份，节点各一份 */
@@ -284,7 +295,7 @@ export interface ManageData {
   /** 各组织的组织图（tools.call templates.orgChart），按 orgId */
   orgCharts: Map<string, OrgChartData>;
   /** 读不出来的原因（一句人话），按区块 */
-  errors: Partial<Record<'accounts' | 'rules' | 'grants' | 'budget' | 'usage' | 'runtime' | 'notifications' | 'wakes' | 'revisions' | 'plugins' | 'templates', string>>;
+  errors: Partial<Record<'accounts' | 'rules' | 'grants' | 'budget' | 'usage' | 'runtime' | 'notifications' | 'wakes' | 'revisions' | 'plugins' | 'templates' | 'power' | 'device' | 'mcp' | 'credentials', string>>;
 }
 
 /** 引擎 agents.accountSettings 的结果（引擎 #73） */

@@ -13,7 +13,7 @@ import styles from './BusinessPage.module.css';
 const marked = (status: string): status is 'waiting' | 'running' => status === 'waiting' || status === 'running';
 
 /** 成员一行：行首是用的那家 Agent，下面一行写“负责人”“上级 X”或“临时 Worker · X 派出”；右边“对话”进那个人的对话 */
-function Member({ id, name, line, status, harness }: { id: string; name: string; line: string; status: string; harness?: string | undefined }) {
+function Member({ id, name, line, status, harness, avatar }: { id: string; name: string; line: string; status: string; harness?: string | undefined; avatar?: string | undefined }) {
   const act = useActions();
   const icons = useAgentIcons();
   return (
@@ -28,7 +28,7 @@ function Member({ id, name, line, status, harness }: { id: string; name: string;
       }
     >
       {/* 没连 Agent 的不画厂商图标，留同宽的空位对齐名字（同业务设置的成员行） */}
-      {harness ? <AgentLogo harness={harness} src={icons[harness as keyof typeof icons]} /> : <span className={settings['iconSlot']} aria-hidden="true" />}
+      {harness || avatar ? <AgentLogo harness={harness ?? name} avatar={avatar} src={icons[harness as keyof typeof icons]} /> : <span className={settings['iconSlot']} aria-hidden="true" />}
       <span className={settings['who']}>
         <Text tone="primary" truncate>{name}</Text>
         {line && <Text role="caption" tone="tertiary" truncate>{line}</Text>}

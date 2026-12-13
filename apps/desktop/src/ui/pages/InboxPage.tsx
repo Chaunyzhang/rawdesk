@@ -70,7 +70,7 @@ export function InboxPage({ sidebar, inbox, tab = 'pending', open, modal }: { si
             {shown.map((card, i) => (
               <InboxRow
                 key={card.id}
-                leading={<Avatar harness={card.harness} badge={kindIcon(card.kind)} />}
+                leading={<Avatar harness={card.harness} photo={card.avatar} badge={kindIcon(card.kind)} />}
                 title={subjectOf(card)}
                 summary={askOf(card)}
                 meta={timeOf(card)}
@@ -95,7 +95,7 @@ export function InboxPage({ sidebar, inbox, tab = 'pending', open, modal }: { si
           frame="inbox-drawer"
           head={
             <span className={styles['who']}>
-              <Avatar harness={current.harness} />
+              <Avatar harness={current.harness} photo={current.avatar} />
               <Text tone="secondary" truncate>{current.business ? `${current.business} · ${current.from}` : current.from}</Text>
             </span>
           }

@@ -18,9 +18,9 @@ function Mark({ status }: { status: AgentStatus | undefined }) {
   return null;
 }
 
-function Logo({ harness }: { harness: string | undefined }) {
+function Logo({ harness, avatar }: { harness: string | undefined; avatar?: string | undefined }) {
   const icons = useAgentIcons();
-  const src = harness ? icons[harness as keyof typeof icons] : undefined;
+  const src = avatar ?? (harness ? icons[harness as keyof typeof icons] : undefined);
   return <span className={settings['logo']}>{src ? <img src={src} alt="" /> : <Bot size={16} strokeWidth={1.75} />}</span>;
 }
 
@@ -73,7 +73,7 @@ function Members({ view }: { view: BusinessSettingsView }) {
           {roles.map((r) => (
             <Entry
               key={r.id}
-              lead={<Logo harness={r.harness} />}
+              lead={<Logo harness={r.harness} avatar={r.avatar} />}
               sub={[r.leader && '负责人', r.supervisor && `上级 ${r.supervisor.name}`].filter(Boolean).join(' · ') || undefined}
               end={
                 <>
@@ -88,7 +88,7 @@ function Members({ view }: { view: BusinessSettingsView }) {
           {workers.map((x) => (
             <Entry
               key={x.id}
-              lead={<Logo harness={x.harness} />}
+              lead={<Logo harness={x.harness} avatar={x.avatar} />}
               sub={`临时 Worker · ${x.parent.name}派出`}
               end={
                 <>

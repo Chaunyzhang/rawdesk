@@ -32,9 +32,9 @@ function Mark({ status }: { status: AgentStatus | undefined }) {
 }
 
 /** 行首图标：这家 Agent 的标志（公司级岗位也一样，和基础版一致）；还没选 Agent 的是通用的机器人图标 */
-function Lead({ harness }: { harness: string | undefined }) {
+function Lead({ harness, avatar }: { harness: string | undefined; avatar?: string | undefined }) {
   const icons = useAgentIcons();
-  const src = harness ? icons[harness as keyof typeof icons] : undefined;
+  const src = avatar ?? (harness ? icons[harness as keyof typeof icons] : undefined);
   return src ? <img className={styles['logo']} src={src} alt="" /> : <Bot size={16} strokeWidth={1.75} />;
 }
 
@@ -48,7 +48,7 @@ function Role({ row, current, templates }: { row: RoleRow; current: string; temp
         group="sidebar"
         current={row.id === current}
         onClick={() => act?.open(row.id)}
-        lead={<Lead harness={row.harness} />}
+        lead={<Lead harness={row.harness} avatar={row.avatar} />}
         meta={<Mark status={row.status} />}
         title={row.name}
         action={<IconButton icon={Ellipsis} label={`${row.name}的菜单`} aria-haspopup="menu" aria-expanded={menu.active} onClick={menu.open} />}
@@ -112,7 +112,7 @@ function Worker({ row, current, templates }: { row: WorkerRow; current: string; 
         group="sidebar"
         current={row.id === current}
         onClick={() => act?.open(row.id)}
-        lead={<Lead harness={row.harness} />}
+        lead={<Lead harness={row.harness} avatar={row.avatar} />}
         meta={<Mark status={row.status} />}
         title={`${row.name} · ${row.parent}派出`}
         className={styles['worker']}

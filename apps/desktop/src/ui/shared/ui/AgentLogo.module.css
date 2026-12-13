@@ -21,3 +21,9 @@
   border-radius: var(--radius-row);
   background: var(--color-surface-selected);
 }
+
+/* 岗位自己设的头像：照片裁成和 App 图标一样的圆角方块 */
+.photo {
+  border-radius: var(--radius-row);
+  object-fit: cover;
+}

@@ -258,6 +258,14 @@ export class LiveDesk {
     this.manage.templates = structuredClone(sampleTemplates);
     this.manage.plugins = structuredClone(samplePlugins);
     this.manage.orgCharts = buildSampleOrgCharts(this.world.organization.worlds[0], new Set(this.manage.templates.map((t) => t.id)));
+    // 设置 › 通用、公司设置 › 工具 / 凭据的样例（预览里改不了，只看样子）
+    this.manage.power = { settings: { keepAwake: false }, version: 0, supported: true, holding: false, roles: [] };
+    this.manage.deviceName = { name: '我的 MacBook Pro', source: 'system', version: 0, revisions: [] };
+    this.manage.mcp = [
+      { server: { name: 'github', transport: 'http', url: 'https://api.githubcopilot.com/mcp/', headers: [{ name: 'Authorization', credentialRef: 'github-token' }] }, version: 2, awaitingOwner: false },
+      { server: { name: 'playwright', transport: 'stdio', command: 'npx', args: ['@playwright/mcp@latest'] }, version: 1, awaitingOwner: false },
+    ];
+    this.manage.credentials = [{ credentialRef: 'github-token', version: 1, valueVersion: 1, registeredAtMs: Date.now() - 3 * 86_400_000, updatedAtMs: Date.now() - 3 * 86_400_000, grants: [] }];
     this.route = { page: 'chat', roleId: 'ceo', inboxTab: 'pending', dock: false, sidebar: true, focus: 0 };
     this.seed();
   }

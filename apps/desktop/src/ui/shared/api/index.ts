@@ -4,3 +4,4 @@ export { agentLogin, agentLogins, agentModels, canLogin, useAgentIcons, useAgent
 export { notify, onNotifyClick, openNotifySettings, useNotifyStatus, type NotifyResult, type NotifyStatus } from './notify.js';
 export { adoptPreviews, canPickFiles, carriesFiles, openAttachment, pickDirectory, pickFiles, pickPending, pictureTypes, previewAttachment, releasePending, sizeText, takeFiles, uploadPending, usePicture, type PendingFile } from './files.js';
 export { reportFault, reportTiming, timed } from './diagnostics.js';
+export { pickFile } from './pick-file.js';

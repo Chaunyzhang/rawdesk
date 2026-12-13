@@ -1,6 +1,6 @@
 // 浏览器预览用的模拟 preload：没有 Electron 时装上。第 1 批每个方法都返回“预览没有数据”的失败；
 // 第 2 批起按画面换成零 / 常规 / 超多三组假数据。正式的 Electron 入口不引用这里。
-const globals = ['rawdeskMail', 'rawdeskOwner', 'rawdeskWork', 'rawdeskIntervention', 'rawdeskOriginals', 'rawdeskApproval', 'rawdeskOrganization', 'rawdeskHarness', 'rawdeskCollaboration', 'rawdeskRuntime'] as const;
+const globals = ['rawdeskMail', 'rawdeskOwner', 'rawdeskWork', 'rawdeskIntervention', 'rawdeskOriginals', 'rawdeskApproval', 'rawdeskOrganization', 'rawdeskHarness', 'rawdeskCollaboration', 'rawdeskDevices', 'rawdeskRuntime'] as const;
 
 const unavailable = (name: string) =>
   new Proxy({}, {

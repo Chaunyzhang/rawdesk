@@ -1,8 +1,9 @@
 import { useState, type ReactNode } from 'react';
-import { Globe, Gauge, History, Puzzle, ShieldAlert } from 'lucide-react';
+import { Globe, Gauge, History, KeyRound, Puzzle, ShieldAlert, Wrench } from 'lucide-react';
 import { useActions, type CompanySection, type CompanySettingsView } from '../../../../features/desk/index.js';
 import { Button, TextInput } from '../../ui/controls.js';
 import { Block, Entry, Field, Frame, Problem, Revisions, useCheck, type FrameSection } from './SettingsDialog.js';
+import { ProCredentials, ProTools } from './McpSettings.js';
 import { Usage } from './Usage.js';
 import styles from './Settings.module.css';
 
@@ -12,6 +13,8 @@ export const companySections: readonly FrameSection<CompanySection>[] = [
   { key: 'usage', icon: Gauge, label: '用量' },
   { key: 'rules', icon: ShieldAlert, label: '审批规则' },
   { key: 'skills', icon: Puzzle, label: '技能库' },
+  { key: 'tools', icon: Wrench, label: 'MCP 服务器' },
+  { key: 'credentials', icon: KeyRound, label: '凭据' },
   { key: 'history', icon: History, label: '修改记录' },
 ];
 
@@ -150,6 +153,8 @@ const pages: Record<CompanySection, (p: { view: CompanySettingsView }) => ReactN
   usage: Usage,
   rules: Rules,
   skills: Skills,
+  tools: ProTools,
+  credentials: ProCredentials,
   history: HistoryPage,
 };
 

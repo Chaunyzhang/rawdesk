@@ -17,7 +17,7 @@ const window_ = 20;
 /** 头像：发卡岗位那家 Agent 的标志，右下角压一个事情种类的小角标 */
 export function Avatar({ card }: { card: CardView }) {
   const icons = useAgentIcons();
-  const src = card.harness ? icons[card.harness as keyof typeof icons] : undefined;
+  const src = card.avatar ?? (card.harness ? icons[card.harness as keyof typeof icons] : undefined);
   const K = kindOf(card.kind).icon;
   return (
     <span className={styles['avatar']}>

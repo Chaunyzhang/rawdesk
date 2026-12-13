@@ -4,18 +4,19 @@ import type {
   TargetAddress,
 } from '@rawdesk/contracts/base';
 import {
-  scopeGrantKeys, type ChallengeRequest, type GrantSnapshot, type InboxItem, type InboxSnapshot, type ListGrantsParams, type ListInboxParams,
+  credentialKey, ownerOperationBytes, scopeGrantKeys, settingsChallengeRequest, type ChallengeRequest, type CredentialSnapshot, type GrantSnapshot, type InboxItem, type InboxSnapshot, type ListGrantsParams, type ListInboxParams,
   type OwnerChallenge, type SignedProof, type SystemMessagePage,
 } from '@rawdesk/contracts/owner';
 import type { ReadUsageHistoryParams, UsageHistory } from '@rawdesk/contracts/accounting';
 import type { OperationTypes as AccountingOperationTypes, operations as accountingOperations } from '@rawdesk/contracts/accounting/operations';
 import type { OperationTypes as OwnerOperationTypes, operations as ownerOperations } from '@rawdesk/contracts/owner/operations';
 import type { OperationTypes as RoundOperationTypes, operations as roundOperations } from '@rawdesk/contracts/round/operations';
-import type { OwnerControlPort } from '@rawdesk/system-integrations/darwin/owner-port';
+import type { OwnerConfirmation } from '@rawdesk/system-integrations/darwin/owner-port';
+import { credentialVault, type CredentialVault } from '@rawdesk/system-integrations/credentials/keychain';
 import type { Outcome } from '../preload/mail.js';
 import { isErrorCode, type FailureDetail } from '../renderer/errors.js';
 import {
-  ownerChannels, type BudgetSource, type BudgetView, type GrantChange, type LimitChange, type OwnerChange, type OwnerPreview,
+  ownerChannels, type BudgetSource, type BudgetView, type CredentialSave, type GrantChange, type LimitChange, type OwnerChange, type OwnerPreview,
   type OwnerResult,
 } from '../preload/owner.js';
 import { protocolMajor, type DesktopInstance, type Shell } from './shell.js';
@@ -42,6 +43,12 @@ export interface OwnerClient {
 }
 
 export type ConnectOwner = (endpoint: Pick<DesktopInstance, 'instanceId' | 'instanceRoot'>) => Promise<OwnerClient>;
+
+// The native owner proof. details is the full preimage of the digest (the canonical command without its proof): a settings
+// save is shown from it, and the development module shows every change from it. binding is an approval's action binding.
+export interface DesktopSigner {
+  confirmAndSign(challenge: OwnerChallenge, operationDigest: string, details?: string, binding?: string): Promise<OwnerConfirmation>;
+}
 
 // A trusted operation the desk may have the owner confirm. targetId names the row whose version
 // expectedVersion carries; a row held once per company names the company the change is for. Params are
@@ -141,11 +148,14 @@ export interface OwnerControl {
   grants(company: WorldAddress, params: ListGrantsParams): Promise<Outcome<GrantSnapshot>>;
   prepare(change: OwnerChange): Outcome<OwnerPreview>;
   confirm(change: OwnerChange, shownDigest: string): Promise<OwnerResult>;
+  credentials(company: WorldAddress): Promise<Outcome<CredentialSnapshot>>;
+  saveCredential(save: CredentialSave): Promise<OwnerResult>;
 }
 
 export function createOwnerControl(
-  instance: Pick<DesktopInstance, 'instanceId' | 'instanceRoot'>, connect: ConnectOwner, signer: OwnerControlPort,
+  instance: Pick<DesktopInstance, 'instanceId' | 'instanceRoot'>, connect: ConnectOwner, signer: DesktopSigner,
   operations: Readonly<Record<string, OwnerOperation>> = ownerOperationsBuiltIn,
+  vault: () => CredentialVault = () => credentialVault(instance),
 ): OwnerControl {
   let connecting: Promise<OwnerClient> | undefined;
   let live: OwnerClient | undefined;
@@ -257,7 +267,7 @@ export function createOwnerControl(
 
     let answer: SignedProof | 'cancelled';
     try {
-      answer = await signer.confirmAndSign(challenge, shown.value.digest);
+      answer = await signer.confirmAndSign(challenge, shown.value.digest, shown.value.canonical);
     } catch (reason) {
       return failed(change.commandId, nativeFailure(reason, 'desktop.owner-control'));
     }
@@ -279,7 +289,72 @@ export function createOwnerControl(
     return unknownOutcome(change.commandId, receipt.error);
   }
 
+  // Register, replace or remove one credential (owner.applySettings with privacy.setCredential, which needs the owner's
+  // presence), as the CLI's `owner apply-settings --secret-stdin` does. The value goes to this computer's keychain only
+  // after the engine committed the save, stamped with the committed row version; it never travels in the command.
+  async function saveCredential(save: CredentialSave): Promise<OwnerResult> {
+    const { commandId, company, credentialRef, expectedVersion, previousValueVersion, value } = save;
+    const remove = value === undefined;
+    if (typeof credentialRef !== 'string' || !credentialRef.trim() || credentialRef.length > 128 ||
+        !Number.isSafeInteger(expectedVersion) || expectedVersion < 0 || !Number.isSafeInteger(previousValueVersion) || previousValueVersion < 0 ||
+        (remove ? previousValueVersion === 0 : typeof value !== 'string' || value.length === 0)) {
+      return failed(commandId, localError('INVALID_ARGUMENT', 'correctInput'));
+    }
+    if (company.instanceId !== instance.instanceId) return failed(commandId, localError('INSTANCE_MISMATCH', 'none'));
+    const credential = (valueVersion: number) => ({ credential: { worldId: company.worldId, credentialRef, valueVersion } });
+    const params = { changes: [{ method: 'privacy.setCredential' as const, expectedVersion,
+      before: credential(previousValueVersion), params: credential(remove ? 0 : previousValueVersion + 1) }] };
+    const details = ownerOperationBytes({ method: 'owner.applySettings', target: company, params });
+    const digest = createHash('sha256').update(details, 'utf8').digest('hex');
+    const request = settingsChallengeRequest(company, details, digest);
+    const local = await client(company);
+    if ('code' in local) return failed(commandId, local);
+    const issued = await local.command<'owner.challenge'>({
+      protocolMajor, commandId: randomUUID(), method: 'owner.challenge', target: company, params: request,
+    }).catch((reason): FailedReceipt => failed(commandId, failure(local, reason)));
+    if ('error' in issued) {
+      if (issued.status === 'needsReconciliation') forget(local);
+      return failed(commandId, issued.error.code === 'EFFECT_UNKNOWN' ? localError('HOST_OFFLINE', 'sameCommand') : issued.error);
+    }
+    const challenge: OwnerChallenge = issued.result;
+    if (canonicalJson(challenge.request) !== canonicalJson(request) || !sameCompany(challenge.world, company)) {
+      return failed(commandId, localError('ACCESS_DENIED', 'none'));
+    }
+    let answer: SignedProof | 'cancelled';
+    try {
+      answer = await signer.confirmAndSign(challenge, digest, details);
+    } catch (reason) {
+      return failed(commandId, nativeFailure(reason, 'desktop.owner-control'));
+    }
+    if (answer === 'cancelled') return { status: 'cancelled' };
+    const receipt = await local.command<'owner.applySettings'>({
+      protocolMajor, commandId, method: 'owner.applySettings', target: company, params: { ...params, proof: answer },
+    }).catch((reason): FailedReceipt => {
+      const error = carriedError(reason);
+      if (error && error.code !== 'EFFECT_UNKNOWN') return failed(commandId, error, carriedHint(reason));
+      forget(local);
+      return unknownOutcome(commandId, error);
+    });
+    if (receipt.status === 'needsReconciliation') {
+      forget(local);
+      return unknownOutcome(commandId, receipt.error);
+    }
+    if (receipt.status !== 'applied') return receipt;
+    const stamp = (receipt.result as { versions: number[] }).versions[0]!;
+    try {
+      const key = credentialKey(company, credentialRef);
+      if (remove) vault().remove(key, stamp); else vault().write(key, stamp, value);
+    } catch (reason) {
+      // Saved in the engine without a value on this computer: replacing it again writes the next value.
+      return failed(commandId, { ...localError((reason as { code?: string }).code === 'PROTOCOL_UNSUPPORTED' ? 'PROTOCOL_UNSUPPORTED' : 'EXTERNAL_UNAVAILABLE', 'none'),
+        location: 'credential.keychain' });
+    }
+    return receipt;
+  }
+
   return {
+    credentials: company => query<'privacy.listCredentials'>(company, { method: 'privacy.listCredentials', target: company, params: {} }),
+    saveCredential,
     inboxList: (company, params) => query<'inbox.list'>(company, { method: 'inbox.list', target: company, params }),
     systemMessages: (company, params) => query<'system.messages'>(company, { method: 'system.messages', target: company, params }),
     inboxRead: (company, itemId) => query<'inbox.read'>(company, { method: 'inbox.read', target: company, params: { itemId } }),
@@ -294,7 +369,7 @@ export function createOwnerControl(
 // The signer is the native owner proof loaded in this main process. The renderer only reaches these channels.
 // Desk wiring adds the operations of later desk modules; anything not registered is refused.
 export function mountOwnerControl(
-  shell: Pick<Shell, 'instance' | 'handle'>, connect: ConnectOwner, signer: OwnerControlPort,
+  shell: Pick<Shell, 'instance' | 'handle'>, connect: ConnectOwner, signer: DesktopSigner,
   extraOperations: Readonly<Record<string, OwnerOperation>> = {},
 ): void {
   const control = createOwnerControl(shell.instance, connect, signer, { ...extraOperations, ...ownerOperationsBuiltIn });
@@ -306,4 +381,6 @@ export function mountOwnerControl(
   shell.handle(ownerChannels.grants, (_, company: WorldAddress, params: ListGrantsParams) => control.grants(company, params));
   shell.handle(ownerChannels.prepare, (_, change: OwnerChange) => control.prepare(change));
   shell.handle(ownerChannels.confirm, (_, change: OwnerChange, digest: string) => control.confirm(change, digest));
+  shell.handle(ownerChannels.credentials, (_, company: WorldAddress) => control.credentials(company));
+  shell.handle(ownerChannels.saveCredential, (_, save: CredentialSave) => control.saveCredential(save));
 }

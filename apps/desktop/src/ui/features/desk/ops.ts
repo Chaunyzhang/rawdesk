@@ -1,20 +1,20 @@
 import type { CommandError, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { IrreversibleRule } from '@rawdesk/contracts/approval';
-import type { RoleSettings, WorkspaceRoots } from '@rawdesk/contracts/organization';
+import type { RoleSettings, ToolServer, WorkspaceRoots } from '@rawdesk/contracts/organization';
 import { cleanHint } from '../../../shared/hint.js';
 
 /** 右边停靠栏开着哪一个：派单与交货、岗位概况 */
 export type DockPanel = 'assignment' | 'role';
 
 /** 岗位设置弹窗的分区（Spec §3 岗位设置弹窗） */
-export type RoleSection = 'basics' | 'agent' | 'folders' | 'instructions' | 'skills' | 'wakes' | 'history';
+export type RoleSection = 'basics' | 'agent' | 'folders' | 'instructions' | 'skills' | 'tools' | 'wakes' | 'history';
 
 /**
  * 设置按主体分层（老板 2026-12-06）：本机 → 公司 → 业务 → 岗位 → 临时 Worker。判断标准是“换一家公司还在不在”：还在的是本机设置（SettingsSection），
  * 不在的是那个主体自己的配置；下层没设的沿用上一层，界面写明从哪一层沿用来的。同一时间只开一层（见 desk.ts）。
  */
-/** 公司设置弹窗的分区：基本（名称、默认目录）、用量（公司、业务、账号三种上限都在这里改）、审批规则、技能库、修改记录 */
-export type CompanySection = 'basics' | 'usage' | 'rules' | 'skills' | 'history';
+/** 公司设置弹窗的分区：基本（名称、默认目录）、用量（公司、业务、账号三种上限都在这里改）、审批规则、技能库、工具（MCP）、凭据、修改记录 */
+export type CompanySection = 'basics' | 'usage' | 'rules' | 'skills' | 'tools' | 'credentials' | 'history';
 
 /** 业务设置弹窗的分区（Spec §3 业务设置弹窗）：业务规则引擎改好前只读（Chaunyzhang/rawdesk#20） */
 export type BusinessSection = 'basics' | 'folders' | 'grants' | 'rules' | 'history';
@@ -42,6 +42,8 @@ export type EngineOp =
   /** 换上级：supervisorId 空 = 没有上级 */
   | { kind: 'role.supervisor'; roleId: string; supervisorId?: string }
   | { kind: 'role.defaultRoot'; roleId: string; root: WorkspaceRef }
+  /** 换岗位头像：带图片（png/jpeg/webp，256 KB 以内）的 base64；不带就是移除，回到 Agent 图标 */
+  | { kind: 'role.avatar'; roleId: string; bytesBase64?: string }
   | { kind: 'role.settings'; roleId: string; settings: RoleSettings }
   /** 只换模型或思考强度（输入框旁的模型按钮）；Agent、登录、权限模式照旧。effort 空 = 跟 Agent 默认 */
   | { kind: 'role.model'; roleId: string; model?: string; effort?: string }
@@ -84,6 +86,16 @@ export type EngineOp =
   /** agents.configureAccounts：自动换账号开关、保存 / 切换 / 删除 agy 账号（引擎 #73） */
   | { kind: 'accounts.configure'; params: { action: 'automatic'; enabled: boolean } | { action: 'saveAgy' } | { action: 'selectAgy' | 'deleteAgy'; id: string } }
   | { kind: 'notifications'; enabled: boolean; sound: boolean }
+  /** 设置 › 通用：Agent 干活时不让电脑睡（power.configure，默认关） */
+  | { kind: 'power.keepAwake'; enabled: boolean }
+  /** 设置 › 通用：本机名称（devices.rename，普通设置，不用本人确认） */
+  | { kind: 'device.rename'; name: string }
+  /** 公司设置 › 工具：登记或修改一个 MCP 服务器（mcp.setServer）；名字相同就是修改 */
+  | { kind: 'mcp.set'; server: ToolServer }
+  | { kind: 'mcp.remove'; name: string }
+  /** 公司设置 › 凭据：登记或换值（value），删除（credential.remove）；都要老板本人确认，值只进这台电脑的钥匙串 */
+  | { kind: 'credential.save'; credentialRef: string; value: string }
+  | { kind: 'credential.remove'; credentialRef: string }
   | { kind: 'company.rename'; name: string }
   | { kind: 'company.office'; office: WorkspaceRef }
   | { kind: 'runtime.rollback' }

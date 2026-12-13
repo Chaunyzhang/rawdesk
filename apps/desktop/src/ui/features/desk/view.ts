@@ -6,7 +6,7 @@ import type { RoundActivityItem, RoundActivityView } from '@rawdesk/contracts/or
 import type { InboxItem, SystemMessage } from '@rawdesk/contracts/owner';
 import type { UsageRound } from '@rawdesk/contracts/accounting';
 import type { BudgetSnapshot, OccupancyStatus } from '@rawdesk/contracts/round';
-import type { OrganizationRelation, PluginScanError, RoleSettings } from '@rawdesk/contracts/organization';
+import type { OrganizationRelation, PluginScanError, RoleSettings, ToolServer } from '@rawdesk/contracts/organization';
 import type { Stage } from '@rawdesk/contracts/update';
 import type { AssignmentView, RoleNotReadyReason } from '@rawdesk/contracts/work';
 import type { AgentSeat, AgentSource, OrgChartRoleNode, PermissionMode, TemplateInfo, TemplateNodeKindInfo, TemplatePluginItem, TemplateRoleKindInfo, World } from './state.js';
@@ -121,7 +121,15 @@ export interface RoleView {
   id: string;
   name: string;
   status: AgentStatus;
+  /** 岗位自己设的头像（data URL）；没设用 Agent 图标 */
+  avatar?: string;
 }
+
+/** 岗位头像：有就带上，没有不写这一项 */
+const avatarOf = (w: World, id: string): { avatar?: string } => {
+  const avatar = w.avatars?.get(id);
+  return avatar ? { avatar } : {};
+};
 
 /** 侧栏里的一个岗位 */
 export interface RoleRow extends RoleView {
@@ -274,7 +282,7 @@ export function sidebarView(w: World, level?: string): SidebarView {
   const activeOrgs = (worldSnap?.structure?.orgs ?? []).filter((o) => !o.archived);
   const activeNodes = objects.filter((o) => o.subject.kind === 'node' && !o.archived);
   const { roleObjById, roleGroupOf, roleNodeOf } = rolePlacements(worldSnap);
-  const view = (id: string, name: string): RoleView => ({ id, name, status: agentStatus(w.occupancy.get(id)) });
+  const view = (id: string, name: string): RoleView => ({ id, name, status: agentStatus(w.occupancy.get(id)), ...avatarOf(w, id) });
 
   const dispatched = new Map<string, number>();
   for (const x of w.workers.workers) if (!x.worker.archived) dispatched.set(x.worker.initiatorRole.roleId, (dispatched.get(x.worker.initiatorRole.roleId) ?? 0) + 1);
@@ -328,6 +336,7 @@ export function sidebarView(w: World, level?: string): SidebarView {
         id,
         name: x.displayName,
         status: agentStatus(w.occupancy.get(id) ?? x.occupancy),
+        ...avatarOf(w, id),
         ...(harness ? { harness } : {}),
         ...(defaultHelperRoleId ? { defaultHelperRoleId } : {}),
         parent: roleName(w, x.worker.initiatorRole.roleId),
@@ -514,6 +523,8 @@ export interface CardView {
   business?: string;
   /** 发卡岗位选用的 Agent（harness 原名），头像按它放标志 */
   harness?: string;
+  /** 发卡岗位自己设的头像（data URL），有就不放 Agent 标志 */
+  avatar?: string;
   /** 事情种类：approval，或接口里的 kind 原样（material、decision……，清单见契约） */
   kind: string;
   /** 这件事什么时候来的（条目的更新时间，没更新过用创建时间；引擎旧条目没有就不写）和算“多久前”用的现在 */
@@ -608,6 +619,7 @@ export function cardView(w: World, item: InboxItem, card?: ApprovalCard): CardVi
     from: roleName(w, item.sourceRole.roleId),
     ...(business ? { business } : {}),
     ...(harness ? { harness } : {}),
+    ...avatarOf(w, item.sourceRole.roleId),
     kind: item.kind,
     ...(at ? { at: { ms: at, now: w.now } } : {}),
   };
@@ -1855,6 +1867,8 @@ export interface RolePanelView {
   revisions: RevisionView[];
   /** 装在这个岗位上的技能（设置里的 SkillRef：包 ID + 版本） */
   skills: string[];
+  /** 岗位自己设的头像（data URL）；没设用 Agent 图标 */
+  avatar?: string;
   /** 这次登记过的账号（绑账号时选；接口查不到以前登记的，Chaunyzhang/rawdesk#7） */
   accounts: { accountRef: string; driverId: string }[];
   /** 岗位用的 Agent（agents.bindings）：哪家、哪个登录、模型、思考强度、权限模式；还没选的是 undefined */
@@ -1897,10 +1911,15 @@ export interface RolePanelView {
   loops: { id: string; prompt: string; active: boolean }[];
   /** 装在这个岗位上的技能：包 ID + 版本（更新、导出要） */
   skillRefs: { packageId: string; version: string }[];
+  /**
+   * 工具（MCP）：世界里登记的服务器，这个岗位勾了哪些（settings.mcpServers，下一轮生效）；undefined = 还没读到。
+   * awaitingOwner：服务器带凭据、改过以后老板还没在公司设置里重新保存，勾了也不会给岗位
+   */
+  tools?: { name: string; summary: string; selected: boolean; awaitingOwner: boolean }[];
   /** 这一轮正在跑的子 Agent；id 空 = 引擎还没分编号，停不了 */
   subagents: { key: string; id?: string; label: string }[];
   /** 读不出来的区块，一句人话 */
-  errors: { wakes?: string; revisions?: string };
+  errors: { wakes?: string; revisions?: string; mcp?: string };
 }
 
 const states: Record<string, string> = {
@@ -2021,6 +2040,7 @@ export function rolePanelView(w: World, roleId: string): RolePanelView {
   return {
     roleId,
     name: roleName(w, roleId),
+    ...avatarOf(w, roleId),
     ...(!object && !worker ? { missing: true } : {}),
     // 临时 Worker 也有自己的岗位对象，按 Worker 列表认
     worker: !!worker,
@@ -2075,14 +2095,23 @@ export function rolePanelView(w: World, roleId: string): RolePanelView {
     })),
     loops: (wake?.loops ?? []).map((l) => ({ id: l.loop.loopId, prompt: l.loop.prompt ?? '', active: l.loop.active })),
     skillRefs: (object?.settings?.skills ?? []).map((k) => ({ packageId: k.packageId, version: k.version })),
+    ...(manage?.mcp
+      ? { tools: manage.mcp.map((e) => ({ name: e.server.name, summary: toolSummary(e.server), selected: (object?.settings?.mcpServers ?? []).includes(e.server.name), awaitingOwner: e.awaitingOwner })) }
+      : {}),
     subagents: (manage?.live.get(roleId) ?? [])
       .filter((b) => b.kind === 'subagent')
       .map((b) => ({ key: b.subagentId ?? b.requestId, ...(b.subagentId ? { id: b.subagentId } : {}), label: b.subagentId ? b.subagentId.slice(0, 8) : '启动中' })),
     errors: {
       ...(manage?.errors.wakes ? { wakes: manage.errors.wakes } : {}),
       ...(manage?.errors.revisions ? { revisions: manage.errors.revisions } : {}),
+      ...(manage?.errors.mcp ? { mcp: manage.errors.mcp } : {}),
     },
   };
+}
+
+/** MCP 服务器一行的副标题：本机命令写命令和参数，远程写网址 */
+export function toolSummary(server: ToolServer): string {
+  return server.transport === 'stdio' ? [server.command ?? '', ...(server.args ?? [])].join(' ').trim() : (server.url ?? '');
 }
 
 // ---------- 本机设置（“设置”窗口，⌘,；老板 2026-12-06 按主体分层：换一家公司还在的才放这里） ----------
@@ -2090,6 +2119,13 @@ export function rolePanelView(w: World, roleId: string): RolePanelView {
 export interface SettingsView {
   runtime?: { desktop?: string; instance?: string; build?: string; stage?: string; previous?: string };
   notifications?: { enabled: boolean; sound: boolean };
+  /**
+   * 通用 › Agent 干活时防止电脑休眠（power.status）；读不到时没有。supported = 这台电脑支持；
+   * holding = 现在正因为有岗位在干活而不让睡；working = 在干活的岗位数
+   */
+  keepAwake?: { on: boolean; supported: boolean; holding: boolean; working: number };
+  /** 通用 › 本机名称（devices.name）：fromSystem = 没改过，用的是电脑名 */
+  deviceName?: { name: string; fromSystem: boolean };
   /** 文件访问：允许 RawDesk 访问的文件夹 */
   folders: FolderView[];
   /** Agent 登录 */
@@ -2102,7 +2138,7 @@ export interface SettingsView {
   templates: TemplatePluginItem[];
   pluginsLoaded: boolean;
   pluginErrors: PluginScanError[];
-  errors: Partial<Record<'runtime' | 'notifications' | 'plugins' | 'accounts', string>>;
+  errors: Partial<Record<'runtime' | 'notifications' | 'plugins' | 'accounts' | 'power' | 'device', string>>;
 }
 
 /**
@@ -2143,6 +2179,8 @@ export function settingsView(w: World): SettingsView {
         }
       : {}),
     ...(m?.notifications ? { notifications: m.notifications.settings } : {}),
+    ...(m?.power ? { keepAwake: { on: m.power.settings.keepAwake, supported: m.power.supported, holding: m.power.holding, working: m.power.roles.length } } : {}),
+    ...(m?.deviceName ? { deviceName: { name: m.deviceName.name, fromSystem: m.deviceName.source === 'system' } } : {}),
     folders: foldersOf(w),
     accounts: (m?.accounts ?? []).map((a) => ({ accountRef: a.accountRef, driver: a.driverId, configRef: a.configRef, authMode: a.authMode === 'apiKey' ? 'API 密钥' : '订阅' })),
     ...(m?.accountSettings ? { autoSwitch: m.accountSettings.automaticAccountSwitching } : {}),
@@ -2155,6 +2193,8 @@ export function settingsView(w: World): SettingsView {
       ...(m?.errors.notifications ? { notifications: m.errors.notifications } : {}),
       ...(m?.errors.plugins ? { plugins: m.errors.plugins } : {}),
       ...(m?.errors.accounts ? { accounts: m.errors.accounts } : {}),
+      ...(m?.errors.power ? { power: m.errors.power } : {}),
+      ...(m?.errors.device ? { device: m.errors.device } : {}),
     },
   };
 }
@@ -2190,8 +2230,35 @@ export interface CompanySettingsView {
    * 装了但没有岗位用的列不出来
    */
   skills: SkillView[];
+  /** 工具（MCP）：世界里登记的服务器和勾了它的岗位；undefined = 还没读到 */
+  tools?: ToolView[];
+  /** 凭据：登记的凭据（只有名字，值在钥匙串里）；undefined = 还没读到 */
+  credentials?: CredentialView[];
   revisions: RevisionView[];
-  errors: { rules?: string; revisions?: string };
+  errors: { rules?: string; revisions?: string; mcp?: string; credentials?: string };
+}
+
+/** 公司设置 › 工具里的一个 MCP 服务器 */
+export interface ToolView {
+  name: string;
+  /** 本机命令写命令和参数，远程写网址 */
+  summary: string;
+  server: ToolServer;
+  /** 带凭据、改过以后还没重新保存：保存前不会给任何岗位 */
+  awaitingOwner: boolean;
+  /** 勾了它的岗位 */
+  roles: { id: string; name: string }[];
+}
+
+/** 公司设置 › 凭据里的一个凭据 */
+export interface CredentialView {
+  name: string;
+  /** 最后一次登记或换值的时间（毫秒） */
+  updatedAtMs: number;
+  /** 开着授权的业务、岗位数 */
+  grants: number;
+  /** 引用它的 MCP 服务器 */
+  tools: string[];
 }
 
 export function companySettingsView(w: World): CompanySettingsView {
@@ -2222,12 +2289,37 @@ export function companySettingsView(w: World): CompanySettingsView {
     rules: rulesView(w),
     rawRules: w.rules.rules,
     skills: [...skills.values()].sort((a, b) => a.packageId.localeCompare(b.packageId) || a.version.localeCompare(b.version)),
+    ...(m?.mcp
+      ? {
+          tools: m.mcp.map((e) => ({
+            name: e.server.name, summary: toolSummary(e.server), server: e.server, awaitingOwner: e.awaitingOwner,
+            roles: objects.filter((o) => o.subject.kind === 'role' && !o.archived && (o.settings?.mcpServers ?? []).includes(e.server.name))
+              .map((o) => ({ id: o.subject.id, name: roleName(w, o.subject.id) })),
+          })),
+        }
+      : {}),
+    ...(m?.credentials
+      ? {
+          credentials: m.credentials.map((c) => ({
+            name: c.credentialRef, updatedAtMs: c.updatedAtMs, grants: c.grants.length,
+            tools: (m.mcp ?? []).filter((e) => toolCredentials(e.server).includes(c.credentialRef)).map((e) => e.server.name),
+          })),
+        }
+      : {}),
     revisions: revisionsOf(w, `company:${id}`),
     errors: {
       ...(m?.errors.rules ? { rules: m.errors.rules } : {}),
       ...(m?.errors.revisions ? { revisions: m.errors.revisions } : {}),
+      ...(m?.errors.mcp ? { mcp: m.errors.mcp } : {}),
+      ...(m?.errors.credentials ? { credentials: m.errors.credentials } : {}),
     },
   };
+}
+
+/** 一个 MCP 服务器的环境变量、请求头里用到的凭据名 */
+export function toolCredentials(server: ToolServer): string[] {
+  const items = server.transport === 'stdio' ? (server.env ?? []) : (server.headers ?? []);
+  return items.flatMap((x) => (x.credentialRef ? [x.credentialRef] : []));
 }
 
 // ---------- 节点设置弹窗 ----------
@@ -2315,6 +2407,7 @@ export function businessSettingsView(w: World, id: string): BusinessSettingsView
       id: r.id,
       name: r.name,
       status: r.status,
+      ...(r.avatar ? { avatar: r.avatar } : {}),
       ...(r.harness ? { harness: r.harness } : {}),
       leader: r.depth === 0,
       ...(up ? { supervisor: { id: up, name: roleName(w, up) } } : {}),
@@ -2327,7 +2420,7 @@ export function businessSettingsView(w: World, id: string): BusinessSettingsView
     })
     .map((x) => {
       const parent = w.workers.workers.find((y) => y.worker.role.roleId === x.id)?.worker.initiatorRole.roleId ?? '';
-      return { id: x.id, name: x.name, status: x.status, ...(x.harness ? { harness: x.harness } : {}), parent: { id: parent, name: roleName(w, parent) } };
+      return { id: x.id, name: x.name, status: x.status, ...(x.avatar ? { avatar: x.avatar } : {}), ...(x.harness ? { harness: x.harness } : {}), parent: { id: parent, name: roleName(w, parent) } };
     });
   const usage = usageView(w);
   const budget = usage.businesses.find((b) => b.id === id);
@@ -2714,10 +2807,11 @@ export function orgView(w: World): OrgView {
   const roleById = new Map(roles.map((r) => [r.id, r]));
   const nameOf = (id: string) => roleById.get(id)?.name ?? id;
   const harnessOf = (id: string) => roleById.get(id)?.harness;
-  const strip = ({ id, name, status, depth, harness, defaultHelperRoleId }: RoleRow): OrgRole => ({
+  const strip = ({ id, name, status, avatar, depth, harness, defaultHelperRoleId }: RoleRow): OrgRole => ({
     id,
     name,
     status,
+    ...(avatar ? { avatar } : {}),
     depth,
     ...(harness ? { harness } : {}),
     ...(defaultHelperRoleId ? { defaultHelperRoleId } : {}),
@@ -2841,6 +2935,7 @@ export function orgView(w: World): OrgView {
           id: x.worker.role.roleId,
           name: x.displayName,
           status: agentStatus(x.occupancy),
+          ...avatarOf(w, x.worker.role.roleId),
           depth: 0,
           ...(harness ? { harness } : {}),
           ...(defaultHelperRoleId ? { defaultHelperRoleId } : {}),

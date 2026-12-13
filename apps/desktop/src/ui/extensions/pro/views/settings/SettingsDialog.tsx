@@ -1,13 +1,13 @@
 import { AnimatePresence, motion } from 'motion/react';
 import { useState, type ReactNode } from 'react';
-import { Bell, Blocks, Bot, ChevronRight, FolderOpen, History, Palette, X, type LucideIcon } from 'lucide-react';
+import { Bell, Blocks, Bot, ChevronRight, FolderOpen, History, Palette, Settings2, X, type LucideIcon } from 'lucide-react';
 import { useActions, type RevisionView, type SettingsSection, type SettingsView, type Subject, type TemplatePluginItem } from '../../../../features/desk/index.js';
 import { notify, openNotifySettings, useAgentIcons, useNotifyStatus } from '../../../../shared/api/index.js';
 import { accents, motionModes, setAccent, setMotion, setTextSize, setThemeMode, textSizes, themeModes, useAppearance } from '../../../../shared/appearance/index.js';
 import { baseSkin, setSkin, useSkin } from '../../../../shared/skin/index.js';
 import { Swatches } from '../../ui/Swatches.js';
 import { ThemePicker } from './ThemePicker.js';
-import { Button, IconButton, Segmented, Switch } from '../../ui/controls.js';
+import { Button, IconButton, Segmented, Switch, TextInput } from '../../ui/controls.js';
 import { Dialog } from '../../ui/Menu.js';
 import { Ask } from '../../ui/Ask.js';
 import { Row, Tag } from '../../ui/parts.js';
@@ -30,6 +30,7 @@ export interface FrameSection<K extends string> {
 export const settingsGroups: readonly { label?: string; sections: readonly FrameSection<SettingsSection>[] }[] = [
   {
     sections: [
+      { key: 'general', icon: Settings2, label: '通用' },
       { key: 'appearance', icon: Palette, label: '外观' },
       { key: 'notifications', icon: Bell, label: '通知' },
       { key: 'agents', icon: Bot, label: 'Agent 登录' },
@@ -328,6 +329,55 @@ function SystemNotify() {
   );
 }
 
+/**
+ * 通用（老板 2026-12-11 设置对照第 1、10 条，和基础版同两项）：本机名称（别的电脑、配对时看到的名字；没改过时是电脑名）、
+ * Agent 工作时防止电脑休眠（照 T3 Code 的 Keep awake while agents work，默认关）。这台电脑不支持时那一行不出现。
+ */
+function ProGeneral({ view }: { view: SettingsView }) {
+  const act = useActions();
+  const awake = view.keepAwake;
+  return (
+    <>
+      <Block>{view.deviceName ? <ProDeviceName key={view.deviceName.name} name={view.deviceName.name} /> : <Problem text={view.errors.device ?? '正在读取本机名称'} />}</Block>
+      {awake ? (
+        awake.supported && (
+          <Block>
+            <Entry
+              sub={awake.holding ? `正在防止休眠 · ${awake.working} 个岗位在工作` : undefined}
+              end={<Switch checked={awake.on} label="Agent 工作时防止电脑休眠" onChange={(enabled) => act?.engine({ kind: 'power.keepAwake', enabled })} />}
+            >
+              Agent 工作时防止电脑休眠
+            </Entry>
+          </Block>
+        )
+      ) : (
+        <Problem text={view.errors.power} />
+      )}
+    </>
+  );
+}
+
+/** 本机名称：改完点保存；读到新名字时整块重来（key 是名字） */
+function ProDeviceName({ name: saved }: { name: string }) {
+  const act = useActions();
+  const check = useCheck();
+  const [name, setName] = useState(saved);
+  const missing = name.trim() ? undefined : '请输入本机名称';
+  return (
+    <Form
+      action={
+        <Button variant="primary" disabled={name.trim() === saved} onClick={() => check.submit([missing], () => act?.engine({ kind: 'device.rename', name: name.trim() }))}>
+          保存
+        </Button>
+      }
+    >
+      <Field label="本机名称" error={check.show(missing)}>
+        <TextInput value={name} maxLength={64} invalid={!!check.show(missing)} onChange={(e) => setName(e.target.value)} />
+      </Field>
+    </Form>
+  );
+}
+
 function Notifications({ view }: { view: SettingsView }) {
   const act = useActions();
   const n = view.notifications;
@@ -506,6 +556,7 @@ function Workspaces({ view }: { view: SettingsView }) {
 }
 
 const pages: Record<SettingsSection, (p: { view: SettingsView }) => ReactNode> = {
+  general: ProGeneral,
   appearance: Appearance,
   notifications: Notifications,
   agents: Accounts,

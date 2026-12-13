@@ -22,7 +22,7 @@ const legend: AgentStatus[] = ['running', 'blocked', 'waiting', 'attention', 'pa
 function Face({ node, size = 16 }: { node: GNode; size?: number }) {
   const icons = useAgentIcons();
   if (node.kind === 'boss') return <UserRound size={size - 1} strokeWidth={1.8} />;
-  const src = icons[node.harness as keyof typeof icons];
+  const src = node.avatar ?? icons[node.harness as keyof typeof icons];
   return src ? <img className={styles['logo']} src={src} alt="" width={size} height={size} /> : <Bot size={size - 1} strokeWidth={1.8} />;
 }
 

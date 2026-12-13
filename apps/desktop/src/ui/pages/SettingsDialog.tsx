@@ -1,4 +1,4 @@
-import { ChevronLeft, X, type LucideIcon } from 'lucide-react';
+import { ChevronLeft, X } from 'lucide-react';
 import { Children, useState, type ReactNode } from 'react';
 import { AgentLogo, Button, Dialog, FormRow, Icon, IconButton, Input, ListRow, SectionLabel, Segmented, Surface, Swatches, Switch, Tag, Text, ThemeTiles, useEscape, useSubmit } from '../shared/ui/index.js';
 import { useActions, type MoneyLine, type RevisionView, type SettingsSection, type SettingsView, type Subject, type TemplatePluginItem } from '../features/desk/index.js';
@@ -257,6 +257,56 @@ function SystemNotify() {
   );
 }
 
+/**
+ * 通用（老板 2026-12-11 设置对照第 1、10 条）：本机名称（别的电脑、配对时看到的名字；没改过时是电脑名）、
+ * Agent 工作时防止电脑休眠（照 T3 Code 的 Keep awake while agents work，默认关）。这台电脑不支持时那一行不出现。
+ */
+function General({ view }: { view: SettingsView }) {
+  const act = useActions();
+  const awake = view.keepAwake;
+  return (
+    <>
+      <Block>
+        {view.deviceName ? <DeviceName key={view.deviceName.name} name={view.deviceName.name} /> : <Problem text={view.errors.device ?? '正在读取本机名称'} />}
+      </Block>
+      {awake ? (
+        awake.supported && (
+          <Block>
+            <Line
+              name="Agent 工作时防止电脑休眠"
+              line={awake.holding ? `正在防止休眠 · ${awake.working} 个岗位在工作` : undefined}
+              end={<Switch checked={awake.on} label="Agent 工作时防止电脑休眠" onChange={(enabled) => act?.engine({ kind: 'power.keepAwake', enabled })} />}
+            />
+          </Block>
+        )
+      ) : (
+        <Problem text={view.errors.power} />
+      )}
+    </>
+  );
+}
+
+/** 本机名称：改完点保存；读到新名字时整块重来（key 是名字） */
+function DeviceName({ name: saved }: { name: string }) {
+  const act = useActions();
+  const check = useSubmit();
+  const [name, setName] = useState(saved);
+  const missing = name.trim() ? undefined : '请输入本机名称';
+  return (
+    <Form
+      action={
+        <Button size="sm" variant="primary" disabled={name.trim() === saved} onClick={() => check.submit([missing], () => act?.engine({ kind: 'device.rename', name: name.trim() }))}>
+          保存
+        </Button>
+      }
+    >
+      <FormRow label="本机名称" error={check.show(missing)}>
+        <Input label="本机名称" value={name} maxLength={64} onChange={(e) => setName(e.target.value)} />
+      </FormRow>
+    </Form>
+  );
+}
+
 function Notifications({ view }: { view: SettingsView }) {
   const act = useActions();
   const n = view.notifications;
@@ -498,6 +548,7 @@ function Appearance() {
 }
 
 const pages: Record<SettingsSection, (p: { view: SettingsView }) => ReactNode> = {
+  general: General,
   appearance: Appearance,
   notifications: Notifications,
   agents: Accounts,

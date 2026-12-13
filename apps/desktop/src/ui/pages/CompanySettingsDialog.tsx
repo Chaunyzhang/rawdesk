@@ -2,10 +2,11 @@ import { Puzzle } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Button, EmptyState, FormRow, Input, Meter, Select, Text, useSubmit } from '../shared/ui/index.js';
 import { useActions, type CompanySection, type CompanySettingsView, type MoneyLine } from '../features/desk/index.js';
-import { Block, Entry, Form, Line, NoFolder, Problem, RevisionList, SettingsFrame, money, percent, type FrameSection } from './SettingsDialog.js';
+import { Block, Entry, Form, Line, NoFolder, Problem, RevisionList, SettingsFrame, money, percent } from './SettingsDialog.js';
 import styles from './SettingsDialog.module.css';
 
 import { companySections } from './sections.js';
+import { Credentials, Tools } from './ToolSettings.js';
 export { companySections };
 
 /** 公司：公司名（改完点保存）、默认目录（引擎里叫办公目录，只许公司有；从本机登记的目录里挑，选了就生效） */
@@ -244,6 +245,8 @@ const pages: Record<CompanySection, (p: { view: CompanySettingsView }) => ReactN
   usage: Usage,
   rules: Rules,
   skills: SkillLibrary,
+  tools: Tools,
+  credentials: Credentials,
   history: CompanyHistory,
 };
 

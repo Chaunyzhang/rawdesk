@@ -30,7 +30,7 @@ function Popup({ card, paused, onOpen, onClose }: { card: CardView; paused: bool
   }, [paused]);
   return (
     <Surface variant="overlay" className={styles['card']}>
-      <InboxRow leading={<Avatar harness={card.harness} badge={kindIcon(card.kind)} />} title={subjectOf(card)} summary={askOf(card)} onClick={onOpen} />
+      <InboxRow leading={<Avatar harness={card.harness} photo={card.avatar} badge={kindIcon(card.kind)} />} title={subjectOf(card)} summary={askOf(card)} onClick={onOpen} />
       <span className={styles['close']}>
         <IconButton icon={X} label="关闭" size="sm" variant="option" onClick={onClose} />
       </span>

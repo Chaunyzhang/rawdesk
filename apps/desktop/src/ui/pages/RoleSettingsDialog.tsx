@@ -1,9 +1,9 @@
-import { Bot, Clock, FolderOpen, History, Puzzle, ScrollText, UserRound } from 'lucide-react';
+import { Bot, Clock, FolderOpen, History, Puzzle, ScrollText, UserRound, Wrench } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
-import { Button, Dialog, FormRow, Input, Select, Switch, Text, TextArea, useSubmit } from '../shared/ui/index.js';
+import { AgentLogo, Button, Dialog, FormRow, Input, Select, Switch, Text, TextArea, useSubmit } from '../shared/ui/index.js';
 import { autoMode, DEFAULT_NODE_KIND_LABEL, useActions, type RolePanelView, effortsOf, findModel, harnesses, modelsOf, repeats, type Repeat, type RoleSection } from '../features/desk/index.js';
-import { useAgentModels } from '../shared/api/index.js';
-import { Block, Entry, Form, Line, NoFolder, RevisionList, SettingsFrame, type FrameSection } from './SettingsDialog.js';
+import { pickFile, useAgentModels } from '../shared/api/index.js';
+import { Block, Entry, Form, Line, NoFolder, Problem, RevisionList, SettingsFrame, type FrameSection } from './SettingsDialog.js';
 
 /** 岗位设置的分区（Spec §3 岗位设置弹窗；顺序照 Copilot Studio 的 Agent 概览） */
 const sections: readonly FrameSection<RoleSection>[] = [
@@ -12,6 +12,7 @@ const sections: readonly FrameSection<RoleSection>[] = [
   { key: 'folders', icon: FolderOpen, label: '工作目录' },
   { key: 'instructions', icon: ScrollText, label: '指令' },
   { key: 'skills', icon: Puzzle, label: '技能' },
+  { key: 'tools', icon: Wrench, label: 'MCP 服务器' },
   { key: 'wakes', icon: Clock, label: '定时' },
   { key: 'history', icon: History, label: '历史版本' },
 ];
@@ -132,10 +133,50 @@ function Inherits({ view }: { view: RolePanelView }) {
 }
 
 /** 基本：名称和职责、所属业务、上级、权限标签（各自保存：引擎里是各自的改动）；临时 Worker 是“设置沿用 X” */
+/** 引擎收的头像：png、jpeg、webp，256 KB 以内（RoleAvatarRef） */
+const AVATAR_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
+const AVATAR_MAX = 262144;
+
+/** 头像：没设用 Agent 图标；“更换…”从本机挑一张图，“移除”回到 Agent 图标（organization.update avatar） */
+function AvatarRow({ view }: { view: RolePanelView }) {
+  const run = useActions()?.engine;
+  const [problem, setProblem] = useState<string>();
+  const change = async () => {
+    const file = await pickFile(AVATAR_TYPES.join(','));
+    if (!file) return;
+    if (!AVATAR_TYPES.includes(file.type)) return setProblem('请选择 PNG、JPEG 或 WebP 图片');
+    if (file.size > AVATAR_MAX) return setProblem('请选择 256 KB 以内的图片');
+    setProblem(undefined);
+    run?.({ kind: 'role.avatar', roleId: view.roleId, bytesBase64: file.base64 });
+  };
+  return (
+    <Block>
+      <Line
+        name="头像"
+        line={problem}
+        end={
+          <>
+            {view.avatar && <AgentLogo harness={view.name} avatar={view.avatar} size="lg" />}
+            <Button size="sm" onClick={() => void change()}>
+              更换…
+            </Button>
+            {view.avatar && (
+              <Button size="sm" variant="ghost" onClick={() => run?.({ kind: 'role.avatar', roleId: view.roleId })}>
+                移除
+              </Button>
+            )}
+          </>
+        }
+      />
+    </Block>
+  );
+}
+
 function BasicsPage({ view }: { view: RolePanelView }) {
   if (view.worker) return <Inherits view={view} />;
   return (
     <>
+      <AvatarRow view={view} />
       <Basics view={view} />
       <Placement view={view} />
       <Tags view={view} />
@@ -448,6 +489,41 @@ function Skills({ view }: { view: RolePanelView }) {
   );
 }
 
+/**
+ * MCP 服务器（老板 2026-12-11 选 B：在设置里登记，逐个岗位勾选）：世界里登记的服务器一行一个，开关就是这个岗位用不用，下一轮生效。
+ * 登记、修改在世界设置 › MCP 服务器。带凭据的服务器改过以后要在那里重新保存才会给岗位，勾着的写“需重新保存”。
+ */
+function RoleTools({ view }: { view: RolePanelView }) {
+  const act = useActions();
+  if (!view.tools) return <Problem text={view.errors.mcp ?? '正在读取 MCP 服务器'} />;
+  const selected = view.tools.filter((t) => t.selected).map((t) => t.name);
+  const toggle = (name: string, on: boolean) =>
+    act?.engine({ kind: 'role.settings', roleId: view.roleId, settings: { ...view.settings, mcpServers: on ? [...selected, name] : selected.filter((n) => n !== name) } });
+  return (
+    <>
+      <Block>
+        {view.tools.length ? (
+          view.tools.map((t) => (
+            <Line
+              key={t.name}
+              name={t.name}
+              line={[t.summary, t.selected && t.awaitingOwner ? '需重新保存' : ''].filter(Boolean).join(' · ')}
+              end={<Switch checked={t.selected} label={`使用 ${t.name}`} onChange={(on) => toggle(t.name, on)} />}
+            />
+          ))
+        ) : (
+          <Line name="暂无 MCP 服务器" />
+        )}
+      </Block>
+      <div>
+        <Button size="sm" variant="ghost" onClick={() => act?.company('tools')}>
+          管理 MCP 服务器…
+        </Button>
+      </div>
+    </>
+  );
+}
+
 /** 技能的“更新…”（从哪个目录装新版本）和“导出…”（导出到哪个目录）：同一个小弹窗，目录 + 子文件夹 */
 function SkillFolder({ view, kind, skill, onClose }: { view: RolePanelView; kind: 'update' | 'export'; skill: { packageId: string; version: string }; onClose: () => void }) {
   const run = useActions()?.engine;
@@ -652,6 +728,7 @@ const pages: Record<RoleSection, (p: { view: RolePanelView }) => ReactNode> = {
   folders: Folders,
   instructions: Instructions,
   skills: Skills,
+  tools: RoleTools,
   wakes: Wakes,
   history: HistoryList,
 };

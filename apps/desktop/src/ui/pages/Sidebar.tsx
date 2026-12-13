@@ -55,7 +55,7 @@ function Role({ row, current, templates }: { row: RoleRow; current: string; temp
     <>
       <ListRow
         onClick={() => act?.open(row.id)}
-        leading={row.harness ? <AgentLogo harness={row.harness} src={icons[row.harness as keyof typeof icons]} /> : <span aria-hidden="true" />}
+        leading={row.harness || row.avatar ? <AgentLogo harness={row.harness ?? row.name} avatar={row.avatar} src={icons[row.harness as keyof typeof icons]} /> : <span aria-hidden="true" />}
         trailing={<Mark status={row.status} />}
         {...(row.id === current ? { selected: true } : {})}
         {...(act ? { action: menu.button, active: menu.active, onContextMenu: menu.context } : {})}
@@ -76,7 +76,7 @@ function Worker({ row, current }: { row: WorkerRow; current: string }) {
     <>
       <ListRow
         onClick={() => act?.open(row.id)}
-        leading={row.harness ? <AgentLogo harness={row.harness} src={icons[row.harness as keyof typeof icons]} /> : <span aria-hidden="true" />}
+        leading={row.harness || row.avatar ? <AgentLogo harness={row.harness ?? row.name} avatar={row.avatar} src={icons[row.harness as keyof typeof icons]} /> : <span aria-hidden="true" />}
         trailing={<Mark status={row.status} />}
         {...(row.id === current ? { selected: true } : {})}
         {...(act ? { action: menu.button, active: menu.active, onContextMenu: menu.context } : {})}

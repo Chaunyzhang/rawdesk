@@ -13,19 +13,23 @@ export function Avatar({
   kind = 'agent',
   size = 'sm',
   harness,
+  photo,
   badge,
 }: {
   kind?: 'owner' | 'agent';
   size?: 'sm' | 'md';
   /** 岗位设置里选中那套配置的 harness 原名 */
   harness?: string | undefined;
+  /** 岗位自己设的头像（data URL）：有就放它，不放 Agent 标志 */
+  photo?: string | undefined;
   badge?: LucideIcon | undefined;
 }) {
-  const logo = kind === 'agent' ? harnessOf(harness) : undefined;
-  const look = logo ? 'tile' : kind;
+  const logo = kind === 'agent' && !photo ? harnessOf(harness) : undefined;
+  const look = photo ? 'photo' : logo ? 'tile' : kind;
   return (
     <span className={[styles['avatar'], styles[look], styles[size], kind === 'agent' && corner['continuous']].filter(Boolean).join(' ')} aria-hidden="true">
       {kind === 'owner' && <Icon icon={User} />}
+      {photo && <img className={styles['image']} src={photo} alt="" />}
       {logo && <HarnessLogo harness={logo} />}
       {badge && (
         <span className={styles['badge']}>

@@ -23,6 +23,8 @@ export interface GNode {
   status: AgentStatus;
   /** 哪家 Agent（harness 原名）：卡片头像位画它的标志 */
   harness: string;
+  /** 岗位自己设的头像（data URL）：有就画它，不画 Agent 标志 */
+  avatar?: string;
   model: string;
   /** 所在组织框的下标；公司层是 -1 */
   group: number;
@@ -69,7 +71,8 @@ export function graphOf(view: OrgView, sidebar: SidebarView): Graph {
   const links: [string, string, LinkKind][] = [];
   const role = (id: string, name: string, status: AgentStatus, group: number, parent: string | undefined, kind: Kind = 'role') => {
     const helper = rows.get(id)?.defaultHelperRoleId;
-    nodes.push({ id, name, kind, status, harness: rows.get(id)?.harness ?? 'claude', model: view.models[id] ?? '', group, ...(parent ? { parent } : {}), ...(helper ? { helper } : {}) });
+    const avatar = rows.get(id)?.avatar;
+    nodes.push({ id, name, kind, status, harness: rows.get(id)?.harness ?? 'claude', ...(avatar ? { avatar } : {}), model: view.models[id] ?? '', group, ...(parent ? { parent } : {}), ...(helper ? { helper } : {}) });
     if (parent) links.push([parent, id, kind === 'worker' ? 'worker' : 'lead']);
   };
   for (const r of view.top) role(r.id, r.name, r.status, -1, 'boss');

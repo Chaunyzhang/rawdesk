@@ -57,6 +57,7 @@ declare global {
     rawdeskOrganization: OrganizationApi;
     rawdeskHarness: ViewApi;
     rawdeskCollaboration: ViewApi;
+    rawdeskDevices: ViewApi;
     rawdeskRuntime: RuntimeApi;
   }
 }
@@ -65,5 +66,6 @@ export function exposeDeskApis(): void {
   contextBridge.exposeInMainWorld('rawdeskOrganization', organizationApi);
   contextBridge.exposeInMainWorld('rawdeskHarness', view('harness'));
   contextBridge.exposeInMainWorld('rawdeskCollaboration', view('collaboration'));
+  contextBridge.exposeInMainWorld('rawdeskDevices', view('devices'));
   contextBridge.exposeInMainWorld('rawdeskRuntime', runtimeApi);
 }

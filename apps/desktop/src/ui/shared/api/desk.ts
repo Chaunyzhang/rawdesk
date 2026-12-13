@@ -14,6 +14,7 @@ export const desk = {
   organization: () => window.rawdeskOrganization,
   harness: () => window.rawdeskHarness,
   collaboration: () => window.rawdeskCollaboration,
+  devices: () => window.rawdeskDevices,
   runtime: () => window.rawdeskRuntime,
 };
 
