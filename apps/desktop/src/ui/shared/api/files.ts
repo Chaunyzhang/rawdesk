@@ -91,19 +91,27 @@ export function takeFiles(data: DataTransfer | null, kind: 'paste' | 'drop'): Pe
   return taken.length ? taken.map((x) => pending(x.file, x.path)) : undefined;
 }
 
-/** 发送前把托盘里的文件按顺序传给引擎，回消息要带的附件；有一个传不上就整句不发、回原因 */
-export async function uploadPending(world: WorldAddress, list: readonly PendingFile[]):
+/** 同一草稿的单文件回执按原始托盘项保留。全部上传成功后才返回按原顺序排列的发信参数。 */
+export async function uploadPending(world: WorldAddress, list: readonly PendingFile[],
+  uploaded = new Map<PendingFile, MessageAttachment>()):
   Promise<{ ok: true; value: MessageAttachment[] } | { ok: false; error: CommandError | undefined; name: string }> {
   const f = files();
   const attachments: MessageAttachment[] = [];
   for (const p of list) {
     if (!f) return { ok: false, error: undefined, name: p.name };
-    const source = p.path ? { path: p.path, name: p.name, ...(p.mediaType ? { mediaType: p.mediaType } : {}) }
-      : p.file ? { bytes: await p.file.arrayBuffer(), name: p.name, ...(p.mediaType ? { mediaType: p.mediaType } : {}) } : undefined;
-    if (!source) return { ok: false, error: undefined, name: p.name };
     try {
+      const source = p.path ? { path: p.path, name: p.name, ...(p.mediaType ? { mediaType: p.mediaType } : {}) }
+        : p.file ? { bytes: await p.file.arrayBuffer(), name: p.name, ...(p.mediaType ? { mediaType: p.mediaType } : {}) } : undefined;
+      if (!source) return { ok: false, error: undefined, name: p.name };
+      const previous = uploaded.get(p);
+      if (previous && (!f.matchesUpload || await f.matchesUpload(world, source, previous))) {
+        attachments.push(previous);
+        continue;
+      }
+      uploaded.delete(p);
       const outcome = await f.upload(world, source);
       if (!outcome.ok) return { ok: false, error: outcome.error, name: p.name };
+      uploaded.set(p, outcome.value);
       attachments.push(outcome.value);
     } catch {
       return { ok: false, error: undefined, name: p.name };

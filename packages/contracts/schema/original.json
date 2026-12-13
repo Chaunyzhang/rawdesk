@@ -95,7 +95,10 @@
         "value": {"$ref": "base.json#/definitions/Message"},
         "readRound": {"$ref": "round.json#/definitions/RoundRef"},
         "readMode": {"type": "string", "enum": ["start", "insert"]},
-        "deliveryState": {"$ref": "intervention.json#/definitions/MessageDelivery/properties/state"},
+        "deliveryState": {
+          "type": "string",
+          "enum": ["queued", "dispatching", "vendorAccepted", "consumed", "nextRound", "needsReconciliation"]
+        },
         "status": {"$ref": "base.json#/definitions/RecipientReceipt/properties/status"}
       }, "required": ["kind", "commitSequence", "value"]
     },

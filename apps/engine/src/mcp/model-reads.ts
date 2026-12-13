@@ -29,7 +29,7 @@ export function readRevision(db: DatabaseSync) {
   };
 }
 
-type Seen = { token: string; stamp: string | undefined; hash: string; at: number };
+type Seen = { token: string; stamp: string | undefined; hash: string; at: number; hinted?: boolean };
 const limit = 512;
 const ttl = 90_000;
 
@@ -38,6 +38,7 @@ const ttl = 90_000;
 export function modelReads(revision: ReturnType<typeof readRevision>, now = Date.now) {
   const signals = readSignals();
   const seen = new Map<string, Seen>();
+  const loads = new Map<string, Promise<unknown>>();
   return {
     observe: signals.observe,
     forget(token: string) {
@@ -50,7 +51,7 @@ export function modelReads(revision: ReturnType<typeof readRevision>, now = Date
       const target = wire.method === 'occupancy.status' ? 'role:' + wire.target.roleId : 'job:' + wire.params.assignmentId;
       // Arm before the asynchronous read to include commits racing the snapshot.
       const attempt = revision(session.role.roleId)?.attempt;
-      const watch = signals.watch(session, target, waitMs);
+      const watch = signals.watch(session, target, waitMs, attempt);
       try {
         const result = await snapshot(wire, session, load);
         if (!result || typeof result !== 'object' || !('view' in result) || result.view !== 'unchanged') return result;
@@ -71,12 +72,34 @@ export function modelReads(revision: ReturnType<typeof readRevision>, now = Date
     const key = JSON.stringify([token, current.attempt, wire.method, wire.target, wire.params]);
     const prior = seen.get(key);
     const recent = prior && now() - prior.at < ttl ? prior : undefined;
-    const unchanged = { view: 'unchanged', roleId, assignmentId, next: '等交货请结束本轮，来信唤醒。重读用 fullResult=true' };
-    if (current.stamp && recent?.stamp === current.stamp) return unchanged;
+    // Return the guidance once per unchanged run, including after an explicit wait.
+    const unchanged = (entry: Seen) => {
+      const hint = !entry.hinted;
+      entry.hinted = true;
+      return { view: 'unchanged', roleId, assignmentId,
+        ...(hint && { next: '等交货可结束本轮，来信唤醒。诊断用 waitMs，重读用 fullResult=true' }) };
+    };
+    if (current.stamp && recent?.stamp === current.stamp) return unchanged(recent);
 
     // Assignment visibility depends on grants, corrections and attachments.
     // Always run that authorized reader, even on an identical request.
-    const result = contextView(wire, await load(), session.role);
+    // Parallel requests for the same public status share a single load until that revision changes.
+    // Never share an error or a receipt tied to another command ID.
+    const loadKey = roleId && current.stamp ? JSON.stringify([key, current.stamp]) : undefined;
+    if (loadKey) {
+      const running = loads.get(loadKey);
+      if (running) {
+        const shared = await running.catch(() => undefined);
+        if (shared && typeof shared === 'object' && !('error' in shared) && !('status' in shared) && !('remoteOriginal' in shared))
+          return contextView(wire, shared, session.role);
+      }
+    }
+    const reading = load();
+    if (loadKey) loads.set(loadKey, reading);
+    let raw: unknown;
+    try { raw = await reading; }
+    finally { if (loadKey && loads.get(loadKey) === reading) loads.delete(loadKey); }
+    const result = contextView(wire, raw, session.role);
     if (!result || typeof result !== 'object' || 'error' in result || 'status' in result || 'remoteOriginal' in result)
       return result;
     const { commitSequence: _watermark, ...content } = result as Record<string, unknown>;
@@ -86,7 +109,8 @@ export function modelReads(revision: ReturnType<typeof readRevision>, now = Date
     const equal = recent?.hash === hash;
     seen.delete(key);
     if (seen.size >= limit) seen.delete(seen.keys().next().value!);
-    seen.set(key, { token, stamp: after.stamp, hash, at: equal ? recent.at : now() });
-    return equal ? unchanged : result;
+    const entry: Seen = { token, stamp: after.stamp, hash, at: equal ? recent.at : now(), hinted: equal && !!recent?.hinted };
+    seen.set(key, entry);
+    return equal ? unchanged(entry) : result;
   }
 }

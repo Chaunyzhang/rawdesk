@@ -1,4 +1,5 @@
 import type { RoleAddress } from '@rawdesk/contracts/base';
+import type { AssignmentView } from '@rawdesk/contracts/work';
 import type { RoundActivityItem, RoundActivityView } from '@rawdesk/contracts/original';
 
 /** 契约 work.json 的 RoleNotReadyReason（派单/派活时目标岗位未就绪的原因） */
@@ -139,3 +140,45 @@ const parse = (s: string): unknown => {
     return undefined;
   }
 };
+
+/** 验收只对这一次交付生效。旧版验收留在原单的 todos 里。 */
+export function acceptedDeliveryId(a: AssignmentView) {
+  const id = a.lastDelivery?.deliveryId ?? a.deliveries.at(-1)?.delivery.deliveryId;
+  return id && a.todos?.some(t => t.assignmentId === a.assignment.assignmentId && t.todoId === `accept:${id}` && t.status === 'accepted')
+    ? id : undefined;
+}
+
+// Old hosts omit both pointers. A local withdrawal or transfer also changes
+// ownership. If only the task advanced on the exact same delivery, keep the
+// return visible until a new delivery arrives, without inventing a receipt.
+type CachedDispatch = AssignmentView & { returnedDeliveryId?: string };
+export function reconcileDispatch(prior: CachedDispatch | undefined, next: AssignmentView, invalidated: boolean): CachedDispatch {
+  if (!prior || next.lastDelivery || next.lastRework || prior.state?.version !== next.state?.version) return next;
+  const id = next.deliveries.at(-1)?.delivery.deliveryId;
+  if (!id || prior.deliveries.at(-1)?.delivery.deliveryId !== id) return next;
+  if (prior.returnedDeliveryId === id || next.version > prior.version || (invalidated && prior.version === undefined))
+    return { ...next, returnedDeliveryId: id };
+  return next;
+}
+
+/** 归属和交付各自推进。交付序号来自交付历史，任务版本还会因领单、返工而增长。 */
+export function dispatchDelivery(a: CachedDispatch) {
+  const last = a.lastDelivery;
+  const delivery = last ? a.deliveries.find(d => d.delivery.deliveryId === last.deliveryId)?.delivery : a.deliveries.at(-1)?.delivery;
+  if (!delivery) return;
+  if (a.returnedDeliveryId && a.returnedDeliveryId === delivery.deliveryId) return 'returned';
+  const returned = a.lastRework;
+  if (returned && returned.deliveryId === delivery.deliveryId && (!last || returned.assignmentVersion > last.assignmentVersion)) return 'returned';
+  const stateVersion = last?.stateVersion ?? delivery.stateVersion;
+  if (stateVersion !== undefined && stateVersion !== (a.state?.version ?? 0)) return;
+  // Before explicit rework links, only a return can advance the task past
+  // its last delivery without also changing the winning claim.
+  if (last && last.assignmentVersion < a.version) return 'returned';
+  if (last && last.assignmentVersion !== a.version) return;
+  const to = a.state?.assignee ?? a.claim?.claimant.role;
+  const from = delivery.sender?.role;
+  if (to && from && (to.roleId !== from.roleId || to.worldId !== from.worldId ||
+      to.deviceId !== from.deviceId || to.instanceId !== from.instanceId)) return;
+  if (stateVersion === undefined && a.actions?.some(action => action.kind === 'transfer')) return;
+  return acceptedDeliveryId(a) ? 'accepted' : 'delivered';
+}

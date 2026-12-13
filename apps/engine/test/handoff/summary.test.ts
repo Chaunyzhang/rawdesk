@@ -232,6 +232,40 @@ it.each([['encoder', { version: 'enc-v1', count: (text: string) => [...text].len
     expect(summaryHandoffInput({ handoffId: 'h', target: capacity, input, reply: ' \n ' }, encoder)).toEqual({ ok: false, reason: 'emptyReply' });
   });
 
+it.each(['replace', 'selectAgent'] as const)('delivers mail queued at a carry cut only as live input through %s', async entry => {
+  const p = proof();
+  establish(p);
+  const marker = 'ONLY-NEW-QUEUED';
+  expect(p.f.post(scope, marker, studio, editor)).toMatchObject({ status: 'received' });
+  const receipt = await p.entries[entry](true);
+  expect(receipt.status).toBe('applied');
+  const id = String((receipt as { actionId: string }).actionId);
+  const first = p.row('occupancy.handoffInput', id)!.input as FirstInput;
+  expect(handoffPrompt(first)).not.toContain(marker);
+  expect(handoffPrompt(first)).toContain('first done');
+  expect(p.row('conversations.roundDelivery', roundDeliveryRef(marker, editor).id)).toMatchObject({ state: 'queued' });
+  const successor = open(p, undefined, 'fresh')!;
+  expect(successor.intent.messageIds).toEqual([marker]);
+  expect(successor.frame.inputs.filter(input => 'messageId' in input && input.body === marker)).toHaveLength(1);
+});
+
+it('keeps a vendor-accepted letter under reconciliation after a carry, outside history and live replay', async () => {
+  const p = proof();
+  const id = 'unconfirmed-consumption';
+  p.f.post(scope, id, studio, editor);
+  const previous = open(p)!;
+  report(p, previous, openedReport(previous));
+  report(p, previous, { kind: 'driver.accepted', messageIds: [id], vendorRequestId: 'input/previous', evidenceRef: 'accepted' });
+  report(p, previous, terminal(previous, { state: 'completed', finalText: 'previous answer' }));
+  const receipt = await p.entries.selectAgent(true);
+  expect(receipt.status).toBe('applied');
+  const first = p.row('occupancy.handoffInput', String((receipt as { actionId: string }).actionId))!.input as FirstInput;
+  expect(handoffPrompt(first)).not.toContain(id);
+  expect(handoffPrompt(first)).toContain('previous answer');
+  expect(p.row('conversations.roundDelivery', roundDeliveryRef(id, editor).id)).toMatchObject({ state: 'needsReconciliation' });
+  expect(available(p.f.db, editor)).toEqual([]);
+});
+
 it('writes the summary in the original session, keeps mail queued and hands the verbatim reply to the successor', async () => {
   const p = proof();
   establish(p);

@@ -14,7 +14,7 @@ const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 
 const world = { deviceId: 'device-1', instanceId: 'instance-1', worldId: 'world-1' };
 const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
 const attachment = (bytes: Uint8Array, mediaType = 'image/png', name = 'shot.png') => ({
-  asset: { scope: { scope: 'company', worldId: world.worldId }, version: { holder: { deviceId: world.deviceId, instanceId: world.instanceId }, artifactId: `attachment/${sha(bytes)}`, version: 1, digest: sha(bytes) } },
+  asset: { scope: { scope: 'world', worldId: world.worldId }, version: { holder: { deviceId: world.deviceId, instanceId: world.instanceId }, artifactId: `attachment/${sha(bytes)}`, version: 1, digest: sha(bytes) } },
   name, mediaType, byteLength: bytes.byteLength,
 }) as never;
 const dirs: string[] = [];
@@ -128,15 +128,35 @@ it('answers upload, preview and open from the main process; upload never rejects
   expect(await handlers.get(fileChannels.upload)!({}, world, { bytes: png, name: 'a.png' })).toMatchObject({ ok: false, error: { code: 'ACCESS_DENIED' } });
 });
 
+it('revalidates attachment contents and scope before reusing an upload receipt', async () => {
+  const dir = await scratch();
+  const e = engine();
+  const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
+  mountFiles({ handle: (channel: string, run: unknown) => { handlers.set(channel, run as never); }, client: async () => e.client as never } as never, dir);
+  const source = { path: join(dir, 'note.txt') };
+  await writeFile(source.path, 'aaa');
+  const sent = await uploadAttachment(e.client, world, source, attachmentCache(join(dir, 'cache')));
+  const matches = handlers.get(fileChannels.matchesUpload)!;
+  expect(await matches({}, world, source, sent)).toBe(true);
+  expect(await matches({}, { ...world, instanceId: 'other' }, source, sent)).toBe(false);
+  expect(await matches({}, { ...world, worldId: 'other' }, source, sent)).toBe(false);
+  expect(await matches({}, world, { ...source, name: 'renamed.txt' }, sent)).toBe(false);
+  await writeFile(source.path, 'bbb');
+  expect(await matches({}, world, source, sent)).toBe(false);
+  expect(e.commands).toHaveLength(1);
+});
+
 it('asks the main process over the file channels and never throws when a file has no path', async () => {
   const invoke = vi.fn(async () => undefined);
   const api = createFileApi({ invoke } as never, () => { throw new Error('not a file'); });
   expect(api.pathOf(new File(['x'], 'a.png'))).toBe('');
   const a = attachment(png);
   await api.upload(world, { path: '/a.png' });
+  await api.matchesUpload(world, { path: '/a.png' }, a);
   await api.preview(world, a);
   await api.open(world, a);
-  expect(invoke.mock.calls).toEqual([[fileChannels.upload, world, { path: '/a.png' }], [fileChannels.preview, world, a], [fileChannels.open, world, a]]);
+  expect(invoke.mock.calls).toEqual([[fileChannels.upload, world, { path: '/a.png' }], [fileChannels.matchesUpload, world, { path: '/a.png' }, a],
+    [fileChannels.preview, world, a], [fileChannels.open, world, a]]);
 });
 
 const transfer = (files: File[], text = '') => ({ files, types: files.length ? ['Files'] : ['text/plain'], getData: (t: string) => (t === 'text/plain' ? text : '') }) as unknown as DataTransfer;

@@ -1,5 +1,5 @@
 import type { ConversationSnapshot, OrganizationSnapshot, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
-import type { RoundActivityItem, RoundActivitySnapshot } from '@rawdesk/contracts/original';
+import type { GraphResult, OriginalRecord, OriginalRelation, RoundActivityItem, RoundActivitySnapshot } from '@rawdesk/contracts/original';
 import type { OccupancyStatus } from '@rawdesk/contracts/round';
 import type { AssignmentView } from '@rawdesk/contracts/work';
 
@@ -120,9 +120,60 @@ function rosterView(value: OrganizationSnapshot) {
   })) };
 }
 
+// Only the requested original has an excerpt. A neighboring ID can be opened
+// independently. Charge escaped JSON bytes, including control characters.
+export function graphView(value: GraphResult) {
+  const root = value.items[0];
+  if (value.status !== 'ok' || !root) return value;
+  let excerpt = '', remaining = 4096;
+  for (const char of root.body) {
+    const cost = Buffer.byteLength(JSON.stringify(char)) - 2;
+    if (cost > remaining) break;
+    excerpt += char;
+    remaining -= cost;
+  }
+  const { watermark, nextCursor } = value.position;
+  const { recordId, kind } = root;
+  const items: (Pick<OriginalRecord, 'recordId' | 'kind'> & { bodyBytes?: number; excerpt?: string })[] = [
+    { recordId, kind, bodyBytes: Buffer.byteLength(root.body), excerpt },
+  ];
+  const edges: Omit<OriginalRelation, 'edgeId'>[] = [];
+  const view = { ...summary, retrievalType: value.retrievalType, status: value.status, depth: 1, items, edges,
+    neighborsComplete: value.position.complete && value.edges.length <= 12,
+    position: { watermark, complete: value.position.complete && !value.edges.length && excerpt === root.body,
+      ...(nextCursor && { nextCursor }) }, truncated: !value.position.complete || value.edges.length > 0 || excerpt !== root.body,
+    next: nextCursor ? '保持查询条件，将 position.nextCursor 传入 params.cursor。读全文时去掉 cursor。'
+      : '用相邻 recordId 另查原文。读完整关系图时去掉 cursor。' };
+  const bytes = () => Buffer.byteLength(JSON.stringify(view));
+  if (bytes() > 16000) {
+    return { ...summary, retrievalType: 'graph', status: 'ok', truncated: true, position: { watermark, complete: false },
+      items: [{ kind, bodyBytes: Buffer.byteLength(root.body), excerpt }], edges: [], next: '引用过长，去掉 cursor 后显式读取全文。' };
+  }
+  const seen = new Set([recordId]);
+  for (const { fromRecordId, toRecordId, kind } of value.edges.slice(0, 12)) {
+    if (fromRecordId !== recordId && toRecordId !== recordId) { view.neighborsComplete = false; break; }
+    const id = fromRecordId === recordId ? toRecordId : fromRecordId;
+    const item = !seen.has(id) && value.items.find(record => record.recordId === id);
+    if (!seen.has(id) && !item) continue;
+    if (item) items.push({ recordId: id, kind: item.kind });
+    edges.push({ fromRecordId, toRecordId, kind });
+    if (bytes() > 16000) {
+      if (item) items.pop();
+      edges.pop();
+      view.neighborsComplete = false;
+      break;
+    }
+    seen.add(id);
+  }
+  return view;
+}
+
 /** Model-facing MCP text only. Raw commands, CLI, saved inputs and UI reads keep the public contract. */
 export function contextView(command: WireCommandEnvelope, result: unknown, self: RoleAddress): unknown {
-  if (!result || typeof result !== 'object' || 'error' in result || 'status' in result) return result;
+  if (!result || typeof result !== 'object' || 'error' in result) return result;
+  if (command.method === 'memory.graph' && 'retrievalType' in result && result.retrievalType === 'graph' && !('view' in result))
+    return graphView(result as GraphResult);
+  if ('status' in result) return result;
   switch (command.method) {
     case 'organization.read': return rosterView(result as OrganizationSnapshot);
     case 'occupancy.status': return statusView(result as OccupancyStatus);

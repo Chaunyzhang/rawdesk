@@ -179,6 +179,10 @@ it('preserves handoff material and remote delivery view after live mail rows are
     });
   });
   expect(f.post(business('a'), 'chat-note', studio, editor).status).toBe('received');
+  f.finish(frame);
+  const read = f.open(editor, business('a'), studio);
+  expect(read.intent.messageIds).toEqual(['offer-msg', 'chat-note']);
+  f.accept(read.frame);
   clearMailRows(f.db);
 
   const mat = prepareHandoffMaterial(f.db, { world, commitSequence: 999, findReceipt: () => undefined, readRow: (ref) => {
@@ -294,6 +298,18 @@ it('recovers pre-cut pending originals into carry handoff after mail clear while
       ],
     });
     return { commandId: 'cmd-pre', status: 'applied', result: {}, commitSequence: tx.commitSequence };
+  });
+  // Memory publication can lag behind the recipient's confirmed consumption.
+  writer.commit({ protocolMajor: 1, target: world, method: 'fixture.read', commandId: 'read-late', params: {} }, owner, tx => {
+    const id = JSON.stringify(['m-late', editor.roleId]);
+    const readRound = { role: editor, sessionId: 's', occupancyGeneration: 1, roundId: 'r', attemptId: 'a' };
+    const reading = { readRound, readMode: 'start', commitSequence: tx.commitSequence };
+    tx.apply({ rows: [
+      { ref: { domain: 'conversations.readInput', id }, expectedVersion: 0, next: { version: 1, value: reading } },
+      { ref: { domain: 'conversations.delivery', id }, expectedVersion: 1, next: { version: 2,
+        value: { messageId: 'm-late', recipient: editor, memberVersion: 1, status: 'consumed', ...reading } } },
+    ] });
+    return { commandId: 'read-late', status: 'applied', result: {}, commitSequence: tx.commitSequence };
   });
   const cutWatermark = watermark(db);
 

@@ -24,6 +24,8 @@ const api = (name: string) => new Proxy({}, {
     calls.push(`${name}.${method}${request?.method ? ':' + request.method : ''}`);
     if (watermark !== undefined && request?.method === 'organization.listWorkers')
       return Promise.resolve({ ok: true, value: { workers: [], position: { watermark } } });
+    if (watermark !== undefined && request?.method === 'occupancy.statuses')
+      return Promise.resolve({ ok: true, value: { statuses: company.roles.map(({ address }) => ({ role: address, commitSequence: watermark, paused: false })) } });
     if (watermark !== undefined && request?.method === 'occupancy.status')
       return Promise.resolve({ ok: true, value: { role: (request as { target?: unknown }).target, commitSequence: watermark, paused: false } });
     if (name === 'mail' && method === 'current') return Promise.resolve({ ok: true, value: { company } });
@@ -64,7 +66,7 @@ afterEach(() => {
 const hiddenReads = ['organization.query:organization.read', 'work.query:organization.listWorkers',
   'owner.inboxList', 'owner.systemMessages', 'collaboration.query:notifications.status'];
 
-const visibleReads = [...hiddenReads, 'originals.timeline', 'work.query:occupancy.status', 'harness.query:agents.list'];
+const visibleReads = [...hiddenReads, 'originals.timeline', 'work.query:occupancy.statuses', 'harness.query:agents.list'];
 
 it('reads only what system notifications need while the window is hidden, and everything again once it shows', async () => {
   const { RealDesk } = await import('../../src/ui/features/desk/real.js');
@@ -95,6 +97,7 @@ it('reads only what system notifications need while the window is hidden, and ev
   calls.length = 0;
   await vi.advanceTimersByTimeAsync(0);
   expect(calls).not.toContain('work.query:occupancy.status');
+  expect(calls).not.toContain('work.query:occupancy.statuses');
   expect(calls).not.toContain('originals.timeline');
 
   // 一露出来就整遍读，不等下一个 1.5 秒
@@ -104,20 +107,20 @@ it('reads only what system notifications need while the window is hidden, and ev
   expect(calls).toEqual(expect.arrayContaining(visibleReads));
 });
 
-it('skips per-role reads on idle ticks and retries on a changed or missing snapshot', async () => {
+it('skips idle status reads and retries one batch on a changed or missing snapshot', async () => {
   const { RealDesk } = await import('../../src/ui/features/desk/real.js');
   watermark = 40;
   new RealDesk();
-  const count = () => calls.filter(call => call === 'work.query:occupancy.status').length;
+  const count = () => calls.filter(call => call.startsWith('work.query:occupancy.status')).length;
   await vi.advanceTimersByTimeAsync(0);
-  expect(count()).toBeGreaterThanOrEqual(company.roles.length);
+  expect(count()).toBeGreaterThanOrEqual(1);
   calls.length = 0;
   await vi.advanceTimersByTimeAsync(60_000);
   expect(count()).toBe(0);
   watermark++;
   await vi.advanceTimersByTimeAsync(1500);
-  expect(count()).toBe(company.roles.length);
+  expect(count()).toBe(1);
   watermark = undefined;
   await vi.advanceTimersByTimeAsync(1500);
-  expect(count()).toBe(2 * company.roles.length);
+  expect(count()).toBe(2);
 });

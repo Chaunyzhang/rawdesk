@@ -77,10 +77,7 @@
       "properties": {
         "message": {"$ref": "work.json#/definitions/MailboxRef"},
         "commandId": {"type": "string", "minLength": 1},
-        "state": {
-          "type": "string",
-          "enum": ["queued", "dispatching", "vendorAccepted", "consumed", "nextRound", "needsReconciliation"]
-        },
+        "state": {"$ref": "original.json#/definitions/TimelineMessage/properties/deliveryState"},
         "round": {"$ref": "round.json#/definitions/RoundRef"},
         "evidenceRef": {"type": "string", "minLength": 1},
         "reasonCode": {"$ref": "work.json#/definitions/RoleNotReadyReason"},

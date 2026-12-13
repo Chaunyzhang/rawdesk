@@ -360,68 +360,14 @@ pub struct ReadOnlyArtifactCopy {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WorkerListParams {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cursor: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WorkerList {
-    pub position: SnapshotPosition,
-
-    pub workers: Vec<WorkerView>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SnapshotPosition {
-    pub complete: bool,
-
-    pub connection_generation: i64,
-
-    pub filter: HashMap<String, Option<serde_json::Value>>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub next_cursor: Option<String>,
-
-    pub snapshot_id: String,
-
-    pub target: TargetAddress,
-
-    pub watermark: i64,
+pub struct OccupancyStatusesParams {
+    pub role_ids: Vec<String>,
 }
 
-/// Each operation specifies the address at which its owner accepts the request.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TargetAddress {
-    pub device_id: String,
-
-    pub instance_id: String,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub role_id: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub world_id: Option<String>,
-}
-
-/// An active worker exposes its current placement even before its first round.
-/// occupancyGeneration comes from occupancy.current, independently of any attempt. Older
-/// snapshots may omit it on the nested occupancy status.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkerView {
-    pub conversation_id: String,
-
-    pub display_name: String,
-
-    pub occupancy: OccupancyStatus,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub occupancy_generation: Option<i64>,
-
-    pub worker: Worker,
+pub struct OccupancyStatuses {
+    pub statuses: Vec<OccupancyStatus>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -910,6 +856,71 @@ pub enum SummaryHandoffFailure {
     WritingTimeout,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkerListParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkerList {
+    pub position: SnapshotPosition,
+
+    pub workers: Vec<WorkerView>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotPosition {
+    pub complete: bool,
+
+    pub connection_generation: i64,
+
+    pub filter: HashMap<String, Option<serde_json::Value>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+
+    pub snapshot_id: String,
+
+    pub target: TargetAddress,
+
+    pub watermark: i64,
+}
+
+/// Each operation specifies the address at which its owner accepts the request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetAddress {
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
+}
+
+/// An active worker exposes its current placement even before its first round.
+/// occupancyGeneration comes from occupancy.current, independently of any attempt. Older
+/// snapshots may omit it on the nested occupancy status.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerView {
+    pub conversation_id: String,
+
+    pub display_name: String,
+
+    pub occupancy: OccupancyStatus,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occupancy_generation: Option<i64>,
+
+    pub worker: Worker,
+}
+
 /// Every scoped record carries an explicit world or node scope in this world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1076,6 +1087,30 @@ pub struct Assignment {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AssignmentRevisionParams {
+    pub assignment_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AssignmentRevisions {
+    pub revisions: Vec<AssignmentRevision>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssignmentRevision {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accepted_delivery_id: Option<String>,
+
+    pub assignment_id: String,
+
+    pub state_version: i64,
+
+    pub version: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AssignmentView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actions: Option<Vec<AssignmentAction>>,
@@ -1092,6 +1127,12 @@ pub struct AssignmentView {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub graph: Option<TodoGraph>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_delivery: Option<LastDelivery>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_rework: Option<LastRework>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -1491,6 +1532,26 @@ pub struct DispatchParams {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub world_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LastDelivery {
+    pub assignment_version: i64,
+
+    pub delivery_id: String,
+
+    pub state_version: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LastRework {
+    pub assignment_version: i64,
+
+    pub delivery_id: String,
+
+    pub message_id: String,
 }
 
 /// Current ownership. The first winning claim and the original return mailbox remain

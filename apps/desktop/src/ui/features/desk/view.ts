@@ -9,14 +9,14 @@ import type { BudgetSnapshot, OccupancyStatus } from '@rawdesk/contracts/round';
 import type { OrganizationRelation, PluginScanError, RoleSettings } from '@rawdesk/contracts/organization';
 import type { Stage } from '@rawdesk/contracts/update';
 import type { AssignmentView } from '@rawdesk/contracts/work';
-import type { AgentSeat, AgentSource, ChatWorld, OrgChartRoleNode, PermissionMode, TemplateInfo, TemplateNodeKindInfo, TemplatePluginItem, TemplateRoleKindInfo, World } from './fixtures.js';
+import type { AgentSeat, AgentSource, OrgChartRoleNode, PermissionMode, TemplateInfo, TemplateNodeKindInfo, TemplatePluginItem, TemplateRoleKindInfo, World } from './fixtures.js';
 import { latestItems, roundIndex, timelineBlocks } from './timeline.js';
 import { harnesses } from './agents.js';
 import { repeats, type Repeat } from './ops.js';
 import { nodeOf } from './scope.js';
 import { rolePlacements } from './placement.js';
 import { isThinking, toolInput, workText } from './work-text.js';
-import { dispatchedIn, dispatchReceiptsIn, type DispatchReceipt, type RoleNotReadyReason } from './dispatch.js';
+import { dispatchedIn, dispatchDelivery, dispatchReceiptsIn, type DispatchReceipt, type RoleNotReadyReason } from './dispatch.js';
 import { isGlobalSystemKind, isRoleSystemKind, isSystemKind, isSystemMessageOpen } from './system-item.js';
 
 /*
@@ -529,6 +529,7 @@ export interface CardView {
     /** 离过期还有几分钟 */
     expiresIn: number;
     state: ApprovalState;
+    deciding?: boolean;
     /** Agent 给的快捷回复，全部（界面只露前 4 个） */
     options: string[];
     /** 驳回时老板写的理由 */
@@ -632,6 +633,7 @@ export function cardView(w: World, item: InboxItem, card?: ApprovalCard): CardVi
       ...(pr?.targetBranch ? { targetBranch: pr.targetBranch } : {}),
       expiresIn: Math.max(0, Math.round((b.expiresAtMs - w.now) / 60_000)),
       state: card.approval.state,
+      ...(w.deciding?.has(item.itemId) && { deciding: true }),
       options: card.options ?? [],
       ...(card.decision?.reason ? { reason: card.decision.reason } : {}),
       ...(card.result ? { result: card.result.state } : {}),
@@ -705,7 +707,7 @@ export interface SubagentRecord {
 /**
  * 派出去的单子现在的样子（老板 2026-12-08：“你就先把这个界面做明白”）：
  * offered 待领取；waiting 接单的岗位未就绪（没连 Agent / 不可用 / 需重新登录 / 额度用完 / 限流）；claimed 进行中；
- * delivered 交过货（退回返工引擎不记状态，退回后也还是已交货）；withdrawn 已撤回
+ * delivered 当前版本已交货，退回后等待新交付；withdrawn 已撤回
  */
 export type DispatchState = 'offered' | 'waiting' | 'claimed' | 'delivered' | 'withdrawn';
 const dispatchText: Record<DispatchState, string> = {
@@ -774,7 +776,12 @@ export function dispatchStatus(
 
   const status = a?.state?.status ?? (a?.claim ? 'claimed' : receipt?.claimed ? 'claimed' : 'offered');
   if (status === 'withdrawn') return { state: 'withdrawn', text: dispatchText.withdrawn };
-  if ((a?.deliveries.length ?? 0) > 0) return { state: 'delivered', text: dispatchText.delivered };
+  const delivery = a && dispatchDelivery(a);
+  if (delivery === 'returned') return { state: 'waiting', text: '已退回，等待新交付' };
+  if (a && delivery) {
+    const version = a.deliveries.length > 1 ? ` · V${a.deliveries.length}` : '';
+    return { state: 'delivered', text: (delivery === 'accepted' ? '已验收' : dispatchText.delivered) + version };
+  }
 
   const assignmentId = a?.assignment.assignmentId ?? receipt?.assignmentId;
   const to = a?.state?.assignee?.roleId ?? a?.claim?.claimant.role.roleId ?? a?.assignment.offeredTo?.roleId ?? receipt?.worker?.roleId;
@@ -854,15 +861,16 @@ export interface AskView {
   side: 'owner' | 'agent';
   /**
    * 话下面那行小字（老板 2026-12-06 定，用标准产品用语）：
+   * sending 还在上传或发送，accepted 只表示引擎已受理，syncing 表示正在同步投递详情。
    * pending 忙碌时收到新来信，时间线已确认尚未接收，投递详情未返回。
    * queued 已入队，尚未决定插入本轮还是留待下一轮。
    * inject 进行中这一轮里后插的话还没插进去（待插入）；afterRound 岗位正忙着别的轮，这轮做完再看（排队中）；
    * unread 引擎说等它下次开工再给它（nextRound）、它现在又没在忙（未读）：多半是群里没 @ 它的话，按规矩不叫醒它（引擎 requestsWake），
    * 它下次因为别的事开工时一起读到（老板 2026-12-08：RAW 发的群公告下面写“排队中”，“明明都已经发过来了”）；
    * waitStart 还没进任何一轮、岗位没在忙（未开始）；unconfirmed 没确认送到（送达待核实）；failed 发送回执报错、引擎没收到（未发送，旁边“重试”）。
-   * 开轮那句话、已经送到的、刚发出去还在等回执的都不写。
+   * 已被读入轮次或交给模型的话不写。
    */
-  delivery?: 'pending' | 'queued' | 'inject' | 'afterRound' | 'unread' | 'waitStart' | 'unconfirmed' | 'failed';
+  delivery?: 'sending' | 'accepted' | 'syncing' | 'pending' | 'queued' | 'inject' | 'afterRound' | 'unread' | 'waitStart' | 'unconfirmed' | 'failed';
   /** 发送失败原因（如插件约束拒绝时携带的插件提示） */
   failReason?: string;
   /** 这句话带的图片和文件：发出去的是引擎里的附件；刚发、还没进引擎数据的用托盘里的本地预览 */
@@ -887,8 +895,13 @@ const pendingFile = (f: PendingFile): AskFile =>
   ({ key: f.id, name: f.name, mediaType: f.mediaType, ...(f.byteLength !== undefined ? { byteLength: f.byteLength } : {}),
     picture: pictures.has(f.mediaType), ...(f.local ? { local: f.local } : {}) });
 
+export const deliveries = { sending: '发送中', accepted: '已受理', syncing: '同步中', pending: '待接收', queued: '排队中', inject: '待插入', afterRound: '排队中 · 下一轮', unread: '未读', waitStart: '未开始', unconfirmed: '送达待核实', failed: '未发送' } as const;
+
 /** 指到那行小字上时的说明（两个版本同一套）：“排队中”“未读”这两个最容易看不懂（老板 2026-12-08：“我不太理解是什么意思”） */
 export const deliveryHint: Partial<Record<NonNullable<AskView['delivery']>, string>> = {
+  sending: '正在发送消息，等待引擎回执',
+  accepted: '引擎已受理，尚未确认岗位读取',
+  syncing: '消息已收到，正在同步投递状态',
   pending: '消息已到达工作台，尚未确认岗位接收',
   queued: '消息已入队，岗位还没读到',
   afterRound: '这条消息将在下一轮处理',
@@ -989,6 +1002,7 @@ export interface ChatView {
   roleId?: string;
   /** 还没读过这个人的对话（见 ChatWorld.loading）：页面不画“空对话”，读回来时已有的话不当成刚发的 */
   loading?: boolean;
+  error?: string;
   role: { name: string; status: AgentStatus };
   /** 这一轮正在跑（starting / inRound）：输入框是插话、发送键空着时是停止。和状态点分开算——等你的卡没处理时它也可能在干活 */
   busy: boolean;
@@ -998,7 +1012,7 @@ export interface ChatView {
   paged?: boolean;
   /** 已发出、还没进任何一轮的话 */
   queued: AskView[];
-  /** queued 里有开轮那批话：岗位正在为它们开轮（attempt starting）、轮还没出来，或者岗位空闲时老板刚发出去、还在等回执。页面在它们下面出“等待启动” */
+  /** queued 里有开轮那批话：时间线已收录，岗位还没有开轮。页面在它们下面出“等待启动” */
   starting: boolean;
   /** 输入框里正在纠正的那件事 */
   correcting?: string;
@@ -1633,10 +1647,10 @@ export function chatView(w: World): ChatView {
       let delivery: AskView['delivery'];
       if (!e.readRound && (e.status === 'pending' || e.status === 'received')) {
         if (state === 'needsReconciliation') delivery = 'unconfirmed';
-        else if (state === undefined && e.status === 'pending' && busy) delivery = 'pending';
-        else if (state === 'queued' && busy) delivery = 'queued';
+        else if (state === undefined && (busy || !owner || e.status === 'received')) delivery = e.status === 'pending' ? 'pending' : 'syncing';
+        else if (state === 'queued') delivery = 'queued';
         else if (state === 'nextRound') delivery = busy ? 'afterRound' : 'unread';
-        else if (state === 'dispatching' && busy) delivery = 'inject';
+        else if (state === 'dispatching') delivery = busy ? 'inject' : 'syncing';
         else if (!busy && !ready) delivery = 'waitStart';
       }
       return { ...base, id: m.messageId, ...(delivery && { delivery }), ...(m.attachments?.length && { files: m.attachments.map(attachedFile) }) };
@@ -1645,7 +1659,8 @@ export function chatView(w: World): ChatView {
   for (const p of c.sending ?? []) {
     if (messages.has('mail:' + p.messageId)) continue;
     queued.push({ id: p.messageId, text: p.text, side: 'owner', from: '老板',
-      ...(p.failed && { delivery: 'failed' as const }), ...(p.failReason && { failReason: p.failReason }),
+      delivery: p.failed ? 'failed' : p.receipt ?? 'sending',
+      ...(p.failReason && { failReason: p.failReason }),
       ...(p.files?.length && { files: p.files.map(pendingFile) }) });
   }
   const starting = !rounds.some(r => r.live) && (!busy || attempt === 'starting') && ready && queued.some(a => !a.delivery && a.side === 'owner');
@@ -1658,6 +1673,7 @@ export function chatView(w: World): ChatView {
     ...(c.paged && { paged: true }),
     ...(c.paging && { paging: true }),
     ...(c.loading && { loading: true }),
+    ...(c.error && { error: c.error }),
     role: { name: roleName(w, c.roleId), status },
     busy, rounds, queued, starting,
     ...(correcting ? { correcting } : {}),
@@ -1862,9 +1878,12 @@ export interface RolePanelView {
   inherited?: { path: string; from: 'node' | 'company'; name: string; kindLabel?: string };
   /** 临时 Worker：不单独设置，设置沿用派它的正式岗位（Worker 再派的顺着往上找到正式岗位），点了去那个岗位的岗位设置 */
   parent?: { id: string; name: string };
-  /** 放在哪个节点；空 = 世界直属 */
+  /** 组织结构位置与执行范围分别维护。 */
+  placement?: string;
+  handoff?: import('./summary-handoff.js').HandoffNotice;
+  /** 执行范围的节点，空值表示世界范围。 */
   businessId: string;
-  /** 能放在哪：世界直属（id 空）+ 可承载范围的节点 */
+  /** 世界范围和可承载执行范围的节点 */
   places: { id: string; name: string }[];
   permissionTags: string[];
   /** 会话开过没有：换个账号接手要有会话可接 */
@@ -1949,7 +1968,10 @@ export function rolePanelView(w: World, roleId: string): RolePanelView {
   const wake = manage?.wakes.get(roleId);
   const nodeId = nodeOf(object?.values.executionScope);
   const node = nodeId === undefined ? undefined : objects.find((o) => o.subject.kind === 'node' && o.subject.id === nodeId);
-  const orgId = object?.orgId ?? node?.orgId;
+  const placements = rolePlacements(w.organization.worlds[0]);
+  const structuralId = placements.roleNodeOf.get(roleId);
+  const structural = structuralId ? objects.find(o => o.subject.kind === 'node' && o.subject.id === structuralId) : undefined;
+  const orgId = object?.orgId ?? structural?.orgId;
   const orgRecord = orgId ? orgById.get(orgId) : undefined;
   const nodeKindLabel = node ? kindLabelOf(w, orgRecord?.plugin?.id, node.kind) : undefined;
   const business = nodeId === undefined ? undefined : node?.values.displayName ?? `未命名${nodeKindLabel ?? DEFAULT_NODE_KIND_LABEL}`;
@@ -2034,8 +2056,11 @@ export function rolePanelView(w: World, roleId: string): RolePanelView {
     accounts: (manage?.accounts ?? []).map((a) => ({ accountRef: a.accountRef, driverId: a.driverId })),
     ...(agentOf(w, roleId) ? { agent: agentOf(w, roleId)! } : {}),
     permissionModes: Object.fromEntries(w.permissionModes ?? []),
+    placement: placements.invalid.has(roleId) ? '组织位置待核实'
+      : structural ? placeLabel(structural) : orgRecord?.displayName ?? '世界直属',
+    ...(w.handoffNotices?.get(roleId) && { handoff: w.handoffNotices.get(roleId)! }),
     businessId: nodeId ?? '',
-    places: [{ id: '', name: '世界直属' }, ...scopeNodes.map((n) => ({ id: n.subject.id, name: placeLabel(n) }))],
+    places: [{ id: '', name: '世界范围' }, ...scopeNodes.map((n) => ({ id: n.subject.id, name: placeLabel(n) }))],
     permissionTags: object?.values.permissionTags ?? [],
     started: (occupancy?.occupancyGeneration ?? 0) > 0,
     wakeRules: (wake?.schedules ?? []).map((s) => ({

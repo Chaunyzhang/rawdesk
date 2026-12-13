@@ -365,6 +365,18 @@ function returnPeerDelivery(tx: TransactionReader, services: AssignmentServices,
 // Ownership and review are separate. A review is tied to one delivery and can only
 // be recorded by the dispatching role, never by completing a worker turn.
 const lastDelivery = (id: string) => ({ domain: 'assignments.lastDelivery', id });
+const lastRework = (id: string) => ({ domain: 'assignments.lastRework', id });
+
+// Only the latest delivery can acquire a new acceptance. The assignment and
+// ownership rows advance independently, including on rework and transfer.
+export function assignmentRevision(tx: Pick<TransactionReader, 'readRow'>, assignmentId: string) {
+  const assignment = tx.readRow(work.assignmentRef(assignmentId));
+  if (!assignment) return;
+  const stateVersion = work.readState(tx, assignmentId)?.version ?? 0;
+  const id = tx.readRow(lastDelivery(assignmentId))?.value.deliveryId;
+  const accepted = typeof id === 'string' && tx.readRow(todoRef({ assignmentId, todoId: 'accept:' + id }))?.value.status === 'accepted';
+  return { assignmentId, version: assignment.version, stateVersion, ...(accepted && { acceptedDeliveryId: id }) };
+}
 
 function putTodo(tx: TransactionReader, request: CollaborationRequest<'assignments.putTodo'>, caller: AuthenticatedCaller,
   services: AssignmentServices) {
@@ -730,7 +742,13 @@ export function assignmentHandlers(services: AssignmentServices) {
       const reply = work.returnForRework(assignment, recipient, request.target, request.expectedVersion ?? version, request.params.messageId);
       const { messageId, conversationId, role } = reply.result;
       const letter = mail(tx, request, author(tx, caller), assignment, { messageId, conversationId, body }, [role], [role]);
-      return { result: reply.result, changes: combine(reply.changes, letter) };
+      // A requested change may precede any delivery. Only bind an actual
+      // delivery, and commit that link with the return letter and task version.
+      const ref = lastRework(assignmentId);
+      const prior = tx.readRow(ref)?.version ?? 0;
+      const returned = typeof last?.deliveryId === 'string' ? { rows: [{ ref, expectedVersion: prior,
+        next: { version: prior + 1, value: { deliveryId: last.deliveryId, assignmentVersion: version + 1, messageId } } }] } : {};
+      return { result: reply.result, changes: combine(reply.changes, letter, returned) };
     }, key),
     'assignments.putTodo': handler('assignments.putTodo', (tx, request, caller) => putTodo(tx, request, caller, services),
       request => todoRef(request.params)),
@@ -743,7 +761,7 @@ export const workReadDomains = {
   'organization.listWorkers': ['organization.role', 'organization.worker', 'occupancy.current', 'occupancy.attempt', 'occupancy.dispatch'],
   'occupancy.dispatchStatus': ['organization.role', 'occupancy.dispatch'],
   'assignments.read': ['assignments.assignment', 'assignments.claim', 'assignments.state', 'assignments.action', 'assignments.todo',
-    'assignments.graph', 'assignments.delivery', 'assignments.remoteDelivery', 'artifacts.version', 'workspaces.worktree', 'conversations.message', 'conversations.roundDelivery'],
+    'assignments.graph', 'assignments.lastDelivery', 'assignments.lastRework', 'assignments.delivery', 'assignments.remoteDelivery', 'artifacts.version', 'workspaces.worktree', 'conversations.message', 'conversations.roundDelivery'],
 } satisfies Record<WorkRead, string[]>;
 
 type Snapshot = { watermark: number; rows: readonly { ref: RowRef; row: VersionedRow }[] };
@@ -816,7 +834,11 @@ export function workViews(snapshot: Snapshot, recordId: (source: Assignment | De
       const issue = queued?.state === 'queued' && queued.reasonCode && queued.reason
         ? { reasonCode: queued.reasonCode, reason: queued.reason, ...(queued.retryAtMs !== undefined && { retryAtMs: queued.retryAtMs }) }
         : undefined;
-      return { assignment, version, worktrees, deliveries, ...issue, ...(claim && { claim }), ...(original && { recordId: original }),
+      const last = reader.readRow(lastDelivery(id))?.value as AssignmentView['lastDelivery'];
+      const returned = reader.readRow(lastRework(id))?.value as AssignmentView['lastRework'];
+      return { assignment, version, worktrees, deliveries,
+        ...(last && { lastDelivery: { deliveryId: last.deliveryId, assignmentVersion: last.assignmentVersion, stateVersion: last.stateVersion } }),
+        ...(returned && { lastRework: returned }), ...issue, ...(claim && { claim }), ...(original && { recordId: original }),
         ...(state && { state }), ...(actions.length && { actions }), ...(todos.length && { todos }), ...(graph && { graph }) };
     },
   };

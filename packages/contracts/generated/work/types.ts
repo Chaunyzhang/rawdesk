@@ -253,46 +253,12 @@ export type ReadOnlyArtifactCopy = {
     path:        string;
 }
 
-export type WorkerListParams = {
-    cursor?: string;
+export type OccupancyStatusesParams = {
+    roleIds: [string, ...string[]];
 }
 
-export type WorkerList = {
-    position: SnapshotPosition;
-    workers:  WorkerView[];
-}
-
-export type SnapshotPosition = {
-    complete:             boolean;
-    connectionGeneration: number;
-    filter:               { [key: string]: unknown };
-    nextCursor?:          string;
-    snapshotId:           string;
-    target:               TargetAddress;
-    watermark:            number;
-}
-
-/**
- * Each operation specifies the address at which its owner accepts the request.
- */
-export type TargetAddress = {
-    deviceId:   string;
-    instanceId: string;
-    roleId?:    string;
-    worldId?:   string;
-}
-
-/**
- * An active worker exposes its current placement even before its first round.
- * occupancyGeneration comes from occupancy.current, independently of any attempt. Older
- * snapshots may omit it on the nested occupancy status.
- */
-export type WorkerView = {
-    conversationId:       string;
-    displayName:          string;
-    occupancy:            OccupancyStatus;
-    occupancyGeneration?: number;
-    worker:               Worker;
+export type OccupancyStatuses = {
+    statuses: OccupancyStatus[];
 }
 
 export type OccupancyStatus = {
@@ -533,6 +499,48 @@ export type Phase = "waiting" | "opening" | "writing" | "ready" | "applied" | "f
  */
 export type SummaryHandoffFailure = "sessionNotEstablished" | "sessionUnavailable" | "accountOffline" | "waitTimeout" | "writingTimeout" | "interrupted" | "emptyReply" | "capacityUnknown" | "inputTooLarge" | "roundFailed";
 
+export type WorkerListParams = {
+    cursor?: string;
+}
+
+export type WorkerList = {
+    position: SnapshotPosition;
+    workers:  WorkerView[];
+}
+
+export type SnapshotPosition = {
+    complete:             boolean;
+    connectionGeneration: number;
+    filter:               { [key: string]: unknown };
+    nextCursor?:          string;
+    snapshotId:           string;
+    target:               TargetAddress;
+    watermark:            number;
+}
+
+/**
+ * Each operation specifies the address at which its owner accepts the request.
+ */
+export type TargetAddress = {
+    deviceId:   string;
+    instanceId: string;
+    roleId?:    string;
+    worldId?:   string;
+}
+
+/**
+ * An active worker exposes its current placement even before its first round.
+ * occupancyGeneration comes from occupancy.current, independently of any attempt. Older
+ * snapshots may omit it on the nested occupancy status.
+ */
+export type WorkerView = {
+    conversationId:       string;
+    displayName:          string;
+    occupancy:            OccupancyStatus;
+    occupancyGeneration?: number;
+    worker:               Worker;
+}
+
 /**
  * Every scoped record carries an explicit world or node scope in this world.
  */
@@ -634,6 +642,21 @@ export type Assignment = {
     worldId:           string;
 }
 
+export type AssignmentRevisionParams = {
+    assignmentIds: [string, ...string[]];
+}
+
+export type AssignmentRevisions = {
+    revisions: AssignmentRevision[];
+}
+
+export type AssignmentRevision = {
+    acceptedDeliveryId?: string;
+    assignmentId:        string;
+    stateVersion:        number;
+    version:             number;
+}
+
 export type AssignmentView = {
     actions?:        AssignmentAction[];
     assignment:      Assignment;
@@ -641,6 +664,8 @@ export type AssignmentView = {
     claim?:          AssignmentClaim;
     deliveries:      DeliveryView[];
     graph?:          TodoGraph;
+    lastDelivery?:   LastDelivery;
+    lastRework?:     LastRework;
     reason?:         string;
     reasonCode?:     RoleNotReadyReason;
     recordId?:       string;
@@ -876,6 +901,18 @@ export type DispatchParams = {
     scopeId?:       string;
     workspace:      WorkspaceRef;
     worldId?:       string;
+}
+
+export type LastDelivery = {
+    assignmentVersion: number;
+    deliveryId:        string;
+    stateVersion:      number;
+}
+
+export type LastRework = {
+    assignmentVersion: number;
+    deliveryId:        string;
+    messageId:         string;
 }
 
 /**

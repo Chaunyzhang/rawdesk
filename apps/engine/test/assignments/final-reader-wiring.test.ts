@@ -7,7 +7,7 @@ import { issueSessionToken, sessionCaller, sessionDigest } from '@rawdesk/comman
 import type { ExecutionScope, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { LocalAgent } from '@rawdesk/contracts/harness';
 import type { DeliveryStatus } from '@rawdesk/contracts/intervention';
-import type { AssignmentView, SessionToken } from '@rawdesk/contracts/work';
+import type { AssignmentView, OccupancyStatuses, SessionToken } from '@rawdesk/contracts/work';
 import { accountBindingChange, registerAccount } from '@rawdesk/occupancy/accounts';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
 import { accountStatusRef } from '@rawdesk/occupancy/account-status';
@@ -285,6 +285,29 @@ function createDiskWorld() {
 }
 
 describe('finalReader worker wiring, freshConfig separation, and remote roles', () => {
+  it('reads compact dispatch revisions and current statuses in one world snapshot', async () => {
+    const w = createDiskWorld();
+    const a = w.dispatch('batch-1', editor);
+    const b = w.dispatch('batch-2', editor);
+    const reader = w.finalReaders.finalReader(w.engineOptions, world.worldId);
+    const base = { protocolMajor: 1 as const, target: world, commandId: 'snapshot' };
+    const revisions = await reader.request({ kind: 'assignmentRevisions', request: { ...base, method: 'assignments.revisions',
+      params: { assignmentIds: [a.assignment.assignmentId, 'missing', b.assignment.assignmentId] } } });
+    expect(revisions).toEqual({ revisions: [a, b].map(view => ({ assignmentId: view.assignment.assignmentId,
+      version: view.version, stateVersion: view.state?.version ?? 0 })) });
+    const request = { ...base, method: 'occupancy.statuses' as const, params: { roleIds: [ceo.roleId, editor.roleId] as [string, string] } };
+    const { statuses } = await reader.request({ kind: 'statuses', request }) as OccupancyStatuses;
+    expect(statuses.map(s => s.role)).toEqual([ceo, editor]);
+    expect(statuses[0]!.commitSequence).toEqual(statuses[1]!.commitSequence);
+    for (const status of statuses) {
+      const single = await reader.request({ kind: 'public', caller: owner, trustedOwner: true,
+        request: { ...base, method: 'occupancy.status', target: status.role, params: {} } });
+      expect(status).toEqual(single);
+    }
+    await expect(reader.request({ kind: 'statuses', request: { ...request, target: { ...world, instanceId: 'other' } } }))
+      .rejects.toMatchObject({ error: { code: 'INSTANCE_MISMATCH' } });
+  });
+
   it('propagates instanceRoot to finalReader worker and reloads execution.json on freshConfig without disturbing writer cache', async () => {
     const w = createDiskWorld();
 

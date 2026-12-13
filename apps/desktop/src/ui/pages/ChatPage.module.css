@@ -1,3 +1,11 @@
+.syncError {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-6);
+}
+
 .stream {
   display: flex;
   flex: 1;
@@ -40,6 +48,8 @@
 
 /* 未发送 · 重试：和投递说明同一行位置，靠右 */
 .failed {
+  overflow-wrap: anywhere;
+  max-width: 100%;
   display: flex;
   align-items: center;
   gap: var(--space-1);

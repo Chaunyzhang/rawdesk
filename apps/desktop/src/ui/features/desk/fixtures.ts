@@ -1,3 +1,4 @@
+import { emptyManage } from './initial-state.js';
 import type { MessageAttachment } from '@rawdesk/contracts/base';
 import type { ApprovalCard, IrreversibleRule, RuleSet } from '@rawdesk/contracts/approval';
 import type { CreatedOrganization, ExecutionScope, RegisteredWorkspaceRoot, Message, OrganizationObject, OrganizationRelation, OrganizationSnapshot, RoleAddress, SnapshotPosition } from '@rawdesk/contracts/base';
@@ -137,7 +138,11 @@ export interface ChatWorld {
   roleId: string;
   /** 真引擎还没读过这个人的对话（刚点开、空闲预读还没轮到他）：第一次读回来就没了。模拟引擎没有 */
   loading?: boolean;
+  /** 首次读取失败或上次成功的对话尚未同步 */
+  error?: string;
   timeline: Timeline;
+  /** 历史页向前插入后，entryOrder 的索引仍只指向末尾的最新一页。 */
+  latestPageSize?: number;
   deliveryStates?: Map<string, MessageDeliveryState>;
   paging?: boolean;
   paged?: boolean;
@@ -159,13 +164,18 @@ export interface ChatWorld {
  * 回执报错时留着、标 failed，重试用同一个 commandId（引擎按重复命令处理，不会发两遍）。
  */
 export interface Sending {
+  recipient: RoleAddress;
   messageId: string;
   commandId: string;
   text: string;
   correctionOf?: string;
   failed?: boolean;
+  /** 命令已收到回执，仍在等时间线接替本地气泡 */
+  receipt?: 'accepted' | 'unconfirmed';
   /** 托盘里带上的文件：发送时先传给引擎；传上了记 attachments，重试不再传 */
   files?: PendingFile[];
+  /** 首次调用发信命令前，按本草稿中的文件对象保存单文件回执。 */
+  uploaded?: Map<PendingFile, MessageAttachment>;
   attachments?: MessageAttachment[];
   failReason?: string;
 }
@@ -463,6 +473,8 @@ export interface World {
   systemMessages?: SystemMessage[];
   /** approvals.read 的结果，按收件箱条目 ID */
   approvals: Map<string, ApprovalCard>;
+  deciding?: Set<string>;
+  handoffNotices?: Map<string, import('./summary-handoff.js').HandoffNotice>;
   chat: ChatWorld;
   /** 停靠栏“派单与交货”看的那一单：当前岗位最近一单，没有就空着 */
   assignment?: AssignmentView;
@@ -629,18 +641,7 @@ export interface AccountSettings {
   accounts: { driverId: string; id: string; paused: boolean; configRef?: string; email?: string; current?: boolean }[];
 }
 
-export const emptyManage = (): ManageData => ({
-  dispatch: new Map(),
-  wakes: new Map(),
-  revisions: new Map(),
-  folders: [],
-  businessBudgets: new Map(),
-  accounts: [],
-  live: new Map(),
-  pluginErrors: [],
-  orgCharts: new Map(),
-  errors: {},
-});
+export { emptyManage } from './initial-state.js';
 
 /** 业务名：前三个是产品定义第 9 节的三件真事，后面的给超多那组测数量和截断 */
 const businessNames = ['网站', '企业订单', '平台改进', '跨境电商独立站的投放与运营', '客服', '内容', '招聘', '财务'];
@@ -970,13 +971,15 @@ export function buildSampleOrgCharts(created: CreatedOrganization | undefined, i
   return map;
 }
 
+// Do not allocate demo conversations, approvals or roles on the production import path.
+let zero: World | undefined, typical: World | undefined, many: World | undefined;
 export const worlds = {
-  zero: world({ businesses: [], workers: 0, crowd: 0, rounds: 0, maxWork: 0, pending: 0, resolved: 12, rules: 0, seed: 7 }, { groups: [], workers: 0 }),
-  typical: world({ businesses: [3, 2], workers: 2, crowd: 1, rounds: 6, maxWork: 12, pending: 3, resolved: 9, rules: 8, seed: 3 }, { groups: [{ members: 2 }, { members: 1 }], workers: 2 }),
-  many: world(
+  get zero() { return zero ??= world({ businesses: [], workers: 0, crowd: 0, rounds: 0, maxWork: 0, pending: 0, resolved: 12, rules: 0, seed: 7 }, { groups: [], workers: 0 }); },
+  get typical() { return typical ??= world({ businesses: [3, 2], workers: 2, crowd: 1, rounds: 6, maxWork: 12, pending: 3, resolved: 9, rules: 8, seed: 3 }, { groups: [{ members: 2 }, { members: 1 }], workers: 2 }); },
+  get many() { return many ??= world(
     { businesses: [6, 5, 5, 5, 5, 5, 4, 4], workers: 20, crowd: 6, rounds: 200, maxWork: 60, pending: 128, resolved: 2400, rules: 40, seed: 5 },
     { groups: Array.from({ length: 8 }, (_, i) => ({ members: 3 + (i % 4) })), workers: 20 },
-  ),
+  ); },
 } satisfies Record<string, World>;
 
 export type AmountName = keyof typeof worlds;

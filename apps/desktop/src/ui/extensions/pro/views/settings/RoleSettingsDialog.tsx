@@ -67,17 +67,16 @@ function Basics({ view }: { view: RolePanelView }) {
 /** 放在哪：世界直属或某个能承载范围的节点；单选，选了就生效（改动历史里能恢复）。换了以后上级要是不在新范围，引擎那边一并去掉，到“上级”重挑 */
 function Place({ view }: { view: RolePanelView }) {
   const run = useActions()?.engine;
-  const [where, setWhere] = useState(view.businessId);
   return (
     <Block>
       <div className={styles['form']}>
-        <Field label="所属范围">
+        <Field label="组织位置"><span>{view.placement}</span></Field>
+        <Field label="执行范围">
           <Select
-            value={where}
+            value={view.businessId}
             onChange={(e) => {
               const next = e.target.value;
               if (next === view.businessId) return;
-              setWhere(next);
               run?.({ kind: 'role.scope', roleId: view.roleId, ...(next ? { businessId: next } : {}) });
             }}
           >
@@ -207,9 +206,10 @@ function Agent({ view }: { view: RolePanelView }) {
     ...(replacing || (switching && handoff === 'summary') ? { handoff } : {}) });
   return (
     <Block>
+      {view.handoff && <div role="status">{view.handoff.text}</div>}
       <Form
         action={
-          <Button variant="primary" disabled={!changed} onClick={() => check.submit([missing], save)}>
+          <Button variant="primary" disabled={!changed || !!view.handoff?.pending} onClick={() => check.submit([missing], save)}>
             保存
           </Button>
         }

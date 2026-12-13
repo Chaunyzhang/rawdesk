@@ -29,6 +29,8 @@ const target = { configurationDigest: 'target-config-42', contextTokens: 8_000, 
 it('freezes a measured carry for the target role and keeps clear free of old input', () => {
   const f = fixture();
   onTestFinished(() => f.db.close());
+  const { assignmentId } = offered(f, 'assignment-offer');
+  f.finish(consume(f).frame);
   expect(f.post(business('a'), 'new-assignment', studio, editor)).toMatchObject({ status: 'received' });
   const { frame, round } = f.open(editor, business('a'), studio);
   f.accept(frame);
@@ -79,9 +81,6 @@ it('freezes a measured carry for the target role and keeps clear free of old inp
   const file = { kind: 'artifact', ref: { holder: host, artifactId: 'file', version: 1, digest: 'a'.repeat(64) } } as const;
   const artifactKey = JSON.stringify([host.deviceId, host.instanceId, 'file', 1]);
   const workspace = { workspace: studio, fileId: 'checkout', volumeId: 'volume' };
-  const offer = f.offer(business('a'), 'assignment-offer', studio);
-  if (!('result' in offer)) throw new Error('Expected a committed assignment');
-  const assignmentId = (offer.result as { assignment: { assignmentId: string } }).assignment.assignmentId;
   f.write(tx => {
     put(tx, { domain: 'workspaces.worktree', id: 'tree' }, { holder: host, checkout: workspace, repository: workspace,
       worker: editor, worktreeId: 'tree', version: 1, state: 'active', baseCommit: 'base', assignmentId } satisfies Worktree);
@@ -199,9 +198,14 @@ function offered(f: Fixture, message: string) {
   return (applied(f.offer(business('a'), message, studio)) as AssignmentView).assignment;
 }
 
-function delivered(f: Fixture, assignmentId: string, role = editor) {
+function consume(f: Fixture, role = editor) {
   const scope = role.roleId === ceo.roleId ? global : business('a');
   const opened = f.open(role, scope, studio);
+  f.accept(opened.frame);
+  return opened;
+}
+
+function delivered(f: Fixture, assignmentId: string, role = editor, opened = consume(f, role)) {
   applied(execute(f.writer, { ...header, target: role, method: 'assignments.claim', commandId: 'claim/' + assignmentId,
     expectedVersion: 1, params: { assignmentId } }, owner, f.assignments['assignments.claim']));
   f.finish(opened.frame);
@@ -232,6 +236,31 @@ function sealed(f: Fixture, sources: ReturnType<typeof source>[]) {
     tx.apply(decision.changes!);
   });
 }
+
+it('keeps equal owner messages distinct by ID and never promotes the latest chat to a correction', () => {
+  const f = fixture();
+  onTestFinished(() => f.db.close());
+  const post = (id: string) => f.write(tx => {
+    const membership = tx.readRow(membershipRef('equal'));
+    const sent = sendMessage({ ...header, commandId: id, method: 'conversation.send', params: {
+      conversationId: 'equal', messageId: id, recipients: [editor], body: '同文来信', workspace: studio, ...business('a'),
+    } }, { sender: { ...world, kind: 'owner', subjectId: owner.subjectId }, hasRole: () => true,
+      workspace: studio, commitSequence: tx.commitSequence,
+      ...(membership && { membership: { version: membership.version, value: membership.value as ConversationMembership } }),
+    });
+    tx.apply(sent.changes);
+  });
+  post('same-1');
+  post('same-2');
+  f.post(business('a'), 'wake-equal', studio, editor);
+  f.finish(consume(f).frame);
+  post('same-3');
+  const result = prepare(f);
+  if (!result.ok) throw Error(JSON.stringify(result));
+  expect(result.blocks.flatMap(block => block.items.filter(item => 'body' in item && item.body === '同文来信')
+    .map(item => [block.kind, item.source]))).toEqual([['interaction', source('same-2')], ['interaction', source('same-1')]]);
+  expect(prepare(f, [{ kind: 'correction', sources: [source('same-2')] }])).toMatchObject({ ok: false, reason: 'notTransferable' });
+});
 
 it('automatically collects scoped assignments, related originals, constraints, complete turns and interrupted speech at the cut', () => {
   const f = fixture();
@@ -336,13 +365,18 @@ it('keeps identical fixed-cut assignment text, file and digest across claim, del
   onTestFinished(() => f.db.close());
   const job = offered(f, '固定水位前的目标');
   const file = storedArtifact(f, job.assignmentId);
+  const queuedCut = watermark(f.db);
+  const queued = prepare(f);
+  expect(queued).toMatchObject({ ok: true, input: { body: expect.not.stringContaining('固定水位前的目标') } });
+  const opened = consume(f);
   const cut = watermark(f.db);
   const blocks = [{ kind: 'objective', sources: [source(job.assignmentId)] }, { kind: 'file', sources: [file] }] as const;
   const first = prepare(f, blocks, cut);
   expect(first).toMatchObject({ ok: true, input: { body: expect.stringContaining('固定水位前的目标') },
     blocks: expect.arrayContaining([expect.objectContaining({ kind: 'file' })]) });
   const automatic = prepare(f, undefined, cut);
-  delivered(f, job.assignmentId);
+  delivered(f, job.assignmentId, editor, opened);
+  expect(prepare(f, undefined, queuedCut)).toEqual(queued);
   applied(execute(f.writer, { ...header, target: ceo, method: 'assignments.returnForRework', commandId: 'late-rework',
     params: { assignmentId: job.assignmentId, messageId: 'late-rework-mail', body: '水位后退回' } },
   owner, f.assignments['assignments.returnForRework']));
@@ -384,6 +418,9 @@ it('does not turn another role’s reply chain and acceptance criteria into requ
     tx.apply(appendOriginal(tx, deliveredRecord, [explicitRelation(deliveredRecord.recordId, 'reply', replyId)]));
   });
 
+  expect(prepare(f)).toMatchObject({ ok: true, input: { body: expect.not.stringContaining('shared-message') } });
+  f.post(business('a'), 'wake-editor', studio, editor);
+  f.finish(consume(f).frame);
   const automatic = prepare(f);
   if (!automatic.ok) throw Error(JSON.stringify(automatic));
   expect(automatic.input.body).toContain('shared-message');
@@ -472,6 +509,10 @@ it('keeps signed rejection and approval-card replies as full corrections while t
   const proof = { challenge, signature: sign('sha256', Buffer.from(canonicalOwnerJSON(challenge)), privateKey).toString('base64') };
   const decision = applied(executeApprovalOwnerChange(f.writer, { ...command, params: { ...command.params, proof } },
     owner, control, lookup, now)) as ApprovalDecision;
+  const beforeRead = prepare(f);
+  expect(beforeRead).toMatchObject({ ok: true, input: { body: expect.not.stringContaining('完整的驳回理由') } });
+  f.finish(frame);
+  f.finish(consume(f).frame);
   const rejected = prepare(f);
   if (!rejected.ok) throw Error(JSON.stringify(rejected));
   const decisionRecord = f.write(tx => tx.readRow({ domain: 'memory.original', id: originalId({ holder: host, sourceId: decision.decisionId }) })?.value);
@@ -499,6 +540,8 @@ it('keeps signed rejection and approval-card replies as full corrections while t
       commitSequence: tx.commitSequence, membership: { version: membership.version, value: membership.value as ConversationMembership } });
     tx.apply(sent.changes);
   });
+  f.post(business('a'), 'wake-approval', studio, editor);
+  f.finish(consume(f).frame);
   const blocks = [{ kind: 'approval', sources: [source('approval-opening')] },
     { kind: 'correction', sources: [source('owner-reply')] }] as const;
   const cut = watermark(f.db);

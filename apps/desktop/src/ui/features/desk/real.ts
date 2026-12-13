@@ -1,21 +1,24 @@
 import type { ApprovalCard } from '@rawdesk/contracts/approval';
-import type { CommandError, CreatedOrganization, ExecutionScope, RoleAddress } from '@rawdesk/contracts/base';
+import type { CommandError, CreatedOrganization, ExecutionScope, RoleAddress, WorldAddress } from '@rawdesk/contracts/base';
 import type { InboxItem, SystemMessage } from '@rawdesk/contracts/owner';
 import type { BudgetSnapshot, OccupancyStatus } from '@rawdesk/contracts/round';
 import { adoptPreviews, agentLogin, desk, pickDirectory, reportFault, reportTiming, uploadPending, type PendingFile } from '../../shared/api/index.js';
 import type { PickedFolder } from './actions.js';
-import { emptyManage, position, worlds, type AccountSettings, type AgentSeat, type AgentSource, type ChatWorld, type ManageData, type OrgChartData, type Sending, type TemplateInfo, type TemplatePluginItem, type World } from './fixtures.js';
+import { InboxPages } from './inbox-pages.js';
+import { emptyManage, emptyPosition } from './initial-state.js';
+import { type AccountSettings, type AgentSeat, type AgentSource, type ChatWorld, type ManageData, type OrgChartData, type Sending, type TemplateInfo, type TemplatePluginItem, type World } from './fixtures.js';
+import { handoffNotice, PendingHandoffs, type WatchedHandoff } from './summary-handoff.js';
 import { permissionMode } from './permission-modes.js';
 import { rolePlacements } from './placement.js';
 import { effortName, harnessName } from './agents.js';
 import { errorText, repeats, type EngineOp, type Notice, type Repeat, type Subject } from './ops.js';
 import { DEFAULT_NODE_KIND_LABEL, hierarchyEdges, permissionAnswers, permissionAsk, statsYearDays, type StatsRange } from './view.js';
-import { dispatchedIn } from './dispatch.js';
+import { acceptedDeliveryId, dispatchedIn, reconcileDispatch } from './dispatch.js';
 import { staleDraft, type SeenDraft } from './draft-gate.js';
 import { latestItems, roundIndex, type Timeline } from './timeline.js';
 import type { NotificationStatus, WakeStatus } from '@rawdesk/contracts/collaboration';
 import type { AgentPermissionMode, CapacityStatus, RecoveryStatus } from '@rawdesk/contracts/harness';
-import type { AssignmentView } from '@rawdesk/contracts/work';
+import type { AssignmentRevision, AssignmentView } from '@rawdesk/contracts/work';
 import type { OrganizationRelation, PluginInfo, PluginListResult, PluginToolList, RevisionSummary } from '@rawdesk/contracts/organization';
 import type { Route } from './live.js';
 import { Levels } from './levels.js';
@@ -45,6 +48,17 @@ const worldErrors: Partial<Record<CommandError['code'], string>> = {
   CONFIG_CORRUPT: '实例配置损坏',
 };
 
+const sameWorld = (a: WorldAddress, b: WorldAddress) =>
+  a.worldId === b.worldId && a.instanceId === b.instanceId && a.deviceId === b.deviceId;
+const sameRole = (a: RoleAddress, b: RoleAddress) => a.roleId === b.roleId && sameWorld(a, b);
+
+// Older preload/host pairs may reject an unknown method or return the old
+// single-result shape. Never fan out on a real outage or permission failure.
+const unsupportedBatch = (error?: CommandError) => !error ||
+  error.code === 'PROTOCOL_UNSUPPORTED' || error.code === 'INVALID_ARGUMENT' || error.code === 'NOT_FOUND';
+const validStatus = (status: OccupancyStatus) => status?.role && typeof status.role.roleId === 'string' &&
+  Number.isSafeInteger(status.commitSequence) && status.commitSequence >= 0 && typeof status.paused === 'boolean';
+
 const pollMs = 1500;
 const windowHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
 
@@ -53,13 +67,19 @@ const noReason = '老板直接驳回，没写理由';
 
 const id = () => crypto.randomUUID();
 
+// 首屏标签绑定岗位、写入代次与全世界水位。只有同一快照的历史页能随首屏一起复用。
+const sameSnapshot = (a: Timeline, b: Timeline) =>
+  a.position.connectionGeneration === b.position.connectionGeneration && a.position.watermark === b.position.watermark &&
+  ((a.position.connectionGeneration !== undefined && a.position.watermark !== undefined) ||
+    (!!a.historyTag && a.historyTag === b.historyTag));
+
 /** 还没读过的对话：loading 一直挂到第一次读回来（页面这时不画“空对话”，读回来的话也不当成刚发的） */
 function emptyChat(roleId: string): ChatWorld {
   return {
     roleId,
     loading: true,
     paged: true,
-    timeline: { entries: [], position: position(roleId) },
+    timeline: { entries: [], position: emptyPosition(roleId) },
   };
 }
 
@@ -93,10 +113,12 @@ export class RealDesk {
   private draftTicket = new Map<string, number>();
   /** 撤回、转派、退回等操作成功后标记“要重读”的单号（不删缓存，避免重读回来前状态标签闪烁） */
   private rereadDispatches = new Set<string>();
+  private legacyDispatchOffset = new Map<string, number>();
   /** 同一样东西两遍读撞上（推送补读和整遍轮询）：先发出去的晚回来，不能盖掉后发出去的。key → 已用上的最新一遍的号 */
   private ticket = 0;
   private landed = new Map<string, number>();
   private responding = new Set<string>();
+  private readonly handoffs = new PendingHandoffs();
   private pageCount = new Map<string, number>();
   /** 空闲时正在先读一个岗位的对话（见 prefetch） */
   private prefetching = false;
@@ -107,24 +129,22 @@ export class RealDesk {
   private orgPageSynced = false;
 
   constructor() {
-    const base = structuredClone(worlds.typical);
     this.world = {
-      ...base,
+      org: { groups: [], workers: 0 },
       organization: { worlds: [] },
       occupancy: new Map(),
-      workers: { workers: [], position: position('workers') },
-      inbox: { items: [], position: position('inbox') },
+      workers: { workers: [], position: emptyPosition('workers') },
+      inbox: { items: [], position: emptyPosition('inbox') },
       systemMessages: [],
       approvals: new Map(),
       dispatches: new Map(),
       dispatchesWorked: new Set(),
       dispatchBaselines: new Map(),
       rules: { version: 0, rules: [] },
-      grants: { grants: [], position: position('grants') },
+      grants: { grants: [], position: emptyPosition('grants') },
       chat: emptyChat(''),
       now: Date.now(),
     };
-    delete this.world.assignment; // 测试数据里的那一单不能带进真窗口；真的一单按岗位存在 assignments 里
     this.route = { page: 'chat', roleId: '', inboxTab: 'pending', dock: false, sidebar: true, focus: 0 };
     // 窗口又露出来：藏着时只读了弹通知要用的几样（见 refresh），马上整遍读一次，不等下一个 1.5 秒。没有页面（单元测试里）就不订
     if (typeof document !== 'undefined') {
@@ -468,7 +488,11 @@ export class RealDesk {
       const { roles } = plain.value as { roles: (Row & { selection?: { accountRef: string } })[] };
       const agents = new Map((chosen.value as { roles: (Row & Chosen)[] }).roles.map((r) => [r.role.roleId, r] as const));
       // Do not combine an older login with a newer model if the two snapshots straddle a write.
-      if (roles.some(r => agents.get(r.role.roleId)?.bindingVersion !== r.bindingVersion)) return;
+      if (roles.length !== agents.size || roles.some(r => {
+        const chosen = agents.get(r.role.roleId);
+        return !chosen || chosen.bindingVersion !== r.bindingVersion || chosen.occupancyGeneration !== r.occupancyGeneration ||
+          chosen.role.worldId !== r.role.worldId || chosen.role.instanceId !== r.role.instanceId || chosen.role.deviceId !== r.role.deviceId;
+      })) return;
       delete this.world.bindingFailed;
       this.world.agents = new Map(roles.map((r) => [r.role.roleId, r.source]));
       this.world.seats = new Map(
@@ -519,27 +543,112 @@ export class RealDesk {
   }
 
   private async readOccupancy(company: CreatedOrganization, watermark?: number) {
-    // Only a successful snapshot from this refresh can prove no commit
-    // occurred. Pushes and role switches still read the selected role now.
-    const roles = new Map(company.roles.map(r => [r.address.roleId, r.address]));
-    for (const { worker } of this.world.workers.workers) roles.set(worker.role.roleId, worker.role);
+    // The worker list and the roster may be from different refreshes. Never
+    // substitute a same-named role from another world in a local batch.
+    const world = company.world ?? this.company?.world;
+    if (!world) return;
+    const roles = new Map<string, RoleAddress>();
+    for (const { address } of company.roles) if (sameWorld(address, world)) roles.set(address.roleId, address);
+    for (const { worker } of this.world.workers.workers) {
+      if (sameWorld(worker.role, world)) roles.set(worker.role.roleId, worker.role);
+    }
     const stale = [...roles.values()].filter(role => {
       const known = this.world.occupancy.get(role.roleId);
-      return watermark === undefined || known?.commitSequence !== watermark ||
-        known.role.worldId !== role.worldId || known.role.instanceId !== role.instanceId || known.role.deviceId !== role.deviceId;
+      return watermark === undefined || known?.commitSequence !== watermark || !sameRole(known.role, role);
     });
-    if (stale.length) await this.readStatus(stale);
+    if (!stale.length) return;
+    // A pending handoff needs the receipt for its exact id. The ordinary status
+    // snapshot only describes the current handoff, which may already differ.
+    const tracked: RoleAddress[] = [];
+    const batch: RoleAddress[] = [];
+    for (const role of stale) (this.handoffs.get(role) ? tracked : batch).push(role);
+    if (batch.length === 1) tracked.push(batch.pop()!);
+    const reads = tracked.length ? [this.readStatus(tracked)] : [];
+    for (let i = 0; i < batch.length; i += 256) reads.push(this.readStatusBatch(world, batch.slice(i, i + 256)));
+    await Promise.all(reads);
+  }
+
+  private async readStatusBatch(world: WorldAddress, roles: RoleAddress[]) {
+    const seq = ++this.ticket;
+    const roleIds = roles.map(r => r.roleId) as [string, ...string[]];
+    const read = await desk.work().query({ method: 'occupancy.statuses', target: world, params: { roleIds } }).catch(() => undefined);
+    if (windowHidden() || !this.company || !sameWorld(world, this.company.world) ||
+        (read && !read.ok && !unsupportedBatch(read.error))) return;
+    const statuses = read?.ok && Array.isArray(read.value?.statuses) ? read.value.statuses : [];
+    const byRole = new Map<string, OccupancyStatus>();
+    for (const status of statuses) {
+      if (validStatus(status) && sameWorld(status.role, world)) byRole.set(status.role.roleId, status);
+    }
+    const missing = [];
+    for (const role of roles) {
+      const status = byRole.get(role.roleId);
+      if (status) this.applyStatus(role, undefined, status, seq);
+      else if ((this.landed.get(`status:${role.roleId}`) ?? 0) <= seq) missing.push(role);
+    }
+    if (missing.length) await this.readStatus(missing);
+    if (!byRole.size) return;
+    this.trackDispatchWork();
+    if (roles.some(r => r.roleId === this.route.roleId)) void this.readStartQueue();
+  }
+
+  private applyStatus(role: RoleAddress, tracked: WatchedHandoff | undefined, status: OccupancyStatus, seq: number) {
+    if (!sameRole(role, status.role) || !this.company || !sameWorld(role, this.company.world) || this.handoffs.get(role) !== tracked) return;
+    const previous = this.world.occupancy.get(role.roleId);
+    if (previous && sameRole(previous.role, role) && previous.commitSequence > status.commitSequence) return;
+    if (!this.fresh(`status:${role.roleId}`, seq)) return;
+    this.world.occupancy.set(role.roleId, status);
+    this.observeHandoff(role, tracked, status);
   }
 
   private async readStatus(roles: RoleAddress[]) {
     const seq = ++this.ticket;
-    const reads = await Promise.all(roles.map((role) => desk.work().query({ method: 'occupancy.status', target: role, params: {} })));
+    const requests = roles.map(role => this.handoffs.get(role));
+    const reads = await Promise.all(roles.map((role, index) => {
+      const tracked = requests[index];
+      return desk.work().query({ method: 'occupancy.status', target: role, params: tracked ? { handoffId: tracked.id } : {} }).catch(() => undefined);
+    }));
     reads.forEach((r, i) => {
       const role = roles[i];
-      if (r.ok && role && this.fresh(`status:${role.roleId}`, seq)) this.world.occupancy.set(role.roleId, r.value as unknown as OccupancyStatus);
+      if (r?.ok && role && validStatus(r.value)) this.applyStatus(role, requests[i], r.value, seq);
     });
     this.trackDispatchWork();
     if (roles.some(r => r.roleId === this.route.roleId)) void this.readStartQueue();
+  }
+
+  private observeHandoff(role: RoleAddress, tracked: WatchedHandoff | undefined, status: OccupancyStatus) {
+    const summary = status.summaryHandoff;
+    const generation = status.occupancyGeneration ?? 0;
+    const notes = this.world.handoffNotices ??= new Map();
+    if (!summary) {
+      if (tracked && generation > tracked.generation) {
+        this.handoffs.set(role);
+        notes.delete(role.roleId);
+      } else if (tracked) {
+        // A successful targeted read found neither a running handoff nor its receipt.
+        // An offline read never reaches this branch. Do not leave the controls locked.
+        this.handoffs.set(role);
+        notes.set(role.roleId, { pending: false, text: '未查到交接回执，请核对当前 Agent' });
+      }
+      return;
+    }
+    if (tracked && summary.handoffId !== tracked.id) return;
+    const notice = handoffNotice(summary);
+    if (notice.pending) {
+      this.handoffs.set(role, { id: summary.handoffId, generation });
+      notes.set(role.roleId, notice);
+      return;
+    }
+    if (!tracked) return;
+    this.handoffs.set(role);
+    // A newer binding wins even when a previous request finishes after reconnecting.
+    if (generation > (summary.occupancyGeneration ?? tracked.generation)) {
+      notes.delete(role.roleId);
+      return;
+    }
+    notes.set(role.roleId, notice);
+    this.say({ tone: summary.phase === 'failed' ? 'error' : 'ok', text: notice.text });
+    if (summary.phase === 'applied' && this.company)
+      void this.readAgents(this.company).catch(error => reportFault(error, 'handoff-bindings'));
   }
 
   private capacityPending = false;
@@ -591,9 +700,10 @@ export class RealDesk {
     const baselines = (this.world.dispatchBaselines ??= new Map());
     for (const [assignmentId, a] of dispatches) {
       if (worked.has(assignmentId)) continue;
-      const to = a.state?.assignee?.roleId ?? a.claim?.claimant.role.roleId ?? a.assignment.offeredTo?.roleId;
-      if (!to || !this.world.occupancy.has(to)) continue;
-      const attempt = this.world.occupancy.get(to)?.attempt;
+      const to = a.state?.assignee ?? a.claim?.claimant.role ?? a.assignment.offeredTo;
+      const status = to && this.world.occupancy.get(to.roleId);
+      if (!to || !status || !sameRole(status.role, to)) continue;
+      const attempt = status.attempt;
       const attemptId = attempt?.binding?.round?.attemptId ?? null;
       const running = attempt?.state === 'starting' || attempt?.state === 'inRound';
       if (running) {
@@ -608,50 +718,44 @@ export class RealDesk {
     }
   }
 
+  private readonly agentPages = new InboxPages<InboxItem>();
+  private readonly systemPages = new InboxPages<SystemMessage>();
+
   private async readInbox(company: CreatedOrganization) {
-    const [agent, system] = await Promise.all([this.readAgentItems(company), this.readSystemMessages(company).catch(() => undefined)]);
-    // 引擎系统消息独立存进 world.systemMessages，不并入“找老板的事”（老板 2026-12-06）；单次读取失败保留上次结果，不清空
+    const { world } = company;
+    const [agent, system] = await Promise.all([
+      this.agentPages.read(world, async cursor => {
+        const page = await desk.owner().inboxList(world, cursor === undefined ? {} : { cursor });
+        if (!page.ok) return page.error?.code === 'ACCESS_DENIED' ? 'denied' : undefined;
+        return { rows: page.value.items, position: page.value.position };
+      }),
+      this.systemPages.read(world, async cursor => {
+        const page = await desk.owner().systemMessages(world, cursor === undefined ? {} : { cursor });
+        if (!page.ok) return page.error?.code === 'ACCESS_DENIED' ? 'denied' : undefined;
+        return { rows: page.value.messages, position: page.value.position };
+      }).catch(() => undefined),
+    ]);
+    if (!this.company || !sameWorld(this.company.world, world)) return;
     if (system !== undefined) this.world.systemMessages = system;
     if (!agent) return;
-    // 批准类的卡：待处理的每次都读（状态会变），处理过的读一次留着
-    await Promise.all(
-      agent
-        .filter((i) => i.kind === 'approval' && (i.status === 'open' || !this.world.approvals.has(i.itemId)))
-        .map(async (i) => {
-          const card = await desk.approval().approval(company.world, { itemId: i.itemId });
-          if (card.ok) this.world.approvals.set(i.itemId, card.value as unknown as ApprovalCard);
-        }),
-    );
+    const approvals = this.world.approvals;
+    const ids = new Set(agent.filter(item => item.kind === 'approval').map(item => item.itemId));
+    for (const id of approvals.keys()) if (!ids.has(id)) approvals.delete(id);
     this.world.inbox = { ...this.world.inbox, items: agent };
+    // A resolved item can still have the previous pending card. Re-read it until the decision is known.
+    await Promise.all(agent.filter(item => {
+      if (!ids.has(item.itemId)) return false;
+      const cached = approvals.get(item.itemId);
+      return item.status === 'open' || !cached || cached.approval.state === 'pending';
+    }).map(async item => {
+      const card = await desk.approval().approval(world, { itemId: item.itemId });
+      if (!this.company || !sameWorld(this.company.world, world)) return;
+      if (card.ok) approvals.set(item.itemId, card.value as unknown as ApprovalCard);
+      else if (card.error?.code === 'ACCESS_DENIED') approvals.delete(item.itemId);
+    }));
   }
 
-  /** Agent 找老板的事（inbox.list），一页页读完；读不到给 undefined，收件箱留着上一遍的 */
-  private async readAgentItems(company: CreatedOrganization) {
-    const items: InboxItem[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = await desk.owner().inboxList(company.world, cursor === undefined ? {} : { cursor });
-      if (!page.ok) return undefined;
-      items.push(...(page.value.items as unknown as InboxItem[]));
-      cursor = page.value.position.nextCursor;
-    } while (cursor !== undefined);
-    return items;
-  }
-
-  /** 引擎自己发的系统消息（system.messages），保留全部字段含可选 sourceRole；读取失败返回 undefined 保留上次数据 */
-  private async readSystemMessages(company: CreatedOrganization): Promise<SystemMessage[] | undefined> {
-    const messages: SystemMessage[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = await desk.owner().systemMessages(company.world, cursor === undefined ? {} : { cursor });
-      if (!page.ok) return undefined;
-      messages.push(...page.value.messages);
-      cursor = page.value.position.nextCursor;
-    } while (cursor !== undefined);
-    return messages;
-  }
-
-  /** 翻页只前插，不覆盖正在接收的最新页。刷新则从最新页沿游标重读整个已展开窗口。 */
+  /** 翻页只前插，不覆盖正在接收的最新页。刷新先校验首屏，水位变了才沿游标重读。 */
   async earlier(roleId: string) {
     const chat = this.chats.get(roleId);
     const role = this.address(roleId);
@@ -661,9 +765,10 @@ export class RealDesk {
     this.changed();
     try {
       const result = await desk.originals().timeline(role, { cursor });
-      if (!result.ok) return;
+      if (!result.ok) return this.chatReadFailed(chat, result.error);
+      if (chat.timeline.position.nextCursor !== cursor) return;
       const page = result.value as Timeline;
-      delete chat.timeline.historyTag;
+      if (!sameSnapshot(chat.timeline, page)) delete chat.timeline.historyTag;
       chat.timeline.entries = [...page.entries, ...chat.timeline.entries];
       delete chat.timeline.position.nextCursor;
       if (page.position.nextCursor) chat.timeline.position.nextCursor = page.position.nextCursor;
@@ -676,6 +781,32 @@ export class RealDesk {
       this.changed();
       void this.pull();
     }
+  }
+
+  /** 只重读眼前的对话。与后台刷新共用正在进行的读取，保留错误直到真正恢复。 */
+  async retryChat() {
+    const roleId = this.route.roleId;
+    const chat = this.chats.get(roleId);
+    if (!chat?.error || chat.loading || chat.paging || !this.address(roleId) || this.route.page !== 'chat' || windowHidden()) return;
+    chat.loading = true;
+    this.changed();
+    await this.readChat(roleId);
+  }
+
+  private chatReadFailed(chat: ChatWorld, error?: CommandError) {
+    const { roleId } = chat;
+    if (error?.code === 'ACCESS_DENIED' || error?.code === 'INSTANCE_MISMATCH' || error?.code === 'PEER_IDENTITY_MISMATCH') {
+      // 已经失去访问权的快照不能再作为旧数据展示或参与差量读取。
+      chat.timeline = emptyChat(roleId).timeline;
+      delete chat.latestPageSize;
+      delete chat.deliveryStates;
+      this.pageCount.delete(roleId);
+    }
+    delete chat.loading;
+    const reason = error && (worldErrors[error.code] ?? errorText(error));
+    const status = this.pageCount.has(roleId) ? '对话未同步，当前显示上次加载的内容' : '对话加载失败';
+    chat.error = reason ? `${status}。${reason}` : `${status}，请稍后重试`;
+    if (this.route.page === 'chat' && this.route.roleId === roleId) this.changed();
   }
 
   private readChat(roleId: string, ahead = false) {
@@ -704,29 +835,41 @@ export class RealDesk {
     if (chat.paging) return;
     const seq = ++this.ticket;
     const limit = this.pageCount.get(roleId) ?? 1;
+    const base = chat.timeline;
     const pages: Timeline[] = [];
     let cursor: string | undefined;
     do {
-      const ifTag = !cursor && limit === 1 ? chat.timeline.historyTag : undefined;
-      const result = await desk.originals().timeline(role, cursor ? { cursor } : ifTag ? { ifTag } : {});
-      // 等待上页时可能已切到后台，停止沿游标补读，露出后重取完整窗口。
-      if (!result.ok || windowHidden()) return;
+      const ifTag = !cursor ? chat.timeline.historyTag : undefined;
+      let result;
+      try {
+        result = await desk.originals().timeline(role, cursor ? { cursor } : ifTag ? { ifTag } : {});
+      } catch (reason) {
+        reportFault(reason, 'timeline');
+        return this.chatReadFailed(chat);
+      }
+      if (!result.ok) return this.chatReadFailed(chat, result.error);
+      // 翻页撤权会换掉整份时间线，先前发出的请求不能把旧内容写回。
+      if (windowHidden() || chat.timeline !== base) return;
       const page = result.value as Timeline;
-      if (page.unchanged) {
+      if (page.unchanged || (limit > 1 && ifTag && page.historyTag === ifTag && sameSnapshot(chat.timeline, page))) {
         if (!ifTag || ifTag !== page.historyTag || chat.timeline.historyTag !== ifTag || chat.paging ||
             limit !== (this.pageCount.get(roleId) ?? 1) || !this.fresh(`chat:${roleId}`, seq)) return;
+        const recovered = chat.loading || chat.error;
         delete chat.loading;
+        delete chat.error;
         const previous = chat.timeline.speechDraft;
         this.applyLiveDraft(chat, roleId, page, seq);
-        if (previous !== chat.timeline.speechDraft && this.route.roleId === roleId && this.route.page === 'chat') this.changed();
+        if ((recovered || previous !== chat.timeline.speechDraft) && this.route.roleId === roleId && this.route.page === 'chat') this.changed();
         await this.readDispatches(chat);
         return;
       }
       if (page.entryOrder) {
         if (!ifTag || chat.timeline.historyTag !== ifTag || chat.paging) return;
         let next = 0;
+        // 当前窗口按从旧到新排列，不能让首屏差量误取前插的历史记录。
         const prior = chat.timeline.entries;
-        const restored = page.entryOrder.map(i => i === -1 ? page.entries[next++] : prior[i]);
+        const offset = prior.length - (chat.latestPageSize ?? prior.length);
+        const restored = page.entryOrder.map(i => i === -1 ? page.entries[next++] : i >= 0 ? prior[offset + i] : undefined);
         if (next !== page.entries.length || restored.some(entry => !entry)) {
           // Never publish a partial list. Retry once without the base tag.
           delete chat.timeline.historyTag;
@@ -748,8 +891,12 @@ export class RealDesk {
     if (cursor) position.nextCursor = cursor;
     else delete position.nextCursor;
     const previous = chat.timeline.speechDraft;
-    chat.timeline = { entries, position, ...(pages.length === 1 && latest.historyTag && { historyTag: latest.historyTag }) };
+    const reusable = latest.historyTag && pages.every(page => sameSnapshot(latest, page));
+    chat.timeline = { entries, position, ...(reusable && { historyTag: latest.historyTag }) };
+    chat.latestPageSize = latest.entries.length;
     delete chat.loading;
+    delete chat.error;
+    delete chat.deliveryStates;
     this.pageCount.set(roleId, pages.length);
     const seen = this.draftSeq.get(roleId);
     if (previous && entries.some(e => e.kind === 'round' && e.round.attemptId === seen?.attemptId &&
@@ -788,34 +935,76 @@ export class RealDesk {
     }
   }
 
-  /**
-   * 对话里派出去的单子（派单工具的结果里带单号）各读一遍 assignments.read，工作现场“派单给 X”那一行带上状态。
-   * 已撤回的单子是终态，不再重读；已交货的单子不再每 1.5 秒重读，只在撤回/转派/退回后经 rereadDispatches 标记重读一次
-   */
+  /** 本地命令成功后立刻跳过版本校验，先前发出的读不能消费这次刷新。 */
+  private invalidateDispatch(assignmentId: string) {
+    this.fresh(`dispatch:${assignmentId}`, ++this.ticket);
+    this.rereadDispatches.add(assignmentId);
+  }
+
+  /** 交货后仍可被别的窗口退回、转派和验收。只批量核对版本，变更时才重读交付历史。 */
   private async readDispatches(chat: ChatWorld) {
     const company = this.company;
-    const known = this.world.dispatches ?? new Map();
-    this.world.dispatches = known;
     if (!company || windowHidden()) return;
-    const settled = (id: string) => {
-      const existing = known.get(id);
-      if (!existing) return false;
-      if (existing.state?.status === 'withdrawn') return true;
-      return existing.deliveries.length > 0 && !this.rereadDispatches.has(id);
-    };
-    const ids = [...new Set([
+    const known = this.world.dispatches ??= new Map<string, AssignmentView>();
+    const seq = ++this.ticket;
+    const ids = new Set([
       ...[...roundIndex(chat.timeline.entries).values()].flatMap(r => [...dispatchedIn(r).values()]),
       ...chat.timeline.entries.flatMap(e => e.kind === 'action' && e.action === 'dispatch' && e.value.causeId ? [e.value.causeId] : []),
-    ])].filter((id) => !settled(id));
-    await Promise.all(
-      ids.map(async (assignmentId) => {
-        const read = await desk.work().query({ method: 'assignments.read', target: company.world, params: { assignmentId } } as never);
-        if (read.ok) {
-          known.set(assignmentId, read.value as unknown as AssignmentView);
-          this.rereadDispatches.delete(assignmentId);
-        }
-      }),
-    );
+    ]);
+    const check: string[] = [];
+    const load = new Map<string, AssignmentRevision | undefined>();
+    for (const id of ids) {
+      const cached = known.get(id);
+      if (cached?.state?.status === 'withdrawn') continue;
+      // Before delivery the queued reason can change independently of task and ownership versions.
+      if (!cached?.deliveries.length || this.rereadDispatches.has(id)) load.set(id, undefined);
+      else check.push(id);
+    }
+    const legacy: string[] = [];
+    for (let i = 0; i < check.length; i += 256) {
+      const assignmentIds = check.slice(i, i + 256) as [string, ...string[]];
+      const result = await desk.work().query({ method: 'assignments.revisions', target: company.world, params: { assignmentIds } }).catch(() => undefined);
+      if (windowHidden()) return;
+      if (result && !result.ok && !unsupportedBatch(result.error)) continue;
+      const revisions = result?.ok && Array.isArray(result.value?.revisions) ? result.value.revisions : [];
+      const versions = new Map<string, AssignmentRevision>();
+      for (const revision of revisions) {
+        if (typeof revision?.assignmentId === 'string' && Number.isSafeInteger(revision.version) &&
+            Number.isSafeInteger(revision.stateVersion)) versions.set(revision.assignmentId, revision);
+      }
+      for (const id of assignmentIds) {
+        const cached = known.get(id);
+        const revision = versions.get(id);
+        if (!revision) { legacy.push(id); continue; }
+        if (!cached || cached.version !== revision.version || (cached.state?.version ?? 0) !== revision.stateVersion ||
+            acceptedDeliveryId(cached) !== revision.acceptedDeliveryId) load.set(id, revision);
+      }
+    }
+    // With no revision support, rotate through a bounded number of old cards
+    // per conversation. A missing row must not freeze a card or reload all history.
+    if (legacy.length) {
+      const start = this.legacyDispatchOffset.get(chat.roleId) ?? 0;
+      const count = Math.min(4, legacy.length);
+      for (let i = 0; i < count; i++) load.set(legacy[(start + i) % legacy.length]!, undefined);
+      this.legacyDispatchOffset.set(chat.roleId, (start + count) % legacy.length);
+    }
+    await Promise.all([...load].map(async ([assignmentId, revision]) => {
+      const read = await desk.work().query({ method: 'assignments.read', target: company.world, params: { assignmentId } }).catch(() => undefined);
+      if (!read?.ok || !read.value?.assignment || !Array.isArray(read.value.deliveries) || known !== this.world.dispatches ||
+          !this.company || !sameWorld(company.world, this.company.world)) return;
+      const next = read.value;
+      const prior = known.get(assignmentId);
+      const state = next.state?.version ?? 0;
+      if (next.assignment.assignmentId !== assignmentId || next.version < (revision?.version ?? 0) || state < (revision?.stateVersion ?? 0) ||
+          prior?.state?.status === 'withdrawn' || next.version < (prior?.version ?? 0) || state < (prior?.state?.version ?? 0) ||
+          !this.fresh(`dispatch:${assignmentId}`, seq)) return;
+      if (prior && state !== (prior.state?.version ?? 0)) {
+        this.world.dispatchesWorked?.delete(assignmentId);
+        this.world.dispatchBaselines?.delete(assignmentId);
+      }
+      known.set(assignmentId, reconcileDispatch(prior, next, this.rereadDispatches.has(assignmentId)));
+      this.rereadDispatches.delete(assignmentId);
+    }));
     this.trackDispatchWork();
   }
 
@@ -883,8 +1072,8 @@ export class RealDesk {
     if (!role || (!body && !files?.length)) return;
     const chat = this.chats.get(roleId) ?? emptyChat(roleId);
     this.chats.set(roleId, chat);
-    const sending: Sending = { messageId: id(), commandId: id(), text: body, ...(correctionOf ? { correctionOf } : {}),
-      ...(files?.length ? { files: [...files] } : {}) };
+    const sending: Sending = { recipient: { ...role }, messageId: id(), commandId: id(), text: body, ...(correctionOf ? { correctionOf } : {}),
+      ...(files?.length ? { files: files.map(file => ({ ...file })), uploaded: new Map() } : {}) };
     chat.sending = [...(chat.sending ?? []), sending];
     this.changed();
     await this.deliver(role, chat, sending);
@@ -896,47 +1085,63 @@ export class RealDesk {
     const chat = this.chats.get(roleId);
     const failed = chat?.sending?.find((p) => p.messageId === messageId && p.failed);
     if (!role || !chat || !failed) return;
-    const again: Sending = { messageId: failed.messageId, commandId: failed.commandId, text: failed.text, ...(failed.correctionOf ? { correctionOf: failed.correctionOf } : {}),
-      ...(failed.files ? { files: failed.files } : {}), ...(failed.attachments ? { attachments: failed.attachments } : {}) };
+    if (!sameRole(failed.recipient, role)) {
+      this.say({ tone: 'error', text: '收件岗位所在的公司或实例已更改，请重新撰写消息' });
+      return;
+    }
+    const again = { ...failed };
+    delete again.failed;
+    delete again.failReason;
     chat.sending = (chat.sending ?? []).map((p) => (p === failed ? again : p));
     this.changed();
     await this.deliver(role, chat, again);
   }
 
   private async deliver(role: RoleAddress, chat: ChatWorld, sending: Sending) {
-    let error: CommandError | undefined;
-    let hint: string | undefined;
-    let failed = false;
+    // 只更新仍在等待回执的本地气泡。时间线可能在回执之前已经接管了这条消息。
+    const update = (patch: Partial<Sending>) => {
+      if (!chat.sending?.includes(sending)) return;
+      chat.sending = chat.sending.map(p => p === sending ? { ...p, ...patch } : p);
+      this.changed();
+    };
     try {
-      // 带着文件：先一个个传给引擎，传上了记在这一条上（重试不再传）；有一个传不上整句就不发
-      let attachments = sending.attachments;
-      if (!attachments && sending.files?.length) {
-        const uploaded = await uploadPending({ deviceId: role.deviceId, instanceId: role.instanceId, worldId: role.worldId }, sending.files);
-        if (!uploaded.ok) throw uploaded.error ?? new Error(`附件没传上：${uploaded.name}`);
-        const sent = uploaded.value;
-        attachments = sent;
-        chat.sending = (chat.sending ?? []).map((p) => (p.messageId === sending.messageId ? { ...p, attachments: sent } : p));
+      if (!sending.attachments && sending.files?.length) {
+        const { deviceId, instanceId, worldId } = role;
+        const uploaded = await uploadPending({ deviceId, instanceId, worldId }, sending.files, sending.uploaded);
+        if (!uploaded.ok) {
+          const { error, name } = uploaded;
+          if (error) reportFault(error, 'send', { commandId: sending.commandId });
+          const cause = error?.location === 'desktop.attachment.size' ? '文件超过 50 MB'
+            : error?.location === 'desktop.attachment.path' ? '无法读取文件'
+            : error ? worldErrors[error.code] ?? errorText(error) : '请检查文件是否可读和引擎连接';
+          update({ failed: true, failReason: `附件「${name}」上传失败。${cause}` });
+          return;
+        }
+        // 发信后重试必须重放同一个命令及其完整参数，不再按磁盘路径重新选取文件。
+        sending.attachments = uploaded.value;
+        delete sending.uploaded;
       }
       const receipt = await desk.mail().send({ commandId: sending.commandId, messageId: sending.messageId, body: sending.text, recipient: role,
-        ...(sending.correctionOf ? { correctionOf: sending.correctionOf } : {}), ...(attachments?.length ? { attachments } : {}) });
-      if ('error' in receipt) {
-        failed = true;
-        error = receipt.error;
-        hint = receipt.hint;
+        ...(sending.correctionOf ? { correctionOf: sending.correctionOf } : {}), ...(sending.attachments?.length ? { attachments: sending.attachments } : {}) });
+      if (receipt.status === 'received' || receipt.status === 'applied') {
+        update({ receipt: 'accepted' });
+      } else if ('error' in receipt) {
+        const { error, hint } = receipt;
+        reportFault(error, 'send', { commandId: sending.commandId });
+        if (receipt.status === 'needsReconciliation' || error.retry === 'reconcileFirst') {
+          update({ receipt: 'unconfirmed' });
+          return;
+        }
+        const failReason = errorText(error, hint);
+        update({ failed: true, failReason });
+        if (error.code === 'CONSTRAINT_REJECTED' || error.code === 'CONSTRAINT_UNAVAILABLE') this.say({ tone: 'error', text: failReason });
       }
     } catch (reason) {
-      failed = true;
       reportFault(reason, 'send', { commandId: sending.commandId });
+      update({ failed: true, failReason: '未收到发送回执，请检查引擎连接' });
+    } finally {
+      void this.refresh();
     }
-    if (failed) {
-      if (error) reportFault({ code: error.code }, 'send', { commandId: sending.commandId });
-      const isConstraint = error?.code === 'CONSTRAINT_REJECTED' || error?.code === 'CONSTRAINT_UNAVAILABLE';
-      const failReason = isConstraint || hint ? errorText(error, hint) : undefined;
-      chat.sending = (chat.sending ?? []).map((p) => (p.messageId === sending.messageId ? { ...p, failed: true, ...(failReason ? { failReason } : {}) } : p));
-      if (isConstraint && failReason) this.say({ tone: 'error', text: failReason });
-      else this.changed();
-    }
-    void this.refresh();
   }
 
   async interrupt(roleId: string) {
@@ -959,16 +1164,54 @@ export class RealDesk {
   private async decide(itemId: string, reason: string | undefined) {
     const card = this.world.approvals.get(itemId);
     if (!card || !this.company) return;
+    const deciding = this.world.deciding ??= new Set<string>();
+    if (deciding.has(itemId)) return;
+    if (card.approval.state && card.approval.state !== 'pending') {
+      this.say({ tone: 'error', text: '该审批已处理，请查看最新结果' });
+      void this.refresh();
+      return;
+    }
     const params = { approvalId: card.approval.approvalId, actionId: card.approval.actionId, bindingDigest: card.action.bindingDigest };
     const change =
       reason === undefined
         ? { operation: 'approvals.approve', commandId: id(), company: this.company.world, params, expectedVersion: card.version }
         : { operation: 'approvals.reject', commandId: id(), company: this.company.world, params: { ...params, reason }, expectedVersion: card.version };
-    const preview = await desk.owner().prepare(change);
-    if (!preview.ok) return reportFault({ code: preview.error.code }, 'decide-prepare', { commandId: change.commandId });
-    const result = await desk.owner().confirm(change, preview.value.digest);
-    if ('error' in result) reportFault({ code: result.error.code }, 'decide', { commandId: change.commandId });
-    void this.refresh();
+    deciding.add(itemId);
+    this.changed();
+    let confirming = false;
+    const failure = (error?: CommandError) => {
+      const text = error?.code === 'WRITE_CONFLICT' ? '审批内容已变化，请核对最新内容后再决定'
+        : error?.code === 'EFFECT_UNKNOWN' || (!error && confirming) ? '审批结果待核实，请先查看最新状态'
+        : error ? '审批未完成，' + errorText(error) : '未能读取审批内容，请检查连接';
+      this.say({ tone: 'error', text });
+    };
+    try {
+      const preview = await desk.owner().prepare(change);
+      if (!preview.ok) {
+        reportFault({ code: preview.error.code }, 'decide-prepare', { commandId: change.commandId });
+        return failure(preview.error);
+      }
+      const current = this.world.approvals.get(itemId);
+      if (!current || current.version !== card.version || current.approval.approvalId !== params.approvalId ||
+          current.approval.actionId !== params.actionId || current.action.bindingDigest !== params.bindingDigest) {
+        return this.say({ tone: 'error', text: '审批内容已变化，请核对最新内容后再决定' });
+      }
+      confirming = true;
+      const result = await desk.owner().confirm(change, preview.value.digest);
+      if (result.status === 'cancelled') return this.say({ tone: 'ok', text: '已取消，未提交审批' });
+      if ('error' in result) {
+        reportFault({ code: result.error?.code ?? 'EFFECT_UNKNOWN' }, 'decide', { commandId: change.commandId });
+        return failure(result.status === 'needsReconciliation' ? undefined : result.error);
+      }
+      this.say({ tone: 'ok', text: result.status === 'received' ? '审批已提交，等待确认' : reason === undefined ? '已批准' : '已驳回' });
+    } catch (error) {
+      reportFault(error, confirming ? 'decide' : 'decide-prepare', { commandId: change.commandId });
+      failure();
+    } finally {
+      deciding.delete(itemId);
+      this.changed();
+      void this.refresh();
+    }
   }
 
   /** 快捷回复：当成对那个动作的纠正，发给原岗位（不算批准，和旧界面一样） */
@@ -1344,7 +1587,7 @@ export class RealDesk {
     return receipt.error
       ? { ok: false as const, error: receipt.error, ...(receipt.hint ? { hint: receipt.hint } : {}) }
       : { ok: true as const, value: receipt.result,
-          ...(receipt.status === 'received' && receipt.actionId && { pendingHandoff: true }) };
+          ...(receipt.status === 'received' && receipt.actionId && { pendingHandoff: receipt.actionId }) };
   }
 
   /** 要老板本人确认的改动：主进程先算出要签的内容，再弹系统确认 */
@@ -1598,7 +1841,7 @@ export class RealDesk {
         const worldId = company.world.worldId;
         const executionScope = scopeOf(worldId, op.businessId);
         outcome = await this.command('organization', 'organization.update', company.world, { subject, changes: { executionScope } }, roleObject?.version);
-        done = op.businessId ? '已更新所属范围' : '已改为世界直属';
+        done = op.businessId ? '已更新执行范围' : '执行范围已改为世界范围';
         if (outcome.ok) {
           // 上级要是不在新的范围、也不是世界直属，一并去掉，到“上级”重挑
           await this.readOrganization(company);
@@ -1663,15 +1906,15 @@ export class RealDesk {
         if (op.kind === 'assignment.transfer' && !toRole) return this.say({ tone: 'error', text: '未找到目标岗位' });
         const params = { actionId: id(), assignmentId: op.assignmentId, stateVersion: a.state?.version ?? a.version ?? 1, reason: op.reason, ...(toRole ? { toRole } : {}) };
         outcome = await this.command('collaboration', op.kind === 'assignment.withdraw' ? 'assignments.withdraw' : 'assignments.transfer', a.assignment.origin.role, params);
-        if (outcome.ok) this.rereadDispatches.add(op.assignmentId);
+        if (outcome.ok) this.invalidateDispatch(op.assignmentId);
         done = op.kind === 'assignment.withdraw' ? '已撤回任务' : '已转派';
         break;
       }
       case 'assignment.rework': {
         const a = this.findAssignment(op.assignmentId);
         if (!a) return this.say({ tone: 'error', text: '无法读取任务，请刷新后重试' });
-        outcome = await this.command('work', 'assignments.returnForRework', a.assignment.origin.role, { assignmentId: op.assignmentId, messageId: id(), body: op.body });
-        if (outcome.ok) this.rereadDispatches.add(op.assignmentId);
+        outcome = await this.command('work', 'assignments.returnForRework', a.assignment.origin.role, { assignmentId: op.assignmentId, messageId: id(), body: op.body }, a.version);
+        if (outcome.ok) this.invalidateDispatch(op.assignmentId);
         done = '已退回返工';
         break;
       }
@@ -1921,6 +2164,18 @@ export class RealDesk {
         break;
       }
     }
+    let watched: WatchedHandoff | undefined;
+    if (outcome.ok && role && (op.kind === 'role.agent' || op.kind === 'role.connect' || op.kind === 'role.replace')) {
+      const summary = (op.kind === 'role.replace' ? op.mode : op.handoff) === 'summary';
+      if (summary && 'pendingHandoff' in outcome && typeof outcome.pendingHandoff === 'string') {
+        this.handoffs.set(role, { id: outcome.pendingHandoff, generation: this.world.seats?.get(role.roleId)?.occupancyGeneration ?? generation });
+        watched = this.handoffs.get(role);
+        (this.world.handoffNotices ??= new Map()).set(role.roleId, { pending: true, text: '正在交接摘要，完成后切换 Agent' });
+      } else {
+        this.handoffs.set(role);
+        this.world.handoffNotices?.delete(role.roleId);
+      }
+    }
     if (outcome.ok && 'pendingHandoff' in outcome && outcome.pendingHandoff &&
         (op.kind === 'role.agent' || op.kind === 'role.connect' || op.kind === 'role.replace')) {
       done = (op.kind === 'role.replace' ? op.mode : op.handoff) === 'summary' ? '正在交接摘要，完成后切换 Agent' : '正在交接，完成后切换 Agent';
@@ -1929,6 +2184,8 @@ export class RealDesk {
       // 写入后的绑定优先于仍在途的旧快照。
       await this.readAgents(company).catch(error => console.error('刷新岗位设置失败', error));
     }
+    // A concurrent status read may already have resolved or superseded the receipt.
+    if (watched && role && this.handoffs.get(role) !== watched) return;
     if (!outcome.ok && outcome.error?.code === 'INVALID_ARGUMENT' && outcome.error.location === 'local' &&
         (op.kind === 'role.model' || op.kind === 'role.permission')) {
       this.say({ tone: 'error', text: '引擎未接受这次设置，原设置已保留。请检查桌面端与引擎版本是否匹配。' });

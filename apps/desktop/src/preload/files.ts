@@ -9,6 +9,7 @@ export const fileChannels = {
   pick: 'files:pick',
   pickDirectory: 'files:pick-directory',
   upload: 'files:upload',
+  matchesUpload: 'files:matches-upload',
   preview: 'files:preview',
   open: 'files:open',
 } as const;
@@ -29,6 +30,8 @@ export interface FileApi {
   pathOf(file: File): string;
   // Uploads one file to the company's world and returns the attachment to send, or why it could not.
   upload(world: WorldAddress, source: AttachmentSource): Promise<Outcome<MessageAttachment>>;
+  // Compare a pending source against the immutable receipt from an interrupted batch.
+  matchesUpload(world: WorldAddress, source: AttachmentSource, attachment: MessageAttachment): Promise<boolean>;
   // A png, jpeg, gif or webp attachment as a data URL to show; undefined for other files or when it cannot be read.
   preview(world: WorldAddress, attachment: MessageAttachment): Promise<string | undefined>;
   // Opens a read-only copy with the system's default app.
@@ -53,6 +56,7 @@ export function createFileApi(ipc: Pick<IpcRenderer, 'invoke'>, pathOf: (file: F
       }
     },
     upload: (world, source) => ipc.invoke(fileChannels.upload, world, source),
+    matchesUpload: (world, source, attachment) => ipc.invoke(fileChannels.matchesUpload, world, source, attachment),
     preview: (world, attachment) => ipc.invoke(fileChannels.preview, world, attachment),
     open: (world, attachment) => ipc.invoke(fileChannels.open, world, attachment),
   };

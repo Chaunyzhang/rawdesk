@@ -19,7 +19,7 @@ import { occupancyStatus } from '../execution/wake.js';
 import { mcpServersRef } from '../execution/role-mcp.js';
 import { publicAccountRecovery } from '../execution/account-recovery.js';
 import { roundDeliveryRef } from '@rawdesk/conversations/delivery';
-import { workViews } from '@rawdesk/command-runtime/assignment-commands';
+import { assignmentRevision, workViews } from '@rawdesk/command-runtime/assignment-commands';
 import { readApprovalCard } from '@rawdesk/command-runtime/managed-action';
 import type { AuthenticatedCaller, TransactionReader } from '@rawdesk/command-runtime/ports';
 import type { sessionCaller } from '@rawdesk/command-runtime/session-caller';
@@ -44,6 +44,7 @@ import { canReadEvidence, conversationViewer, readWorldView, type PublicRead } f
 import { failure } from '../execution/broker.js';
 import { peerAssignment, type AssignmentRead } from '../execution/peer-mail-read.js';
 import { readRoundActivity } from '../execution/round-activity.js';
+import { graphView } from '../mcp/context-view.js';
 import {
   missingSourceError, readPendingChanges, readPendingWatermark, resolvePendingChange,
   type FinalEvidence, type PendingSourceRow,
@@ -62,10 +63,12 @@ type FinalQuery =
   | { kind: 'capabilities'; request: HarnessRequest<'occupancy.capabilities'>; caller: AuthenticatedCaller; trustedOwner: boolean }
   | { kind: 'recovery'; request: HarnessRequest<'occupancy.recoveryStatus'>; caller: AuthenticatedCaller; trustedOwner: boolean }
   | { kind: 'roundActivity'; request: WorkRequest<'conversation.readRounds'>; caller: AuthenticatedCaller; trustedOwner: boolean }
-  | { kind: 'graph'; request: WorkRequest<'memory.graph'>; caller: AuthenticatedCaller; trustedOwner: boolean }
+  | { kind: 'graph'; request: WorkRequest<'memory.graph'>; caller: AuthenticatedCaller; trustedOwner: boolean; preview?: boolean }
   | { kind: 'assignment'; request: AssignmentRead; caller: AuthenticatedCaller; trustedOwner: boolean }
   | { kind: 'workers'; request: WorkRequest<'organization.listWorkers'> }
   | { kind: 'assignments'; request: WorkRequest<'assignments.list'> }
+  | { kind: 'assignmentRevisions'; request: WorkRequest<'assignments.revisions'> }
+  | { kind: 'statuses'; request: WorkRequest<'occupancy.statuses'> }
   | { kind: 'approval'; request: WorkRequest<'approvals.read'>; caller: AuthenticatedCaller; trustedOwner?: boolean; source?: import('../execution/approval-commands.js').ToolObservation; stored?: boolean }
   | { kind: 'controlReadings'; request: WorkRequest<'occupancy.controlReadings'> }
   | { kind: 'status'; request: WorkRequest<'occupancy.interruptStatus'> };
@@ -254,6 +257,16 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string; in
       row: { version: Number(result.version), value }, commitSequence: Number(result.commit_sequence) });
     return value;
   }
+  function occupancyPage(role: RoleAddress, sequence: number) {
+    const page: WorldSnapshot = { watermark: sequence, rows: [], events: [] };
+    const ref = currentRef(role);
+    const id = append(page, byKey.get(ref.domain, ref.id))?.attemptId;
+    if (typeof id === 'string') append(page, byKey.get('occupancy.attempt', id));
+    append(page, byKey.get('occupancy.dispatch', role.roleId));
+    append(page, byKey.get('occupancy.summary', role.roleId));
+    append(page, byKey.get(mcpServersRef(role.roleId).domain, role.roleId));
+    return page;
+  }
   function status(request: WorkRequest<'occupancy.interruptStatus'>) {
     const page = snapshot();
     const ref = interruptCommandRef(request.target, request.params.commandId);
@@ -324,9 +337,11 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string; in
       if (localId && !sourceKey) sourceKey = row<OriginalSource>('memory.roundSource', localId) ?? row<OriginalSource>('execution.finalEvidence', localId) ?? { holder: world, sourceId: localId };
       const params = sourceKey ? { ...filter, recordId: originalId(sourceKey) } : request.params;
       const grants = access(query.caller, query.trustedOwner);
-      const graph = readOriginalGraph(db, { ...request, params }, grants, 1);
+      const previewKey = query.preview && (query.caller as ReturnType<typeof sessionCaller>).session?.tokenDigest;
+      const graphAccess = previewKey ? { ...grants, previewKey } : grants;
+      const graph = readOriginalGraph(db, { ...request, params }, graphAccess, 1);
       graph.position.filter = request.params;
-      return graph;
+      return previewKey ? graphView(graph) : graph;
     }
     db.exec('BEGIN');
     try {
@@ -353,14 +368,8 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string; in
         case 'public':
           try {
             if (query.request.method === 'occupancy.status') {
-              const role = query.request.target as RoleAddress, page = snapshot();
-              const ref = currentRef(role);
-              append(page, byKey.get(ref.domain, ref.id));
-              const id = tx.readRow(ref)?.value.attemptId;
-              if (typeof id === 'string') append(page, byKey.get('occupancy.attempt', id));
-              append(page, byKey.get('occupancy.dispatch', role.roleId));
-              append(page, byKey.get('occupancy.summary', role.roleId));
-              append(page, byKey.get(mcpServersRef(role.roleId).domain, role.roleId));
+              const role = query.request.target as RoleAddress;
+              const page = occupancyPage(role, watermark(db));
               const handoffId = query.request.params?.handoffId;
               if (typeof handoffId !== 'string') return occupancyStatus(page, role);
               const code = checkHarnessCaller(query.request as HarnessRequest, query.caller);
@@ -467,6 +476,19 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string; in
             throw failure(error, query.request.commandId);
           }
         }
+        case 'assignmentRevisions': {
+          if (!isDeepStrictEqual(query.request.target, world)) throw localFailure('INSTANCE_MISMATCH', query.request.commandId);
+          return { revisions: query.request.params.assignmentIds.flatMap(id => assignmentRevision(tx, id) ?? []) };
+        }
+        case 'statuses': {
+          if (!isDeepStrictEqual(query.request.target, world)) throw localFailure('INSTANCE_MISMATCH', query.request.commandId);
+          // Each role joins only its current rows in the same read transaction.
+          const sequence = watermark(db);
+          return { statuses: query.request.params.roleIds.map(roleId => {
+            const role = { ...world, roleId };
+            return occupancyStatus(occupancyPage(role, sequence), role);
+          }) };
+        }
         case 'assignments': {
           const { target, params, commandId } = query.request;
           const assignments = db.prepare(`SELECT a.value_json FROM current_rows a WHERE a.domain='assignments.assignment'
@@ -505,7 +527,7 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string; in
             if (received) return received;
             append(page, byKey.get('assignments.assignment', id));
             const assignment = page.rows[0]?.row.value as Assignment | undefined;
-            for (const domain of ['assignments.claim', 'assignments.state', 'assignments.graph']) append(page, byKey.get(domain, id));
+            for (const domain of ['assignments.claim', 'assignments.state', 'assignments.graph', 'assignments.lastDelivery', 'assignments.lastRework']) append(page, byKey.get(domain, id));
             const matches = db.prepare("SELECT * FROM current_rows WHERE domain=? AND json_extract(value_json,'$.assignmentId')=? ORDER BY commit_sequence,id");
             for (const domain of ['assignments.delivery', 'assignments.action', 'assignments.todo', 'workspaces.worktree']) {
               for (const result of matches.iterate(domain, id)) append(page, result);

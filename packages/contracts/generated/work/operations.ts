@@ -217,6 +217,34 @@ export const operations = {
     ],
     "mcp": "assignments_list"
   },
+  "assignments.revisions": {
+    "description": "Read local assignment and ownership revisions and the latest delivery's acceptance, without loading delivery history.",
+    "kind": "query",
+    "owner": "assignments",
+    "callers": [
+      "owner"
+    ],
+    "target": "base.json#/definitions/WorldAddress",
+    "params": "#/definitions/AssignmentRevisionParams",
+    "result": "#/definitions/AssignmentRevisions",
+    "error": "base.json#/definitions/CommandError",
+    "cli": null,
+    "mcp": null
+  },
+  "occupancy.statuses": {
+    "description": "Read the current occupancy of the specified roles in one local world snapshot.",
+    "kind": "query",
+    "owner": "occupancy",
+    "callers": [
+      "owner"
+    ],
+    "target": "base.json#/definitions/WorldAddress",
+    "params": "#/definitions/OccupancyStatusesParams",
+    "result": "#/definitions/OccupancyStatuses",
+    "error": "base.json#/definitions/CommandError",
+    "cli": null,
+    "mcp": null
+  },
   "assignments.read": {
     "description": "Read the assignment, winning claimant, worktrees, original records and registered deliveries.",
     "kind": "query",
@@ -369,6 +397,16 @@ export interface OperationTypes {
     target: import("../base/types.js").RoleAddress;
     params: Record<string, never>;
     result: import("./types.js").AssignmentList;
+  };
+  "assignments.revisions": {
+    target: import("../base/types.js").WorldAddress;
+    params: import("./types.js").AssignmentRevisionParams;
+    result: import("./types.js").AssignmentRevisions;
+  };
+  "occupancy.statuses": {
+    target: import("../base/types.js").WorldAddress;
+    params: import("./types.js").OccupancyStatusesParams;
+    result: import("./types.js").OccupancyStatuses;
   };
   "assignments.read": {
     target: import("../base/types.js").WorldAddress;

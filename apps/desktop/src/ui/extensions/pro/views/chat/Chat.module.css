@@ -9,6 +9,16 @@
   min-height: 0;
 }
 
+.syncError {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 24px;
+  color: var(--p-err);
+  font-size: var(--p-t-caption);
+}
+
 .stream {
   flex: 1;
   min-height: 0;
@@ -303,6 +313,8 @@
 
 /* 没发出去：红字“未发送”，右边一个“重试” */
 .delivery[data-failed] {
+  overflow-wrap: anywhere;
+  max-width: 100%;
   display: inline-flex;
   align-items: center;
   gap: 4px;

@@ -392,7 +392,7 @@ it('after a pause, replacement with carryContext and reset, 乙 keeps its mail a
     const carried = await replace(1, true);
     expect(carried).toMatchObject({ role: yi, state: 'active', occupancyGeneration: 2 });
     expect(handoffInput(String(carried.handoffId))).toContain('整理报表');
-    expect(handoffInput(String(carried.handoffId))).toContain('标题保持中文');
+    expect(handoffInput(String(carried.handoffId))).not.toMatch(/标题保持中文|while-paused|before-replace/);
     letter('after-carry');
     expect(mailbox(w, yi)).toEqual(['fix', 'while-paused', 'before-replace', 'after-carry']);
     const resetReceipt = result(await w.placement().get('occupancy.reset')!(
@@ -409,6 +409,13 @@ it('after a pause, replacement with carryContext and reset, 乙 keeps its mail a
     expect(mailbox(w, yi)).toEqual(['fix', 'while-paused', 'before-replace', 'after-carry', 'after-reset']);
     // The new occupant opens on the original role's mailbox.
     expect(w.open(yi, { ...account, accountRef }).inputs).toEqual(['fix', 'while-paused', 'before-replace', 'after-carry', 'after-reset']);
+    const consumed = w.write(tx => prepareHandoffMaterial(w.db, tx, { mode: 'carry', handoffId: 'after-read', role: yi,
+      sourceWatermark: watermark(w.db), selection: { scope: w.worldScope, workspace: w.workspace }, target: capacity,
+      canReadArtifact: () => true }));
+    if (!consumed.ok) throw Error(JSON.stringify(consumed));
+    expect(consumed.blocks.filter(block => block.kind === 'correction')).toMatchObject([
+      { items: [{ body: '标题保持中文', source: { sourceId: 'fix' } }] },
+    ]);
   } finally { await w.close(); }
 });
 

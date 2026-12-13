@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { registered } from '@rawdesk/artifact-store/delivery';
-import { assignmentHandlers, workViews } from '@rawdesk/command-runtime/assignment-commands';
+import { assignmentHandlers, assignmentRevision, workViews } from '@rawdesk/command-runtime/assignment-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller, RowRef } from '@rawdesk/command-runtime/ports';
 import type { RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
@@ -354,13 +354,27 @@ it('returns a directed delivery before claim and lets only its issuer accept the
   const review = (role: RoleAddress, id: string, command: string) => f.command('assignments.putTodo', command, role,
     { assignmentId, todoId: 'accept:' + id, title: '验收', status: 'accepted', acceptance: '复算通过' }, 0, roleCaller(role));
   const draft = f.view(assignmentId).deliveries[0]!.delivery.deliveryId;
+  const revision = () => f.write(tx => assignmentRevision(tx, assignmentId));
+  expect(revision()).toEqual({ assignmentId, version: 2, stateVersion: 0 });
+  expect(f.view(assignmentId).lastDelivery).toEqual({ deliveryId: draft, assignmentVersion: 2, stateVersion: 0 });
   expect(review(editor, draft, 'self').status).toBe('failed');
   expect(f.command('assignments.returnForRework', 'redo', ceo, { assignmentId, messageId: 'again', body: 'revise' }))
     .toMatchObject({ status: 'applied', result: { role: editor } });
+  expect(revision()).toEqual({ assignmentId, version: 3, stateVersion: 0 });
+  expect(f.view(assignmentId)).toMatchObject({
+    lastDelivery: { deliveryId: draft, assignmentVersion: 2, stateVersion: 0 },
+    lastRework: { deliveryId: draft, assignmentVersion: 3, messageId: 'again' },
+  });
   expect(review(ceo, draft, 'stale').status).toBe('failed');
   expect(deliver('final').status).toBe('applied');
   const final = f.view(assignmentId).deliveries[1]!.delivery.deliveryId;
+  expect(f.view(assignmentId)).toMatchObject({
+    lastDelivery: { deliveryId: final, assignmentVersion: 4, stateVersion: 0 },
+    lastRework: { deliveryId: draft, assignmentVersion: 3, messageId: 'again' },
+  });
+  expect(revision()).toEqual({ assignmentId, version: 4, stateVersion: 0 });
   const accepted = review(ceo, final, 'accept');
+  expect(revision()).toEqual({ assignmentId, version: 4, stateVersion: 0, acceptedDeliveryId: final });
   expect(accepted.status).toBe('applied');
   expect(review(ceo, final, 'accept')).toEqual(accepted);
   expect(f.view(assignmentId).todos).toMatchObject([{ status: 'accepted', todoId: 'accept:' + final, source: { role: ceo } }]);

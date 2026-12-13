@@ -6,7 +6,7 @@ import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { createSessionTools, sessionHttpReply } from '../../src/mcp/server.js';
-import { groups } from '../../src/runtime/readers.js';
+import { groups, readTools, worldReaders } from '../../src/runtime/readers.js';
 
 const execution = { deviceId: 'host', instanceId: 'engine' };
 const role = { ...execution, worldId: 'a'.repeat(64), roleId: 'raw' };
@@ -15,9 +15,9 @@ const session: SessionToken = { role, execution, sessionId: 's', occupancyGenera
 const other = { ...role, roleId: 'other' };
 const round = { role: other, sessionId: 'agent', occupancyGeneration: 3, roundId: 'r', attemptId: 'a' };
 
-function harness(method: string, read: (wire: WireCommandEnvelope) => unknown, reads?: ReturnType<typeof modelReads>,
+function harness(method: string, read: (wire: WireCommandEnvelope, preview?: boolean) => unknown, reads?: ReturnType<typeof modelReads>,
   active?: (digest: string) => boolean) {
-  const tools = createSessionTools(groups, new Map([[method, async (wire: WireCommandEnvelope) => read(wire)]]), undefined, undefined, active, reads);
+  const tools = createSessionTools(groups, new Map([[method, async (wire: WireCommandEnvelope, _caller: unknown, preview?: boolean) => read(wire, preview)]]), undefined, undefined, active, reads);
   let id = 0;
   return async (name: string, args: object) => {
     const body = JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call', params: { name, arguments: args } });
@@ -214,4 +214,87 @@ it('bounds an entire tool-heavy page, keeping recent speech and explicit full re
   expect(JSON.stringify(value)).not.toContain('TRACE');
   const full = await call('tools_call', { name: 'conversation_read_rounds', arguments: args, fullResult: true });
   expect(full.value).toEqual(data);
+});
+
+it('shares concurrent identical status reads, never across a revision, and emits guidance once', async () => {
+  let revision = 'one';
+  const reads = modelReads(() => ({ attempt: 'round', stamp: revision }));
+  const pending = Promise.withResolvers<{ paused: boolean; occupancyGeneration: number }>();
+  const wire = { method: 'occupancy.status', target: other, protocolMajor: 1, params: {}, commandId: 'one' };
+  const load = vi.fn(() => pending.promise);
+  const one = reads.read(wire, session, load);
+  const two = reads.read({ ...wire, commandId: 'two' }, session, load);
+  expect(load).toHaveBeenCalledTimes(1);
+  revision = 'two';
+  const current = { paused: true, occupancyGeneration: 2 };
+  expect(await reads.read(wire, session, async () => current)).toEqual(current);
+  pending.resolve({ paused: false, occupancyGeneration: 1 });
+  expect(await one).toEqual(await two);
+  expect(await reads.read(wire, session, load)).toHaveProperty('next');
+  expect(await reads.read(wire, session, load)).toEqual({ view: 'unchanged', roleId: other.roleId });
+  expect(load).toHaveBeenCalledTimes(1);
+});
+
+it('shares only the wait signal within the same session and cleans up on timeout', async () => {
+  vi.useFakeTimers();
+  try {
+    const reads = modelReads(() => ({ attempt: 'current', stamp: '1' }));
+    const call = harness('occupancy.status', () => ({ paused: false, occupancyGeneration: 1 }), reads, () => true);
+    const request = { name: 'occupancy_status', arguments: { target: other, params: {} }, waitMs: 5000 };
+    await call('tools_call', request);
+    const first = call('tools_call', request);
+    const second = call('tools_call', request);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect((await first).value.view).toBe('unchanged');
+    expect((await second).value.view).toBe('unchanged');
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
+});
+
+it('bounds graph previews by escaped bytes and preserves explicit retrieval for the same original', async () => {
+  const modes: (boolean | undefined)[] = [];
+  const body = '中文🙂\u0000"'.repeat(1500);
+  const root = { recordId: 'root', kind: 'message', body };
+  const neighbors = Array.from({ length: 127 }, (_, i) => ({ recordId: 'other-' + i, kind: 'message', body: 'TRACE'.repeat(800) }));
+  const raw = { retrievalType: 'graph', status: 'ok', items: [root, ...neighbors],
+    edges: neighbors.map(item => ({ kind: 'reply', fromRecordId: item.recordId, toRecordId: root.recordId })),
+    position: { complete: true, watermark: 42 } };
+  const call = harness('memory.graph', (wire, preview) => {
+    modes.push(preview);
+    expect(wire.params).toEqual({ recordId: 'root' });
+    return raw;
+  });
+  const request = { name: 'memory_graph', arguments: { params: { recordId: 'root' } } };
+  const { value } = await call(request.name, request.arguments);
+  expect(value).toMatchObject({ view: 'summary', truncated: true, depth: 1, position: { complete: false, watermark: 42 } });
+  expect(value.edges).toHaveLength(12);
+  expect(value.items[0].bodyBytes).toBe(Buffer.byteLength(body));
+  expect(body.startsWith(value.items[0].excerpt)).toBe(true);
+  expect(value.items[0].excerpt.isWellFormed()).toBe(true);
+  expect(Buffer.byteLength(JSON.stringify(value.items[0].excerpt))).toBeLessThanOrEqual(4098);
+  expect(value.items[1]).toEqual({ recordId: 'other-0', kind: 'message' });
+  expect(JSON.stringify(value)).not.toContain('TRACE');
+  expect(Buffer.byteLength(JSON.stringify(value))).toBeLessThanOrEqual(16000);
+  expect((await call('tools_call', { ...request, fullResult: false })).value).toEqual(value);
+  expect((await call('tools_call', { ...request, fullResult: true })).value).toEqual(raw);
+  expect(modes).toEqual([true, true, undefined]);
+});
+
+it('sends the graph budget privately to the read worker only for default model reads', async () => {
+  const request = vi.fn(async () => ({ retrievalType: 'graph', status: 'ok',
+    items: [{ recordId: 'root', kind: 'message', body: 'root' }], edges: [],
+    position: { complete: false, watermark: 5, nextCursor: 'page-two' } }));
+  const readers = worldReaders({ instance: execution } as never, { localOwner: () => false } as never,
+    { finalReader: () => ({ request }) } as never);
+  const tools = createSessionTools(groups, readTools(readers, { world: () => ({}) } as never));
+  const wire = { protocolMajor: 1, method: 'memory.graph', commandId: 'graph',
+    target: { ...execution, worldId: role.worldId }, params: { recordId: 'root' } };
+  expect(await tools.call(wire, session, undefined, true)).toMatchObject({ view: 'summary', neighborsComplete: false,
+    position: { nextCursor: 'page-two' }, items: [{ excerpt: 'root' }] });
+  expect(request).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'graph', request: wire, preview: true,
+    caller: expect.objectContaining({ session }) }));
+  expect(await tools.call(wire, session)).toMatchObject({ items: [{ body: 'root' }] });
+  expect(request).toHaveBeenLastCalledWith(expect.not.objectContaining({ preview: true }));
 });

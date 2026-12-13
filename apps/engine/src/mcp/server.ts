@@ -28,7 +28,7 @@ export interface SessionOperationGroup {
   operations: Readonly<Record<string, Operation>>;
   getValidator: typeof baseValidator;
 }
-type Handler = (command: WireCommandEnvelope, caller: ReturnType<typeof sessionCaller>) => Promise<unknown>;
+type Handler = (command: WireCommandEnvelope, caller: ReturnType<typeof sessionCaller>, graphPreview?: boolean) => Promise<unknown>;
 type ObjectValue = Record<string, unknown>;
 
 function object(value: unknown): value is ObjectValue {
@@ -192,7 +192,8 @@ export function createSessionTools(
         throw localFailure('ACCESS_DENIED', command.commandId);
       }
       if (isWorkspaceTool(command.method)) await verifyWorkspace?.(command, session);
-      const load = () => entry.handler(command, sessionCaller(session));
+      const load = () => forModel && command.method === 'memory.graph'
+        ? entry.handler(command, sessionCaller(session), true) : entry.handler(command, sessionCaller(session));
       if (forModel && reads && ((command.method === 'occupancy.status' && !Object.keys(command.params).length) ||
           (command.method === 'assignments.read' && typeof command.params.assignmentId === 'string')))
         return reads.read(command, session, load, waitMs, isActiveSession);

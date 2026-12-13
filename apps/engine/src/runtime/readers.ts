@@ -131,10 +131,11 @@ function controlReaders(options: Start, control: ReturnType<typeof controls>, fi
       ctx.world(request.target.worldId);
       yield await finalReader(options, request.target.worldId).request({ kind: 'roundActivity', request, caller: ctx.caller, trustedOwner: control.localOwner(ctx.caller) });
     },
-    async *'memory.graph'(wire, ctx) {
+    async *'memory.graph'(wire, ctx: ReadContext & { graphPreview?: boolean }) {
       const request = wire as WorkRequest<'memory.graph'>;
       ctx.world(request.target.worldId);
-      yield await finalReader(options, request.target.worldId).request({ kind: 'graph', request, caller: ctx.caller, trustedOwner: control.localOwner(ctx.caller) });
+      yield await finalReader(options, request.target.worldId).request({ kind: 'graph', request, caller: ctx.caller,
+        trustedOwner: control.localOwner(ctx.caller), ...(ctx.graphPreview && { preview: true }) });
     },
   };
 }
@@ -164,6 +165,18 @@ function workReaders(options: Start, control: ReturnType<typeof controls>, final
   };
   return {
     ...Object.fromEntries(views.map(method => [method, readView])),
+    async *'assignments.revisions'(wire, ctx) {
+      if (!control.localOwner(ctx.caller)) throw localFailure('ACCESS_DENIED', wire.commandId);
+      const request = wire as WorkRequest<'assignments.revisions'>;
+      ctx.world(request.target.worldId);
+      yield await finalReader(options, request.target.worldId).request({ kind: 'assignmentRevisions', request });
+    },
+    async *'occupancy.statuses'(wire, ctx) {
+      if (!control.localOwner(ctx.caller)) throw localFailure('ACCESS_DENIED', wire.commandId);
+      const request = wire as WorkRequest<'occupancy.statuses'>;
+      ctx.world(request.target.worldId);
+      yield await finalReader(options, request.target.worldId).request({ kind: 'statuses', request });
+    },
     async *'assignments.list'(wire, ctx) {
       const request = wire as WorkRequest<'assignments.list'>;
       ctx.world(request.target.worldId);
@@ -189,7 +202,7 @@ function workReaders(options: Start, control: ReturnType<typeof controls>, final
   };
 }
 
-type SessionHandler = (command: WireCommandEnvelope, caller: ReturnType<typeof sessionCaller>) => Promise<unknown>;
+type SessionHandler = (command: WireCommandEnvelope, caller: ReturnType<typeof sessionCaller>, graphPreview?: boolean) => Promise<unknown>;
 export function readTools(readers: Record<string, Reader>, context: Omit<ReadContext, 'caller'>) {
   const handlers = new Map<string, SessionHandler>();
   handlers.set('organization.read', async (_command, caller) => {
@@ -200,8 +213,8 @@ export function readTools(readers: Record<string, Reader>, context: Omit<ReadCon
   for (const { operations } of groups) for (const [method, op] of Object.entries(operations)) {
     const reader = readers[method];
     if (op.kind !== 'query' || !reader) continue;
-    handlers.set(method, async (command, caller) => {
-      for await (const value of reader(command, { ...context, caller })) return value;
+    handlers.set(method, async (command, caller, graphPreview) => {
+      for await (const value of reader(command, { ...context, caller, ...(graphPreview && { graphPreview }) })) return value;
       throw localFailure('HOST_OFFLINE', command.commandId);
     });
   }

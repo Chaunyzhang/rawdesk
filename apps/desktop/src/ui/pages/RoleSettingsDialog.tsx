@@ -50,17 +50,16 @@ function Basics({ view }: { view: RolePanelView }) {
  */
 function Placement({ view }: { view: RolePanelView }) {
   const run = useActions()?.engine;
-  const [where, setWhere] = useState(view.businessId);
   const [boss, setBoss] = useState(view.supervisor);
   return (
     <Block>
-      <FormRow label="所属范围">
+      <FormRow label="组织位置"><span>{view.placement}</span></FormRow>
+      <FormRow label="执行范围">
         <Select
-          label="所属范围"
-          value={where}
+          label="执行范围"
+          value={view.businessId}
           options={view.places.map((p) => ({ value: p.id, label: p.name }))}
           onChange={(id) => {
-            setWhere(id);
             if (id !== view.businessId) run?.({ kind: 'role.scope', roleId: view.roleId, ...(id ? { businessId: id } : {}) });
           }}
         />
@@ -223,9 +222,10 @@ function Agent({ view }: { view: RolePanelView }) {
   const aliases = [...new Set([...(modelsOf[agent.driverId] ?? []), ...(agent.model ? [agent.model] : [])])];
   return (
     <Block>
+      {view.handoff && <div role="status">{view.handoff.text}</div>}
       <Form
         action={
-          <Button size="sm" variant="primary" disabled={!changed} onClick={() => check.submit([missingModel], save)}>
+          <Button size="sm" variant="primary" disabled={!changed || !!view.handoff?.pending} onClick={() => check.submit([missingModel], save)}>
             保存
           </Button>
         }
@@ -310,6 +310,7 @@ function Replace({ view }: { view: RolePanelView }) {
           <Button
             size="sm"
             variant="primary"
+            disabled={!!view.handoff?.pending}
             onClick={() => run?.({ kind: 'role.replace', roleId: view.roleId, accountRef, driverId: harness, ...(view.agent?.model ? { model: view.agent.model } : {}), mode })}
           >
             更换

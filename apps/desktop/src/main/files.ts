@@ -170,6 +170,22 @@ export function mountFiles(shell: Pick<Shell, 'handle' | 'client'>, cacheDir: st
       return { ok: false, error: error ?? failed(reason instanceof Error && 'code' in reason ? 'INVALID_ARGUMENT' : 'EFFECT_UNKNOWN', 'desktop.attachment.upload').error };
     }
   });
+  // Re-read a disk source even if the name and size are unchanged. The engine still
+  // authorizes the sender and binds every reference atomically in conversation.send.
+  shell.handle(fileChannels.matchesUpload, async (_, world: unknown, source: AttachmentSource, attachment: MessageAttachment) => {
+    const target = worldOf(world);
+    try {
+      const { version, scope } = attachment.asset;
+      if (!target || scope.scope !== 'world' || scope.worldId !== target.worldId ||
+          version.holder.instanceId !== target.instanceId || version.holder.deviceId !== target.deviceId) return false;
+      const { bytes, name } = await bytesOf(source);
+      return attachment.name === attachmentName(name) && attachment.byteLength === bytes.byteLength &&
+        attachment.mediaType === mediaTypeOf(bytes, source.mediaType, name) &&
+        version.digest === createHash('sha256').update(bytes).digest('hex');
+    } catch {
+      return false;
+    }
+  });
   shell.handle(fileChannels.preview, async (_, world: unknown, attachment: MessageAttachment) => {
     const target = worldOf(world);
     return target ? attachmentPreview(await connected(), target, attachment, cache).catch(() => undefined) : undefined;

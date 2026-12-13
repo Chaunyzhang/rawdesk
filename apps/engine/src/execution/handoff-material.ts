@@ -3,7 +3,7 @@ import { registered } from '@rawdesk/artifact-store/delivery';
 import { todoRef } from '@rawdesk/assignments/todos';
 import type { TransactionReader } from '@rawdesk/command-runtime/ports';
 import type { ApprovalDecision, ManagedAction } from '@rawdesk/contracts/approval';
-import { canonicalJson, type ExecutionScope, type InstanceAddress, type Message, type MessageAuthor, type MessageCauseKind, type RoleAddress } from '@rawdesk/contracts/base';
+import { canonicalJson, type ExecutionScope, type InstanceAddress, type Message, type MessageAuthor, type MessageCauseKind, type RecipientReceipt, type RoleAddress } from '@rawdesk/contracts/base';
 import type { Correction } from '@rawdesk/contracts/intervention';
 import type { ActivityDetail, OriginalRecord, OriginalRelation, Source } from '@rawdesk/contracts/original';
 import type { OriginalSource } from '@rawdesk/contracts/round';
@@ -21,7 +21,7 @@ import { watermark } from '@rawdesk/sqlite-store/world-db';
 import { canReadMailSource, readBlindReply, readMailOriginal } from '@rawdesk/sqlite-store/group-read';
 import { readWorktree } from '@rawdesk/workspaces/trees';
 import { settingsFor, type RoleSelection } from './role-input.js';
-import { mailScope, type MailIntent } from './wake.js';
+import { deliveryRef, mailScope, type MailIntent } from './wake.js';
 
 type BlockSelection = { kind: HandoffMaterialKind; sources: readonly HandoffSource[] };
 type CommonInput = { role: RoleAddress; selection: RoleSelection };
@@ -109,6 +109,7 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
     worldId: string;
     scopeId?: string;
     messageId: string;
+    memberVersion?: number;
     conversationId: string;
     sender: MessageAuthor;
     recipients: RoleAddress[];
@@ -211,7 +212,8 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
       sourceId: 'deliveryId' in work ? work.deliveryId : work.assignmentId }) : source;
     const mail = ref ? mailAt(ref.messageId) : supplied;
     const holder = ref?.role ?? mail?.value.sender;
-    if ((work && !mail) || (holder && (!sameHolder(holder, source.holder) || !sameWorld(holder, role)))) return;
+    if ((ref && mail?.value.conversationId !== ref.conversationId) ||
+        (holder && (!sameHolder(holder, source.holder) || !sameWorld(holder, role)))) return;
     return { source: canonical, work, mail, holder };
   }
 
@@ -223,6 +225,22 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
     return found;
   }
 
+  // The recipient's read marker survives transport collection. Acceptance and even
+  // an ended attempt alone do not prove consumption at this cut. The origin copy
+  // of a dispatch, unlike the offered role's copy, is history from the start.
+  function historical(mail: MessageMeta, work?: Assignment | Delivery) {
+    if (!addressed(mail) || (work && 'origin' in work && !sameRole(work.offeredTo, role))) return true;
+    const ref = deliveryRef(mail.messageId, role.roleId);
+    const reading = atSource<Pick<RecipientReceipt, 'readRound'>>('conversations.readInput', ref.id);
+    if (reading) return sameRole(reading.value.readRound?.role, role);
+    const receipt = atSource<RecipientReceipt>(ref.domain, ref.id)?.value;
+    return receipt?.status === 'consumed' && sameRole(receipt.recipient, role) && receipt.messageId === mail.messageId &&
+      (mail.memberVersion === undefined || receipt.memberVersion === mail.memberVersion);
+  }
+
+  const rejectionLetter = db.prepare(`SELECT event_json ->> '$.data.message.messageId' AS message_id FROM events
+    WHERE commit_sequence=? AND event_json ->> '$.kind'='approvals.correction' AND event_json ->> '$.data.decisionId'=?`);
+
   function relations(query: typeof relationsFrom, recordId: string) {
     return query.all(sourceWatermark, recordId).map(row => JSON.parse(String(row.value_json)) as OriginalRelation)
       .filter(edge => edge.edgeId === relationId(edge));
@@ -232,6 +250,7 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
     const found = visibleOriginal(requested);
     if (!found) return 'unavailable';
     const { source, work, mail } = found;
+    if (mail && !historical(mail.value, work)) return 'notTransferable';
     const recordId = originalId(source);
     const linkedId = work && workRecordId(db, work, { canRead: record => Boolean(record.role && sameWorld(record.role, role)) && canRead(record),
       canFollow: () => true });
@@ -260,6 +279,12 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
     if (oldApproval) return kind === 'approval' ? { item: { source, historicalApproval: true }, sequence } : 'notTransferable';
 
     const rejection = decision?.value.outcome === 'rejected';
+    if (rejection) {
+      // The signed decision and its correction letter represent the same input.
+      const id = rejectionLetter.get(decision.sequence, decision.value.decisionId)?.message_id;
+      const alias = typeof id === 'string' && mailAt(id);
+      if (alias && !historical(alias.value)) return 'notTransferable';
+    }
     const body = stored?.body ?? letter?.body ?? (rejection ? decision.value.reason : undefined);
     const author = letter?.sender ?? stored?.author;
     if (body === undefined) return 'unavailable';
@@ -268,11 +293,11 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
         !addressed(letter) && !sameRole(correction?.value.message.role ?? (decision ? decisionRole : stored?.role), role))
       return 'notTransferable';
     if (kind !== 'correction') return { item: { source, body }, sequence };
-    if (!correction && !rejection && stored?.kind !== 'correction' && stored?.kind !== 'rejection' && author?.kind !== 'owner')
-      return 'notTransferable';
+    const edge = relations(relationsFrom, recordId).find(link => link.kind === 'corrects');
+    if (!correction && !rejection && stored?.kind !== 'correction' && stored?.kind !== 'rejection' && !edge &&
+        !(author?.kind === 'owner' && action && sameRole(decisionRole, role))) return 'notTransferable';
 
     const subject = correction?.value.originalAction ?? (action ? action.binding.originalAction : undefined);
-    const edge = relations(relationsFrom, recordId).find(link => link.kind === 'corrects');
     const cause = stored?.causeId ?? letter?.causeId;
     const correctionTopic = subject ? originalId(subject) : edge?.toRecordId ?? (cause
       ? originalId({ holder: source.holder, sourceId: cause }) : recordId);
@@ -298,6 +323,10 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
         !visibleOriginal(originalSource({ holder: tx.world, sourceId: evidence.causeId })) ||
         (!currentEvidence && evidence.kind === 'reply' && !visibleOriginal(originalSource({ holder: tx.world, sourceId: evidence.sourceId }))))
       return 'unavailable';
+    if (evidence.kind === 'reply') {
+      const letter = mailAt(evidence.sourceId);
+      if (letter && !historical(letter.value)) return 'notTransferable';
+    }
     const acquired = roundKind(evidence);
     if (kind === 'approval' && acquired === 'approval') return { item: { source, historicalApproval: true }, sequence };
     if ((kind === 'interaction' || kind === 'interrupted' || kind === 'progress') && acquired === 'interaction')
@@ -397,7 +426,6 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
     const selected: BlockSelection[] = [];
     const add = (kind: HandoffMaterialKind, sources: readonly HandoffSource[]) => selected.push({ kind, sources });
     const jobs = ownedJobs();
-    const chats = new Map<string, OriginalRef>();
     const indexed = new Set<string>();
     const workRoots = new Set<string>();
     const representedRejections = new Set<string>();
@@ -410,7 +438,8 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
     for (const job of jobs.values()) {
       const source = originalSource({ holder: job.origin.role, sourceId: job.assignmentId });
       workRoots.add(originalId(source));
-      addOriginal('objective', source);
+      const origin = mailAt(job.origin.messageId);
+      if (origin && historical(origin.value, job)) addOriginal('objective', source);
     }
 
     function* messages() {
@@ -456,25 +485,22 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
       const found = visibleOriginal(originalSource({ holder: mail.sender, sourceId: mail.messageId }));
       if (!found) continue;
       const { source, work } = found;
+      if (!historical(mail, work)) continue;
       if (work && jobs.has(work.assignmentId)) {
         workRoots.add(originalId(source));
         addOriginal('deliveryId' in work ? 'progress' : 'objective', source);
       } else if (job && aboutJobs.get(mail.commitSequence, mail.commandId, mail.messageId)) addOriginal('revision', source);
       else if (atSource('conversations.correction', mail.messageId) ||
-          (mail.sender.kind === 'owner' && mail.causeKind === 'action' && addressed(mail))) {
+          (mail.sender.kind === 'owner' && addressed(mail))) {
         const material = readOriginal(source, 'correction');
         if (typeof material !== 'string') {
           addOriginal('correction', source);
           const event = rejectionByMail.get(mail.commitSequence, mail.messageId);
           if (typeof event?.decision_id === 'string') representedRejections.add(event.decision_id);
         } else loose.push(source);
-      } else if (mail.sender.kind === 'owner' && addressed(mail)) {
-        chats.set(mail.conversationId, source);
-        loose.push(source);
       } else if (typeof readOriginal(source, 'approval') !== 'string') addOriginal('approval', source);
       else loose.push(source);
     }
-    for (const source of chats.values()) addOriginal('correction', source);
 
     // Only corrections need discovery. Resolve explicit supplement edges by primary key.
     const corrections = db.prepare(`SELECT value_json FROM current_rows WHERE domain='memory.original'
@@ -555,7 +581,7 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
       const mails = atSource<MailIntent>('execution.mailIntent', attemptId)?.value.messageIds ?? [];
       const inputs = mails.flatMap(sourceId => {
         const found = visibleOriginal(originalSource({ holder: tx.world, sourceId }));
-        if (!found || indexed.has(originalId(found.source))) return [];
+        if (!found || (found.mail && !historical(found.mail.value, found.work)) || indexed.has(originalId(found.source))) return [];
         indexed.add(originalId(found.source));
         return [found.source];
       });

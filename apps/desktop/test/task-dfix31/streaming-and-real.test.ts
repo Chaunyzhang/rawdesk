@@ -101,11 +101,15 @@ async function mountRealDesk(initial: { capacity?: () => Promise<string[]>; time
     rawdeskWork: {
       query: async (req: { method: string; target?: RoleAddress; params: Record<string, unknown> }) => {
         if (req.method === 'organization.listWorkers') return { ok: true, value: { workers: [], position: { ...position('w'), watermark } } };
-        if (req.method === 'occupancy.status') {
-          const rid = req.target?.roleId ?? 'raw';
-          const custom = occupancies.get(rid);
-          return { ok: true, value: { ...(custom ?? { role: req.target ?? rawRole, occupancyGeneration: 1, paused: false }), commitSequence: watermark } };
-        }
+        const statusFor = (roleId: string) => ({
+          ...(occupancies.get(roleId) ?? { occupancyGeneration: 1, paused: false }),
+          role: { ...worldAddr, roleId }, commitSequence: watermark,
+        });
+        if (req.method === 'occupancy.status') return { ok: true, value: statusFor(req.target?.roleId ?? 'raw') };
+        if (req.method === 'occupancy.statuses') return { ok: true, value: { statuses: (req.params['roleIds'] as string[]).map(statusFor) } };
+        if (req.method === 'assignments.revisions') return { ok: true, value: { revisions: [...assignments.values()].map(a => ({
+          assignmentId: a.assignment.assignmentId, version: a.version, stateVersion: a.state?.version ?? 0,
+        })) } };
         if (req.method === 'assignments.read') {
           counts.assignmentRead++;
           if (assignmentGate) await assignmentGate;
@@ -434,7 +438,7 @@ it('keeps system.messages isolated from inbox, retains previous system messages 
   await flush();
   expect(globalReminders(h.desk.world).map((r) => r.id)).toEqual(['sys-build-1']);
 
-  // 裁决 #3（建议改 1、2）：已交货单子不再每 1.5 秒重读；只在撤回/转派/退回操作后标记重读，且重读回来前不删缓存、状态标签不闪掉
+  // 已交货单子只查版本，版本不变就不重读交付历史。
   const readsAfterDelivered = h.counts.assignmentRead;
   await vi.advanceTimersByTimeAsync(1500);
   await flush();

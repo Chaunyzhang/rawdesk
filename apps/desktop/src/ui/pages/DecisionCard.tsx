@@ -260,6 +260,8 @@ export function DecisionCard({ card, detail }: { card: CardView; detail?: boolea
           {card.withdrawalReason && <Text tone="tertiary">· {card.withdrawalReason}</Text>}
           {card.answer && (detail || !card.answeredByMail) && <Text tone="tertiary" truncate>· {card.answer}</Text>}
         </div>
+      ) : a?.deciding ? (
+        <div role="status" className={styles['outcome']}>正在提交审批…</div>
       ) : a && !pending ? (
         <div className={styles['outcome']}>
           <Text tone="secondary">{outcomes[a.state as keyof typeof outcomes]}</Text>

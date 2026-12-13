@@ -4,7 +4,7 @@ import { Material } from '../shared/material/index.js';
 import { canPickFiles, carriesFiles, openAttachment, pickPending, releasePending, sizeText, takeFiles, useAgentModels, usePicture, type PendingFile } from '../shared/api/index.js';
 import { useAppearance } from '../shared/appearance/index.js';
 import { anchorOf, Attachment, Button, EmptyState, Field, Icon, IconButton, ListRow, Markdown, Menu, PendingAttachment, StatusDot, Surface, Tag, Text, TextArea, TypingDots, type AgentStatus, type MenuAnchor } from '../shared/ui/index.js';
-import { autoMode, deliveryHint, effortName, effortsOf, findModel, modelsOf, roundStatus, startingStatus, type AskFile, type AskView, type AssignmentDetailView, type ChatView, type RolePanelView, type RoundView, type SidebarView, useActions } from '../features/desk/index.js';
+import { autoMode, deliveries, deliveryHint, effortName, effortsOf, findModel, modelsOf, roundStatus, startingStatus, type AskFile, type AskView, type AssignmentDetailView, type ChatView, type RolePanelView, type RoundView, type SidebarView, useActions } from '../features/desk/index.js';
 import { RolePanel } from './RolePanel.js';
 import { DecisionCard, useClamp } from './DecisionCard.js';
 import { Copier } from './Copier.js';
@@ -16,13 +16,6 @@ import styles from './ChatPage.module.css';
 
 /** 消息流一次挂多少轮；“更早的 N 轮”点一次再多挂这么多（第 4 批换成虚拟列表） */
 export const roundWindow = 20;
-
-/**
- * 话下面的一行说明（规则在 features/desk/view.ts 的 AskView.delivery）；开轮那句话、已经送到的不写。
- * 用简短的标准产品用语（老板 2026-12-06）：排队中只在真的排队时出——岗位正忙着上一轮；等它下次开工、它又没在忙的写“未读”（2026-12-08）。
- * 指到上面有说明（deliveryHint）。
- */
-const deliveries = { pending: '待接收', queued: '排队中', inject: '待插入', afterRound: '排队中 · 下一轮', unread: '未读', waitStart: '未开始', unconfirmed: '送达待核实', failed: '未发送' } as const;
 
 /**
  * 岗位之间的传话默认收起，只露 3 行（老板 2026-12-10「像这种长气泡，默认折叠，就露个3行就行」）。
@@ -66,7 +59,7 @@ function Ask({ ask }: { ask: AskView }) {
       )}
       {/* 发送回执报错：红字“未发送”或插件拒绝原因，旁边“重试”（同一个命令再发一次，引擎收过的不会发两遍） */}
       {ask.delivery === 'failed' ? (
-        <span className={styles['failed']}>
+        <span className={styles['failed']} role="status">
           <Text role="caption" tone="danger">{ask.failReason ?? deliveries.failed}</Text>
           <Button variant="ghost" size="xs" onClick={() => act?.resend(ask.id)}>
             重试
@@ -74,7 +67,7 @@ function Ask({ ask }: { ask: AskView }) {
         </span>
       ) : (
         ask.delivery && (
-          <span title={deliveryHint[ask.delivery]}>
+          <span role="status" title={deliveryHint[ask.delivery]}>
             <Text role="caption" tone="tertiary">{deliveries[ask.delivery]}</Text>
           </span>
         )
@@ -458,6 +451,12 @@ export function ChatPage({ sidebar, chat, detail, role, modal, focus = 0 }: { si
       {...(modal ? { modal } : {})}
     >
       <RoleReminders reminders={chat.reminders} />
+      {chat.error && (
+        <div className={styles['syncError']} role="alert">
+          <Text role="caption" tone="danger">{chat.error}</Text>
+          <Button variant="ghost" size="sm" disabled={!!chat.loading} onClick={() => act?.retryChat()}>{chat.loading ? '正在重试…' : '重试'}</Button>
+        </div>
+      )}
       <div
         className={styles['stream']}
         data-ui-frame="stream"
@@ -477,10 +476,10 @@ export function ChatPage({ sidebar, chat, detail, role, modal, focus = 0 }: { si
             </div>
           )}
           {/* 已经有话（没进轮的、找老板的事）时不出空状态 */}
-          {(chat.loading || running) && shown.length === 0 && !chat.queued.length && !chat.asks.length && (
+          {!chat.error && (chat.loading || running) && shown.length === 0 && !chat.queued.length && !chat.asks.length && (
             <div className={styles['empty']} role="status">{chat.loading ? '正在加载对话…' : '正在运行…'}</div>
           )}
-          {!chat.loading && !running && shown.length === 0 && chat.queued.length === 0 && chat.asks.length === 0 && chat.agent !== 'missing' && (
+          {!chat.error && !chat.loading && !running && shown.length === 0 && chat.queued.length === 0 && chat.asks.length === 0 && chat.agent !== 'missing' && (
             <div className={styles['empty']}>
               <EmptyState icon={Bot} title={`和 ${chat.role.name} 说点什么`} />
             </div>

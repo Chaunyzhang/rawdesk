@@ -43,6 +43,7 @@ const noopActions: Actions = {
   enter: () => {},
   send: () => {},
   earlier: () => {},
+  retryChat: () => {},
   resend: () => {},
   interrupt: () => {},
   approve: () => {},

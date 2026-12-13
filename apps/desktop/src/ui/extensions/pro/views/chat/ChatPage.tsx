@@ -1,7 +1,7 @@
 import { AnimatePresence, motion } from 'motion/react';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent } from 'react';
 import { ArrowDown, CircleSlash, FileText } from 'lucide-react';
-import { deliveryHint, roundStatus, startingStatus, useActions, type AskFile, type AskView, type AssignmentDetailView, type ChatView, type RolePanelView, type RoundView, type SidebarView } from '../../../../features/desk/index.js';
+import { deliveries, deliveryHint, roundStatus, startingStatus, useActions, type AskFile, type AskView, type AssignmentDetailView, type ChatView, type RolePanelView, type RoundView, type SidebarView } from '../../../../features/desk/index.js';
 import { carriesFiles, openAttachment, releasePending, sizeText, takeFiles, usePicture, type PendingFile } from '../../../../shared/api/index.js';
 import { useAppearance } from '../../../../shared/appearance/index.js';
 import { Copier } from '../../ui/Copier.js';
@@ -30,7 +30,6 @@ const roundWindow = 20;
  * waitStart = 没进任何一轮、它也没在干活；unconfirmed = 没有送达的证据。指到那行字上有说明（数据层的 deliveryHint）。
  * 岗位没连上 Agent 时（AgentGate，这时它一定没在忙）waitStart、afterRound、unread 都写“等待连接”：哪一句都要连上才处理，原因在消息流中间那张卡上。
  */
-const deliveries = { pending: '待接收', queued: '排队中', inject: '待插入', afterRound: '排队中 · 下一轮', unread: '未读', waitStart: '未开始', unconfirmed: '送达待核实', failed: '未发送' } as const;
 const waiting = new Set<AskView['delivery']>(['waitStart', 'queued', 'afterRound', 'unread']);
 
 const ends = { terminated: '已中止', needsReconciliation: '待核对' } as const;
@@ -134,16 +133,15 @@ function Ask({ ask, fresh = false, gated = false }: { ask: AskView; fresh?: bool
         </motion.div>
       )}
       {ask.delivery && (
-        <motion.span
+        <span
           className={styles['delivery']}
           data-failed={ask.delivery === 'failed' || undefined}
           title={gated ? undefined : deliveryHint[ask.delivery]}
-          initial={mode === 'seen' ? false : { opacity: 0 }}
-          animate={{ opacity: 1, transition: { ...fade, delay: blow ? 0.25 : 0 } }}
+          role="status"
         >
-          {gated && waiting.has(ask.delivery) ? '等待连接' : deliveries[ask.delivery]}
+          {ask.failReason ?? (gated && waiting.has(ask.delivery) ? '等待连接' : deliveries[ask.delivery])}
           {ask.delivery === 'failed' && <Button onClick={() => act?.resend(ask.id)}>重试</Button>}
-        </motion.span>
+        </span>
       )}
     </div>
   );
@@ -395,6 +393,12 @@ export function ChatPage({ sidebar, chat, detail, role, focus }: { sidebar: Side
     >
       <div className={styles['chat']} onDragOver={dragging} onDrop={drop}>
         <NoticeBanner reminders={gate ? chat.reminders.filter((r) => !isGate(r)) : chat.reminders} />
+        {chat.error && (
+          <div className={styles['syncError']} role="alert">
+            {chat.error}
+            <Button size="s" disabled={!!chat.loading} onClick={() => act?.retryChat()}>{chat.loading ? '正在重试…' : '重试'}</Button>
+          </div>
+        )}
         <div
           ref={stream}
           className={styles['stream']}
@@ -413,7 +417,7 @@ export function ChatPage({ sidebar, chat, detail, role, focus }: { sidebar: Side
                 </Button>
               </div>
             )}
-            {!chat.loading && shown.length === 0 && cards.length === 0 && chat.queued.length === 0 && !gate && (
+            {!chat.error && !chat.loading && shown.length === 0 && cards.length === 0 && chat.queued.length === 0 && !gate && (
               <div className={styles['welcome']}>
                 <span className={styles['avatar']} data-big aria-hidden />
                 <h1>{chat.role.name}</h1>
