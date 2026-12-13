@@ -1,4 +1,7 @@
-import { expect, it } from 'vitest';
+import { DatabaseSync } from 'node:sqlite';
+import { modelReads, readRevision } from '../../src/mcp/model-reads.js';
+import { expect, it, vi } from 'vitest';
+import type { TransactionPort, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { localFailure } from '@rawdesk/device-transport/local';
@@ -12,8 +15,9 @@ const session: SessionToken = { role, execution, sessionId: 's', occupancyGenera
 const other = { ...role, roleId: 'other' };
 const round = { role: other, sessionId: 'agent', occupancyGeneration: 3, roundId: 'r', attemptId: 'a' };
 
-function harness(method: string, read: (wire: WireCommandEnvelope) => unknown) {
-  const tools = createSessionTools(groups, new Map([[method, async (wire: WireCommandEnvelope) => read(wire)]]));
+function harness(method: string, read: (wire: WireCommandEnvelope) => unknown, reads?: ReturnType<typeof modelReads>,
+  active?: (digest: string) => boolean) {
+  const tools = createSessionTools(groups, new Map([[method, async (wire: WireCommandEnvelope) => read(wire)]]), undefined, undefined, active, reads);
   let id = 0;
   return async (name: string, args: object) => {
     const body = JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call', params: { name, arguments: args } });
@@ -88,4 +92,110 @@ it('shares one Unicode-safe speech budget across rounds and keeps progress, pagi
   expect(JSON.stringify(value)).not.toMatch(/trace|workwork|rawraw/);
   expect((await query({ sourceId: 'old' })).value.rounds[0].items[0]).toEqual(older);
   expect((await query({ sourceId: 'old', part: 1 })).value).toEqual(chunk);
+});
+
+it('skips repeated public status loads but observes changes, round boundaries and full reads', async () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec(`CREATE TABLE current_rows (domain TEXT, id TEXT, value_json TEXT, commit_sequence INTEGER, PRIMARY KEY(domain,id))`);
+    const put = db.prepare('INSERT OR REPLACE INTO current_rows VALUES (?,?,?,?)');
+    put.run('occupancy.current', 'raw', '{"attemptId":"caller"}', 1);
+    put.run('occupancy.current', 'other', '{"attemptId":"target"}', 2);
+    let calls = 0, ms = 0;
+    const reads = modelReads(readRevision(db), () => ms);
+    const call = harness('occupancy.status', () => ({ paused: false, commitSequence: ++calls, occupancyGeneration: calls }), reads);
+    const args = { target: other, params: {} };
+    const request = { name: 'occupancy_status', arguments: args };
+    expect((await call(request.name, args)).value.occupancyGeneration).toBe(1);
+    for (let i = 0; i < 398; ++i) {
+      put.run('occupancy.attempt', 'unrelated', '{}', 3 + i);
+      expect((await call('tools_call', request)).value.view).toBe('unchanged');
+    }
+    expect(calls).toBe(1);
+    expect((await call('tools_call', { ...request, fullResult: true })).value.occupancyGeneration).toBe(2);
+    expect((await call(request.name, { target: { ...other, worldId: 'b'.repeat(64) }, params: {} })).failed).toBe(true);
+    expect(calls).toBe(2);
+    for (const domain of ['attempt', 'dispatch', 'mcpServers', 'summary', 'current']) {
+      put.run('occupancy.' + domain, domain === 'attempt' ? 'target' : 'other', '{}', 500 + calls);
+      expect((await call(request.name, args)).value).toHaveProperty('occupancyGeneration');
+    }
+    put.run('occupancy.current', 'raw', '{"attemptId":"caller2"}', 601);
+    expect((await call(request.name, args)).value.occupancyGeneration).toBe(8);
+    ms += 90_001;
+    expect((await call(request.name, args)).value.occupancyGeneration).toBe(9);
+    reads.forget(session.tokenDigest);
+    expect((await call(request.name, args)).value.occupancyGeneration).toBe(10);
+  } finally { db.close(); }
+});
+
+it('rechecks assignment visibility and compares the actual deliveries even when the version is stable', async () => {
+  const reads = modelReads(() => ({ attempt: 'one', stamp: undefined }));
+  let count = 0;
+  const call = harness('assignments.read', wire => {
+    if (++count === 4) throw localFailure('ACCESS_DENIED', wire.commandId);
+    return { assignment: { origin: { role }, assignmentId: 'job' }, version: 2, commitSequence: count,
+      todos: count < 3 ? [] : [{ todoId: 'accept:v2' }], deliveries: [] };
+  }, reads);
+  const args = { params: { assignmentId: 'job' } };
+  expect((await call('assignments_read', args)).value.todos).toEqual([]);
+  expect((await call('assignments_read', args)).value.view).toBe('unchanged');
+  expect((await call('assignments_read', args)).value.todos).toEqual([{ todoId: 'accept:v2' }]);
+  expect((await call('assignments_read', args)).failed).toBe(true);
+});
+
+it('keeps roster versions and addresses without injecting other roles’ settings', async () => {
+  const item = { address: other, displayName: '校对', settingsVersion: 7, settings: { prompt: 'private', soul: 'personal' } };
+  const roster = { worlds: [{ structure: { objects: [item], relations: [] } }] };
+  const call = harness('organization.read', () => roster);
+  const request = { name: 'organization_read', arguments: { params: {} } };
+  const view = (await call(request.name, request.arguments)).value;
+  expect(view.worlds[0].structure.objects[0]).toEqual({ address: other, displayName: '校对', settingsVersion: 7,
+    settingsOmitted: ['prompt', 'soul'] });
+  expect((await call('tools_call', { ...request, fullResult: true })).value).toEqual(roster);
+});
+
+it('arms a targeted wait before reading, verifies access on wake and releases timers on every exit', async () => {
+  vi.useFakeTimers();
+  try {
+    let generation = 1, valid = true, calls = 0;
+    const reads = modelReads(() => ({ attempt: 'current', stamp: String(generation) }));
+    const writer = reads.observe({ commit(_cmd, _caller, run) {
+      return run({ apply() {} } as unknown as WriteTransaction);
+    } } satisfies TransactionPort);
+    function commit(domain: string, id: string, value = {}, success = true) {
+      writer.commit({} as never, {} as never, tx => {
+        tx.apply({ rows: [{ ref: { domain, id }, next: { version: 1, value } }] });
+        return success ? { status: 'applied', commandId: 'c', result: {}, commitSequence: 42 } :
+          { status: 'failed', commandId: 'c', error: { code: 'ACCESS_DENIED', location: 'test', correlationId: 'c', retry: 'correctInput' } };
+      });
+    }
+    const call = harness('occupancy.status', () => {
+      calls++;
+      return { paused: false, occupancyGeneration: generation };
+    }, reads, () => valid);
+    const request = { name: 'occupancy_status', arguments: { target: other, params: {} }, waitMs: 10000 };
+    expect((await call('tools_call', request)).value.occupancyGeneration).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+    const pending = call('tools_call', request);
+    commit('occupancy.dispatch', 'unrelated');
+    commit('occupancy.dispatch', 'other', {}, false);
+    expect(vi.getTimerCount()).toBe(1);
+    generation++;
+    commit('occupancy.attempt', 'a', { binding: { round } });
+    expect((await pending).value.occupancyGeneration).toBe(2);
+    const timeout = call('tools_call', request);
+    await vi.advanceTimersByTimeAsync(10000);
+    expect((await timeout).value.view).toBe('unchanged');
+    const mail = call('tools_call', request);
+    commit('conversations.roundDelivery', 'letter', { state: 'queued', message: { role } });
+    expect((await mail).value.view).toBe('unchanged');
+    expect((await call('tools_call', { ...request, waitMs: 10001 })).failed).toBe(true);
+    expect((await call('tools_call', { ...request, fullResult: true })).failed).toBe(true);
+    const revoked = call('tools_call', request);
+    valid = false;
+    commit('session.token', session.tokenDigest);
+    expect(await revoked).toMatchObject({ failed: true, value: { error: { code: 'ACCESS_DENIED' } } });
+    expect(calls).toBe(2);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
 });

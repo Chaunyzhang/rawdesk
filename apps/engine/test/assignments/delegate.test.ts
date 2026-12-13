@@ -299,7 +299,6 @@ it('defaults unset role upfront tools to common defaults with alwaysLoad aligned
   const listed = new Map(((await rpc('tools/list', {})).tools as Tool[]).map(tool => [tool.name, tool]));
   // Role without custom preload list gets only common tools + discovery tools, all with anthropic/alwaysLoad.
   expect(new Set(listed.keys())).toEqual(new Set([
-    'conversation_read',
     'tools_search', 'tools_describe', 'tools_call',
   ]));
   for (const tool of listed.values()) {
@@ -308,7 +307,7 @@ it('defaults unset role upfront tools to common defaults with alwaysLoad aligned
   // Inspect out-of-list tool schemas via tools_describe (and verify direct tools/call keeps target/validation rules).
   const describedReply = await rpc('tools/call', {
     name: 'tools_describe',
-    arguments: { names: ['assignments_delegate', 'organization_read', 'workspaces_read', 'assignments_deliver', 'conversation_send'] },
+    arguments: { names: ['conversation_read', 'assignments_delegate', 'organization_read', 'workspaces_read', 'assignments_deliver', 'conversation_send'] },
   });
   const described = new Map((JSON.parse(describedReply.content[0].text).tools as Tool[]).map(t => [t.name, t]));
 
@@ -322,7 +321,7 @@ it('defaults unset role upfront tools to common defaults with alwaysLoad aligned
   for (const tool of [described.get('assignments_delegate'), described.get('assignments_deliver'), described.get('conversation_send'), described.get('organization_read')]) {
     expect(tool?.inputSchema.required).not.toContain('target');
   }
-  for (const tool of [listed.get('conversation_read'), described.get('workspaces_read')]) {
+  for (const tool of [described.get('conversation_read'), described.get('workspaces_read')]) {
     expect(tool?.inputSchema.required).toContain('target');
   }
 

@@ -118,7 +118,10 @@ if (driver === 'claude') {
     process.stderr.write('No conversation found with session ID: ' + resume + '\n', () => process.exit(1));
   } else {
     session = resume ?? option('--session-id');
-    hold(session, resume ? 'resumed' : 'started');
+    // Account/model probes initialize the SDK without a conversation. They
+    // must not create an undefined.json session or count as a fresh turn.
+    if (!session && args.includes('--no-session-persistence')) log({ event: 'probe' });
+    else hold(session, resume ? 'resumed' : 'started');
   }
 }
 

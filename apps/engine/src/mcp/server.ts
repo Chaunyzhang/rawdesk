@@ -11,8 +11,9 @@ import { BUILTIN_RAW_ROLE_ID, BUILTIN_RAW_UPFRONT_TOOLS, rawUpfrontTools, resolv
 import { mcpToolCommand, mcpToolResult, requireClaimVersion } from '../runtime/operation-groups.js';
 import {
   createDiscoveryTools, invalid, oneLineSummary, rankTools, sessionTool, validateEnvelope,
-  type DiscoveryToolDef, type MethodBranch, type TargetDefault,
+  type DiscoveryToolDef, type MethodBranch, toolDescription,
 } from '@rawdesk/device-transport/tool-schema';
+import type { modelReads } from './model-reads.js';
 import { contextView } from './context-view.js';
 import { authenticateSession, checkProxyRequest } from './identity.js';
 
@@ -54,26 +55,37 @@ export function createSessionTools(
   pluginTools?: PluginToolSource,
   upfrontForSession?: UpfrontToolsResolver,
   isActiveSession?: (tokenDigest: string) => boolean,
+  reads?: ReturnType<typeof modelReads>,
 ) {
   const byMethod = new Map<string, { check(command: WireCommandEnvelope): void; handler: Handler }>();
   const byName = new Map<string, string>();
-  const targets = new Map<string, TargetDefault>();
+  const definitions = new Map<string, () => ReturnType<typeof sessionTool>>();
   const baseTools: McpToolDefinition[] = [];
   const discoveryTools = createDiscoveryTools();
   const discoveryByName = new Map<string, DiscoveryToolDef>(discoveryTools.map(tool => [tool.name, tool]));
   const frozenSessionTools = new Map<string, McpToolDefinition[]>();
 
   for (const { operations, getValidator } of groups) {
-    const schema = getValidator().schema as { $id: string; allOf: [unknown, { oneOf: MethodBranch[] }] };
+    // Listing and searching use cheap metadata. Expand a schema only when shown or called.
+    let branches: Map<string, MethodBranch> | undefined;
+    let file: string;
     for (const item of sessionOperations(operations, method => handlers.has(method))) {
-      const branch = schema.allOf[1].oneOf.find(branch => branch.properties.method.const === item.method)!;
-      const { inputSchema, description, check, target } = sessionTool(branch, getValidator, schema.$id, item.operation.description);
-      if (item.method !== 'tools.list' && item.method !== 'tools.call') {
-        baseTools.push({ name: item.mcp, description, inputSchema });
-        byName.set(item.mcp, item.method);
+      const method = item.method;
+      const describe = () => {
+        if (!branches) {
+          const schema = getValidator().schema as { $id: string; allOf: [unknown, { oneOf: MethodBranch[] }] };
+          file = schema.$id;
+          branches = new Map(schema.allOf[1].oneOf.map(row => [row.properties.method.const, row]));
+        }
+        return sessionTool(branches.get(method)!, getValidator, file, item.operation.description);
+      };
+      if (method !== 'tools.list' && method !== 'tools.call') {
+        baseTools.push({ name: item.mcp, description: toolDescription(method, item.operation.description),
+          get inputSchema() { return describe().inputSchema; } });
+        byName.set(item.mcp, method);
       }
-      if (target) targets.set(item.method, target);
-      byMethod.set(item.method, { check, handler: handlers.get(item.method)! });
+      definitions.set(method, describe);
+      byMethod.set(method, { check: command => describe().check(command), handler: handlers.get(method)! });
     }
   }
 
@@ -103,7 +115,9 @@ export function createSessionTools(
         ? BUILTIN_RAW_UPFRONT_TOOLS
         : undefined;
     const allowed = new Set(resolveRoleUpfrontTools(effectiveUpfront === undefined ? undefined : { upfrontTools: [...effectiveUpfront] }));
-    const domainTools = [...baseTools, ...pluginMcpTools()].filter(tool => allowed.has(tool.name));
+    const domainTools = baseTools.filter(tool => allowed.has(tool.name));
+    if (domainTools.length < allowed.size)
+      domainTools.push(...pluginMcpTools().filter(tool => allowed.has(tool.name)));
     return [
       ...domainTools.map(withAlwaysLoad),
       ...discoveryTools.map(tool => withAlwaysLoad({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema })),
@@ -115,7 +129,7 @@ export function createSessionTools(
     if (!listed) {
       if (isActiveSession) {
         for (const digest of frozenSessionTools.keys()) {
-          if (!isActiveSession(digest)) frozenSessionTools.delete(digest);
+          if (!isActiveSession(digest)) forgetSession(digest);
         }
       }
       listed = toolsForRole(session.role, session);
@@ -125,11 +139,13 @@ export function createSessionTools(
   }
 
   function forgetSession(tokenDigest: string): boolean {
+    reads?.forget(tokenDigest);
     return frozenSessionTools.delete(tokenDigest);
   }
 
+  const base = baseTools.map(tool => ({ tool, rawName: byName.get(tool.name) ?? tool.name }));
+  const builtin = new Map(baseTools.map(tool => [tool.name, tool]));
   function catalogEntries() {
-    const base = baseTools.map(tool => ({ tool, rawName: byName.get(tool.name) ?? tool.name }));
     const plugins = pluginTools
       ? pluginTools.list().map(tool => ({
           tool: { name: tool.mcpName, description: tool.description, inputSchema: tool.inputSchema },
@@ -147,18 +163,23 @@ export function createSessionTools(
     listForSession,
     forgetSession,
     catalogEntries,
+    describe(name: string) {
+      const tool = builtin.get(name);
+      if (tool) return tool;
+      return pluginMcpTools().find(candidate => candidate.name === name);
+    },
     discoveryByName,
     byName, pluginTools,
     // MCP only: the address a tool call left out, taken from the authenticated session. CLI envelopes stay as sent.
     defaultTarget(method: string, session: SessionToken) {
       const { deviceId, instanceId, worldId, roleId } = session.role;
-      const kind = targets.get(method);
+      const kind = definitions.get(method)?.().target;
       if (kind === 'role') return { deviceId, instanceId, worldId, roleId };
       if (kind === 'world') return { deviceId, instanceId, worldId };
       if (kind === 'instance') return { deviceId, instanceId };
       return undefined;
     },
-    async call(command: WireCommandEnvelope, session: SessionToken, verifyWorkspace?: SessionTargetCheck) {
+    async call(command: WireCommandEnvelope, session: SessionToken, verifyWorkspace?: SessionTargetCheck, forModel = false, waitMs = 0) {
       validateEnvelope(command);
       const entry = byMethod.get(command.method);
       if (!entry) throw localFailure('ACCESS_DENIED', command.commandId);
@@ -171,7 +192,13 @@ export function createSessionTools(
         throw localFailure('ACCESS_DENIED', command.commandId);
       }
       if (isWorkspaceTool(command.method)) await verifyWorkspace?.(command, session);
-      return entry.handler(command, sessionCaller(session));
+      const load = () => entry.handler(command, sessionCaller(session));
+      if (forModel && reads && ((command.method === 'occupancy.status' && !Object.keys(command.params).length) ||
+          (command.method === 'assignments.read' && typeof command.params.assignmentId === 'string')))
+        return reads.read(command, session, load, waitMs, isActiveSession);
+      if (waitMs) throw invalid('/waitMs', command.commandId, 'Only a summary status or assignment read can wait');
+      const result = mcpToolResult(command, await load());
+      return forModel ? contextView(command, result, session.role) : result;
     },
   };
 }
@@ -205,7 +232,7 @@ async function rpc(tools: ReturnType<typeof createSessionTools>, session: Sessio
         }
         return rpcError(id, -32603, 'Internal error');
       };
-      const executeNamedTool = async (toolName: string, rawArgs: unknown, callCommandId: string, fullResult = false) => {
+      const executeNamedTool = async (toolName: string, rawArgs: unknown, callCommandId: string, fullResult = false, waitMs = 0) => {
         const method = tools.byName.get(toolName);
         const pluginTool = method ? undefined : tools.pluginTools?.findByMcpName(toolName);
         if (!method && !pluginTool) return rpcError(id, -32602, 'Unknown tool');
@@ -230,8 +257,7 @@ async function rpc(tools: ReturnType<typeof createSessionTools>, session: Sessio
             })();
         try {
           const wire = command as WireCommandEnvelope;
-          const original = await callSessionTool(tools, wire, session, verifyWorkspace);
-          const result = fullResult ? original : contextView(wire, original, session.role);
+          const result = await tools.call(mcpToolCommand(wire), session, verifyWorkspace, !fullResult, waitMs);
           const hint = object(result) && object(result.error) && result.error.code === 'INVALID_ARGUMENT' &&
               typeof result.error.location === 'string' && result.error.location.includes('executionScope')
             ? '普通节点用世界范围。只有承载预算或凭据的节点才能作为 node 执行范围。' : undefined;
@@ -264,11 +290,10 @@ async function rpc(tools: ReturnType<typeof createSessionTools>, session: Sessio
         }
         if (discovery.name === 'tools_describe') {
           const names = rawArgs.names as string[];
-          const byCatalog = new Map(tools.catalogEntries().map(entry => [entry.tool.name, entry.tool]));
           const described: McpToolDefinition[] = [];
           const notFound: string[] = [];
           for (const name of names) {
-            const found = byCatalog.get(name);
+            const found = tools.describe(name);
             if (found) described.push(found);
             else notFound.push(name);
           }
@@ -281,7 +306,8 @@ async function rpc(tools: ReturnType<typeof createSessionTools>, session: Sessio
         if (tools.discoveryByName.has(targetName)) {
           return replyCommandError(invalid('/name', callCommandId, 'Cannot recursively invoke discovery tools via tools_call'));
         }
-        return executeNamedTool(targetName, rawArgs.arguments === undefined ? {} : rawArgs.arguments, callCommandId, rawArgs.fullResult === true);
+        return executeNamedTool(targetName, rawArgs.arguments === undefined ? {} : rawArgs.arguments, callCommandId, rawArgs.fullResult === true,
+          Number(rawArgs.waitMs ?? 0));
       }
 
       return executeNamedTool(params.name, params.arguments, commandId);
@@ -299,7 +325,7 @@ function httpReply(status: string, json?: unknown) {
 export async function callSessionTool(tools: ReturnType<typeof createSessionTools>, command: WireCommandEnvelope,
   session: SessionToken, verifyWorkspace?: SessionTargetCheck) {
   const wire = mcpToolCommand(command);
-  return mcpToolResult(wire, await tools.call(wire, session, verifyWorkspace));
+  return tools.call(wire, session, verifyWorkspace);
 }
 
 export function callCli(tools: ReturnType<typeof createSessionTools>, identity: Pick<SessionCallPort, 'authenticate'>,

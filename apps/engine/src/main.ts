@@ -48,6 +48,7 @@ import { prepareMailWake } from './execution/wake.js';
 import { checkRoleReadiness } from './execution/role-readiness.js';
 import { workCommands } from './execution/work-commands.js';
 import { workspaceCommands } from './execution/peer-workspaces.js';
+import { modelReads, readRevision } from './mcp/model-reads.js';
 import { callCli, createSessionTools } from './mcp/server.js';
 import { activeSessionLookup, roleUpfrontToolsLookup } from './runtime/role-tools.js';
 import { serveRuntimeControl } from './runtime/control-worker.js';
@@ -87,7 +88,8 @@ function assemble(options: Start): EngineAssembly {
 async function worldWriter(options: Start, world: WorldAddress) {
   const { db, identity, cut, bound, state, collection, committed, writer: inboxWriter, publish, recoverOnOpen, walMaintenance } =
     startWorldCommits(options, world, binding, finalReaders);
-  const writer = peerMailCommits(artifactLeaseCommits(inboxWriter, options, world, (peer): void => peerArtifacts.unpaired(peer)), (): void => peerMail.notify());
+  const reads = modelReads(readRevision(db));
+  const writer = peerMailCommits(artifactLeaseCommits(reads.observe(inboxWriter), options, world, (peer): void => peerArtifacts.unpaired(peer)), (): void => peerMail.notify());
   const control = controls(options, binding.enrollment);
   const root = options.endpoint.instanceRoot;
   useCredentialVault(credentialVault({ instanceId: options.instance.instanceId, instanceRoot: root }, { timeoutMs: keychainTimeoutMs }));
@@ -178,7 +180,7 @@ async function worldWriter(options: Start, world: WorldAddress) {
   const cliTools = createSessionTools(groups, writeHandlers);
   const readContext = sessionReadContext(world, reader.read);
   const tools = createSessionTools(groups, new Map([...readTools(worldReaders(options, control, finalReaders), readContext), ...writeHandlers]),
-    plugins.pluginToolSource, roleUpfrontToolsLookup(db, world), activeSessionLookup(db));
+    plugins.pluginToolSource, roleUpfrontToolsLookup(db, world), activeSessionLookup(db), reads);
   const wakeDeps = { peer,
     options, world, db, commit, state, idle, sockets, liveControls, tools, sessions, committed, controlForRound, schedule,
     probes, prepareWake: prepareMailWake,

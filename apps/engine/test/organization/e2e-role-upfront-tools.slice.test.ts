@@ -458,7 +458,7 @@ describe('Live engine upfront tool enforcement via public commands', () => {
     // Check Company Worker: gets only the Worker preset + discovery; discovers out-of-list revisions_list and calls it with error & success parity.
     const workerListR1 = (await workerSess.call('tools/list', {})).result!.tools as Array<{ name: string; _meta?: object }>;
     expect(new Set(workerListR1.map(t => t.name))).toEqual(new Set([
-      ...BUILTIN_COMMON_UPFRONT_TOOLS, 'assignments_claim', 'artifacts_read',
+      'conversation_read', 'assignments_claim', 'artifacts_read',
       'tools_search', 'tools_describe', 'tools_call',
     ]));
     for (const t of workerListR1) expect(t._meta).toEqual({ 'anthropic/alwaysLoad': true });

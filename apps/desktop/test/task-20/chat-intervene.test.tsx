@@ -351,3 +351,21 @@ it('drops late interrupt and send results after the role is switched', async () 
   expect(fake.calls.slice(before).filter(call => call.method === 'conversation.deliveryStatus'))
     .toEqual([{ method: 'conversation.deliveryStatus', target: at('worker-b'), params: { commandId: 'send-to-b' } }]);
 });
+
+it('collapses a commit burst into one trailing status read and cancels it on close', async () => {
+  const fake = engine();
+  const views: InterveneView[] = [];
+  const session = interveneSession(fake.api, at('worker-a'), view => views.push(view));
+  const pending = session.refresh();
+  for (let n = 0; n < 398; n++) session.commit();
+  expect(fake.calls).toHaveLength(1);
+  await pending;
+  expect(fake.calls.map(call => call.method)).toEqual(['occupancy.status', 'occupancy.status']);
+  expect(views.at(-1)?.status).toEqual(status(r2));
+  const last = session.refresh();
+  session.commit();
+  session.close();
+  await last;
+  expect(fake.calls).toHaveLength(3);
+  expect(views).toHaveLength(2);
+});

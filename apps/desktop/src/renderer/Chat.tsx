@@ -143,6 +143,7 @@ export function RoleChat({
     composer.current?.querySelector<HTMLTextAreaElement>('form textarea')?.focus();
   };
   const reads = useRef(0);
+  const evidenceRead = useRef<{ dirty: boolean } | undefined>(undefined);
   // Set once this chat has made its own first read for the role on screen.
   const ready = useRef(false);
 
@@ -150,6 +151,12 @@ export function RoleChat({
   // the result arrives, so a send that commits during the read is not shown twice.
   const readEvidence = useRef(() => {});
   readEvidence.current = () => {
+    if (evidenceRead.current) {
+      evidenceRead.current.dirty = true;
+      return;
+    }
+    const pending = { dirty: false };
+    evidenceRead.current = pending;
     const read = ++reads.current;
     const target = current.current;
     void intervention.query({
@@ -157,6 +164,10 @@ export function RoleChat({
     }).then(outcome => {
       if (read !== reads.current || !sameRole(target, current.current)) return;
       setEvidence(known => outcome.ok ? { status: outcome.value, sent: new Set(sent.current) } : { ...known, error: outcome.error });
+    }).finally(() => {
+      if (evidenceRead.current !== pending) return;
+      evidenceRead.current = undefined;
+      if (pending.dirty) readEvidence.current();
     });
   };
 
@@ -171,6 +182,7 @@ export function RoleChat({
     return () => {
       ready.current = false;
       reads.current += 1;
+      evidenceRead.current = undefined;
     };
   }, [intervention, deviceId, instanceId, worldId, roleId]);
 

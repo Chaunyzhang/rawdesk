@@ -243,13 +243,14 @@ function makeDiscoveryTool(
   inputSchema: Schema,
 ): DiscoveryToolDef {
   const id = name + '.json';
-  const validate = createValidators(id, [{ ...inputSchema, $id: id }]);
-  const check = validate('#');
+  let validator: ReturnType<typeof createValidators> | undefined;
   return {
     name,
     description,
     inputSchema,
     validate(input: unknown, commandId: string) {
+      const validate = validator ??= createValidators(id, [{ ...inputSchema, $id: id }]);
+      const check = validate('#');
       if (!check(input)) {
         const trouble = diagnose(validate, '#', inputSchema, input, check.errors!);
         throw invalid(trouble.path || '/', commandId, trouble.hint);
@@ -265,7 +266,7 @@ export function createDiscoveryTools(): readonly DiscoveryToolDef[] {
   cachedDiscoveryTools = [
     makeDiscoveryTool(
       'tools_search',
-      '查内建及插件工具，默认前 5 项。已知名称直接 tools_describe。',
+      '搜工具，默认 5 项。',
       {
         type: 'object',
         additionalProperties: false,
@@ -279,7 +280,7 @@ export function createDiscoveryTools(): readonly DiscoveryToolDef[] {
     ),
     makeDiscoveryTool(
       'tools_describe',
-      '仅查本步所需工具的完整参数，已查过的复用。',
+      '按名查参数，已查过的复用。',
       {
         type: 'object',
         additionalProperties: false,
@@ -298,7 +299,7 @@ export function createDiscoveryTools(): readonly DiscoveryToolDef[] {
     ),
     makeDiscoveryTool(
       'tools_call',
-      '按名称调用，arguments 依 tools_describe。本世界简写地址用 self 补全。摘要可在外层加 fullResult=true 重读。等交货时结束本轮，来信会唤醒，勿轮询。',
+      'arguments 见 tools_describe。地址参照 self。fullResult=true 取原文。waitMs 仅限 occupancy_status、assignments_read。',
       {
         type: 'object',
         additionalProperties: false,
@@ -308,6 +309,7 @@ export function createDiscoveryTools(): readonly DiscoveryToolDef[] {
           name: { type: 'string', minLength: 1 },
           arguments: { type: 'object', additionalProperties: true },
           fullResult: { type: 'boolean' },
+          waitMs: { type: 'integer', minimum: 0, maximum: 10000 },
         },
       },
     ),
@@ -541,8 +543,7 @@ function buildTool(branch: MethodBranch, get: Get, file: string, fallback: strin
   const method = branch.properties.method.const;
   const { schema: inputSchema, target } = roleInput(method, branch, get, file);
   const id = method + '.json';
-  const validate = createValidators(id, [{ ...inputSchema, $id: id }]);
-  const check = validate('#');
+  let validator: ReturnType<typeof createValidators> | undefined;
   return { inputSchema, description: toolDescription(method, fallback), ...(target && { target }), check(command: WireCommandEnvelope) {
     // Validate selfTarget RoleAddress separately before stripping target for the standalone schema check.
     const { protocolMajor: _major, method: _method, ...rest } = command;
@@ -555,6 +556,8 @@ function buildTool(branch: MethodBranch, get: Get, file: string, fallback: strin
       const { target: _target, ...withoutTarget } = rest;
       input = withoutTarget;
     }
+    const validate = validator ??= createValidators(id, [{ ...inputSchema, $id: id }]);
+    const check = validate('#');
     if (!check(input)) reject(command, diagnose(validate, '#', inputSchema, input, check.errors!));
   } };
 }

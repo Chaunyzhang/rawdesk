@@ -1,4 +1,4 @@
-import type { ConversationSnapshot, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import type { ConversationSnapshot, OrganizationSnapshot, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { RoundActivityItem, RoundActivitySnapshot } from '@rawdesk/contracts/original';
 import type { OccupancyStatus } from '@rawdesk/contracts/round';
 import type { AssignmentView } from '@rawdesk/contracts/work';
@@ -91,10 +91,23 @@ function roundView(value: RoundActivitySnapshot) {
   })) };
 }
 
+// A roster is for addressing. Configuration bodies belong to their own role,
+// and editing settings always requires a fresh, explicit full read.
+function rosterView(value: OrganizationSnapshot) {
+  if (!value.worlds?.some(world => world.structure?.objects.some(item => item.settings))) return value;
+  return { ...value, ...summary, worlds: value.worlds.map(world => !world.structure ? world : ({
+    ...world, structure: { ...world.structure, objects: world.structure.objects.map(item => {
+      const { settings, ...row } = item;
+      return settings ? { ...row, settingsOmitted: Object.keys(settings) } : row;
+    }) },
+  })) };
+}
+
 /** Model-facing MCP text only. Raw commands, CLI, saved inputs and UI reads keep the public contract. */
 export function contextView(command: WireCommandEnvelope, result: unknown, self: RoleAddress): unknown {
   if (!result || typeof result !== 'object' || 'error' in result || 'status' in result) return result;
   switch (command.method) {
+    case 'organization.read': return rosterView(result as OrganizationSnapshot);
     case 'occupancy.status': return statusView(result as OccupancyStatus);
     case 'assignments.read': return assignmentView(result as AssignmentView, self);
     case 'conversation.read': return conversationView(result as ConversationSnapshot);

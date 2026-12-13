@@ -269,31 +269,33 @@ describe('Role upfront tool sets, all-tool discovery, and handoff capacity align
     };
     const objById = new Map(roster.worlds[0]!.structure.objects.filter(o => o.subject.kind === 'role').map(o => [o.subject.id, o]));
     expect(objById.get(BUILTIN_RAW_ROLE_ID)?.settings?.prompt).toBe(BUILTIN_RAW_DEFAULT_PROMPT);
-    expect(BUILTIN_RAW_EMPTY_WORLD_PROMPT).toContain('你用模板工具来建');
+    expect(BUILTIN_RAW_EMPTY_WORLD_PROMPT).toContain('模板工具');
     expect(objById.get(BUILTIN_RAW_ROLE_ID)?.settings?.upfrontTools).toEqual([...BUILTIN_RAW_UPFRONT_TOOLS]);
     expect(objById.get('plain-role')?.settings?.upfrontTools).toBeUndefined();
 
     // Discovery tools + common list must always appear on plain role.
+    expect(BUILTIN_COMMON_UPFRONT_TOOLS).toEqual([]);
     const plainMcp = env.issueMcpFor('plain-role');
     const plainListed = ((await plainMcp.rpc('tools/list', {})).result.tools as Array<{ name: string; _meta?: object }>);
     expect(new Set(plainListed.map(t => t.name))).toEqual(new Set([
       ...BUILTIN_COMMON_UPFRONT_TOOLS, 'tools_search', 'tools_describe', 'tools_call',
     ]));
+    expect(Buffer.byteLength(JSON.stringify(plainListed))).toBeLessThan(1450);
     for (const t of plainListed) expect(t._meta).toEqual({ 'anthropic/alwaysLoad': true });
 
-    // Worker gets Common + 2 worker tools + discovery.
+    // Worker gets its three configured tools + discovery.
     const workerMcp = env.issueMcpFor(workerRoleId);
     const workerListed = ((await workerMcp.rpc('tools/list', {})).result.tools as Array<{ name: string; _meta?: object }>);
     expect(new Set(workerListed.map(t => t.name))).toEqual(new Set([
-      ...BUILTIN_COMMON_UPFRONT_TOOLS, 'assignments_claim', 'artifacts_read',
+      'conversation_read', 'assignments_claim', 'artifacts_read',
       'tools_search', 'tools_describe', 'tools_call',
     ]));
 
-    // PM and Leader get Common + 2 manager tools + discovery.
+    // PM and Leader get their three configured tools + discovery.
     const pmListed = ((await env.issueMcpFor(pmRoleId).rpc('tools/list', {})).result.tools as Array<{ name: string }>);
     const leaderListed = ((await env.issueMcpFor(leaderRoleId).rpc('tools/list', {})).result.tools as Array<{ name: string }>);
     const expectedMgr = new Set([
-      ...BUILTIN_COMMON_UPFRONT_TOOLS,
+      'conversation_read',
       'assignments_delegate', 'organization_read',
       'tools_search', 'tools_describe', 'tools_call',
     ]);
@@ -314,7 +316,7 @@ describe('Role upfront tool sets, all-tool discovery, and handoff capacity align
     const rawMcp = env.issueMcpFor(BUILTIN_RAW_ROLE_ID);
     const rawListed = ((await rawMcp.rpc('tools/list', {})).result.tools as Array<{ name: string; _meta?: object }>);
     // Guard the actual serialized list, including schema growth and descriptions.
-    expect(Buffer.byteLength(JSON.stringify(rawListed))).toBeLessThan(4800);
+    expect(Buffer.byteLength(JSON.stringify(rawListed))).toBeLessThan(3700);
     for (const listed of [plainListed, workerListed, pmListed, leaderListed]) {
       expect(Buffer.byteLength(JSON.stringify(listed))).toBeLessThan(8000);
     }
@@ -540,7 +542,7 @@ describe('Role upfront tool sets, all-tool discovery, and handoff capacity align
       worlds: Array<{ structure: { objects: Array<{ subject: { kind: string; id: string }; version: number; settings?: { prompt?: string; terminal?: boolean; upfrontTools?: string[] } }> } }>;
     }).worlds[0]!.structure.objects.find(o => o.subject.kind === 'role' && o.subject.id === workerRoleId)!;
 
-    // Remove a Common tool (conversation_read) and a role tool (artifacts_read) via organization.reviseSettings.
+    // Remove two explicitly configured tools via organization.reviseSettings.
     const nextUpfront = beforeObj.settings!.upfrontTools!.filter(n => n !== 'conversation_read' && n !== 'artifacts_read');
     expect((await env.runOwner('organization.reviseSettings', env.world, {
       subject: { kind: 'role', id: workerRoleId },
@@ -587,7 +589,7 @@ describe('Role upfront tool sets, all-tool discovery, and handoff capacity align
           discovered: true, driverId: 'codex', authMode: 'subscription', configDir: root,
           executable: '/bin/codex', driverVersion: '0.1.0', model: 'codex-test', currency: 'USD', estimatedMicros: 1,
           estimateSource: 'test', windows: [],
-          contextCapacity: { model: 'codex-test', contextTokens: 8_000, outputReserveTokens: 2_000, estimateMarginTokens: 500 },
+          contextCapacity: { model: 'codex-test', contextTokens: 6_000, outputReserveTokens: 2_000, estimateMarginTokens: 500 },
         },
       },
       localAgents: [{

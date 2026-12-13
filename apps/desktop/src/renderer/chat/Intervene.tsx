@@ -126,7 +126,8 @@ export interface InterveneSession {
 // Interjection and interrupt evidence for one role. Switching roles closes the old session and opens a new one.
 export function interveneSession(api: InterventionApi, role: RoleAddress, show: (view: InterveneView) => void): InterveneSession {
   let closed = false;
-  let run = 0;
+  let refreshing: Promise<void> | undefined;
+  let dirty = false;
   let busy = false;
   let view = emptyIntervene;
   const sent: string[] = [];
@@ -137,20 +138,36 @@ export function interveneSession(api: InterventionApi, role: RoleAddress, show: 
     show(view);
   };
 
-  async function refresh() {
-    if (closed) return;
-    const current = ++run;
+  // A burst of conversation commits needs one trailing snapshot. Keep the
+  // first response visible even when more changes arrive during the read.
+  function refresh(): Promise<void> {
+    if (closed) return Promise.resolve();
+    dirty = true;
+    return refreshing ??= drain();
+  }
+
+  async function drain() {
+    try {
+      while (!closed && dirty) {
+        dirty = false;
+        await read();
+      }
+    } finally { refreshing = undefined; }
+  }
+
+  async function read() {
     const commands = [...sent];
     // A command that was not committed has no interrupt record to read.
-    const tracked = interrupted.filter(entry => entry.status !== undefined || entry.receipt?.status !== 'failed');
+    const tracked = interrupted.filter(entry => !entry.status?.terminal && (entry.status !== undefined || entry.receipt?.status !== 'failed'));
     const [read, ...rest] = await Promise.all([
       api.query({ method: 'occupancy.status', target: role, params: {} }),
       ...commands.map(commandId => api.query({ method: 'conversation.deliveryStatus', target: role, params: { commandId } })),
     ]);
+    if (closed) return;
     const reports = await Promise.all(tracked.map(entry => api.query({
       method: 'occupancy.interruptStatus', target: entry.round.role, params: { commandId: entry.commandId },
     })));
-    if (closed || current !== run) return;
+    if (closed) return;
     const failed = [read!, ...rest, ...reports].find(outcome => !outcome.ok);
     const deliveries = new Map(view.deliveries);
     rest.forEach((outcome, at) => {
@@ -207,7 +224,7 @@ export function interveneSession(api: InterventionApi, role: RoleAddress, show: 
     },
     close() {
       closed = true;
-      run += 1;
+      dirty = false;
     },
   };
 }

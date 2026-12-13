@@ -22,6 +22,7 @@ import type { RoundAttempt } from '@rawdesk/contracts/round';
 import type { MCPRequest, StreamACK, StreamPosition, TreeChallenge } from '@rawdesk/contracts/tree';
 import { connectWithSignal, socketDirectory, localIpcPath } from '@rawdesk/device-transport/local';
 import type { createSessionIdentity } from '../mcp/identity.js';
+import { launchAttempt } from '../runtime/role-tools.js';
 import { createSessionServer, type createSessionTools } from '../mcp/server.js';
 import type { Commit, WriterState } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
@@ -272,12 +273,12 @@ export async function wake(deps: {
         }
       }
       async function* segments(): AsyncGenerator<SealedSegment> {
+        const lookup = launchAttempt(db);
         for await (const line of archive.lines) {
           const sequence = Number(line);
           if (!Number.isSafeInteger(sequence) || sequence < 1) throw new Error('Invalid MCP archive sequence');
-          const active = db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.attempt' AND value_json->>'$.tree.launchId'=? ORDER BY commit_sequence DESC LIMIT 1")
-            .get(intent.tree.launchId);
-          const binding = active ? (JSON.parse(String(active.value_json)) as RoundAttempt).binding : frame.permit.binding;
+          const active = lookup(intent.round.role.roleId, intent.tree.launchId);
+          const binding = active ? (JSON.parse(active) as RoundAttempt).binding : frame.permit.binding;
           yield { first: sequence, last: sequence, stream: 'mcpRequest', ...archiveBinding(binding, intent.tree),
             sourceFile: join(spool, 'mcp', sequence.toString(16).padStart(16, '0') + '.seg') };
         }

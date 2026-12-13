@@ -94,13 +94,14 @@ describe('empty world creation, verbatim RAW prompt, apply atomicity, and capabi
 
   it('2. keeps initial RAW context small and preserves authorization, mail and delegation rules', () => {
     const prompt = [BUILTIN_RAW_DEFAULT_RESPONSIBILITY, BUILTIN_RAW_DEFAULT_PROMPT, BUILTIN_RAW_EMPTY_WORLD_PROMPT].join('\n\n');
-    expect(Buffer.byteLength(prompt)).toBeLessThan(1800);
+    expect(Buffer.byteLength(prompt)).toBeLessThan(1300);
     for (const rule of ['贴身管家', 'owner/raw', '付款', '对外发送', '等批准', 'inbox_ask', 'assignments_delegate',
       '勿轮询', '唤醒', '核对实际交付', 'occupancy_select_agent', 'occupancy_close', 'organization_update', 'conversation_send']) {
       expect(prompt).toContain(rule);
     }
+    expect(prompt).not.toMatch(/\b(?:Leader|PM|Worker)\b/i);
     expect(BUILTIN_RAW_EMPTY_WORLD_PROMPT).toBe(
-      '世界里还没有组织时，先告诉老板这个世界现在只有你；老板可以点「＋」选模板建组织，也可以直接告诉你想建什么，你用模板工具来建。',
+      '没有组织时可按需直接建岗，也可用「＋」或模板工具建组织。',
     );
   });
 
