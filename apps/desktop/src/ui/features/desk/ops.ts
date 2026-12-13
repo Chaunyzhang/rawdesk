@@ -50,14 +50,14 @@ export type EngineOp =
    * 岗位设置里选 Agent（occupancy.selectAgent）：哪家、哪个登录、模型、思考强度、权限模式一次交齐。
    * loginRef 空 = 这家 Agent 的默认登录；model、effort 空 = 跟 Agent 默认；permissionMode 空 = 不选（Agent 照它原来的设置跑）
    */
-  | { kind: 'role.agent'; roleId: string; driverId: string; loginRef?: string; model?: string; effort?: string; permissionMode?: string }
+  | { kind: 'role.agent'; handoff?: 'carry' | 'summary'; roleId: string; driverId: string; loginRef?: string; model?: string; effort?: string; permissionMode?: string }
   /** 只换 Agent 自己的权限模式；mode 空 = 不选。Agent、登录、模型、思考强度照旧 */
   | { kind: 'role.permission'; roleId: string; mode: string }
   /**
    * 没连上 Agent 的岗位就地连上（对话里的“未连接”卡）：用本机这家 Agent 的登录（shared/api 的 agentLogins），
    * 引擎登记成账号、绑给岗位，模型和思考强度一起选上；effort 空 = 跟 Agent 默认
    */
-  | { kind: 'role.connect'; roleId: string; driverId: string; model: string; effort?: string }
+  | { kind: 'role.connect'; handoff?: 'carry' | 'summary'; roleId: string; driverId: string; model: string; effort?: string }
   /** 本机这家 Agent 没登录：在“终端”里跑它自己的登录（引擎给出命令），跑完引擎重新扫描；roleId 是从哪个对话点的（记“正在登录”） */
   | { kind: 'agent.login'; roleId: string; driverId: string }
   /** 悄悄让引擎重新扫描本机 Agent（不出提示）：“未连接”卡显示没登录时用，老板可能在别处登录过了；扫完 chat.scans 加一，页面重读本机 Agent */
@@ -65,7 +65,7 @@ export type EngineOp =
   /** 换到公司直属（businessId 空）或某个业务 */
   | { kind: 'role.scope'; roleId: string; businessId?: string }
   | { kind: 'role.tags'; roleId: string; tags: string[] }
-  /** 换个账号接手：带着上下文（carry）或从头开始（clear） */
+  /** 换个账号接手：带着上下文（carry）或只交接摘要（summary） */
   | { kind: 'role.replace'; roleId: string; accountRef: string; driverId: string; model?: string; mode: 'carry' | 'summary' }
   | { kind: 'role.stopSubagent'; roleId: string; subagentId: string }
   | { kind: 'wake.add'; roleId: string; localTime: string; repeat: Repeat; prompt: string }

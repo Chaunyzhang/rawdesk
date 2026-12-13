@@ -822,7 +822,7 @@ export class RealDesk {
   /**
    * 给岗位选 Agent（occupancy.selectAgent）：哪家、哪个登录、模型、思考强度、权限模式。
    * 引擎把这一次给的当成岗位用的全部，没带的模型、思考强度、权限模式会清掉；所以只改一样时，调用方把其余几样从 agents.bindings 读到的照抄过来。
-   * 开过会话的带着上下文换（carry）
+   * 同一登录默认沿用原生会话。换人时使用界面选择的交接方式。
    */
   private selectAgent(
     company: CreatedOrganization,
@@ -830,7 +830,7 @@ export class RealDesk {
     role: RoleAddress | undefined,
     roleObject: ReturnType<RealDesk['object']>,
     generation: number,
-    pick: { driverId: string; loginRef?: string | undefined; model?: string | undefined; effort?: string | undefined; permissionMode?: string | undefined },
+    pick: { handoff?: 'carry' | 'summary' | undefined; driverId: string; loginRef?: string | undefined; model?: string | undefined; effort?: string | undefined; permissionMode?: string | undefined },
   ) {
     const { deviceId, instanceId } = company.world;
     const seat = this.world.seats?.get(roleId);
@@ -848,8 +848,7 @@ export class RealDesk {
         permissionMode: pick.permissionMode || null,
         scope,
         occupancyGeneration,
-        ...(occupancyGeneration > 0 && (seat?.driverId !== pick.driverId || (pick.loginRef && pick.loginRef !== seat?.loginRef))
-          ? { carryContext: true } : {}),
+        ...(occupancyGeneration > 0 && pick.handoff && { carryContext: pick.handoff === 'carry' }),
       },
       seat?.bindingVersion ?? 0,
     );
@@ -864,7 +863,7 @@ export class RealDesk {
     // 原来选过同一家才留着它的权限模式；换了一家，那家的模式名对不上
     const seat = this.world.seats?.get(op.roleId);
     const permissionMode = seat?.driverId === op.driverId ? seat.permissionMode : undefined;
-    return this.selectAgent(company, op.roleId, role, roleObject, generation, { driverId: op.driverId, model: op.model, effort: op.effort, permissionMode });
+    return this.selectAgent(company, op.roleId, role, roleObject, generation, { handoff: op.handoff, driverId: op.driverId, model: op.model, effort: op.effort, permissionMode });
   }
 
   /** 岗位或临时 Worker 的完整地址 */
@@ -1341,10 +1340,11 @@ export class RealDesk {
   private async command(view: 'organization' | 'harness' | 'collaboration' | 'work', method: string, target: unknown, params: unknown, expectedVersion?: number) {
     const request = { method, target, params, commandId: id(), ...(expectedVersion === undefined ? {} : { expectedVersion }) };
     const api = view === 'organization' ? desk.organization() : view === 'harness' ? desk.harness() : view === 'collaboration' ? desk.collaboration() : desk.work();
-    const receipt = (await (api.command as (r: unknown) => Promise<{ error?: CommandError; hint?: string; result?: unknown }>)(request)) ?? {};
+    const receipt = (await (api.command as (r: unknown) => Promise<{ status?: string; actionId?: string; error?: CommandError; hint?: string; result?: unknown }>)(request)) ?? {};
     return receipt.error
       ? { ok: false as const, error: receipt.error, ...(receipt.hint ? { hint: receipt.hint } : {}) }
-      : { ok: true as const, value: receipt.result };
+      : { ok: true as const, value: receipt.result,
+          ...(receipt.status === 'received' && receipt.actionId && { pendingHandoff: true }) };
   }
 
   /** 要老板本人确认的改动：主进程先算出要签的内容，再弹系统确认 */
@@ -1543,7 +1543,7 @@ export class RealDesk {
         };
         mark('pending');
         const result = await this.connect(company, op, role, roleObject, generation);
-        mark(result.ok ? 'done' : undefined);
+        mark(result.ok && !result.pendingHandoff ? 'done' : undefined);
         if ('text' in result) return this.say({ tone: 'error', text: result.text });
         outcome = result;
         done = `已连接 ${harnessName(op.driverId)}`;
@@ -1921,7 +1921,11 @@ export class RealDesk {
         break;
       }
     }
-    if (outcome.ok && (op.kind === 'role.model' || op.kind === 'role.permission' || op.kind === 'role.connect' || op.kind === 'role.agent')) {
+    if (outcome.ok && 'pendingHandoff' in outcome && outcome.pendingHandoff &&
+        (op.kind === 'role.agent' || op.kind === 'role.connect' || op.kind === 'role.replace')) {
+      done = (op.kind === 'role.replace' ? op.mode : op.handoff) === 'summary' ? '正在交接摘要，完成后切换 Agent' : '正在交接，完成后切换 Agent';
+    }
+    if (outcome.ok && (op.kind === 'role.replace' || op.kind === 'role.model' || op.kind === 'role.permission' || op.kind === 'role.connect' || op.kind === 'role.agent')) {
       // 写入后的绑定优先于仍在途的旧快照。
       await this.readAgents(company).catch(error => console.error('刷新岗位设置失败', error));
     }

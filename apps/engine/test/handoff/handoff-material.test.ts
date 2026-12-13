@@ -138,7 +138,7 @@ it('freezes a measured carry for the target role and keeps clear free of old inp
   expect(bytes).toContain('已证进展：校验完成');
   expect(bytes).toContain('assignment-offer');
   expect(bytes).toContain('historicalApproval');
-  expect(bytes).toContain('已记录的工具结果');
+  expect(bytes).not.toContain('已记录的工具结果');
   expect(bytes).toContain('file-commit');
   expect(bytes).toContain('50000');
   for (const excluded of ['旧做法已撤回', 'PRIVATE_REASONING', 'LATE_TOOL_BODY', 'OLD_APPROVAL_TOKEN', 'LARGE_OPTIONAL',
@@ -146,7 +146,7 @@ it('freezes a measured carry for the target role and keeps clear free of old inp
   expect(requestBytes(undefined).toString('utf8')).not.toMatch(/半截|最新纠偏|必要约束|已证进展|file-commit|historicalApproval/);
   expect(carry.budget.materialTokens).toBe(Buffer.byteLength(carry.input.body));
   expect(carry.blocks.map(block => block.kind)).toEqual([
-    'correction', 'constraint', 'objective', 'progress', 'interrupted', 'file', 'tool', 'approval',
+    'correction', 'constraint', 'objective', 'progress', 'interrupted', 'file', 'approval',
   ]);
   expect(carry.omissions).toEqual(expect.arrayContaining([
     { kind: 'correction', sources: [old], reason: 'superseded' },
@@ -155,6 +155,7 @@ it('freezes a measured carry for the target role and keeps clear free of old inp
     { kind: 'interrupted', sources: [reasoning], reason: 'notTransferable' },
     { kind: 'approval', sources: [reasoning], reason: 'notTransferable' },
     { kind: 'tool', sources: [late], reason: 'unavailable' },
+    { kind: 'tool', sources: [tool], reason: 'notTransferable' },
     { kind: 'interaction', sources: [blindSource], reason: 'unavailable' },
     { kind: 'interaction', sources: [{ kind: 'blindReply', conversationId: 'panel', replyId: 'sealed' }], reason: 'unavailable' },
   ].map(omission => expect.objectContaining(omission))));
@@ -259,6 +260,12 @@ it('automatically collects scoped assignments, related originals, constraints, c
     f.accept(frame);
     const vendor = { round, vendorSessionId: round.sessionId, vendorConnectionGeneration: 1 };
     const terminal = { ...frame.header, requestId: 'terminal/' + messageId };
+    const log = { ...frame.header, requestId: 'log/' + messageId };
+    f.write(tx => ingestInterventionReport(f.db, tx, f.budget, { local: host, peer: host, ...log }, frame.tree, {
+      kind: 'driver.activity', header: log, target: vendor, sourceRef: log.requestId,
+      activity: { kind: 'toolResult', toolCallId: 'trace' },
+      body: JSON.stringify({ kind: 'driver.terminal', state: 'completed', text: 'PRIVATE_LOG' }),
+    }, 5));
     for (const [index, body] of segments.entries()) {
       const speech = { ...frame.header, requestId: `speech/${messageId}/${index}` };
       f.write(tx => ingestInterventionReport(f.db, tx, f.budget, { local: host, peer: host, ...speech }, frame.tree, {
@@ -302,6 +309,8 @@ it('automatically collects scoped assignments, related originals, constraints, c
       status: 'next', acceptance: 'AFTER_CUT_CONSTRAINT' } }, owner, f.assignments['assignments.putTodo']));
   const result = prepare(f, undefined, cut);
   if (!result.ok) throw Error(JSON.stringify(result));
+  expect(result.input.body).not.toContain('PRIVATE_LOG');
+  expect(result.blocks.some(block => block.kind === 'tool')).toBe(false);
   expect(result.blocks).toEqual(expect.arrayContaining([
     expect.objectContaining({ kind: 'objective', items: expect.arrayContaining([expect.objectContaining({ body: '当前业务的目标' })]) }),
     expect.objectContaining({ kind: 'revision', items: expect.arrayContaining([expect.objectContaining({ body: '显式关联的修订' })]) }),

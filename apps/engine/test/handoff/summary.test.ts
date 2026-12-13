@@ -221,10 +221,10 @@ it('requires an explicit carryContext on an occupied seat change and allows omit
 // By the encoder: 6000 - 4 - 12 - 100 - 29 = 5855. By bytes: 6000 - 12 - 12 - 100 - 50 - 71 = 5755.
 const heading = '交接摘要（上一任 Agent 在原会话写的进度和下一步）\n';
 it.each([['encoder', { version: 'enc-v1', count: (text: string) => [...text].length }, 5855], ['bytes', undefined, 5755]] as const)(
-  'fits a summary that exactly fills the room and rejects one unit more (%s)', (_name, encoder, room) => {
+  'caps a summary independently of the window and rejects one unit more (%s)', (_name, encoder, room) => {
     const input = { settings: '岗位设置', settingsVersion: 'v1', mailbox: editor, memoryTools: ['memory.graph'] };
     expect(summaryRoom(capacity, input, encoder)).toBe(room);
-    const fits = 'a'.repeat(room);
+    const fits = 'a'.repeat(4096);
     const ok = summaryHandoffInput({ handoffId: 'h', target: capacity, input, reply: fits }, encoder);
     expect(ok).toMatchObject({ ok: true, mode: 'summary', measurement: encoder ? { kind: 'encoder', version: 'enc-v1' } :
       { kind: 'estimate', version: 'utf8-bytes-v1' }, input: { mode: 'summary', body: heading + fits } });

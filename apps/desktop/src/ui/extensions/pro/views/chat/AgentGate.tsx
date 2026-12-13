@@ -101,10 +101,12 @@ function Connect({ chat }: { chat: ChatView }) {
   const logins = useAgentLogins(`${chat.login ?? ''}:${chat.scans ?? 0}`);
   const ready = harnesses.filter((h) => logins?.some((l) => l.driverId === h.value && l.state !== 'unavailable'));
   const used = chat.model;
+  const [handoff, setHandoff] = useState<'carry' | 'summary'>('carry');
   const [agent, setAgent] = useState<string>();
   const [model, setModel] = useState<string>();
   const [effort, setEffort] = useState<string>();
   const pick = agent ?? (ready.find((h) => h.value === used?.harness) ?? ready[0])?.value;
+  const replacing = chat.activeSeat && pick !== used?.harness;
   const mine = logins?.filter((l) => l.driverId === pick && l.state !== 'unavailable') ?? [];
   const signedOut = mine.length > 0 && mine.every((l) => l.state === 'loginRequired');
   const models = useAgentModels(signedOut ? undefined : pick, chat.login);
@@ -155,6 +157,15 @@ function Connect({ chat }: { chat: ChatView }) {
           </>
         ) : (
           <>
+            {replacing && (
+              <>
+                <span>上下文</span>
+                <Select aria-label="上下文" className={styles['gatePick']} value={handoff} onChange={(e) => setHandoff(e.target.value === 'summary' ? 'summary' : 'carry')}>
+                  <option value="carry">携带上下文</option>
+                  <option value="summary">只交接摘要</option>
+                </Select>
+              </>
+            )}
             <span>模型</span>
             {models === undefined ? (
               <Select aria-label="模型" className={styles['gatePick']} value="" disabled>
@@ -199,7 +210,7 @@ function Connect({ chat }: { chat: ChatView }) {
             variant="primary"
             size="l"
             disabled={pending || !chosen.trim() || !chat.roleId}
-            onClick={() => chat.roleId && act?.engine({ kind: 'role.connect', roleId: chat.roleId, driverId: pick, model: chosen.trim(), ...(level ? { effort: level } : {}) })}
+            onClick={() => chat.roleId && act?.engine({ kind: 'role.connect', roleId: chat.roleId, driverId: pick, model: chosen.trim(), ...(replacing ? { handoff } : {}), ...(level ? { effort: level } : {}) })}
           >
             {pending ? '正在连接…' : '连接'}
           </Button>

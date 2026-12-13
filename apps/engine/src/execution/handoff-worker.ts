@@ -285,14 +285,16 @@ export function placementWorker(db: DatabaseSync, commit: Commit, release: (seat
   const get = (tx: TransactionReader, id: string) => tx.readRow(handoffRef(id))?.value as PlacementHandoff | undefined;
   // A closed handoff has no step left. Its result is the terminal receipt of the command that started it.
   async function finish(id: string) {
-    const record = commit('occupancy.readHandoff', tx => get(tx, id));
-    if (!record) return;
-    if (record.state !== 'pendingHandoff') return placementReceipt(record);
-    const { role, generation, outgoing } = record;
-    const trees = commit('occupancy.releaseTrees', tx => {
-      const abandoned = attemptsFor(db, role, generation).map(id => abandonedTree(tx, id)).filter(Boolean);
-      return outgoing!.trees.filter(tree => !abandoned.some(original => isDeepStrictEqual(original, tree)));
+    const snapshot = commit('occupancy.readHandoff', tx => {
+      const record = get(tx, id);
+      if (!record || record.state !== 'pendingHandoff') return { record };
+      const abandoned = attemptsFor(db, record.role, record.generation).map(id => abandonedTree(tx, id)).filter(Boolean);
+      return { record, trees: record.outgoing!.trees.filter(tree => !abandoned.some(original => isDeepStrictEqual(original, tree))) };
     });
+    const { record, trees } = snapshot;
+    if (!record) return;
+    if (!trees) return placementReceipt(record);
+    const { role, generation, outgoing } = record;
     if (trees.length || isDeepStrictEqual(outgoing!.execution, { deviceId: role.deviceId, instanceId: role.instanceId }))
       await release({ role, occupancyGeneration: generation, execution: outgoing!.execution, trees });
     return commit('occupancy.publishHandoff', tx => {
@@ -407,6 +409,8 @@ export function summaryWorker(db: DatabaseSync, commit: Commit, services: Placem
       else if (outcome) return latest.handoffId;
     });
   }
+  const released = db.prepare(`SELECT 1 FROM current_rows WHERE domain='occupancy.attempt' AND id=?
+    AND value_json ->> '$.state'='released'`);
   const checking = new Set<string>();
   return {
     // Returns the earliest deadline still ahead.
@@ -414,6 +418,14 @@ export function summaryWorker(db: DatabaseSync, commit: Commit, services: Placem
       let next: number | undefined;
       for (const row of pending.all()) {
         const summary = JSON.parse(String(row.value_json)) as SummaryHandoff;
+        // A wake for another role cannot advance an unchanged summary. Keep its
+        // deadline armed without opening another writer transaction.
+        const deadline = summary.phase === 'waiting' ? summary.waitUntil : summary.writeUntil;
+        if (!summary.outcome && summary.phase !== 'ready' && deadline !== undefined && deadline > nowMs &&
+            summary.capacity && summaryLimit(summary.capacity) > 0 && !(summary.attemptId && released.get(summary.attemptId))) {
+          next = Math.min(next ?? deadline, deadline);
+          continue;
+        }
         // A received reply is checked against the target once its current configuration is observed.
         if (services.withTarget && summary.phase !== 'ready' && summary.outcome && 'reply' in summary.outcome) {
           if (checking.has(summary.handoffId)) continue;

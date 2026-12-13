@@ -1007,6 +1007,7 @@ export interface ChatView {
   /** 这个岗位还开着的系统提醒（execution.*）：对话页顶上的横幅 */
   reminders: ReminderView[];
   /** 下一轮用的 Agent 和模型（agents.bindings）；还没选 Agent 和临时 Worker 没有，输入框旁不显示（Spec §3 对话 · 切模型） */
+  activeSeat?: boolean;
   model?: { harness: string; model: string; effort: string };
   /** 岗位选的那家 Agent 能选的权限模式和现在选的哪种（current 空 = 没选，Agent 照它原来的设置跑）；那家没报就没有 */
   permission?: { modes: PermissionMode[]; current: string; pendingLabel?: string };
@@ -1663,6 +1664,7 @@ export function chatView(w: World): ChatView {
     asks,
     reminders,
     ...(!isWorker && !w.seats && c.roleId ? { bindingStatus: w.bindingFailed ? 'failed' as const : 'loading' as const } : {}),
+    ...((w.seats?.get(c.roleId)?.occupancyGeneration ?? 0) > 0 && { activeSeat: true }),
     ...modelOf(w, c.roleId),
     ...permissionOf(w, c.roleId),
     ...(c.connect ? { connect: c.connect } : {}),

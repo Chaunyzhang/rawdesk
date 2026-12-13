@@ -14,7 +14,6 @@ import { createPluginHost } from '@rawdesk/extensions/host';
 import {
   BUILTIN_COMMON_UPFRONT_TOOLS,
   BUILTIN_RAW_DEFAULT_PROMPT,
-  BUILTIN_RAW_EMPTY_WORLD_PROMPT,
   BUILTIN_RAW_ROLE_ID,
   BUILTIN_RAW_UPFRONT_TOOLS,
   worldAddressFor,
@@ -269,7 +268,7 @@ describe('Role upfront tool sets, all-tool discovery, and handoff capacity align
     };
     const objById = new Map(roster.worlds[0]!.structure.objects.filter(o => o.subject.kind === 'role').map(o => [o.subject.id, o]));
     expect(objById.get(BUILTIN_RAW_ROLE_ID)?.settings?.prompt).toBe(BUILTIN_RAW_DEFAULT_PROMPT);
-    expect(BUILTIN_RAW_EMPTY_WORLD_PROMPT).toContain('模板工具');
+    expect(BUILTIN_RAW_DEFAULT_PROMPT).not.toContain('模板工具');
     expect(objById.get(BUILTIN_RAW_ROLE_ID)?.settings?.upfrontTools).toEqual([...BUILTIN_RAW_UPFRONT_TOOLS]);
     expect(objById.get('plain-role')?.settings?.upfrontTools).toBeUndefined();
 

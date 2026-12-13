@@ -13,7 +13,7 @@ import { originalId } from '@rawdesk/memory/originals';
 import { relationId } from '@rawdesk/memory/relations';
 import type { FirstInput } from '@rawdesk/occupancy/handoff';
 import {
-  calibrationScale, carryHandoffInput, clearHandoffInput, measurementUnit, summaryRoom, type CarryTarget, type HandoffCandidate, type HandoffEncoder,
+  calibrationScale, carryHandoffInput, clearHandoffInput, measurementUnit, summaryReplyLimit, summaryRoom, type CarryTarget, type HandoffCandidate, type HandoffEncoder,
   type HandoffBaseInput, type HandoffMaterial, type HandoffMaterialKind, type HandoffSource,
 } from '@rawdesk/occupancy/handoff-input';
 import { workRecordId } from '@rawdesk/search-views/original-links';
@@ -284,7 +284,7 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
         (!evidence.activity && evidence.kind === 'action' && (factKind(evidence) === 'driver.toolRequest' ||
           current<ManagedAction>('approvals.action', evidence.sourceId)?.binding.originalAction.sourceId === evidence.sourceId)))
       return 'approval';
-    if (isToolResult(evidence) && evidence.body !== '厂商未提供') return 'tool';
+    if (isToolResult(evidence)) return;
     if (evidence.kind === 'reply' || evidence.activity?.kind === 'speech') return 'interaction';
   }
 
@@ -300,8 +300,7 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
       return 'unavailable';
     const acquired = roundKind(evidence);
     if (kind === 'approval' && acquired === 'approval') return { item: { source, historicalApproval: true }, sequence };
-    if ((kind === 'tool' && acquired === 'tool') ||
-        ((kind === 'interaction' || kind === 'interrupted' || kind === 'progress') && acquired === 'interaction'))
+    if ((kind === 'interaction' || kind === 'interrupted' || kind === 'progress') && acquired === 'interaction')
       return { item: { source, body: evidence.body }, sequence };
     return 'notTransferable';
   }
@@ -477,10 +476,13 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
     }
     for (const source of chats.values()) addOriginal('correction', source);
 
-    const records = new Map<string, OriginalRecord>();
-    for (const { id, value } of through<OriginalRecord>('memory.original')) {
+    // Only corrections need discovery. Resolve explicit supplement edges by primary key.
+    const corrections = db.prepare(`SELECT value_json FROM current_rows WHERE domain='memory.original'
+      AND value_json ->> '$.kind' IN ('correction','rejection') AND value_json ->> '$.role.roleId'=?
+      AND commit_sequence<=? ORDER BY commit_sequence, id`);
+    for (const row of corrections.iterate(role.roleId, sourceWatermark)) {
+      const value = JSON.parse(String(row.value_json)) as OriginalRecord;
       if (!scopeMatches(value, scope)) continue;
-      records.set(id, value);
       if (value.role && sameRole(value.role, role) && (value.kind === 'correction' || value.kind === 'rejection') &&
           !representedRejections.has(value.sourceId)) {
         const source = originalSource(value);
@@ -493,7 +495,8 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
     for (const id of workRoots) {
       for (const edge of relations(relationsTo, id)) {
         if (edge.kind !== 'supplements') continue;
-        const linked = records.get(edge.fromRecordId);
+        const linked = atSource<OriginalRecord>('memory.original', edge.fromRecordId)?.value;
+        if (!linked || !scopeMatches(linked, scope)) continue;
         if (linked?.kind !== 'message' && linked?.kind !== 'reply' && linked?.kind !== 'correction' && linked?.kind !== 'rejection') continue;
         if (atSource('execution.mailSource', linked.sourceId) ||
             atSource<RoundEvidence>('execution.finalEvidence', linked.sourceId)?.value.kind === 'reply') continue;
@@ -519,21 +522,29 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
     }
 
     const speech = new Map<string, { fragments: RoundRef[]; reply?: RoundRef; completed?: boolean }>();
-    for (const domain of ['execution.finalEvidence', 'execution.mailSource']) {
-      for (const { value } of through<RoundEvidence>(domain)) {
-        if (!sameRole(value.round.role, role) || !scopeMatches(value, scope)) continue;
-        const source = roundSource(value);
-        const kind = roundKind(value);
-        if (kind === 'approval' || kind === 'tool') add(kind, [source]);
-        if (kind !== 'interaction' && factKind(value) !== 'driver.terminal') continue;
-        const round = speech.get(source.attemptId) ?? { fragments: [] };
-        speech.set(source.attemptId, round);
-        if (kind === 'interaction' && typeof readRound(source, kind) !== 'string') {
-          if (value.kind === 'reply') round.reply = source;
-          else round.fragments.push(source);
-        } else if (factKind(value) === 'driver.terminal') {
-          round.completed = (JSON.parse(value.body) as { state: string }).state === 'completed';
-        }
+    // Match the partial index. Legacy terminal facts have no activity or tool call ID.
+    // A tool result that looks like a terminal report must never complete a round.
+    const history = db.prepare(`SELECT value_json FROM current_rows
+      WHERE domain IN ('execution.finalEvidence','execution.mailSource')
+      AND (value_json ->> '$.activity.kind' IN ('speech','approval') OR value_json ->> '$.kind'='reply'
+        OR (value_json ->> '$.activity' IS NULL AND (value_json ->> '$.kind'='action'
+          OR (value_json ->> '$.kind'='result' AND substr(id,-6)=',null]'))))
+      AND value_json ->> '$.round.role.roleId'=? AND commit_sequence<=? ORDER BY commit_sequence, id`);
+    for (const row of history.iterate(role.roleId, sourceWatermark)) {
+      const value = JSON.parse(String(row.value_json)) as RoundEvidence;
+      if (!sameRole(value.round.role, role) || !scopeMatches(value, scope)) continue;
+      const source = roundSource(value);
+      const kind = roundKind(value);
+      if (kind === 'approval') add(kind, [source]);
+      const terminal = value.kind === 'result' && !value.activity && !isToolResult(value) && factKind(value) === 'driver.terminal';
+      if (kind !== 'interaction' && !terminal) continue;
+      const round = speech.get(source.attemptId) ?? { fragments: [] };
+      speech.set(source.attemptId, round);
+      if (kind === 'interaction' && typeof readRound(source, kind) !== 'string') {
+        if (value.kind === 'reply') round.reply = source;
+        else round.fragments.push(source);
+      } else if (terminal) {
+        round.completed = (JSON.parse(value.body) as { state: string }).state === 'completed';
       }
     }
     for (const [attemptId, evidence] of speech) {
@@ -577,7 +588,7 @@ function mailboxDescriptions(input: HandoffBaseInput) {
 export function summaryCapacity(target: CarryTarget, input: HandoffBaseInput, encoder?: HandoffEncoder) {
   const { calibration, ...rest } = target;
   const effective = { ...rest, ...(!encoder && calibration && { calibration }), mailboxDescriptions: mailboxDescriptions(input) };
-  return { target: effective, room: summaryRoom(effective, input, encoder), unit: measurementUnit(effective, encoder) };
+  return { target: effective, room: Math.min(summaryReplyLimit, summaryRoom(effective, input, encoder)), unit: measurementUnit(effective, encoder) };
 }
 
 type Capacity = { target: CarryTarget; room: number };
@@ -594,7 +605,7 @@ export function summaryLimit({ target, room }: Capacity) {
 export function summaryPrompt(handoffId: string, room: number, unit: string, characters = false) {
   return ['系统交接请求（交接号 ' + handoffId + '）：这个岗位要换一个新的 Agent 接手。',
     '请直接在这次回复里写交接摘要：你在做什么、做到哪一步、接下来要做什么。新 Agent 上岗时只会看到这次回复的全文，需要更多细节时会自己查记忆。',
-    '不要处理来信，也不要调用工具改动任何东西。',
+    '只写交接要点，不附日志、推理或工具原文。不要处理来信，也不要调用工具改动任何东西。',
     characters ? '回复全文不能超过 ' + room + ' 个字符（中英文都按 1 个字符算），超出时交接失败。'
       : '回复全文不能超过 ' + room + ' 个计量单位（计量方式 ' + unit + (unit === 'utf8-bytes-v1' ? '，按 UTF-8 字节计' : '') + '），超出时交接失败。'].join('\n');
 }

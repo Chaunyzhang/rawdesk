@@ -12,7 +12,6 @@ import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runti
 import { skillVersions } from '@rawdesk/command-runtime/skill-commands';
 import { mcpServer } from '@rawdesk/extensions/mcp-servers';
 import { groupFields, organizationObject, roleAssignmentRelations } from '@rawdesk/organization/relations';
-import { BUILTIN_RAW_EMPTY_WORLD_PROMPT, BUILTIN_RAW_ROLE_ID } from '@rawdesk/organization/world';
 
 export interface RoleSelection {
   scope: ExecutionScope;
@@ -23,7 +22,6 @@ export interface RoleSelection {
 
 // Only the relationships of this seat and selection enter its frozen input.
 export function settingsFor(tx: TransactionReader, role: RoleAddress, selection: RoleSelection) {
-  const isRaw = role.roleId === BUILTIN_RAW_ROLE_ID;
   const scope = seatExecutionScope(tx, role);
   const subject = { kind: 'role' as const, id: role.roleId };
   const seat = organizationObject(tx, subject);
@@ -49,9 +47,8 @@ export function settingsFor(tx: TransactionReader, role: RoleAddress, selection:
   });
   // The chosen servers as they stand in the world's list. A change to either moves settingsVersion, like a Skill change.
   const mcpServers = (settings?.mcpServers ?? []).flatMap(name => mcpServer(tx, name) ?? []);
-  const emptyWorldHint = isRaw ? BUILTIN_RAW_EMPTY_WORLD_PROMPT : undefined;
   const prompt = [seat.values.responsibility, settings?.soul, settings?.prompt,
-    emptyWorldHint, rules, configuration?.roleDescription,
+    rules, configuration?.roleDescription,
     ...skills.map(skill => `${skill.name}（${skill.packageId}，${skill.version}）\n${skill.purpose}\n${skill.installedPath}`),
   ].filter(Boolean).join('\n\n');
   const roleSettingsVersion = roleSettings?.version ?? 0;

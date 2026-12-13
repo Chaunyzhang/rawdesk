@@ -18,12 +18,25 @@ export type PageSize = 4096 | 16384;
 export const worldPageSize: PageSize = 4096;
 export const worldSchemaVersion = 25;
 
+// Additive indexes for existing v25 worlds as well as new stores. Run on the
+// writer only, after verifying the world. No history rewrite or version change.
+const handoffIndexes = `
+-- Selective handoff reads never need to walk the tool/command payloads.
+CREATE INDEX IF NOT EXISTS handoff_corrections ON current_rows(domain,value_json ->> '$.role.roleId',commit_sequence,id)
+  WHERE domain='memory.original' AND value_json ->> '$.kind' IN ('correction','rejection');
+CREATE INDEX IF NOT EXISTS handoff_history ON current_rows(value_json ->> '$.round.role.roleId',commit_sequence,id)
+  WHERE domain IN ('execution.finalEvidence','execution.mailSource')
+  AND (value_json ->> '$.activity.kind' IN ('speech','approval') OR value_json ->> '$.kind'='reply'
+    OR (value_json ->> '$.activity' IS NULL AND (value_json ->> '$.kind'='action'
+      OR (value_json ->> '$.kind'='result' AND substr(id,-6)=',null]'))));
+`;
+
 let cachedWorldSchema: string | undefined;
 export function worldSchemaSql(): string {
   return cachedWorldSchema ??= readFileSync(
     join(dirname(findPackageJSON('./', import.meta.url)!), 'migrations', 'world.sql'),
     'utf8',
-  );
+  ) + handoffIndexes;
 }
 
 export function emptyWorldSchema(db: DatabaseSync) {
@@ -108,6 +121,8 @@ export function openWorldDatabase({ path, world, testSkipFullfsync, testSkipSync
       db.exec(`PRAGMA user_version=${worldSchemaVersion}`);
       verifyWorld(db, world);
       db.exec('COMMIT');
+    } else {
+      db.exec(handoffIndexes);
     }
     return db;
   } catch (error) {

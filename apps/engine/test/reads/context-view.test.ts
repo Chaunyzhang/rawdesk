@@ -199,3 +199,19 @@ it('arms a targeted wait before reading, verifies access on wake and releases ti
     expect(vi.getTimerCount()).toBe(0);
   } finally { vi.useRealTimers(); }
 });
+
+it('bounds an entire tool-heavy page, keeping recent speech and explicit full retrieval', async () => {
+  const items = Array.from({ length: 1445 }, (_, i) => ({ sourceId: 's' + i, commitSequence: i,
+    activity: { kind: i === 0 ? 'speech' : 'toolResult' }, body: i === 0 ? 'current plan' : 'TRACE' }));
+  const data = { rounds: [{ round, items }] };
+  const call = harness('conversation.readRounds', () => data);
+  const args = { target: other, params: {} };
+  const { value } = await call('conversation_read_rounds', args);
+  expect(value.rounds[0]).toMatchObject({ totalItems: 1445, omittedItems: 1433 });
+  expect(value.rounds[0].items).toHaveLength(12);
+  expect(value.rounds[0].items[0].excerpt).toBe('current plan');
+  expect(value.rounds[0].items.at(-1).sourceId).toBe('s1444');
+  expect(JSON.stringify(value)).not.toContain('TRACE');
+  const full = await call('tools_call', { name: 'conversation_read_rounds', arguments: args, fullResult: true });
+  expect(full.value).toEqual(data);
+});

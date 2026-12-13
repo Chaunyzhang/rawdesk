@@ -66,8 +66,22 @@ function roundView(value: RoundActivitySnapshot) {
   if (value.sourceChunk || !value.rounds?.length) return value;
   let remaining = 2048;
   const excerpts = new Map<RoundActivityItem, string>();
-  const speech = value.rounds.flatMap(r => r.items).filter(i => i.activity.kind === 'speech');
-  for (const item of speech.sort((a, b) => b.commitSequence - a.commitSequence)) {
+  // Bound the reference list too. Large tool loops used to emit thousands
+  // of IDs even after their bodies were omitted. Prefer recent speech/errors.
+  const recent: RoundActivityItem[] = [];
+  const priority = (item: RoundActivityItem) => item.activity.kind === 'speech' ? 2 : item.activity.isError ? 1 : 0;
+  for (const round of value.rounds) {
+    for (const item of round.items) {
+      const before = recent.findIndex(other => priority(item) > priority(other) ||
+        (priority(item) === priority(other) && item.commitSequence >= other.commitSequence));
+      if (before >= 0) recent.splice(before, 0, item);
+      else if (recent.length < 12) recent.push(item);
+      if (recent.length > 12) recent.pop();
+    }
+  }
+  const retained = new Set(recent);
+  for (const item of recent) {
+    if (item.activity.kind !== 'speech') break;
     if (!remaining) break;
     let excerpt = '';
     for (const char of item.body) {
@@ -81,8 +95,11 @@ function roundView(value: RoundActivitySnapshot) {
   }
   return { ...value, ...summary, original: 'params.sourceId', rounds: value.rounds.map(round => ({
     ...round,
-    latestProgress: round.latestProgress?.map(({ body, ...progress }) => ({ ...progress, bodyBytes: Buffer.byteLength(body) })),
-    items: round.items.map(item => {
+    ...(round.items.some(item => !retained.has(item)) && { totalItems: round.items.length,
+      omittedItems: round.items.reduce((n, item) => retained.has(item) ? n : n + 1, 0) }),
+    ...(round.latestProgress && round.latestProgress.length > 4 && { totalProgress: round.latestProgress.length }),
+    latestProgress: round.latestProgress?.slice(-4).map(({ body, ...progress }) => ({ ...progress, bodyBytes: Buffer.byteLength(body) })),
+    items: round.items.filter(item => retained.has(item)).map(item => {
       const { sourceId, recordId, messageId, conversationId, commitSequence, body, activity } = item;
       return { sourceId, recordId, messageId, conversationId, commitSequence,
         activity: { kind: activity.kind, toolName: activity.toolName, toolCallId: activity.toolCallId, isError: activity.isError },

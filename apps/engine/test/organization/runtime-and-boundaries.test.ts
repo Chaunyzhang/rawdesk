@@ -22,7 +22,6 @@ import {
   BUILTIN_COMMON_UPFRONT_TOOLS,
   BUILTIN_RAW_DEFAULT_PROMPT,
   BUILTIN_RAW_DEFAULT_RESPONSIBILITY,
-  BUILTIN_RAW_EMPTY_WORLD_PROMPT,
   BUILTIN_RAW_ROLE_ID,
   BUILTIN_RAW_UPFRONT_TOOLS,
   worldAddressFor,
@@ -135,13 +134,13 @@ function signedProof(
 }
 
 describe('runtime prompts, delegate helpers, capability gates, and tool schema', () => {
-  it('1. keeps empty-world hint verbatim in RAW settings after org apply without concatenating relation responsibilities, and injects node rules + rulesVersion', async () => {
+  it('1. keeps only the configured prompt in RAW settings after org apply without concatenating relation responsibilities, and injects node rules + rulesVersion', async () => {
     const { db, writer, world, mutations, readTx, currentRoster } = createWorldEnv();
     try {
       const raw: RoleAddress = { ...world, roleId: BUILTIN_RAW_ROLE_ID };
       const worldScope: ExecutionScope = { scope: 'world', worldId: world.worldId };
 
-      // Before apply: empty world roster has no orgs/presets, RAW gets BOTH default prompt and empty-world prompt
+      // Before apply: empty world roster has no orgs/presets, RAW gets its configured defaults only
       const beforeRoster = await currentRoster();
       expect(beforeRoster.structure?.orgs).toEqual([]);
       expect('installedPresets' in beforeRoster).toBe(false);
@@ -151,7 +150,7 @@ describe('runtime prompts, delegate helpers, capability gates, and tool schema',
       ].sort());
 
       const beforeRawSettings = settingsFor(readTx(), raw, { scope: worldScope });
-      expect(beforeRawSettings.prompt).toBe([BUILTIN_RAW_DEFAULT_RESPONSIBILITY, BUILTIN_RAW_DEFAULT_PROMPT, BUILTIN_RAW_EMPTY_WORLD_PROMPT].join('\n\n'));
+      expect(beforeRawSettings.prompt).toBe([BUILTIN_RAW_DEFAULT_RESPONSIBILITY, BUILTIN_RAW_DEFAULT_PROMPT].join('\n\n'));
       expect(beforeRawSettings.rulesVersion).toBeUndefined();
 
       // Apply organization atomically with explicit node responsibility, node rules, and role soul
@@ -616,7 +615,6 @@ describe('runtime prompts, delegate helpers, capability gates, and tool schema',
     const rawTexts = [
       BUILTIN_RAW_DEFAULT_RESPONSIBILITY,
       BUILTIN_RAW_DEFAULT_PROMPT,
-      BUILTIN_RAW_EMPTY_WORLD_PROMPT,
     ].join('\n');
     const rawNamedTools = [...new Set([...BUILTIN_COMMON_UPFRONT_TOOLS, ...BUILTIN_RAW_UPFRONT_TOOLS, ...extractPromptTools(rawTexts)])];
     expect(rawNamedTools.length).toBeGreaterThan(0);

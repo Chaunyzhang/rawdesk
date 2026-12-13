@@ -209,7 +209,12 @@ function Agent({ view }: { view: RolePanelView }) {
   const check = useSubmit();
   // 换了一家 Agent 要重选模型；同一家留空就是 Agent 默认模型
   const missingModel = agent.driverId !== view.agent?.driverId && !agent.model.trim() ? '请选择模型' : undefined;
-  const save = () => run?.({ kind: 'role.agent', roleId: view.roleId, ...agent, model: agent.model.trim() });
+  const [handoff, setHandoff] = useState<'carry' | 'summary'>('carry');
+  const occupied = view.started || (view.agent?.occupancyGeneration ?? 0) > 0;
+  const replacing = occupied && (!view.agent?.driverId || agent.driverId !== saved.driverId || agent.loginRef !== saved.loginRef);
+  const switching = replacing || (occupied && agent.model.trim() !== saved.model);
+  const save = () => run?.({ kind: 'role.agent', roleId: view.roleId, ...agent, model: agent.model.trim(),
+    ...(replacing || (switching && handoff === 'summary') ? { handoff } : {}) });
   // 模型表问 Agent 本身：写 Agent 的叫法、菜单右边灰字是精确型号，存精确型号；老的别名（sonnet）对得上就显示成它指向的那个。
   // 问不到时退回常用别名，再没有就手填
   const models = useAgentModels(agent.driverId);
@@ -239,6 +244,14 @@ function Agent({ view }: { view: RolePanelView }) {
         <FormRow label="Agent 登录">
           <Select label="Agent 登录" value={agent.loginRef} options={[{ value: '', label: '默认' }, ...logins.map((ref) => ({ value: ref, label: ref }))]} onChange={(loginRef) => setAgent({ ...agent, loginRef })} />
         </FormRow>
+        {switching && (
+          <FormRow label="上下文">
+            <Select label="上下文" value={handoff} options={[
+              { value: 'carry', label: replacing ? '携带上下文' : '沿用当前会话' },
+              { value: 'summary', label: '只交接摘要' },
+            ]} onChange={(value) => setHandoff(value === 'summary' ? 'summary' : 'carry')} />
+          </FormRow>
+        )}
         <FormRow label="模型" error={check.show(missingModel)}>
           {models === undefined ? (
             <Select label="模型" value="" options={[]} placeholder="正在加载…" disabled />
@@ -311,7 +324,7 @@ function Replace({ view }: { view: RolePanelView }) {
             label="上下文"
             value={mode}
             options={[
-              { value: 'carry', label: '保留' },
+              { value: 'carry', label: '携带上下文' },
               { value: 'summary', label: '只交接摘要' },
             ]}
             onChange={setMode}

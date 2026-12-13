@@ -11,7 +11,7 @@ import { waitHandlers } from '@rawdesk/command-runtime/wait-commands';
 import { skillVersionRef } from '@rawdesk/command-runtime/organization-ports';
 import type { RoleAddress } from '@rawdesk/contracts/base';
 import { companyLikeApplySteps, companyLikeIds } from '@rawdesk/organization/fixtures/company-like';
-import { BUILTIN_RAW_EMPTY_WORLD_PROMPT, BUILTIN_RAW_ROLE_ID, worldAddressFor } from '@rawdesk/organization/world';
+import { BUILTIN_RAW_ROLE_ID, worldAddressFor } from '@rawdesk/organization/world';
 import { accountBindingChange, registerAccount } from '@rawdesk/occupancy/accounts';
 import { grantRef } from '@rawdesk/privacy/grant';
 import { trustRef } from '@rawdesk/privacy/device-trust';
@@ -203,7 +203,7 @@ it('keeps RAW sessionId, promptDigest, settingsVersion, and empty-world prompt u
   e.post(raw, rawScope, 'raw-m1');
   const r1 = e.runRound(raw, 'claude-vs-raw', 1)!;
   expect(r1.wake.request.resume).toBeUndefined();
-  expect(r1.wake.systemPrompt).toContain(BUILTIN_RAW_EMPTY_WORLD_PROMPT);
+  expect(r1.wake.systemPrompt).not.toContain('模板工具');
   const digest1 = e.commit('read.d1', tx => settingsFor(tx, raw, { scope: rawScope }));
 
   expect(execute(e.writer, {
@@ -215,7 +215,7 @@ it('keeps RAW sessionId, promptDigest, settingsVersion, and empty-world prompt u
   const digest2 = e.commit('read.d2', tx => settingsFor(tx, raw, { scope: rawScope }));
   expect(digest2.promptDigest).toBe(digest1.promptDigest);
   expect(digest2.settingsVersion).toBe(digest1.settingsVersion);
-  expect(digest2.prompt).toContain(BUILTIN_RAW_EMPTY_WORLD_PROMPT);
+  expect(digest2.prompt).not.toContain('模板工具');
   expect(digest2.prompt).not.toContain('世界统筹协作衔接');
 
   e.post(raw, rawScope, 'raw-m2');

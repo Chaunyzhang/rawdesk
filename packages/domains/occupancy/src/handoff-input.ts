@@ -74,14 +74,18 @@ export function clearHandoffInput({ settings, settingsVersion, mailbox, memoryTo
 }
 
 // ASCII bytes and non-ASCII code points, each at its calibrated rate, rounded up in integers.
-export function estimateTokens(text: string, { asciiScaled, nonAsciiScaled }: ContextCalibration) {
+export function estimateTokens(text: string, calibration: ContextCalibration) {
+  return Math.ceil(scaledTokens(text, calibration) / calibrationScale);
+}
+
+function scaledTokens(text: string, { asciiScaled, nonAsciiScaled }: ContextCalibration) {
   let ascii = 0;
   let other = 0;
   for (const char of text) {
     if (char.codePointAt(0)! < 128) ascii++;
     else other++;
   }
-  return Math.floor((ascii * asciiScaled + other * nonAsciiScaled + calibrationScale - 1) / calibrationScale);
+  return ascii * asciiScaled + other * nonAsciiScaled;
 }
 
 // A target encoder counts exactly. Otherwise a calibrated estimate, and without one UTF-8 bytes.
@@ -125,6 +129,9 @@ export function summaryRoom(target: CarryTarget, input: HandoffBaseInput, encode
   return target.contextTokens - reservedFor(target, input, encoder).reserved - counter(encoder, calibrationOf(target, encoder))(summaryTitle);
 }
 
+// A large native context window is not a request for a long recap.
+export const summaryReplyLimit = 4096;
+
 type SummaryReply = { handoffId: string; target: CarryTarget; input: HandoffBaseInput; reply: string };
 
 // The whole reply, with its heading, either fits the successor or the handoff fails. It is never cut.
@@ -135,6 +142,8 @@ export function summaryHandoffInput({ handoffId, target, input, reply }: Summary
   const { configurationDigest, contextTokens, outputReserveTokens } = target;
   const body = summaryTitle + reply;
   const materialTokens = count(body);
+  if (count(reply) > summaryReplyLimit) return { ok: false as const, reason: 'inputTooLarge' as const,
+    neededTokens: count(reply), availableTokens: summaryReplyLimit };
   if (reserved + materialTokens > contextTokens) return { ok: false as const, reason: 'inputTooLarge' as const,
     neededTokens: reserved + materialTokens, availableTokens: contextTokens };
   const material = { mode: 'summary' as const, handoffId, configurationDigest, measurement: measurementOf(target, encoder),
@@ -144,9 +153,9 @@ export function summaryHandoffInput({ handoffId, target, input, reply }: Summary
   return { ok: true as const, ...material, digest: createHash('sha256').update(canonicalJson(material)).digest('hex') };
 }
 
-function carryText(blocks: readonly { kind: HandoffMaterialKind; items: readonly HandoffMaterial[] }[]) {
-  return blocks.length ? '交接材料（历史审批引用不授予权限）\n' + canonicalJson(blocks) : '';
-}
+const carryTitle = '交接材料（历史审批引用不授予权限）\n';
+const optionalUnits = 8192;
+const optionalBytes = 24 * 1024;
 
 export function carryHandoffInput({ handoffId, sourceWatermark, target, input, candidates }: Carry, encoder?: HandoffEncoder) {
   const count = counter(encoder, calibrationOf(target, encoder));
@@ -170,8 +179,17 @@ export function carryHandoffInput({ handoffId, sourceWatermark, target, input, c
   const blocks: { kind: HandoffMaterialKind; items: readonly HandoffMaterial[] }[] = [];
   const seen = new Set<string>();
   const corrections = new Set<string>();
-  let body = '';
+  // Serialize each selected block once. Byte counts and unrounded calibrated
+  // costs are additive. A real tokenizer still sees the exact joined text.
+  const calibration = calibrationOf(target, encoder);
+  const scale = calibration ? calibrationScale : 1;
+  const cost = (text: string) => calibration ? scaledTokens(text, calibration) : Buffer.byteLength(text);
+  const prefix = carryTitle + '[';
+  const parts: string[] = [];
+  let total = cost(prefix + ']');
   let materialTokens = 0;
+  let mandatoryTokens = 0;
+  let historyBytes = 0;
   for (const { candidate, key } of ordered) {
     const { kind, sources } = candidate;
     const correctionTopic = kind === 'correction' ? candidate.correctionTopic ?? key : undefined;
@@ -179,6 +197,10 @@ export function carryHandoffInput({ handoffId, sourceWatermark, target, input, c
       if (kind === 'constraint' || kind === 'correction') return { ok: false as const, code: 'INVALID_ARGUMENT' as const,
         reason: candidate.reason, sources };
       omit(candidate, candidate.reason);
+      continue;
+    }
+    if (kind === 'tool') {
+      omit(candidate, 'notTransferable');
       continue;
     }
     if (seen.has(key)) {
@@ -190,10 +212,17 @@ export function carryHandoffInput({ handoffId, sourceWatermark, target, input, c
       continue;
     }
     const block = { kind, items: candidate.items };
-    const next = carryText([...blocks, block]);
-    const nextTokens = count(next);
-    if (nextTokens > remaining) {
-      if (kind === 'correction' || kind === 'constraint') {
+    const required = kind === 'correction' || kind === 'constraint';
+    const part = (parts.length ? ',' : '') + canonicalJson(block);
+    const bytes = Buffer.byteLength(part);
+    if (!required && historyBytes + bytes > optionalBytes) {
+      omit(candidate, 'capacity');
+      continue;
+    }
+    const next = total + cost(part);
+    const nextTokens = encoder ? count(prefix + parts.join('') + part + ']') : Math.ceil(next / scale);
+    if (nextTokens > remaining || (!required && nextTokens - mandatoryTokens > optionalUnits)) {
+      if (required) {
         return { ok: false as const, code: 'HANDOFF_INPUT_TOO_LARGE' as const, neededTokens: reserved + nextTokens,
           availableTokens: contextTokens, sources };
       }
@@ -203,9 +232,13 @@ export function carryHandoffInput({ handoffId, sourceWatermark, target, input, c
     blocks.push(block);
     seen.add(key);
     if (correctionTopic !== undefined) corrections.add(correctionTopic);
-    body = next;
+    parts.push(part);
+    total = next;
     materialTokens = nextTokens;
+    if (required) mandatoryTokens = nextTokens;
+    else historyBytes += bytes;
   }
+  const body = parts.length ? prefix + parts.join('') + ']' : '';
   const material = { mode: 'carry' as const, handoffId, sourceWatermark, configurationDigest, measurement,
     budget: { contextTokens, ...(openingTokens !== undefined && { openingTokens }), settingsTokens, toolsTokens, outputReserveTokens,
       estimateMarginTokens, materialTokens },

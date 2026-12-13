@@ -68,6 +68,9 @@ async function mountRealDesk(initial: { capacity?: () => Promise<string[]>; time
     value: { messages: initial.system ?? [], position: position('sys') },
   };
   const assignments = new Map<string, AssignmentView>();
+  // Both readers report the same persisted world watermark. Mutating an
+  // occupation advances it, even if no new chat message was sent.
+  let watermark = 1;
   const occupancies = new Map<string, ReturnType<typeof occupancy>>();
   let assignmentGate: Promise<void> | undefined;
   let onUpdate: ((u: MailUpdate) => void) | undefined;
@@ -97,11 +100,11 @@ async function mountRealDesk(initial: { capacity?: () => Promise<string[]>; time
     },
     rawdeskWork: {
       query: async (req: { method: string; target?: RoleAddress; params: Record<string, unknown> }) => {
-        if (req.method === 'organization.listWorkers') return { ok: true, value: { workers: [], position: position('w') } };
+        if (req.method === 'organization.listWorkers') return { ok: true, value: { workers: [], position: { ...position('w'), watermark } } };
         if (req.method === 'occupancy.status') {
           const rid = req.target?.roleId ?? 'raw';
           const custom = occupancies.get(rid);
-          return { ok: true, value: custom ?? { role: req.target ?? rawRole, commitSequence: 1, occupancyGeneration: 1, paused: false } };
+          return { ok: true, value: { ...(custom ?? { role: req.target ?? rawRole, occupancyGeneration: 1, paused: false }), commitSequence: watermark } };
         }
         if (req.method === 'assignments.read') {
           counts.assignmentRead++;
@@ -211,6 +214,7 @@ async function mountRealDesk(initial: { capacity?: () => Promise<string[]>; time
       assignments.set(id, view);
     },
     setOccupancy: (roleId, status) => {
+      watermark++;
       occupancies.set(roleId, status);
     },
     holdAssignmentRead: () => {

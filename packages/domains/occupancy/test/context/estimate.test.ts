@@ -130,10 +130,13 @@ describe('a 200k target with the measured tool list', () => {
     expect(summaryRoom(calibrated, input)).toBeGreaterThanOrEqual(60000);
   });
 
-  it('carries 50KB of material only with the calibration', () => {
+  it('keeps a required 50KB constraint with calibration and omits optional history of the same size', () => {
     const material = [block('x'.repeat(50 * 1024))];
     expect(carry(target, input.settings, material)).toMatchObject({ ok: false, code: 'HANDOFF_INPUT_TOO_LARGE' });
-    const fitted = carry(calibrated, input.settings, material);
+    expect(carry(calibrated, input.settings, material)).toMatchObject({
+      ok: true, blocks: [], omissions: [{ reason: 'capacity' }], input: { body: '' },
+    });
+    const fitted = carry(calibrated, input.settings, [block('x'.repeat(50 * 1024), 'constraint')]);
     expect(fitted).toMatchObject({ ok: true, omissions: [] });
     expect((fitted as { blocks: unknown[] }).blocks).toHaveLength(1);
   });
@@ -153,4 +156,22 @@ describe('calibration lookup', () => {
     expect(calibrationFor('agy', 'gemini-x', table)?.version).toBe('agy-gemini-v1');
     expect(calibrationFor('agy', 'claude-sonnet-x', table)).toBeUndefined();
   });
+});
+
+it('accounts for UTF-8, separators and rounding across many blocks and defends against raw tools at the boundary', () => {
+  const target = { configurationDigest: 'test', contextTokens: 200000, outputReserveTokens: 0, estimateMarginTokens: 0,
+    toolDescriptions: '', calibration };
+  const candidates: HandoffCandidate[] = Array.from({ length: 500 }, (_, sequence) => {
+    const source = { ...todo, todoId: String(sequence) };
+    return { sequence, kind: 'interaction', sources: [source], items: [{ source, body: 'progress 🌟 ' + sequence }] };
+  });
+  candidates.push({ ...block('TOOL_RAW'), kind: 'tool' });
+  const result = carry(target, '', candidates);
+  if (!result.ok) throw Error(result.code);
+  expect(result.budget.materialTokens).toEqual(oracle(result.input.body));
+  expect(result.budget.materialTokens).toBeLessThanOrEqual(8192);
+  expect(result.input.body).toContain('progress 🌟 499');
+  expect(result.input.body).not.toContain('TOOL_RAW');
+  expect(result.omissions.at(-1)).toMatchObject({ kind: 'tool', reason: 'notTransferable' });
+  expect(carry(target, '', candidates.reverse())).toEqual(result);
 });

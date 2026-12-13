@@ -36,9 +36,6 @@ export const BUILTIN_RAW_DEFAULT_PROMPT = [
   '正式回复只到老板（owner/raw），先说结论、进展和待决事项。给岗位发信用 conversation_send，群聊用 kind=post。',
 ].join('\n');
 
-export const BUILTIN_RAW_EMPTY_WORLD_PROMPT =
-  '没有组织时可按需直接建岗，也可用「＋」或模板工具建组织。';
-
 // Engine-defined upfront MCP tool lists (discovery tools are added at the MCP session layer).
 export const BUILTIN_COMMON_UPFRONT_TOOLS = [] as const;
 export const BUILTIN_RAW_UPFRONT_TOOLS = [

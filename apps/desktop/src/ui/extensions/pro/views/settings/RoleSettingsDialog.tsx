@@ -199,7 +199,12 @@ function Agent({ view }: { view: RolePanelView }) {
   const listed = models?.length ? models : undefined;
   const found = findModel(listed, agent.model);
   const aliases = [...new Set([...(modelsOf[agent.driverId] ?? []), ...(agent.model ? [agent.model] : [])])];
-  const save = () => run?.({ kind: 'role.agent', roleId: view.roleId, ...agent, model: agent.model.trim() });
+  const [handoff, setHandoff] = useState<'carry' | 'summary'>('carry');
+  const occupied = view.started || (view.agent?.occupancyGeneration ?? 0) > 0;
+  const replacing = occupied && (!view.agent?.driverId || agent.driverId !== saved.driverId || agent.loginRef !== saved.loginRef);
+  const switching = replacing || (occupied && agent.model.trim() !== saved.model);
+  const save = () => run?.({ kind: 'role.agent', roleId: view.roleId, ...agent, model: agent.model.trim(),
+    ...(replacing || (switching && handoff === 'summary') ? { handoff } : {}) });
   return (
     <Block>
       <Form
@@ -225,6 +230,14 @@ function Agent({ view }: { view: RolePanelView }) {
             <Options list={[{ value: '', label: '默认' }, ...logins.map((ref) => ({ value: ref, label: ref }))]} />
           </Select>
         </Field>
+        {switching && (
+          <Field label="上下文">
+            <Select aria-label="上下文" value={handoff} onChange={(e) => setHandoff(e.target.value === 'summary' ? 'summary' : 'carry')}>
+              <option value="carry">{replacing ? '携带上下文' : '沿用当前会话'}</option>
+              <option value="summary">只交接摘要</option>
+            </Select>
+          </Field>
+        )}
         <Field label="模型" error={check.show(missing)}>
           {models === undefined ? (
             <Select value="" disabled>
@@ -305,7 +318,7 @@ function Replace({ view }: { view: RolePanelView }) {
           <Select value={mode} onChange={(e) => setMode(e.target.value as 'carry' | 'summary')}>
             <Options
               list={[
-                { value: 'carry', label: '保留' },
+                { value: 'carry', label: '携带上下文' },
                 { value: 'summary', label: '只交接摘要' },
               ]}
             />

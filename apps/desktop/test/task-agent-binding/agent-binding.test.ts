@@ -235,7 +235,7 @@ it('changing only the permission mode keeps the model and effort; an empty mode 
 
 it('role settings choose the Agent in one selectAgent; an empty login is left to the engine', async () => {
   const { desk, sent, selections } = await mount();
-  await desk.engine({ kind: 'role.agent', roleId: 'pm', driverId: 'codex', loginRef: '', model: 'gpt-5', effort: '', permissionMode: 'auto' });
+  await desk.engine({ kind: 'role.agent', handoff: 'carry', roleId: 'pm', driverId: 'codex', loginRef: '', model: 'gpt-5', effort: '', permissionMode: 'auto' });
   const params = selections()[0]?.params;
   expect(params).toEqual({
     agent: { driverId: 'codex', execution: { deviceId: 'dev-1', instanceId: 'inst-1' } },
@@ -370,4 +370,14 @@ it('reports missing handoff capacity separately from desktop protocol errors', (
     expect(message).toContain('上下文容量');
     expect(message).not.toContain('版本不匹配');
   }
+});
+
+it('honors summary on manual replacement and leaves a native model change in the existing session', async () => {
+  const { desk, selections } = await mount();
+  await desk.engine({ kind: 'role.agent', roleId: 'pm', driverId: 'codex', model: 'new', handoff: 'summary' });
+  await desk.engine({ kind: 'role.connect', roleId: 'pm', driverId: 'codex', model: 'new', handoff: 'summary' });
+  await desk.engine({ kind: 'role.agent', roleId: 'raw', driverId: 'claude', loginRef: 'login-raw', model: 'new' });
+  expect(selections()[0]?.params).toMatchObject({ carryContext: false, occupancyGeneration: 2 });
+  expect(selections()[1]?.params).toMatchObject({ carryContext: false, occupancyGeneration: 2 });
+  expect(selections()[2]?.params).not.toHaveProperty('carryContext');
 });

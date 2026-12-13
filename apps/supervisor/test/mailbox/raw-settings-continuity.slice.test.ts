@@ -1,6 +1,6 @@
 import { type RoleAddress } from '@rawdesk/contracts/base';
 import { companyLikeApplySteps } from '../../../../packages/domains/organization/test/fixtures/company-like.js';
-import { BUILTIN_RAW_EMPTY_WORLD_PROMPT, BUILTIN_RAW_ROLE_ID } from '../../../../packages/domains/organization/src/world.js';
+import { BUILTIN_RAW_ROLE_ID } from '../../../../packages/domains/organization/src/world.js';
 import { argValue, isAlive, withRealStack } from '../support/settings-resume-harness.js';
 import { expect, it } from 'vitest';
 
@@ -42,7 +42,7 @@ macTest('keeps RAW session, promptDigest, empty-world prompt, CLI flags, token r
     expect(argValue(launch1.argv, '--session-id')).toBe(vr1.vendorSessionId);
     expect(argValue(launch1.argv, '--system-prompt-snapshot')).toBe('off');
     const init1 = f.frames('claude').find(m => m.kind === 'initialize' && m.pid === launch1.pid)!;
-    expect(String(init1.appendSystemPrompt)).toContain(BUILTIN_RAW_EMPTY_WORLD_PROMPT);
+    expect(String(init1.appendSystemPrompt)).not.toContain('模板工具');
 
     // Apply org with a relation pointing to RAW -> Round 2 stays on warm PID 1 with identical promptDigest.
     expect(await f.cmd('organization.apply', f.world, {
@@ -102,7 +102,7 @@ macTest('keeps RAW session, promptDigest, empty-world prompt, CLI flags, token r
     expect(argValue(launch2.argv, '--system-prompt-snapshot')).toBe('off');
     const init2 = f.frames('claude').find(m => m.kind === 'initialize' && m.pid === launch2.pid)!;
     const append3 = String(init2.appendSystemPrompt ?? '');
-    expect(append3).toContain(BUILTIN_RAW_EMPTY_WORLD_PROMPT);
+    expect(append3).not.toContain('模板工具');
     expect(append3).not.toContain('世界统筹协作衔接');
     expect(append3).not.toContain('SecondOrgRawRelationShouldNotAppear');
 

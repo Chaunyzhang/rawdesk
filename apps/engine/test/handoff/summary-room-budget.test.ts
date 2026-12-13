@@ -148,7 +148,7 @@ it('asks for characters when calibrated and keeps the byte and encoder wording',
   const counted = proof({ capacity: calibrated });
   await counted.replace('counted');
   const saved = counted.summary()!;
-  expect(saved.capacity).toMatchObject({ unit: 'cal-v1', target: { calibration } });
+  expect(saved.capacity).toMatchObject({ room: 4096, unit: 'cal-v1', target: { calibration } });
   const limit = Math.floor(saved.capacity!.room * 10000 / 15000);
   expect(saved.prompt!.split('\n').at(-1)).toBe('回复全文不能超过 ' + limit + ' 个字符（中英文都按 1 个字符算），超出时交接失败。');
 
@@ -167,11 +167,11 @@ it('asks for characters when calibrated and keeps the byte and encoder wording',
 
 it('fails before acceptance when the room is positive but holds no whole character', async () => {
   // The same seat and target with a large window: the room it leaves fixes the window for a room of 1 and of 2.
-  const probe = proof({ capacity: { ...calibrated, contextTokens: 100000 } });
+  const probe = proof({ capacity: { ...calibrated, contextTokens: 4000 } });
   await probe.replace('probe');
   const spare = probe.summary()!.capacity!.room - 1;
   for (const [room, limit] of [[1, 0], [2, 1]] as const) {
-    const p = proof({ capacity: { ...calibrated, contextTokens: 100000 - spare + room - 1 } });
+    const p = proof({ capacity: { ...calibrated, contextTokens: 4000 - spare + room - 1 } });
     if (limit) {
       await p.replace('tight');
       expect(p.summary()!.capacity!.room).toBe(room);
