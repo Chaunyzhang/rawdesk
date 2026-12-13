@@ -254,6 +254,11 @@ export type RegisteredCredential = {
     registeredAtMs: number;
     updatedAtMs:    number;
     valueVersion:   number;
+    /**
+     * Version of the credential's registry row: the expectedVersion of its next
+     * privacy.setCredential.
+     */
+    version: number;
 }
 
 export type ApplySettingsParams = {

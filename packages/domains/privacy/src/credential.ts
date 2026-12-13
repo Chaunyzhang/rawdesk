@@ -42,9 +42,9 @@ export function setCredential(tx: PrivacyReader, credential: Credential, grants:
 export function listCredentials(snapshot: GrantRowsSnapshot, world: WorldAddress): CredentialSnapshot {
   const grants = listGrants(snapshot, world, {}, 1).grants.filter(item => item.grant.granted && isCredentialKind(item.grant.resourceKind));
   const credentials = snapshot.rows.filter(({ ref, row }) => ref.domain === 'privacy.credential' && row.value.valueVersion !== 0)
-    .map(({ row }) => row.value as Saved)
+    .map(({ row }) => ({ ...(row.value as Saved), version: row.version }))
     .sort((a, b) => a.credentialRef < b.credentialRef ? -1 : a.credentialRef > b.credentialRef ? 1 : 0)
-    .map(({ credentialRef, valueVersion, registeredAtMs, updatedAtMs }) => ({ credentialRef, valueVersion, registeredAtMs, updatedAtMs,
+    .map(({ credentialRef, valueVersion, registeredAtMs, updatedAtMs, version }) => ({ credentialRef, version, valueVersion, registeredAtMs, updatedAtMs,
       grants: grants.filter(item => item.grant.credentialRef === credentialRef) }));
   return { credentials };
 }

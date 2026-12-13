@@ -378,6 +378,10 @@ pub struct RegisteredCredential {
     pub updated_at_ms: i64,
 
     pub value_version: i64,
+
+    /// Version of the credential's registry row: the expectedVersion of its next
+    /// privacy.setCredential.
+    pub version: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -283,13 +283,15 @@ it('registers, replaces and removes a credential by name only, and turns its gra
     .toMatchObject({ error: { code: 'ACCESS_DENIED', location: 'params.changes[0].proof' } });
   expect(save('register', edit(0, 1, 0), turn(true, 0))).toMatchObject({ status: 'applied', result: { versions: [1, 1] } });
   expect(rows('privacy.credential')).toEqual([{ credentialRef: '报价', valueVersion: 1, registeredAtMs: 5, updatedAtMs: 5 }]);
-  expect(await credentials()).toEqual([{ credentialRef: '报价', valueVersion: 1, registeredAtMs: 5, updatedAtMs: 5,
+  expect(await credentials()).toEqual([{ credentialRef: '报价', version: 1, valueVersion: 1, registeredAtMs: 5, updatedAtMs: 5,
     grants: [{ grant, version: 1 }] }]);
   expect(save('skip', edit(1, 3, 1))).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.changes[0].credential.valueVersion' } });
   expect(save('stale', edit(0, 2, 1))).toMatchObject({ error: { location: 'params.changes[0].before' } });
   at = 9;
   expect(save('replace', edit(1, 2, 1))).toMatchObject({ result: { versions: [2] } });
   expect(rows('privacy.credential')).toEqual([{ credentialRef: '报价', valueVersion: 2, registeredAtMs: 5, updatedAtMs: 9 }]);
+  // The listed version is the row version the next save expects.
+  expect((await credentials())[0]).toMatchObject({ version: 2, valueVersion: 2 });
   expect(save('remove', edit(2, 0, 2))).toMatchObject({ result: { versions: [3] } });
   expect(rows('privacy.grant')).toMatchObject([{ credentialRef: '报价', granted: false }]);
   expect(await credentials()).toEqual([]);
