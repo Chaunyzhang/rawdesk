@@ -500,7 +500,9 @@ export type Phase = "waiting" | "opening" | "writing" | "ready" | "applied" | "f
 export type SummaryHandoffFailure = "sessionNotEstablished" | "sessionUnavailable" | "accountOffline" | "waitTimeout" | "writingTimeout" | "interrupted" | "emptyReply" | "capacityUnknown" | "inputTooLarge" | "roundFailed";
 
 export type WorkerListParams = {
-    cursor?: string;
+    activeOnly?:     boolean;
+    cursor?:         string;
+    includeRoleIds?: string[];
 }
 
 export type WorkerList = {
@@ -640,9 +642,17 @@ export type DispatchStatus = {
 export type RoleControlParams = {
 }
 
+export type AssignmentListParams = {
+    /**
+     * Local owner only. Return just the latest matching id and an empty assignments array.
+     */
+    latestOnly?: boolean;
+}
+
 export type AssignmentList = {
-    assignments: Assignment[];
-    position:    SnapshotPosition;
+    assignments:         Assignment[];
+    latestAssignmentId?: string;
+    position:            SnapshotPosition;
 }
 
 /**
@@ -676,6 +686,8 @@ export type AssignmentRevisions = {
 export type AssignmentRevision = {
     acceptedDeliveryId?: string;
     assignmentId:        string;
+    progressVersion?:    number;
+    queueVersion?:       number;
     stateVersion:        number;
     version:             number;
 }
@@ -691,6 +703,8 @@ export type AssignmentView = {
     lastDelivery?:       LastDelivery;
     lastRework?:         LastRework;
     parentAssignmentId?: string;
+    progressVersion?:    number;
+    queueVersion?:       number;
     reason?:             string;
     reasonCode?:         RoleNotReadyReason;
     recordId?:           string;

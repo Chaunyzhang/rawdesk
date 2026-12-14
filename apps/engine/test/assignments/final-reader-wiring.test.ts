@@ -294,7 +294,11 @@ describe('finalReader worker wiring, freshConfig separation, and remote roles', 
     const revisions = await reader.request({ kind: 'assignmentRevisions', request: { ...base, method: 'assignments.revisions',
       params: { assignmentIds: [a.assignment.assignmentId, 'missing', b.assignment.assignmentId] } } });
     expect(revisions).toEqual({ revisions: [a, b].map(view => ({ assignmentId: view.assignment.assignmentId,
-      version: view.version, stateVersion: view.state?.version ?? 0 })) });
+      version: view.version, stateVersion: view.state?.version ?? 0,
+      queueVersion: expect.any(Number), progressVersion: expect.any(Number) })) });
+    const latest = await reader.request({ kind: 'assignments', request: { ...base, method: 'assignments.list',
+      target: editor, params: { latestOnly: true } } });
+    expect(latest).toMatchObject({ assignments: [], latestAssignmentId: b.assignment.assignmentId });
     const request = { ...base, method: 'occupancy.statuses' as const, params: { roleIds: [ceo.roleId, editor.roleId] as [string, string] } };
     const { statuses } = await reader.request({ kind: 'statuses', request }) as OccupancyStatuses;
     expect(statuses.map(s => s.role)).toEqual([ceo, editor]);

@@ -128,6 +128,20 @@ export const operations = {
     ],
     "mcp": "activity_subscribe"
   },
+  "runtime.subscribe": {
+    "description": "Observe committed changes to one authorized local world. The first frame and gaps require a fresh snapshot.",
+    "kind": "subscription",
+    "owner": "engine",
+    "callers": [
+      "owner"
+    ],
+    "target": "#/definitions/WorldAddress",
+    "params": "#/definitions/SubscribeWorldParams",
+    "result": "#/definitions/WorldChange",
+    "error": "#/definitions/CommandError",
+    "cli": null,
+    "mcp": null
+  },
   "runtime.status": {
     "description": "Read the running build and the committed sequence for each world on the instance.",
     "kind": "query",
@@ -156,7 +170,7 @@ export interface OperationTypes {
   };
   "organization.read": {
     target: import("./types.js").InstanceAddress;
-    params: Record<string, never>;
+    params: import("./types.js").ReadOrganizationParams;
     result: import("./types.js").OrganizationSnapshot;
   };
   "conversation.send": {
@@ -184,9 +198,14 @@ export interface OperationTypes {
     params: import("./types.js").SubscribeActivityParams;
     result: import("./types.js").ActivityUpdate;
   };
+  "runtime.subscribe": {
+    target: import("./types.js").WorldAddress;
+    params: Record<string, never>;
+    result: import("./types.js").WorldChange;
+  };
   "runtime.status": {
     target: import("./types.js").InstanceAddress;
-    params: Record<string, never>;
+    params: import("./types.js").RuntimeStatusParams;
     result: import("./types.js").RuntimeStatus;
   };
 }

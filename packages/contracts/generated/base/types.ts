@@ -146,6 +146,7 @@ export type WorkspaceRef = {
 }
 
 export type ReadOrganizationParams = {
+    worldId?: string;
 }
 
 export type OrganizationSnapshot = {
@@ -477,6 +478,11 @@ export type ReadConversationParams = {
 export type SubscribeConversationParams = {
     after:           ExclusivePosition;
     conversationId?: string;
+    /**
+     * With includeRoundActivity, accept speechAppend after an identified full draft. Reconnect
+     * for a new full draft on any base mismatch. Omit for full snapshots only.
+     */
+    draftDeltas?: boolean;
     /**
      * Follow changes to the role's rounds as well as mail. A draft is a replaceable snapshot
      * independent of the commit watermark.
@@ -858,9 +864,11 @@ export type RoundChange = {
 export type State = "starting" | "inRound" | "waitingOwner" | "waitingCondition" | "idle" | "released" | "paused" | "terminated" | "needsReconciliation";
 
 export type SpeechDraft = {
-    roundId:  string;
-    sequence: number;
-    text:     string;
+    attemptId?: string;
+    roundId:    string;
+    segmentId?: string;
+    sequence:   number;
+    text:       string;
 }
 
 export type ConversationUpdate = {
@@ -873,9 +881,26 @@ export type ConversationUpdate = {
     entries:       ConversationEntry[];
     from:          ExclusivePosition;
     roundChanges?: RoundChange[];
+    speechAppend?: SpeechAppend;
     speechDraft?:  SpeechDraft;
     through:       ExclusivePosition;
     timing?:       Timing;
+}
+
+export type SpeechAppend = {
+    attemptId:    string;
+    baseSequence: number;
+    /**
+     * Length in UTF-16 code units of the previously delivered draft.
+     */
+    offsetUtf16: number;
+    roundId:     string;
+    segmentId:   string;
+    sequence:    number;
+    /**
+     * Only text appended after baseSequence for this round, attempt and segment.
+     */
+    text: string;
 }
 
 export type Timing = {
@@ -971,7 +996,20 @@ export type ActivityUpdate = {
     through:  ExclusivePosition;
 }
 
+export type SubscribeWorldParams = {
+}
+
+export type WorldChange = {
+    afterSequence:  number;
+    areas:          string[];
+    commitSequence: number;
+    engineLaunchId: string;
+    roleIds?:       string[];
+    worldId:        string;
+}
+
 export type RuntimeStatusParams = {
+    worldId?: string;
 }
 
 export type RuntimeStatus = {

@@ -4,7 +4,7 @@ import type { ExecutionScope, RegisteredWorkspaceRoot, OrganizationRelation, Org
 import type { MessageDelivery } from '@rawdesk/contracts/intervention';
 import type { Timeline } from './timeline.js';
 import type { GrantSnapshot, InboxSnapshot, SystemMessage } from '@rawdesk/contracts/owner';
-import type { UsageRound } from '@rawdesk/contracts/accounting';
+import type { UsageDay, UsageRound } from '@rawdesk/contracts/accounting';
 import type { BudgetSnapshot, OccupancyStatus } from '@rawdesk/contracts/round';
 import type { NotificationStatus, WakeStatus } from '@rawdesk/contracts/collaboration';
 import type { LiveResource } from '@rawdesk/contracts/driver';
@@ -23,6 +23,8 @@ export interface ChatWorld {
   /** 历史页向前插入后，entryOrder 的索引仍只指向末尾的最新一页。 */
   latestPageSize?: number;
   latestCursor?: string;
+  /** 从最近到最早，每页只保留校验信息和边界，正文只存在 timeline.entries。 */
+  olderPages?: { cursor: string; count: number; tag?: string; next?: string }[];
   deliveryStates?: Map<string, Pick<MessageDelivery, 'state' | 'reasonCode' | 'reason' | 'retryAtMs'>>;
   paging?: boolean;
   paged?: boolean;
@@ -267,8 +269,8 @@ export interface ManageData {
   /** budget.read：世界一份，节点各一份 */
   budget?: BudgetSnapshot;
   businessBudgets: Map<string, BudgetSnapshot>;
-  /** budget.usageHistory：统计页开着时读，近一年（“全部”不设起点）每一轮的用量；fromMs 是这次读的起点 */
-  usage?: { rounds: UsageRound[]; fromMs?: number };
+  /** 统计页的近期逐轮明细与更早的活动墙汇总。“全部”保留完整逐轮明细。 */
+  usage?: { rounds: UsageRound[]; days?: UsageDay[]; fromMs?: number; detailFromMs?: number };
   /** 这次登记过的账号（接口查不到已登记的账号，Chaunyzhang/rawdesk#7） */
   accounts: { accountRef: string; driverId: string; configRef: string; authMode: string }[];
   /** agents.accountSettings：额度用完自动换账号的开关和各家账号（agy 是存下来的多个登录）；设置开着 Agent 登录时读 */

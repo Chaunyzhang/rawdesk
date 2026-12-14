@@ -1,8 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { RoleAddress } from '@rawdesk/contracts/base';
-import type { Draft } from '../../src/preload/mail.js';
-import { message, occupancy, position, worlds } from '../../src/ui/features/desk/fixtures.js';
+import type { Draft, MailApi, MailUpdate } from '../../src/preload/mail.js';
+import { message, occupancy, position, roundRef, sampleTimeline, worlds } from '../../src/ui/features/desk/fixtures.js';
 import { RealDesk } from '../../src/ui/features/desk/real.js';
 import type { Timeline } from '../../src/ui/features/desk/timeline.js';
 import { chatView, sidebarView } from '../../src/ui/features/desk/view.js';
@@ -286,6 +286,92 @@ it('allows a push to update the head during manual pagination and prepends only 
   older.resolve(ok(page('older')));
   await paging;
   expect(world().chat.timeline.entries).toMatchObject([{ value: { body: 'older' } }, { value: { body: 'new' } }]);
+});
+
+it('checks each retained page against its own cursor and never takes a delta index from its neighbor', async () => {
+  const { desk, timeline, world, read } = setup();
+  const head = { ...page('head', 'a'), historyTag: 'head1' };
+  const older = { ...page('old', 'b'), historyTag: 'tail1' };
+  timeline.mockResolvedValueOnce(ok(head)).mockResolvedValueOnce(ok(older))
+    .mockResolvedValueOnce(ok({ ...page('updated', 'a'), historyTag: 'head2' }))
+    .mockResolvedValueOnce(ok({ ...older, entries: [row('extra')], entryOrder: [0, -1], historyTag: 'tail2' }));
+  await read();
+  await desk.earlier('ceo');
+  await read();
+  expect(timeline.mock.calls[3]?.[1]).toEqual({ cursor: 'a', ifTag: 'tail1' });
+  const bodies = () => world().chat.timeline.entries.map(e => e.kind === 'message' && e.value.body);
+  expect(bodies()).toEqual(['old', 'extra', 'updated']);
+  timeline.mockResolvedValueOnce(ok({ ...head, historyTag: 'head3' }))
+    .mockResolvedValueOnce(ok({ ...older, entries: [], entryOrder: [2], historyTag: 'tail3' }))
+    .mockResolvedValueOnce(ok(head)).mockResolvedValueOnce(ok(older));
+  await read();
+  expect(timeline.mock.calls.slice(-2).map(args => args[1])).toEqual([{}, { cursor: 'a' }]);
+  expect(bodies()).toEqual(['old', 'head']);
+});
+
+it('resubscribes from a full draft on a missed append, ignores retired frames and protects clears from slow reads', async () => {
+  const { desk, timeline, read, world } = setup();
+  const stop = vi.fn();
+  const follow = vi.fn<MailApi['follow']>(() => stop);
+  Object.assign(window.rawdeskMail, { follow });
+  const ref = roundRef('ceo', 1);
+  const history = sampleTimeline([{ round: ref, state: 'inRound', items: [], unavailable: [] }]);
+  timeline.mockResolvedValue(ok(history));
+  await read();
+  const ids = { roundId: ref.roundId, attemptId: ref.attemptId, segmentId: 's' };
+  const full = { ...ids, sequence: 1, text: '我😀' };
+  const next = { ...ids, baseSequence: 1, sequence: 2, offsetUtf16: 3, text: '说' };
+  const push = (index: number, u: Partial<MailUpdate>) => follow.mock.calls[index]![3]({ commitSequence: 1, messages: [], deliveries: [], ...u });
+  expect(follow.mock.calls[0]?.[5]).toBe(true);
+  push(0, { speechDraft: full });
+  push(0, { speechAppend: { ...next, offsetUtf16: 2 } });
+  expect(stop).toHaveBeenCalledTimes(1);
+  expect(follow).toHaveBeenCalledTimes(2);
+  expect(world().chat.timeline.speechDraft?.text).toBe(full.text);
+  push(1, { speechDraft: { ...full, text: '我😀说', sequence: 2 } });
+  push(0, { draftCleared: true });
+  expect(world().chat.timeline.speechDraft?.text).toBe('我😀说');
+  const late = Promise.withResolvers<unknown>();
+  timeline.mockReturnValueOnce(late.promise);
+  const loading = read();
+  push(1, { draftCleared: true });
+  expect(world().chat.timeline.speechDraft).toBeUndefined();
+  late.resolve(ok({ ...history, speechDraft: { ...full, sequence: 3 } }));
+  await loading;
+  expect(world().chat.timeline.speechDraft).toBeUndefined();
+  push(1, { speechAppend: next });
+  expect(follow).toHaveBeenCalledTimes(3);
+  expect(world().chat.timeline.speechDraft).toBeUndefined();
+});
+
+it('recovers a full push that precedes the first snapshot containing its round', async () => {
+  const { desk, timeline, read, world } = setup();
+  const follow = vi.fn<MailApi['follow']>(() => () => {});
+  Object.assign(window.rawdeskMail, { follow });
+  const ref = roundRef('ceo', 1);
+  const late = Promise.withResolvers<unknown>();
+  timeline.mockReturnValueOnce(late.promise);
+  const loading = read();
+  desk['watch']();
+  follow.mock.calls[0]![3]({ commitSequence: 1, messages: [], deliveries: [], speechDraft: {
+    roundId: ref.roundId, attemptId: ref.attemptId, segmentId: 's', text: '首帧', sequence: 1,
+  } });
+  late.resolve(ok(sampleTimeline([{ round: ref, state: 'inRound', items: [], unavailable: [] }])));
+  await loading;
+  expect(world().chat.timeline.speechDraft?.text).toBe('首帧');
+});
+
+it('falls back once on negotiation failure and never retries an access denial as a legacy stream', async () => {
+  const { timeline, read } = setup();
+  const follow = vi.fn<MailApi['follow']>(() => () => {});
+  Object.assign(window.rawdeskMail, { follow });
+  timeline.mockResolvedValue(ok(page('ready')));
+  await read();
+  const error = { code: 'INVALID_ARGUMENT', retry: 'none', location: 'test', correlationId: 'c' } as const;
+  follow.mock.calls[0]![4](error);
+  expect(follow.mock.calls.map(call => call[5])).toEqual([true, false]);
+  follow.mock.calls[1]![4]({ ...error, code: 'ACCESS_DENIED' });
+  expect(follow).toHaveBeenCalledTimes(2);
 });
 
 it('ignores a retired subscription after switching away and back to the same role', async () => {

@@ -13,6 +13,8 @@ export interface SinkOptions {
   component: Component;
   now?: () => number;
   maxQueued?: number;
+  // Only shared raw metrics opt in. High priority lines always trigger an immediate drain.
+  lowBatchMs?: number;
   maxShardBytes?: number;
   budget?: Retention;
   // Tests replace the asynchronous append to prove a failed or slow disk never
@@ -35,12 +37,15 @@ export class DiagnosticSink {
   readonly now: () => number;
   private readonly root: string;
   private readonly maxQueued: number;
+  private readonly lowBatchMs: number;
+  private batchTimer: NodeJS.Timeout | undefined;
   private readonly maxShardBytes: number;
   private readonly append: (file: string, data: string) => Promise<void>;
   private readonly budget: Retention;
   private queue: Line[] = [];
   private dropped = { high: 0, low: 0, failed: 0 };
   private writing: Promise<void> | undefined;
+  private scheduled: NodeJS.Immediate | undefined;
   private shards = new Map<string, { index: number; bytes: number }>();
   private made = new Set<string>();
 
@@ -50,6 +55,7 @@ export class DiagnosticSink {
     this.component = options.component;
     this.now = options.now ?? Date.now;
     this.maxQueued = options.maxQueued ?? 4096;
+    this.lowBatchMs = options.lowBatchMs ?? 0;
     this.maxShardBytes = options.maxShardBytes ?? 64 * 1024 * 1024;
     this.budget = options.budget ?? retention(options.root, { now: this.now });
     this.append = options.append ?? ((file, data) => appendFile(file, data, { mode: 0o600 }));
@@ -57,9 +63,8 @@ export class DiagnosticSink {
 
   get stats() { return { queued: this.queue.length, ...this.dropped }; }
 
-  write(record: object, priority: Priority = 'high') {
+  write(record: object, priority: Priority = 'high', at = this.now()) {
     if (priority === 'low' && this.budget.dropLow()) { this.dropped.low++; return; }
-    const at = this.now();
     const line: Line = { text: JSON.stringify({ time: new Date(at).toISOString(), ...record }) + '\n', priority, day: dayOf(at) };
     if (this.queue.length >= this.maxQueued) {
       if (priority === 'low') { this.dropped.low++; return; }
@@ -69,14 +74,20 @@ export class DiagnosticSink {
       this.dropped.low++;
     }
     this.queue.push(line);
-    this.schedule();
+    if (!this.writing && priority === 'low' && this.lowBatchMs > 0) {
+      this.batchTimer ??= setTimeout(() => this.schedule(), this.lowBatchMs).unref();
+    } else this.schedule();
   }
 
   private schedule() {
     if (this.writing) return;
+    if (this.batchTimer) { clearTimeout(this.batchTimer); this.batchTimer = undefined; }
     const done = Promise.withResolvers<void>();
     this.writing = done.promise;
-    setImmediate(() => { void this.drain().finally(() => { this.writing = undefined; done.resolve(); if (this.queue.length) this.schedule(); }); }).unref();
+    this.scheduled = setImmediate(() => {
+      this.scheduled = undefined;
+      void this.drain().finally(() => { this.writing = undefined; done.resolve(); if (this.queue.length) this.schedule(); });
+    }).unref();
   }
 
   private droppedLine(day: string) {
@@ -139,12 +150,15 @@ export class DiagnosticSink {
   async flush() {
     while (this.writing || this.queue.length) {
       if (!this.writing) this.schedule();
+      // Explicit shutdown may have closed the last port keeping the loop alive.
+      this.scheduled?.ref();
       await this.writing;
     }
   }
 
   // Last chance on process exit: whatever is still queued is written synchronously.
   flushSync() {
+    if (this.batchTimer) { clearTimeout(this.batchTimer); this.batchTimer = undefined; }
     const batch = this.queue;
     this.queue = [];
     if (!batch.length) return;

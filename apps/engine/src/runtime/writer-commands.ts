@@ -18,8 +18,11 @@ import { engineAt, localFailure } from '@rawdesk/device-transport/local';
 import { serveWorldThread, watermark, type WorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { startWalMaintenance } from '@rawdesk/sqlite-store/wal-maintenance';
 import { failure } from '../execution/broker.js';
+import { writerGauges } from './writer-metrics.js';
 import { startCollection } from './final-collection.js';
 import type { FinalReaders } from './final-reader.js';
+import { onWorldCommit } from '@rawdesk/sqlite-store/writer';
+import { committedAreas, changeChannel } from './world-changes.js';
 import { bindWorldWriter, privateMethod, runtimeKey, type Start } from './writer-config.js';
 import { setAuditRoot } from '@rawdesk/diagnostics/audit';
 
@@ -60,34 +63,20 @@ export function writerControl(identity: WriterIdentity, db: DatabaseSync, action
 export function serveWriterCommands(commands: ReadonlyMap<string, WorldCommand>,
   ownerFor: (caller: AuthenticatedCaller) => RegisteredOwnerControl | undefined,
   lifetime: { close?(): void; state: WriterState; sockets: Set<Socket>; pending: ReadonlyMap<string, Promise<unknown>>;
-    collection: { close(): Promise<void> }; committed: BroadcastChannel; db: DatabaseSync; instanceRoot?: string;
+    collection: { close(): Promise<void> }; committed: BroadcastChannel; db: DatabaseSync; instanceRoot?: string; samplePort?: MessagePort;
     walMaintenance: { close(): Promise<void>; readings?(): WalReadings | undefined } }, port?: MessagePort) {
   const settings = channel('rawdesk.writer-settings');
   // The writer thread samples its own database: WAL, free pages, allocated bytes and commit latency.
   const diagnostics = lifetime.instanceRoot ? diagnosticsFor(lifetime.instanceRoot) : undefined;
   if (lifetime.instanceRoot) setAuditRoot(lifetime.instanceRoot);
-  const pageCounts = diagnostics && (() => {
-    const read = (key: string) => Number(lifetime.db.prepare('PRAGMA ' + key).get()?.[key] ?? 0);
-    const pageSize = read('page_size');
-    return { freelistPages: read('freelist_count'), pages: read('page_count'), allocatedBytes: read('page_count') * pageSize,
-      freeBytes: read('freelist_count') * pageSize };
+  const metrics = diagnostics && startMetrics(diagnostics, {
+    process: false,
+    ...(lifetime.samplePort && { samplePort: lifetime.samplePort }),
+    gauges: {
+      wal: () => lifetime.walMaintenance.readings?.() as Record<string, number> | undefined,
+      ...writerGauges(lifetime.db, () => lifetime.state.closing),
+    },
   });
-  // Pending mail has no commit time, so its age counts from when this writer first saw it.
-  const firstSeen = new Map<string, number>();
-  const backlog = diagnostics && (() => {
-    const now = Date.now();
-    const pending = lifetime.db.prepare(`SELECT id FROM current_rows WHERE domain='wakeups.mail' AND value_json ->> '$.status'='pending'`)
-      .all().map(row => String(row.id));
-    const live = new Set(pending);
-    for (const id of firstSeen.keys()) if (!live.has(id)) firstSeen.delete(id);
-    for (const id of pending) if (!firstSeen.has(id)) firstSeen.set(id, now);
-    return { pendingMail: pending.length, oldestMailAgeMs: pending.length ? now - Math.min(...firstSeen.values()) : 0 };
-  });
-  const metrics = diagnostics && startMetrics(diagnostics, { process: false, gauges: {
-    wal: () => lifetime.walMaintenance.readings?.() as Record<string, number> | undefined,
-    db: () => lifetime.state.closing ? undefined : pageCounts!(),
-    backlog: () => lifetime.state.closing ? undefined : backlog!(),
-  } });
   if (settings.hasSubscribers) {
     const pragma = (key: string) => lifetime.db.prepare('PRAGMA ' + key).get()?.[key];
     settings.publish({ journalMode: pragma('journal_mode'), synchronous: pragma('synchronous'), fullfsync: pragma('fullfsync') });
@@ -141,9 +130,17 @@ export async function waitForWriters(options: Start) {
 // Runs only on the world's writer thread. All consumers observe the sequence after its transaction commits.
 export function startWorldCommits(options: Start, world: WorldAddress, binding: WorldDatabase & { initializeEmpty?: boolean },
   readers: FinalReaders) {
-  const runtime = bindWorldWriter(options, world, binding);
+  const changes = changeChannel(options.launch, world.worldId);
+  changes.unref();
+  const runtime = bindWorldWriter(options, world, binding, db => {
+    onWorldCommit(db, change => changes.postMessage(committedAreas(change)));
+  });
   const { db, identity, previous, candidate, state, bound } = runtime;
-  const collection = startCollection(readers, options, world, db, bound.transactions);
+  const session = startCollection(readers, options, world, db, bound.transactions);
+  const collection = {
+    ...session,
+    async close() { try { await session.close(); } finally { changes.close(); } },
+  };
   if (state.active && !previous) collection.register(identity);
   if (state.active) collection.start();
   const committed = new BroadcastChannel(options.launch + '/' + world.worldId);

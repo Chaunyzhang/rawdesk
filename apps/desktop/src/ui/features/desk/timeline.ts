@@ -4,7 +4,7 @@ import type {
 } from '@rawdesk/contracts/original';
 import type { InboxItem } from '@rawdesk/contracts/owner';
 import type { SeenDraft } from './draft-gate.js';
-import type { AskView, CardView, RoundSegment, RoundView, WorkView } from './view.js';
+import type { AskView, CardView, ChatView, RoundSegment, RoundView, WorkView } from './view.js';
 
 // 生成的 TimelineEntry 合并了 oneOf 的可选字段。在 IPC 边界恢复各分支的必填字段。
 export type Entry = TimelineRound | TimelineActivity | TimelineMessage | TimelineAction | TimelineCard | TimelineBlindReply;
@@ -149,15 +149,7 @@ export function timelineBlocks(timeline: Timeline, index: Map<string, RoundActiv
     if (all.state === 'starting') round.startPhase = render.waitingAttemptId === attempt ? 'queued' : 'starting';
     if (all.state === 'terminated' || all.state === 'needsReconciliation') round.end = all.state;
     foldFinalEcho(round);
-    const d: SeenDraft | undefined = timeline.speechDraft;
-    if (round.live && d?.roundId === all.round.roundId && (!d.attemptId || d.attemptId === attempt) && d.text) {
-      const part = round.segments.at(-1)!;
-      // 草稿可能晚于正式发言清除。只隐藏同文预览，后续增量仍可接着显示。
-      if (d.text.trimEnd() === part.reply.at(-1)?.text.trimEnd()) continue;
-      round.acted = true;
-      round.draft = d.text;
-      part.flow.push({ kind: 'reply', reply: { id: 'draft', text: d.text, draft: true } });
-    }
+    if (round.live) round.liveAttempt = { roundId: all.round.roundId, attemptId: attempt };
   }
   // 无内容的崩溃轮不占空行。收件箱里的审批也可能是这一轮唯一的可见条目。
   for (const [id, card] of render.cards) {
@@ -169,4 +161,22 @@ export function timelineBlocks(timeline: Timeline, index: Map<string, RoundActiv
     queued,
     messages: shown,
   };
+}
+
+/** 只复制活动轮末段，其余轮及工具结果与最近一次历史投影共享。 */
+export function withDraft(chat: ChatView, draft: SeenDraft | undefined): ChatView {
+  if (!draft?.text) return chat;
+  const i = chat.rounds.findLastIndex(({ liveAttempt }) => liveAttempt?.roundId === draft.roundId &&
+    (!draft.attemptId || liveAttempt.attemptId === draft.attemptId));
+  const round = chat.rounds[i];
+  if (!round) return chat;
+  const part = round.segments.at(-1)!;
+  // 草稿可能晚于正式发言清除。只隐藏同文预览，后续增量仍可接着显示。
+  if (part.reply.length && draft.text.trimEnd() === part.reply.at(-1)?.text.trimEnd()) return chat;
+  const segments = round.segments.slice();
+  segments[segments.length - 1] = { ...part, flow: [...part.flow,
+    { kind: 'reply', reply: { id: 'draft', text: draft.text, draft: true } }] };
+  const rounds = chat.rounds.slice();
+  rounds[i] = { ...round, segments, acted: true, draft: draft.text };
+  return { ...chat, rounds };
 }

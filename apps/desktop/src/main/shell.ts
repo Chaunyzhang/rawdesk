@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
-import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, powerMonitor, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import {
   macOSLayout, operations as baseOperations,
   type CommandEnvelope, type CommandError, type ConversationUpdate, type CreateWorldRequest, type CreatedOrganization, type ErrorCode,
@@ -165,12 +165,13 @@ export function readRequest(role: RoleAddress, view: MailView, cursor?: string):
 }
 
 export function followRequest(
-  role: RoleAddress, view: MailView, afterSequence: number,
+  role: RoleAddress, view: MailView, afterSequence: number, draftDeltas = false,
 ): CommandEnvelope<'conversation.subscribe'> {
   return {
     protocolMajor, commandId: randomUUID(), method: 'conversation.subscribe', target: role,
     // The desk resumes after whole commits: everything up to the end of commit afterSequence is shown.
-    params: { ...viewFilter(role, view), after: { commitSequence: afterSequence, atCommitEnd: true } },
+    params: { ...viewFilter(role, view), ...(view === 'owner' && draftDeltas && { draftDeltas: true }),
+      after: { commitSequence: afterSequence, atCommitEnd: true } },
   };
 }
 
@@ -448,7 +449,13 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
       instance.deviceId === world.deviceId && instance.instanceId === world.instanceId;
     if (!matches(local.instance)) return { ok: false, error: localError('INSTANCE_MISMATCH', 'none') };
     try {
-      const status = await local.query({ protocolMajor, commandId: randomUUID(), method: 'runtime.status', target: local.instance, params: {} });
+      const read = (params: { worldId?: string }) => local.query({ protocolMajor, commandId: randomUUID(),
+        method: 'runtime.status', target: local.instance, params });
+      const status = await read({ worldId }).catch(reason => {
+        const code = carriedError(reason)?.code;
+        if (code === 'INVALID_ARGUMENT' || code === 'PROTOCOL_UNSUPPORTED') return read({});
+        throw reason;
+      });
       const latest = status.worlds.find(row => row.world.worldId === worldId && matches(row.world));
       if (!matches(status.instance) || !latest) return { ok: false, error: localError('INSTANCE_MISMATCH', 'none') };
       return { ok: true, value: { engineLaunchId: status.engineLaunchId, commitSequence: latest.commitSequence } };
@@ -457,7 +464,7 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
     }
   }
 
-  async function follow(sender: WebContents, id: string, role: RoleAddress, view: MailView, afterSequence: number) {
+  async function follow(sender: WebContents, id: string, role: RoleAddress, view: MailView, afterSequence: number, draftDeltas?: boolean) {
     const end = (error?: CommandError) => {
       if (!sender.isDestroyed()) sender.send(mailChannels.end, id, error);
     };
@@ -471,7 +478,7 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
     }
     let ended: CommandError | undefined;
     try {
-      const updates = local.subscribe(followRequest(role, view, afterSequence))[Symbol.asyncIterator]();
+      const updates = local.subscribe(followRequest(role, view, afterSequence, draftDeltas === true))[Symbol.asyncIterator]();
       following.set(id, updates);
       for (let next = await updates.next(); !next.done && following.has(id); next = await updates.next()) {
         if (sender.isDestroyed()) {
@@ -487,6 +494,49 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
     end(ended);
   }
 
+  // Keep one world stream per desk window. Never forward renderer-provided addresses.
+  let deskStream: { token: string; iterator?: AsyncIterator<unknown> } | undefined;
+  function stopWorld(token?: string) {
+    if (!deskStream || (token !== undefined && deskStream.token !== token)) return;
+    const ended = deskStream;
+    deskStream = undefined;
+    if (ended.iterator) stopIterator(ended.iterator);
+  }
+
+  async function followWorld(sender: WebContents, token: string, worldId: string) {
+    const world = companies.get(worldId)?.world;
+    if (!world || typeof token !== 'string' || !token.length) throw new Error('Unknown world or subscription');
+    stopWorld();
+    const stream = { token };
+    deskStream = stream;
+    const local = await client();
+    if (deskStream !== stream) return;
+    let ended: CommandError | undefined;
+    try {
+      if ('code' in local) { ended = local; return; }
+      if (world.deviceId !== local.instance.deviceId || world.instanceId !== local.instance.instanceId) {
+        ended = localError('INSTANCE_MISMATCH', 'none');
+        return;
+      }
+      const iterator = local.subscribe({ protocolMajor, commandId: randomUUID(), method: 'runtime.subscribe',
+        target: world, params: {} })[Symbol.asyncIterator]();
+      deskStream.iterator = iterator;
+      while (deskStream === stream) {
+        const frame = await iterator.next();
+        if (frame.done || sender.isDestroyed() || deskStream !== stream) break;
+        if (frame.value.worldId !== worldId) { ended = localError('INSTANCE_MISMATCH', 'none'); break; }
+        sender.send('runtime:change', token, frame.value);
+      }
+    } catch (reason) {
+      ended = 'code' in local ? local : failure(local, reason) ?? localError('HOST_OFFLINE', 'sameCommand');
+    } finally {
+      if (deskStream === stream) {
+        stopWorld();
+        if (!sender.isDestroyed()) sender.send('runtime:closed', token, ended);
+      }
+    }
+  }
+
   function unfollow(id: string) {
     const updates = following.get(id);
     if (updates) {
@@ -499,6 +549,7 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
 
   // The page that started these subscriptions is gone.
   function unfollowAll() {
+    stopWorld();
     for (const id of [...following.keys(), ...pending]) unfollow(id);
   }
 
@@ -528,10 +579,16 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
   handle(mailChannels.chooseWorkspace, chooseWorkspace);
   handle(mailChannels.send, (_, draft: Draft) => send(draft));
   handle(mailChannels.read, (_, role: RoleAddress, view: MailView, cursor?: string) => read(role, view, cursor));
-  handle(mailChannels.follow, (event, id: string, role: RoleAddress, view: MailView, afterSequence: number) => {
-    void follow(event.sender, id, role, view, afterSequence);
+  handle(mailChannels.follow, (event, id: string, role: RoleAddress, view: MailView, afterSequence: number, draftDeltas?: boolean) => {
+    void follow(event.sender, id, role, view, afterSequence, draftDeltas);
   });
   handle(mailChannels.unfollow, (_, id: string) => unfollow(id));
+  handle('runtime:follow', (event, token: string, worldId: string) => {
+    void followWorld(event.sender, token, worldId).catch(() => {
+      if (!event.sender.isDestroyed()) event.sender.send('runtime:closed', token, localError('INVALID_ARGUMENT', 'none'));
+    });
+  });
+  handle('runtime:unfollow', (_, token: string) => stopWorld(token));
   handle('runtime:watermark', (_, worldId: string) => watermark(worldId));
   handle(organizationChannels.query, (_, request: unknown) => organizationQuery(request));
   handle(organizationChannels.command, (_, request: unknown) => organizationCommand(request));
@@ -563,6 +620,14 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     // Reloading its own page is fine; going anywhere else is not.
     const contents = window.webContents;
+    const resume = () => {
+      if (!deskStream || contents.isDestroyed()) return;
+      const { token } = deskStream;
+      stopWorld();
+      contents.send('runtime:closed', token);
+    };
+    powerMonitor.on('resume', resume);
+    window.once('closed', () => powerMonitor.removeListener('resume', resume));
     const page = (url: string) => url.split('#')[0];
     contents.on('will-navigate', event => {
       if (page(event.url) !== page(contents.getURL())) event.preventDefault();

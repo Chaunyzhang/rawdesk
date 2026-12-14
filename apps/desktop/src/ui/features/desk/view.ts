@@ -4,13 +4,13 @@ import type { MessageAttachment, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { PendingFile } from '../../shared/api/index.js';
 import type { RoundActivityItem, RoundActivityView } from '@rawdesk/contracts/original';
 import type { InboxItem, SystemMessage } from '@rawdesk/contracts/owner';
-import type { UsageRound } from '@rawdesk/contracts/accounting';
+import type { ReadUsageHistoryParams, UsageRound } from '@rawdesk/contracts/accounting';
 import type { BudgetSnapshot, OccupancyStatus } from '@rawdesk/contracts/round';
 import type { OrganizationRelation, PluginScanError, RoleSettings } from '@rawdesk/contracts/organization';
 import type { Stage } from '@rawdesk/contracts/update';
 import type { AssignmentView, RoleNotReadyReason } from '@rawdesk/contracts/work';
 import type { AgentSeat, AgentSource, OrgChartRoleNode, PermissionMode, TemplateInfo, TemplateNodeKindInfo, TemplatePluginItem, TemplateRoleKindInfo, World } from './state.js';
-import { latestItems, roundIndex, timelineBlocks } from './timeline.js';
+import { latestItems, roundIndex, timelineBlocks, withDraft } from './timeline.js';
 import { harnesses } from './agents.js';
 import { repeats, type Repeat } from './ops.js';
 import { nodeOf } from './scope.js';
@@ -946,6 +946,7 @@ export interface RoundView {
   /** 这一轮改过的文件，按第一次改的先后（见 FileChangeView）；轮结束后画在最后 */
   changes: FileChangeView[];
   live: boolean;
+  liveAttempt?: { roundId: string; attemptId: string };
   startPhase?: 'queued' | 'starting';
   /** 这轮说的话：一条 speech（回复）一项，按发生先后 */
   reply: ReplyView[];
@@ -1555,6 +1556,10 @@ const actions = { send: '发消息给', ask: '问', dispatch: '派单给', deliv
 const replies = { pending: '等回复', answered: '已回复', closed: '已关闭' };
 
 export function chatView(w: World): ChatView {
+  return withDraft(chatHistory(w), w.chat.timeline.speechDraft);
+}
+
+export function chatHistory(w: World): ChatView {
   const c = w.chat;
   const { entries, position } = c.timeline;
   const index = roundIndex(entries);
@@ -2482,9 +2487,19 @@ const dayMs = 86_400_000;
 /** 本机时区的那一天零点 */
 function midnight(at: number, plusDays = 0): number {
   const d = new Date(at);
-  d.setHours(0, 0, 0, 0);
   d.setDate(d.getDate() + plusDays);
+  d.setHours(0, 0, 0, 0);
   return d.getTime();
+}
+
+// 近 14 天要按岗位画走势，区间对比需要前一段同长的明细。
+const detailDays = (range: Exclude<StatsRange, 'all'>) => Math.max(14, rangeDays[range] * 2);
+
+export function statsUsageParams(range: StatsRange, now = Date.now()): ReadUsageHistoryParams {
+  if (range === 'all') return {};
+  const dayBoundariesMs = Array.from({ length: statsYearDays - detailDays(range) + 1 },
+    (_, i) => midnight(now, 1 - statsYearDays + i)) as [number, number, ...number[]];
+  return { fromMs: dayBoundariesMs[0], dayBoundariesMs };
 }
 
 const dayKeyOf = (at: number) => {
@@ -2530,7 +2545,11 @@ const hitRate = (input: number, cacheRead: number, cache: number) => (input + ca
  */
 export function statsView(w: World, range: StatsRange, now = Date.now()): StatsView {
   const m = w.manage;
-  const usage = m?.usage;
+  const cached = m?.usage;
+  // 切到更长的范围时，等新明细返回再显示，避免把只有汇总的日期当成零用量。
+  const incomplete = range === 'all' ? cached?.fromMs !== undefined :
+    cached?.detailFromMs !== undefined && cached.detailFromMs > midnight(now, 1 - detailDays(range));
+  const usage = incomplete ? undefined : cached;
   const today = midnight(now);
   const tomorrow = midnight(now, 1);
   const rounds = usage?.rounds ?? [];
@@ -2541,6 +2560,17 @@ export function statsView(w: World, range: StatsRange, now = Date.now()): StatsV
 
   // 按天：统计范围、近一年活动墙、排行里的近 14 天都从这里取
   const byDay = new Map<string, StatsDay>();
+  for (const item of usage?.days ?? []) {
+    const key = dayKeyOf(item.startedAtMs);
+    const d = byDay.get(key) ?? emptyDay(key);
+    d.cacheTokens += item.cacheTokens;
+    d.inputTokens += item.inputTokens;
+    d.outputTokens += item.outputTokens;
+    d.totalTokens += item.cacheTokens + item.inputTokens + item.outputTokens;
+    d.workMs += item.workMs;
+    if (item.currency === 'USD') d.cost += item.amount / 1e6;
+    byDay.set(key, d);
+  }
   for (const r of rounds) {
     const f = roundFigures(r);
     const key = dayKeyOf(r.startedAtMs);

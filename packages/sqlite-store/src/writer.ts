@@ -38,6 +38,22 @@ export interface WriterTxSample {
   commitReturnedAtMs: number;
 }
 
+/** Ephemeral, synchronous metadata. Listeners must not retain transaction rows. */
+export interface WorldCommit {
+  sequence: number;
+  method: string;
+  rows: ReadonlyMap<string, { ref: RowRef; next: VersionedRow }>;
+  deleted: readonly RowRef[];
+  hasEvents: boolean;
+}
+const observers = new WeakMap<DatabaseSync, Set<(change: WorldCommit) => void>>();
+export function onWorldCommit(db: DatabaseSync, listener: (change: WorldCommit) => void): () => void {
+  const listeners = observers.get(db) ?? new Set<(change: WorldCommit) => void>();
+  observers.set(db, listeners);
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
 export interface WriterOptions {
   now?: () => number;
   onMemoryStage?: (event: MemoryStageEvent) => void;
@@ -285,7 +301,8 @@ export function createTransactionEngine(
     caller: AuthenticatedCaller,
     commitSequence: number,
     run: (tx: WriteTransaction) => Receipt<Result>,
-  ): { result: Receipt<Result>; changed: boolean } {
+  ): { result: Receipt<Result>; changed: boolean; changes?: WorldCommit } {
+    const deleted: RowRef[] = [];
     let changed = false;
     // Letter completions take the commit's first ordinals; their transaction creates no facts.
     let completions = 0;
@@ -732,6 +749,7 @@ export function createTransactionEngine(
             }
             deleteFact().run(ref.domain, ref.id);
             const key = rowKey(ref.domain, ref.id);
+            deleted.push(ref);
             stagedRows.delete(key);
           }
           const committedAtMs = Date.now();
@@ -818,7 +836,8 @@ export function createTransactionEngine(
       onMemoryStage: options.onMemoryStage,
       firstOrdinal: completions,
     });
-    return { result, changed: true };
+    return { result, changed: true, changes: { sequence: commitSequence, method: command.method,
+      rows: stagedRows, deleted, hasEvents: !!(stagedEvents.length || stagedBlindReplies.size || completions) } };
   }
 
   return { runInActiveTransaction, advance };
@@ -854,6 +873,11 @@ export function worldTransactions(
           commitReturnedAtMs = monotonicNow(commitCalledAtMs);
           committed = true;
           commitSequence = seq;
+          // A notification failure must never turn an already durable command into a failed receipt.
+          const listeners = observers.get(db);
+          if (listeners && outcome.changes) for (const listener of listeners) {
+            try { listener(outcome.changes); } catch { /* Observers recover from a sequence gap. */ }
+          }
         } else {
           commitCalledAtMs = monotonicNow(lockAcquiredAtMs);
           db.exec('ROLLBACK');

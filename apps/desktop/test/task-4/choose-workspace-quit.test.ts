@@ -30,7 +30,7 @@ vi.mock('electron', async () => {
     loadFile = async () => undefined;
   }
   return {
-    app: fake.app, BrowserWindow,
+    app: fake.app, powerMonitor: new EventEmitter(), BrowserWindow,
     ipcMain: { handle: (channel: string, run: (event: unknown) => Promise<Outcome<DeskState>>) => fake.handlers.set(channel, run) },
     dialog: { showOpenDialog: () => new Promise<Picked>(resolve => { fake.answer = resolve; }) },
   };

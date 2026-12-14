@@ -9,6 +9,7 @@ import { roundDeliveryRef } from '@rawdesk/conversations/delivery';
 import { readGroupMailbox } from '@rawdesk/sqlite-store/group-read';
 import { mailWakeupRef } from '@rawdesk/wakeups/mail';
 import { put } from '../../src/execution/wake.js';
+import { assignmentRevisionReader, latestAssignmentReader } from '../../src/runtime/work-snapshots.js';
 import { business, ceo, world, editor, fixture, global, host, office, owner, repo } from '../support/world.js';
 
 const reviewer = { ...world, roleId: 'reviewer' };
@@ -81,6 +82,9 @@ it('lets only one of two roles holding the same version claim, then reads the wi
 it('transfers by ownership version, delivers to the original mailbox and returns rework to the current assignee', () => proof(f => {
   const assignment = f.offer(editor);
   const { assignmentId, origin } = assignment;
+  const latest = latestAssignmentReader(f.db);
+  expect(latest(editor.roleId)).toBe(assignmentId);
+  expect(latest(reviewer.roleId)).toBeUndefined();
   expect(f.read(roundDeliveryRef('offer', editor))).toMatchObject({ state: 'queued', commandId: 'offer' });
   expect(f.command('assignments.claim', 'claim', editor, { assignmentId }, 1).status).toBe('applied');
 
@@ -130,14 +134,26 @@ it('transfers by ownership version, delivers to the original mailbox and returns
   expect(f.command('assignments.withdraw', 'withdraw-reconcile', ceo, withdrawal))
     .toMatchObject({ result: { receipt: { commandId: 'withdraw' } } });
   expect(f.view(assignmentId)).toMatchObject({ state: { status: 'withdrawn', version: 4 }, claim: { claimant: { role: editor } } });
+  for (const role of [ceo, editor, reviewer]) expect(latest(role.roleId)).toBe(assignmentId);
   expect(f.command('assignments.returnForRework', 'after-withdrawal', ceo, { assignmentId, messageId: 'no-one', body: 'Fix' }).status)
     .toBe('failed');
 }));
 
 it('keeps caller-defined statuses and dispatches each configured follow-up only once', () => proof(f => {
   const { assignmentId } = f.offer(editor);
+  const revisions = assignmentRevisionReader(f.db);
+  const [initial] = revisions(['missing', assignmentId]);
+  expect(initial!.queueVersion).toBeGreaterThan(0);
   const todo = { assignmentId, todoId: 'draft', title: 'Write', status: '第七种状态：等配图', acceptance: 'Use the supplied photos' };
   expect(f.command('assignments.putTodo', 'todo', ceo, todo, 0)).toMatchObject({ result: todo });
+  const [updated] = revisions([assignmentId]);
+  expect(updated!.progressVersion).toBeGreaterThan(initial!.progressVersion!);
+  expect(updated!.queueVersion).toBe(initial!.queueVersion);
+  const ref = roundDeliveryRef('offer', editor);
+  f.write(tx => put(tx, ref, { ...f.read(ref), reasonCode: 'BUSY', reason: 'Queued' }));
+  const [queued] = revisions([assignmentId]);
+  expect(queued!.queueVersion).toBeGreaterThan(updated!.queueVersion!);
+  expect(queued!.progressVersion).toBe(updated!.progressVersion);
   const dispatch = { ...scope, conversationId: 'stories', messageId: 'illustrate', workspace: checkout,
     offeredTo: reviewer, body: 'Add illustrations' };
   const graph = { assignmentId, edges: [
@@ -354,7 +370,12 @@ it('returns a directed delivery before claim and lets only its issuer accept the
   const review = (role: RoleAddress, id: string, command: string) => f.command('assignments.putTodo', command, role,
     { assignmentId, todoId: 'accept:' + id, title: '验收', status: 'accepted', acceptance: '复算通过' }, 0, roleCaller(role));
   const draft = f.view(assignmentId).deliveries[0]!.delivery.deliveryId;
-  const revision = () => f.write(tx => assignmentRevision(tx, assignmentId));
+  const revisions = assignmentRevisionReader(f.db);
+  const revision = () => {
+    const expected = f.write(tx => assignmentRevision(tx, assignmentId));
+    expect(revisions([assignmentId])).toEqual([{ ...expected, queueVersion: expect.any(Number), progressVersion: expect.any(Number) }]);
+    return expected;
+  };
   expect(revision()).toEqual({ assignmentId, version: 2, stateVersion: 0 });
   expect(f.view(assignmentId).lastDelivery).toEqual({ deliveryId: draft, assignmentVersion: 2, stateVersion: 0, review: 'pending' });
   expect(review(editor, draft, 'self').status).toBe('failed');

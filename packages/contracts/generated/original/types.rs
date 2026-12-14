@@ -9,8 +9,8 @@ pub struct TimelineParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
 
-    /// Previously retained first-page tag. Opts into unchanged or entryOrder responses. Drafts
-    /// are always read live.
+    /// Previously retained tag for the same page cursor. Opts into unchanged or entryOrder
+    /// responses. First-page drafts are always read live.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub if_tag: Option<String>,
 }
@@ -20,9 +20,9 @@ pub struct TimelineParams {
 pub struct TimelineSnapshot {
     pub entries: Vec<TimelineEntry>,
 
-    /// Only with ifTag. Rebuild the entire first page in this order. A nonnegative index
-    /// references that exact prior page, -1 consumes the next returned entry. All other prior
-    /// entries are discarded.
+    /// Only with ifTag. Rebuild this page in this order. A nonnegative index references that
+    /// exact prior page, -1 consumes the next returned entry. All other prior entries are
+    /// discarded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub entry_order: Option<Vec<i64>>,
 
@@ -792,7 +792,13 @@ pub struct TargetAddress {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeechDraft {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<String>,
+
     pub round_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub segment_id: Option<String>,
 
     pub sequence: i64,
 

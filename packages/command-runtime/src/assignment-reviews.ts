@@ -31,9 +31,14 @@ export function assignmentRevision(tx: Pick<TransactionReader, 'readRow'>, assig
   if (!assignment) return;
   const state = work.readState(tx, assignmentId);
   const last = tx.readRow(lastDelivery(assignmentId))?.value as LastDelivery | undefined;
-  const accepted = last && currentDelivery(last, assignment.version, state) &&
-    tx.readRow(todoRef({ assignmentId, todoId: 'accept:' + last.deliveryId }))?.value.status === 'accepted';
-  return { assignmentId, version: assignment.version, stateVersion: state?.version ?? 0,
+  return projectAssignmentRevision(assignmentId, assignment.version, state, last, deliveryId =>
+    tx.readRow(todoRef({ assignmentId, todoId: 'accept:' + deliveryId }))?.value.status === 'accepted');
+}
+
+export function projectAssignmentRevision(assignmentId: string, version: number, state: AssignmentState | undefined,
+  last: LastDelivery | undefined, acceptedDelivery: (deliveryId: string) => boolean) {
+  const accepted = last && currentDelivery(last, version, state) && acceptedDelivery(last.deliveryId);
+  return { assignmentId, version, stateVersion: state?.version ?? 0,
     ...(accepted && { acceptedDeliveryId: last.deliveryId }) };
 }
 

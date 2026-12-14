@@ -3,7 +3,8 @@ import {
   assignmentView,
   businessSettingsView,
   pageNodeOf,
-  chatView,
+  useChatView,
+  type DeskState,
   setupProps,
   companySettingsView,
   deskActions,
@@ -19,6 +20,10 @@ import {
 import { useEffect } from 'react';
 import { BusinessPage, BusinessSettingsDialog, ChatPage, CompanySettingsDialog, GlobalReminders, InboxPage, Notifier, OrgPage, QuickJump, RoleSettingsDialog, SettingsDialog, SetupPage, StatsPage } from '../pages/index.js';
 import { Toast } from '../shared/ui/index.js';
+
+function LiveChat({ desk, world, ...props }: Pick<DeskState, 'desk' | 'world'> & Omit<Parameters<typeof ChatPage>[0], 'chat'>) {
+  return <ChatPage {...props} chat={useChatView(desk, world)} />;
+}
 
 /** 基础版的可用版：Electron 里接真引擎，浏览器预览里接模拟引擎；引擎、路由和动作来自 features/desk，所有界面共用 */
 export function Live() {
@@ -68,10 +73,11 @@ export function Live() {
         return <BusinessPage sidebar={sidebar} view={businessSettingsView(w, pageNodeOf(w, r.node ?? ''))} {...(modal ? { modal } : {})} />;
       default:
         return (
-          <ChatPage
+          <LiveChat
             key={r.roleId}
             sidebar={sidebar}
-            chat={chatView(w)}
+            desk={d}
+            world={w}
             focus={r.focus}
             {...(r.dock === 'assignment' ? { detail: assignmentView(w) } : r.dock === 'role' ? { role: rolePanelView(w, r.roleId), detail: assignmentView(w) } : {})}
             {...(modal ? { modal } : {})}

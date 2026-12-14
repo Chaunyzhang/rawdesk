@@ -1,6 +1,6 @@
 // 数据层（接引擎、路由、数据换算）：界面只经这里拿数据和动作，不碰引擎本身。
 // 所有界面共用这一份；界面代码、组件、样式各自一套，不放这里。
-export { theDesk, deskActions, useDesk, chooseWorkspace, setupProps, type SetupProps, type Desk, type DeskState } from './desk.js';
+export { theDesk, deskActions, useDesk, useChatView, chooseWorkspace, setupProps, type SetupProps, type Desk, type DeskState } from './desk.js';
 export { closeEffect } from './worker-impact.js';
 export { ActionsContext, useActions, useWorkerClosePreview, type Actions, type PickedFolder } from './actions.js';
 export type { Page, InboxTab, SettingsSection, Route } from './route.js';

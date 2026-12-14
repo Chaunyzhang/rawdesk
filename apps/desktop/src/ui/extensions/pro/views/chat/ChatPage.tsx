@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'motion/react';
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent } from 'react';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent } from 'react';
 import { ArrowDown, CircleSlash, FileText } from 'lucide-react';
 import { deliveries, deliveryHint, roundStatus, startingStatus, useActions, type AskFile, type AskView, type AssignmentDetailView, type ChatView, type RolePanelView, type RoundView, type SidebarView } from '../../../../features/desk/index.js';
 import { carriesFiles, openAttachment, releasePending, sizeText, takeFiles, usePicture, type PendingFile } from '../../../../shared/api/index.js';
@@ -202,7 +202,7 @@ function Reply({ md, live, tools = true }: { md: string; live: boolean; tools?: 
   );
 }
 
-function Round({ round, name, opened, status }: { round: RoundView; name: string; opened: ReadonlySet<string>; status: string | undefined }) {
+const Round = memo(function Round({ round, name, opened, status }: { round: RoundView; name: string; opened: ReadonlySet<string>; status: string | undefined }) {
   // 正在说的那段接在“最后一段有做的事或说的话的那段”后面；后面只剩等着插进去的话时，draft 排在它们前面
   const last = round.segments.length - 1;
   return (
@@ -253,7 +253,7 @@ function Round({ round, name, opened, status }: { round: RoundView; name: string
       )}
     </section>
   );
-}
+});
 
 /**
  * 和一个岗位（或临时 Worker）的对话：按轮排的消息流 + 底部的玻璃输入框。

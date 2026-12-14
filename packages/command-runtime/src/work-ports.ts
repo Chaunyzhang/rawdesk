@@ -40,7 +40,7 @@ export function sessionOperations<M extends string, E extends {
   readonly mcp: string | null;
 }>(catalog: Record<M, E>, hasHandler: (method: M) => boolean) {
   return (Object.keys(catalog) as M[]).flatMap(method => {
-    const entry = catalog[method];
+    const entry: E = catalog[method];
     return entry.callers.includes('role') && entry.cli && entry.mcp && hasHandler(method)
       ? [{ method, cli: entry.cli, mcp: entry.mcp, operation: entry }] : [];
   });

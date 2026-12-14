@@ -83,7 +83,13 @@ await workspaceFiles.close();
 async function startWorld() {
   const sockets = socketDirectory(endpoint);
   const local = supervisor.instance;
-  const localAgents = startAgentInventory(instanceRoot, versionRoot, local, supervisor.shutdown);
+  const localAgents = startAgentInventory(instanceRoot, versionRoot, local, supervisor.shutdown, undefined, undefined, {
+    changed(area) {
+      for (const child of supervisor.children.values()) {
+        if (child.connected) child.send({ kind: 'inventoryChanged', area }, () => {});
+      }
+    },
+  });
   const instanceId = local.instanceId;
   const development = instanceId === 'prod' ? undefined : openDevInstance(instanceId);
   const hosts = new Map<string, Host>();

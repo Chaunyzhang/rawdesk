@@ -1,4 +1,6 @@
-import { useSyncExternalStore } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
+import { chatHistory } from './view.js';
+import { withDraft } from './timeline.js';
 import type { Actions } from './actions.js';
 import type { World } from './state.js';
 import { entering } from './levels.js';
@@ -83,6 +85,16 @@ export function useDesk(): DeskState {
   useSyncExternalStore(d.subscribe, d.snapshot);
   const route = d.route;
   return { desk: d, route, world: d.worldFor(route.roleId), phase: d instanceof RealDesk ? d.phase.kind : 'ready' };
+}
+
+const noDraftStream = () => () => {};
+
+/** 草稿订阅只挂在当前对话里。设置、侧栏与历史投影不跟随逐字推送。 */
+export function useChatView(desk: Desk, world: World) {
+  const history = useMemo(() => chatHistory(world), [world]);
+  const snapshot = () => world.chat.timeline.speechDraft;
+  const draft = useSyncExternalStore(desk instanceof RealDesk ? desk.subscribeDraft : noDraftStream, snapshot, snapshot);
+  return withDraft(history, draft);
 }
 
 /** 选工作区（真引擎还没进公司时的那一步）；模拟引擎没有这一步 */

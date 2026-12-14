@@ -19,7 +19,7 @@ import { occupancyStatus } from '../execution/wake.js';
 import { mcpServersRef } from '../execution/role-mcp.js';
 import { publicAccountRecovery } from '../execution/account-recovery.js';
 import { roundDeliveryRef } from '@rawdesk/conversations/delivery';
-import { assignmentRevision, dependencyReview, workViews } from '@rawdesk/command-runtime/assignment-commands';
+import { dependencyReview, workViews } from '@rawdesk/command-runtime/assignment-commands';
 import { readApprovalCard } from '@rawdesk/command-runtime/managed-action';
 import type { AuthenticatedCaller, TransactionReader } from '@rawdesk/command-runtime/ports';
 import type { sessionCaller } from '@rawdesk/command-runtime/session-caller';
@@ -51,6 +51,8 @@ import {
 } from '../memory/consume-final.js';
 import { observedCapabilities } from '../execution/capabilities.js';
 import { type Start, worldFile } from './writer-config.js';
+import { assignmentRevisionReader, latestAssignmentReader, seatSnapshots } from './work-snapshots.js';
+import { usageHistoryView } from './usage-history.js';
 
 // Receipt positions are private to an immutable delivery. The public array
 // may include earlier deliveries or omit references that are no longer readable.
@@ -72,6 +74,7 @@ type FinalQuery =
   | { kind: 'peerArtifact'; asset: ScopedArtifactRef; caller: AuthenticatedCaller }
   | ({ kind: 'public' } & PublicRead)
   | { kind: 'snapshot'; query: WorldRead }
+  | { kind: 'usageHistory'; params: Parameters<typeof usageHistoryView>[2] }
   | { kind: 'pendingWatermark' }
   | { kind: 'pendingChanges' }
   | { kind: 'resolvePending'; change: PendingSourceRow }
@@ -134,9 +137,13 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string; in
   const roundUpdates = new RoundUpdates(signal => { if (notices) notices.postMessage(signal); });
   const commits = options.channel && new BroadcastChannel(options.channel + '/roundCommits');
   if (commits) commits.onmessage = event => roundUpdates.committed(event.data as RoundCommit);
+  const changes = options.channel && new BroadcastChannel(options.channel + '/desktopChanges');
+  if (changes) changes.onmessage = event => roundUpdates.observeCommit(event.data);
   verifyWorld(db, world);
   const byKey = db.prepare('SELECT * FROM current_rows WHERE domain=? AND id=?');
-  const temporarySeats = db.prepare("SELECT * FROM current_rows WHERE domain='organization.worker' ORDER BY commit_sequence,id");
+  const seats = seatSnapshots(db, world);
+  const latestAssignment = latestAssignmentReader(db);
+  const assignmentRevisions = assignmentRevisionReader(db);
   // A closed summary handoff leaves only the terminal receipt of the command that started it, on this role.
   const closedSummary = db.prepare(`SELECT receipt_json FROM command_receipts WHERE world_id=? AND receipt_json->>'$.actionId'=?
     AND request_json->>'$.method' IN ('occupancy.replace','occupancy.selectAgent')
@@ -361,6 +368,7 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string; in
     db.exec('BEGIN');
     try {
       switch (query.kind) {
+        case 'usageHistory': return usageHistoryView(db, world, query.params);
         case 'speechDraft':
           roundUpdates.receive({ ...tx, commitSequence: watermark(db), findReceipt: () => undefined }, query.input);
           return {};
@@ -493,19 +501,19 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string; in
         }
         case 'assignmentRevisions': {
           if (!isDeepStrictEqual(query.request.target, world)) throw localFailure('INSTANCE_MISMATCH', query.request.commandId);
-          return { revisions: query.request.params.assignmentIds.flatMap(id => assignmentRevision(tx, id) ?? []) };
+          return { revisions: assignmentRevisions(query.request.params.assignmentIds) };
         }
         case 'statuses': {
-          if (!isDeepStrictEqual(query.request.target, world)) throw localFailure('INSTANCE_MISMATCH', query.request.commandId);
-          // Each role joins only its current rows in the same read transaction.
-          const sequence = watermark(db);
-          return { statuses: query.request.params.roleIds.map(roleId => {
-            const role = { ...world, roleId };
-            return occupancyStatus(occupancyPage(role, sequence), role);
-          }) };
+          return seats.statuses(query.request);
         }
         case 'assignments': {
           const { target, params, commandId } = query.request;
+          if (!isDeepStrictEqual(target, { ...world, roleId: target.roleId })) throw localFailure('INSTANCE_MISMATCH', commandId);
+          const position = { target, filter: params, watermark: watermark(db), snapshotId: commandId, connectionGeneration: 1, complete: true };
+          if (params.latestOnly) {
+            const latestAssignmentId = latestAssignment(target.roleId);
+            return { assignments: [], ...(latestAssignmentId && { latestAssignmentId }), position };
+          }
           const assignments = db.prepare(`SELECT a.value_json FROM current_rows a WHERE a.domain='assignments.assignment'
             AND (a.value_json ->> '$.origin.role.roleId' = ? OR a.value_json ->> '$.offeredTo.roleId' = ?
               OR a.id IN (SELECT id FROM current_rows WHERE domain='assignments.claim' AND value_json ->> '$.claimant.role.roleId' = ?)
@@ -515,24 +523,11 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string; in
               OR a.id IN (SELECT value_json ->> '$.assignmentId' FROM current_rows WHERE domain='assignments.delivery'
                 AND value_json ->> '$.sender.role.roleId' = ?))
             ORDER BY a.commit_sequence,a.id`).all(...Array<string>(7).fill(target.roleId));
-          return { assignments: assignments.map(r => JSON.parse(String(r.value_json))), position: { target, filter: params,
-            watermark: watermark(db), snapshotId: commandId, connectionGeneration: 1, complete: true } };
+          return { assignments: assignments.map(r => JSON.parse(String(r.value_json))), position };
         }
         case 'workers': {
-          // One snapshot, including closures. Never materialize unrelated roles
-          // or historical attempts to answer an empty temporary-seat list.
-          try {
-            const page = snapshot();
-            for (const item of temporarySeats.all()) {
-              const worker = append(page, item)!;
-              const { roleId } = worker.role as RoleAddress;
-              append(page, byKey.get('organization.role', roleId));
-              append(page, byKey.get('occupancy.dispatch', roleId));
-              const current = append(page, byKey.get('occupancy.current', roleId));
-              if (typeof current?.attemptId === 'string') append(page, byKey.get('occupancy.attempt', current.attemptId));
-            }
-            return workViews(page, () => undefined)['organization.listWorkers'](query.request, 1);
-          } catch (error) { throw failure(error, query.request.commandId); }
+          try { return seats.workers(query.request); }
+          catch (error) { throw failure(error, query.request.commandId); }
         }
         case 'assignment': {
           try {
@@ -613,6 +608,10 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string; in
               append(page, byKey.get(ref.domain, ref.id));
             }
             const view = workViews(page, source => workRecordId(db, source, grants))['assignments.read'](local);
+            if (query.trustedOwner && !original) {
+              const revision = assignmentRevisions([id])[0];
+              if (revision) Object.assign(view, { queueVersion: revision.queueVersion, progressVersion: revision.progressVersion });
+            }
             if (original) return { ...view, remoteOriginal: original, ...assignmentAttachments(db, world, query.caller, original) };
             const files = executionAttachments(db, world, query.caller, id);
             const last = view.lastDelivery;
@@ -666,5 +665,11 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string; in
         }
       }
     } finally { db.exec('ROLLBACK'); }
-  }, () => { roundUpdates.close(); if (commits) commits.close(); if (notices) notices.close(); db.close(); });
+  }, () => {
+    roundUpdates.close();
+    if (changes) changes.close();
+    if (commits) commits.close();
+    if (notices) notices.close();
+    db.close();
+  });
 }

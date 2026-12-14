@@ -7,7 +7,8 @@ import {
   assignmentView,
   businessSettingsView,
   companySettingsView,
-  chatView,
+  useChatView,
+  type DeskState,
   setupProps,
   type SetupProps,
   deskActions,
@@ -44,6 +45,10 @@ import { RoleSettingsDialog } from '../views/settings/RoleSettingsDialog.js';
 import { BusinessSettingsDialog } from '../views/settings/BusinessSettingsDialog.js';
 import { Intro, introOnce, introPlayed, type IntroMode } from '../views/intro/Intro.js';
 import styles from './ProApp.module.css';
+
+function LiveChat({ desk, world, ...props }: Pick<DeskState, 'desk' | 'world'> & Omit<Parameters<typeof ChatPage>[0], 'chat'>) {
+  return <ChatPage {...props} chat={useChatView(desk, world)} />;
+}
 
 // Explicit design previews load separately from live usage, even when using Pro.
 const DemoStatsPage = lazy(() => import('../views/stats/DemoStatsPage.js'));
@@ -195,10 +200,11 @@ export default function ProApp() {
         return <BusinessPage sidebar={sidebar} view={businessSettingsView(w, pageNodeOf(w, r.node ?? ''))} />;
       default:
         return (
-          <ChatPage
+          <LiveChat
             key={r.roleId}
             sidebar={sidebar}
-            chat={chatView(w)}
+            desk={desk}
+            world={w}
             focus={r.focus}
             detail={r.dock === 'assignment' || r.dock === 'role' ? assignmentView(w) : undefined}
             role={r.dock === 'role' ? rolePanelView(w, r.roleId) : undefined}

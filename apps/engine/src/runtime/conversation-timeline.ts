@@ -22,7 +22,7 @@ const initialWindow = { maxSourceBytes: 1024 * 1024, maxSources: 500 };
 const olderWindow = { maxSourceBytes: 2 * 1024 * 1024, maxSources: 1000 };
 
 // Cache only digests, never bodies or visibility decisions. A changed
-// watermark always rebuilds the entire authorized page, including removals.
+// history version always rebuilds the authorized page, including removals.
 // Another reader, an eviction or a missed response simply causes a full send.
 const lastPages = new Map<string, { tag: string; indices: Map<string, number> }>();
 function encodePage(key: string, historyTag: string, entries: TimelineEntry[], ifTag?: string) {
@@ -64,15 +64,16 @@ export function readTimeline(db: DatabaseSync, tx: Pick<TransactionReader, 'worl
   if (!sameWorld(tx.world, target) || !sameWorld(tx.world, viewer.author) ||
       !isTrustedOwner(viewer) || !canReadRound(db, caller, target))
     throw localFailure('ACCESS_DENIED', commandId);
-  // A tag can only reuse an exact first-page snapshot of this role under the
-  // same writer epoch. Re-check the live draft even without a durable commit.
+  // Only reuse this exact cursor, role and writer epoch after authorization.
+  // A missing or late change signal falls back to the durable watermark.
   const historyTag = (epoch: number, seq: number) => createHash('sha256').update(JSON.stringify([
-    'timeline-v2', target.deviceId, target.instanceId, target.worldId, target.roleId, epoch, seq,
+    'timeline-v3', target.deviceId, target.instanceId, target.worldId, target.roleId, epoch, params.cursor, seq,
   ])).digest('base64url');
-  if (params.ifTag && !params.cursor) {
+  const version = (seq: number) => live?.historyVersion(seq) ?? seq;
+  if (params.ifTag) {
     const { world, watermark, connectionGeneration } = readWorldHeader(db, target);
-    if (sameWorld(world, target) && params.ifTag === historyTag(connectionGeneration, watermark)) {
-      const speechDraft = live?.read(db, target, viewer, false, false).speechDraft;
+    if (sameWorld(world, target) && params.ifTag === historyTag(connectionGeneration, version(watermark))) {
+      const speechDraft = !params.cursor && live?.read(db, target, viewer, false, false).speechDraft;
       return { unchanged: true, historyTag: params.ifTag, entries: [],
         position: { target, filter: {}, complete: true, watermark, connectionGeneration, snapshotId: commandId },
         ...(speechDraft && { speechDraft }) };
@@ -158,8 +159,8 @@ export function readTimeline(db: DatabaseSync, tx: Pick<TransactionReader, 'worl
   const speechDraft = !params.cursor && live?.read(db, target, viewer, false, false).speechDraft;
   const order = (entry: TimelineEntry) => entry.kind === 'card' ? 2 : entry.kind === 'round' ? 0 : 1;
   entries.sort((left, right) => left.commitSequence - right.commitSequence || order(left) - order(right));
-  const page = params.cursor ? { entries } : encodePage(historyTag(mail.connectionGeneration, -1),
-    historyTag(mail.connectionGeneration, position.watermark), entries, params.ifTag);
+  const page = encodePage(historyTag(mail.connectionGeneration, -1),
+    historyTag(mail.connectionGeneration, version(position.watermark)), entries, params.ifTag);
   return { ...page, position: { ...position, connectionGeneration: mail.connectionGeneration },
     ...(speechDraft && { speechDraft }) };
 }

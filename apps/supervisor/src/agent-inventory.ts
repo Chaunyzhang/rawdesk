@@ -364,7 +364,7 @@ export function startAgentInventory(root: string, versionRoot: string, instance:
   },
   probeModels: ProbeModels = agent => installedModels(root, versionRoot,
     { driverId: agent.registration.driverId, executable: agent.executable, configDir: agent.configDir }, signal, undefined, { execution: instance }),
-  options?: { testSkipSync?: boolean }) {
+  options?: { testSkipSync?: boolean; changed?: (area: 'accounts' | 'catalog') => void }) {
   const skipSync = Boolean(options?.testSkipSync);
   let timer: NodeJS.Timeout | undefined;
   signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
@@ -422,7 +422,18 @@ export function startAgentInventory(root: string, versionRoot: string, instance:
       const samples = [...found, ...alternates];
       const alternateAgents = alternates.map(({ agent }) => agent);
       const details = Object.fromEntries(samples.map(({ agent, details }) => [agent.registration.configRef, details]));
+      const previous = current;
       current = { scannedAtMs: Date.now(), agents: found.map(({ agent }) => agent), alternateAgents, details, modelRevisions };
+      // File replacement can precede publication of this in-memory snapshot. Notify only
+      // after list/status can serve it, including changes to details kept off disk.
+      if (options?.changed) {
+        const catalog = !previous || !isDeepStrictEqual(previous.modelRevisions, modelRevisions);
+        if (catalog || !isDeepStrictEqual(previous?.agents, current.agents) ||
+            !isDeepStrictEqual(previous?.alternateAgents, alternateAgents) || !isDeepStrictEqual(previous?.details, details)) {
+          try { options.changed(catalog ? 'catalog' : 'accounts'); }
+          catch (error) { fault(error, { segment: 'agent-inventory-notice' }); }
+        }
+      }
       if (samples.every(({ agent }) => agent.state === 'available')) delay = 300000;
       return current;
     }).catch(error => {

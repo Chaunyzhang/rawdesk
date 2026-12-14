@@ -196,6 +196,11 @@ it('factors repeated sub-schemas into local definitions while preserving validat
     // 1. Check all preloaded tools + all catalog tools via tools_describe (since roles only preload their upfront list in tools/list).
     const allCatalogTools = await catalogToolsViaDiscovery(h);
     const byName = new Map(allCatalogTools.map(tool => [tool.name, tool]));
+    for (const name of ['agents_bindings', 'assignments_list', 'organization_list_workers']) {
+      const schema = byName.get(name)?.inputSchema;
+      expect(schema, name).toBeDefined();
+      expect(JSON.stringify(schema)).not.toMatch(/"desktop"|latestOnly|activeOnly|includeRoleIds/);
+    }
 
     // Every advertised & described schema compiles standalone with Ajv.
     const Ajv = createRequire(import.meta.resolve('@rawdesk/contracts/base'))('ajv');

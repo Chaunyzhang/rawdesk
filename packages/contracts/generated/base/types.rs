@@ -305,7 +305,10 @@ pub struct WorkspaceRef {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ReadOrganizationParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -849,6 +852,11 @@ pub struct SubscribeConversationParams {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conversation_id: Option<String>,
+
+    /// With includeRoundActivity, accept speechAppend after an identified full draft. Reconnect
+    /// for a new full draft on any base mismatch. Omit for full snapshots only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft_deltas: Option<bool>,
 
     /// Follow changes to the role's rounds as well as mail. A draft is a replaceable snapshot
     /// independent of the commit watermark.
@@ -1671,7 +1679,13 @@ pub enum State {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeechDraft {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<String>,
+
     pub round_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub segment_id: Option<String>,
 
     pub sequence: i64,
 
@@ -1698,12 +1712,35 @@ pub struct ConversationUpdate {
     pub round_changes: Option<Vec<RoundChange>>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub speech_append: Option<SpeechAppend>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub speech_draft: Option<SpeechDraft>,
 
     pub through: ExclusivePosition,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timing: Option<Timing>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeechAppend {
+    pub attempt_id: String,
+
+    pub base_sequence: i64,
+
+    /// Length in UTF-16 code units of the previously delivered draft.
+    pub offset_utf16: i64,
+
+    pub round_id: String,
+
+    pub segment_id: String,
+
+    pub sequence: i64,
+
+    /// Only text appended after baseSequence for this round, attempt and segment.
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1862,7 +1899,31 @@ pub struct ActivityUpdate {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubscribeWorldParams {
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldChange {
+    pub after_sequence: i64,
+
+    pub areas: Vec<String>,
+
+    pub commit_sequence: i64,
+
+    pub engine_launch_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role_ids: Option<Vec<String>>,
+
+    pub world_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RuntimeStatusParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

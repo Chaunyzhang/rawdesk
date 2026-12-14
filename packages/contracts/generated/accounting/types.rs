@@ -532,10 +532,16 @@ pub enum ParentInclusion {
 }
 
 /// Rounds whose startedAtMs falls in [fromMs, untilMs), in Unix milliseconds. An omitted
-/// bound is open. Callers group by day or hour in their own time zone.
+/// bound is open. Without dayBoundariesMs every selected round is returned.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadUsageHistoryParams {
+    /// Strictly increasing local midnights supplied by the caller. Replace details in each
+    /// half-open interval with daily totals per currency. Rounds outside these intervals retain
+    /// their details.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub day_boundaries_ms: Option<Vec<i64>>,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from_ms: Option<i64>,
 
@@ -549,7 +555,30 @@ pub struct ReadUsageHistoryParams {
 pub struct UsageHistory {
     pub commit_sequence: i64,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub days: Option<Vec<UsageDay>>,
+
     pub rounds: Vec<UsageRound>,
+}
+
+/// Totals of reconciled rounds starting in one requested interval, in one currency. Empty
+/// intervals are omitted. Amounts are currency millionths.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageDay {
+    pub amount: i64,
+
+    pub cache_tokens: i64,
+
+    pub currency: String,
+
+    pub input_tokens: i64,
+
+    pub output_tokens: i64,
+
+    pub started_at_ms: i64,
+
+    pub work_ms: i64,
 }
 
 /// One round's consumption. amount is in currency millionths: the settled net charge, or the

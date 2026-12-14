@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs';
 import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
-import { cleanFields } from './fields.js';
+import { MessageChannel, type MessagePort } from 'node:worker_threads';
+import { cleanFields, type Component } from './fields.js';
 import type { Diagnostics, MethodStats } from './log.js';
 import { latencySummary } from './control-timing.js';
 import { DiagnosticSink, streamDir } from './sink.js';
@@ -20,6 +21,8 @@ export interface MetricsOptions {
   gauges?: Record<string, Gauge>;
   // Worker threads share their process's readings and add only their own gauges.
   process?: boolean;
+  // An engine writer may hand off just its low priority raw samples.
+  samplePort?: MessagePort;
   now?: () => number;
   append?: (file: string, data: string) => Promise<void>;
 }
@@ -68,12 +71,12 @@ export function startMetrics(diagnostics: Diagnostics, options: MetricsOptions =
   const sink = new DiagnosticSink({ root: diagnostics.root, stream: 'metrics', component: diagnostics.identity.component, now,
     ...(options.append && { append: options.append }) });
   const ownProcess = options.process ?? true;
-  const loop = monitorEventLoopDelay({ resolution: 20 });
-  if (ownProcess) loop.enable();
+  const loop = ownProcess ? monitorEventLoopDelay({ resolution: 20 }) : undefined;
+  loop?.enable();
   const base = { build: diagnostics.identity.build, component: diagnostics.identity.component, pid: process.pid };
   let latest: Record<string, number> | undefined;
   let hour: Hour | undefined;
-  let lastPrune = -Infinity;
+  const prune = metricPruner(diagnostics.root, diagnostics.identity.component);
   const controlLatency: number[] = [];
 
   function summarize(current: Hour) {
@@ -88,21 +91,22 @@ export function startMetrics(diagnostics: Diagnostics, options: MetricsOptions =
     }
   }
 
-  async function pruneMetrics(at: number) {
-    lastPrune = at;
-    const dir = streamDir(diagnostics.root, 'metrics', diagnostics.identity.component);
-    const rawCut = new Date(at - RAW_KEEP_DAYS * DAY_MS).toISOString().slice(0, 10);
-    const summaryCut = new Date(at - SUMMARY_KEEP_DAYS * DAY_MS).toISOString().slice(0, 10);
-    for (const name of await readdir(dir).catch(() => [] as string[])) {
-      const day = name.slice(0, 10);
-      if ((name.includes('.low') && day < rawCut) || day < summaryCut) await rm(join(dir, name), { force: true }).catch(() => {});
-    }
-  }
+  const port = options.samplePort;
+  let closed = false;
+  let pending: { done: ReturnType<typeof Promise.withResolvers<void>>; fallback(): void } | undefined;
+  function accepted() { pending?.done.resolve(); pending = undefined; }
+  port?.on('message', accepted);
+  port?.once('close', () => {
+    closed = true;
+    pending?.fallback();
+    accepted();
+  });
+  port?.unref();
 
   async function sample() {
     const at = now();
     const readings: Record<string, number> = ownProcess ? processReadings() : {};
-    if (ownProcess) {
+    if (loop) {
       readings.loopDelayP99Ms = Math.round(loop.percentile(99) / 1e4) / 100;
       readings.loopDelayMaxMs = Math.round(loop.max / 1e4) / 100;
       loop.reset();
@@ -122,9 +126,22 @@ export function startMetrics(diagnostics: Diagnostics, options: MetricsOptions =
       if (summary.p99Ms !== null) readings.controlP99Ms = summary.p99Ms;
       if (summary.maxMs !== null) readings.controlMaxMs = summary.maxMs;
     }
-    const clean = cleanFields({ readings }).readings ?? {};
+    const fields = cleanFields({ readings });
+    const clean = fields.readings ?? {};
     latest = clean;
-    sink.write({ ...base, kind: 'sample', ...cleanFields({ readings: clean }) }, 'low');
+    const record = { ...base, kind: 'sample', ...fields };
+    // At most one unacknowledged sample per worker. If the receiver falls
+    // behind, subsequent samples use the existing bounded local sink.
+    if (port && !closed && !pending) {
+      pending = { done: Promise.withResolvers<void>(), fallback() {
+        sink.write({ ...base, kind: 'sample', ...cleanFields({ readings: clean }) }, 'low', at);
+        void prune(at);
+      } };
+      port.postMessage({ at, record });
+    } else {
+      sink.write(record, 'low', at);
+      void prune(at);
+    }
     const label = new Date(at).toISOString().slice(0, 13);
     if (hour && hour.hour !== label) { summarize(hour); hour = undefined; }
     hour ??= { hour: label, readings: new Map(), methods: new Map() };
@@ -140,7 +157,6 @@ export function startMetrics(diagnostics: Diagnostics, options: MetricsOptions =
       if (entry.durations.length < 8192) entry.durations.push(...stats.durations.slice(0, 8192 - entry.durations.length));
       hour.methods.set(method, entry);
     }
-    if (at - lastPrune > DAY_MS) void pruneMetrics(at);
     return clean;
   }
 
@@ -153,10 +169,60 @@ export function startMetrics(diagnostics: Diagnostics, options: MetricsOptions =
     latest: () => latest,
     async stop() {
       clearInterval(timer);
-      loop.disable();
+      loop?.disable();
       process.off('exit', onExit);
       if (hour) { summarize(hour); hour = undefined; }
+      if (pending) {
+        port?.ref();
+        await pending.done.promise;
+      }
+      port?.close();
       await sink.flush();
+    },
+  };
+}
+
+function metricPruner(root: string, component: Component) {
+  let lastPrune = -Infinity;
+  return async function pruneMetrics(at: number) {
+    if (at - lastPrune <= DAY_MS) return;
+    lastPrune = at;
+    const dir = streamDir(root, 'metrics', component);
+    const rawCut = new Date(at - RAW_KEEP_DAYS * DAY_MS).toISOString().slice(0, 10);
+    const summaryCut = new Date(at - SUMMARY_KEEP_DAYS * DAY_MS).toISOString().slice(0, 10);
+    for (const name of await readdir(dir).catch(() => [] as string[])) {
+      const day = name.slice(0, 10);
+      if ((name.includes('.low') && day < rawCut) || day < summaryCut) await rm(join(dir, name), { force: true }).catch(() => {});
+    }
+  };
+}
+
+// A dedicated port keeps raw metrics out of the command queue. Workers wait for
+// admission only during orderly shutdown. The engine drains after workers stop.
+export function metricSampleWriter(root: string, component: Component,
+  options: Pick<MetricsOptions, 'append' | 'now'> = {}) {
+  const sink = new DiagnosticSink({ root, component, stream: 'metrics', lowBatchMs: 100, ...options });
+  const prune = metricPruner(root, component);
+  const ports = new Set<MessagePort>();
+  const onExit = () => sink.flushSync();
+  process.once('exit', onExit);
+  return {
+    workerPort() {
+      const { port1, port2 } = new MessageChannel();
+      ports.add(port1);
+      port1.once('close', () => ports.delete(port1));
+      port1.on('message', ({ at, record }: { at: number; record: object }) => {
+        sink.write(record, 'low', at);
+        port1.postMessage(null);
+        void prune(at);
+      });
+      port1.unref();
+      return port2;
+    },
+    async close() {
+      for (const port of ports) port.close();
+      await sink.flush();
+      process.off('exit', onExit);
     },
   };
 }

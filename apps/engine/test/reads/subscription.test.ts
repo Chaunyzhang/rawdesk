@@ -1,7 +1,62 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { getValidator } from '@rawdesk/contracts/base/validate';
+import { watermark } from '@rawdesk/sqlite-store/world-db';
+import { put } from '../../src/execution/wake.js';
+import { RoundUpdates } from '../../src/runtime/round-updates.js';
+import { readWorldView, type PublicRead } from '../../src/runtime/world-views.js';
+import { header, link, running } from '../support/role-commands.js';
 import type { ExclusivePosition } from '@rawdesk/contracts/base';
 import { worldReaders } from '../../src/runtime/readers.js';
 import { editor, host, owner } from '../support/world.js';
+
+it('keeps draft cursors private to a single negotiated subscription and sends a fresh base on reconnect', async () => {
+  const f = running();
+  f.write(tx => put(tx, { domain: 'execution.hostCommands', id: f.frame.tree.launchId }, { link, tree: f.frame.tree }));
+  const { roundId, attemptId } = f.round;
+  let changed = new AbortController();
+  const live = new RoundUpdates(() => { changed.abort(); changed = new AbortController(); });
+  const read = worldReaders({ instance: host, launch: 'draft-test' } as never, { localOwner: () => true } as never, {
+    finalReader: () => ({ request: (query: PublicRead) => f.write(tx => readWorldView(f.db, tx, query, live)) }),
+  } as never)['conversation.subscribe']!;
+  const open = (deltas: boolean) => read({ protocolMajor: 1, method: 'conversation.subscribe', commandId: 'draft', target: editor,
+    params: { includeRoundActivity: true, ...(deltas && { draftDeltas: true }),
+      after: { commitSequence: watermark(f.db), atCommitEnd: true } } }, {
+    caller: owner, signal: new AbortController().signal, world: () => ({ get changed() { return changed.signal; } }),
+  } as never)[Symbol.asyncIterator]();
+  const publish = (sequence: number, delta: string) => {
+    f.write(tx => live.receive({ ...tx, commitSequence: watermark(f.db) }, { attemptId, tree: f.frame.tree, link, report: { kind: 'driver.speechDraft',
+      target: f.target, header: header('raw'), sequence, segmentId: 's', delta, observedAtMs: Date.now() } }));
+    vi.advanceTimersByTime(35);
+  };
+  const validate = getValidator('#/definitions/ConversationUpdate');
+  const next = async (stream: ReturnType<typeof open>) => {
+    const { value } = await stream.next();
+    expect(validate(value), JSON.stringify(validate.errors)).toBe(true);
+    return value;
+  };
+  vi.useFakeTimers();
+  const current = open(true), legacy = open(false), again = open(true);
+  try {
+    publish(1, '😀');
+    expect(await next(current)).toMatchObject({ speechDraft: { roundId, attemptId, segmentId: 's', sequence: 1, text: '😀' } });
+    publish(2, '甲');
+    publish(3, '乙');
+    const frame = await next(current);
+    expect(frame).toMatchObject({ speechAppend: { roundId, attemptId, segmentId: 's', baseSequence: 1,
+      offsetUtf16: 2, sequence: 3, text: '甲乙' } });
+    expect(frame).not.toHaveProperty('speechDraft');
+    expect(await next(legacy)).toHaveProperty('speechDraft', { roundId, sequence: 3, text: '😀甲乙' });
+    expect(await next(again)).toMatchObject({ speechDraft: { attemptId, segmentId: 's', text: '😀甲乙' } });
+    live.committed({ changes: [{ round: f.round, clear: true }], commitSequence: watermark(f.db) + 1, committedAtMs: Date.now() });
+    expect(await next(current)).toMatchObject({ draftCleared: true });
+    publish(4, '新段');
+    expect(await next(current)).toMatchObject({ speechDraft: { attemptId, segmentId: 's', text: '新段' } });
+  } finally {
+    await Promise.all([current.return?.(), legacy.return?.(), again.return?.()]);
+    live.close();
+    vi.useRealTimers();
+  }
+});
 
 it('advances through empty snapshots and emits a first-delta timestamp only alongside a changed draft', async () => {
   const draft = { roundId: 'round', sequence: 3, text: 'hello' };

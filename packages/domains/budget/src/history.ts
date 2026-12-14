@@ -1,5 +1,5 @@
 import { readExecutionScope, type WorldAddress } from '@rawdesk/contracts/base';
-import type { ModelUsage, PublishedPriceTable, ReadUsageHistoryParams, UsageHistory, UsageRound } from '@rawdesk/contracts/accounting';
+import type { ModelUsage, PublishedPriceTable, ReadUsageHistoryParams, UsageDay, UsageHistory, UsageRound } from '@rawdesk/contracts/accounting';
 import type { TokenUsage, UsageBasis } from '@rawdesk/contracts/round';
 import type { BudgetRows } from './limits.js';
 import { chargeModelId, type Evidence, type ModelCharge } from './prices.js';
@@ -100,7 +100,7 @@ function round(reservation: StoredReservation, sources: Source[], charges: Reado
   };
 }
 
-export function readUsageHistory(world: WorldAddress, params: ReadUsageHistoryParams, { watermark, rows }: BudgetRows): UsageHistory {
+function usageRounds(world: WorldAddress, params: ReadUsageHistoryParams, rows: BudgetRows['rows']) {
   const evidence = new Map<string, StoredEvidence>();
   const heads: { id: string; head: Head }[] = [];
   const charges = new Map<string, ModelCharge>();
@@ -129,10 +129,54 @@ export function readUsageHistory(world: WorldAddress, params: ReadUsageHistoryPa
     else sources.set(consumptionId, [source]);
   }
   const { fromMs, untilMs } = params;
-  const rounds = reservations
+  return reservations
     .filter(({ permit, basis }) => permit.binding.round.role.worldId === world.worldId &&
       (fromMs === undefined || basis.observedAtMs >= fromMs) && (untilMs === undefined || basis.observedAtMs < untilMs))
-    .map(reservation => round(reservation, sources.get(reservation.permit.consumptionId) ?? [], charges, tables))
-    .sort((a, b) => a.startedAtMs - b.startedAtMs || a.consumptionId.localeCompare(b.consumptionId));
-  return { rounds, commitSequence: watermark };
+    .map(reservation => round(reservation, sources.get(reservation.permit.consumptionId) ?? [], charges, tables));
+}
+
+// A caller may live in a different time zone. Consecutive local midnights
+// can be 23 or 25 hours apart, so use the exact supplied boundaries.
+export function usageDay({ dayBoundariesMs: edges }: ReadUsageHistoryParams, at: number) {
+  if (!edges || at < edges[0] || at >= edges.at(-1)!) return;
+  let low = 0, high = edges.length - 1;
+  while (high > low + 1) {
+    const mid = (low + high) >>> 1;
+    if (edges[mid]! <= at) low = mid;
+    else high = mid;
+  }
+  return edges[low];
+}
+
+// Each page contains complete consumption ids, from one committed snapshot.
+// Retain only the requested details and a bounded set of daily totals.
+export function readUsagePages(world: WorldAddress, params: ReadUsageHistoryParams, watermark: number,
+  pages: Iterable<BudgetRows['rows']>): UsageHistory {
+  const rounds: UsageRound[] = [];
+  const days = new Map<string, UsageDay>();
+  for (const rows of pages) for (const item of usageRounds(world, params, rows)) {
+    const startedAtMs = usageDay(params, item.startedAtMs);
+    if (startedAtMs === undefined) {
+      rounds.push(item);
+      continue;
+    }
+    const key = startedAtMs + '/' + item.currency;
+    const day = days.get(key) ?? { startedAtMs, currency: item.currency, amount: 0, inputTokens: 0, outputTokens: 0, cacheTokens: 0, workMs: 0 };
+    day.amount += item.amount;
+    day.workMs += Math.max(0, (item.endedAtMs ?? item.startedAtMs) - item.startedAtMs);
+    for (const { tokens } of item.models) {
+      day.inputTokens += tokens.input ?? 0;
+      day.outputTokens += tokens.output ?? 0;
+      day.cacheTokens += (tokens.cacheRead ?? 0) + (tokens.cacheCreation ?? 0);
+    }
+    days.set(key, day);
+  }
+  rounds.sort((a, b) => a.startedAtMs - b.startedAtMs || a.consumptionId.localeCompare(b.consumptionId));
+  return { rounds, commitSequence: watermark, ...(params.dayBoundariesMs && {
+    days: [...days.values()].sort((a, b) => a.startedAtMs - b.startedAtMs || a.currency.localeCompare(b.currency)),
+  }) };
+}
+
+export function readUsageHistory(world: WorldAddress, params: ReadUsageHistoryParams, { watermark, rows }: BudgetRows): UsageHistory {
+  return readUsagePages(world, params, watermark, [rows]);
 }

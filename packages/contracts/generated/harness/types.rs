@@ -1952,12 +1952,12 @@ pub struct RegisteredAccount {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentListParams {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub view: Option<View>,
+    pub view: Option<AgentListParamsView>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum View {
+pub enum AgentListParamsView {
     Agents,
 }
 
@@ -1967,7 +1967,15 @@ pub struct AgentBindingsParams {
     pub scope: Option<ExecutionScope>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub view: Option<View>,
+    pub view: Option<AgentBindingsParamsView>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentBindingsParamsView {
+    Agents,
+
+    Desktop,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1984,6 +1992,10 @@ pub struct RoleAgentBinding {
     pub binding_version: i64,
 
     pub display_name: String,
+
+    /// Only in the local owner's desktop view, together with the displayed Agent and model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub login_ref: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,

@@ -1036,24 +1036,30 @@ export type RegisteredAccount = {
 }
 
 export type AgentListParams = {
-    view?: View;
+    view?: AgentListParamsView;
 }
 
-export type View = "agents";
+export type AgentListParamsView = "agents";
 
 export type AgentBindingsParams = {
     scope?: ExecutionScope;
-    view?:  View;
+    view?:  AgentBindingsParamsView;
 }
+
+export type AgentBindingsParamsView = "agents" | "desktop";
 
 export type AgentBindings = {
     roles: RoleAgentBinding[];
 }
 
 export type RoleAgentBinding = {
-    agent?:              AgentRef;
-    bindingVersion:      number;
-    displayName:         string;
+    agent?:         AgentRef;
+    bindingVersion: number;
+    displayName:    string;
+    /**
+     * Only in the local owner's desktop view, together with the displayed Agent and model.
+     */
+    loginRef?:           string;
     model?:              null | string;
     occupancyGeneration: number;
     /**

@@ -12,7 +12,7 @@ import { asMember, closedRecipientHint, directConversation, memberKey, sameWorld
 import * as work from '@rawdesk/assignments/work';
 import { currentDelivery, lastDelivery, lastRework, reviewState, registerDependency, pinDependencies,
   delegationParent, checkAcceptance } from './assignment-reviews.js';
-export { assignmentRevision, delegationParent, dependencyReview } from './assignment-reviews.js';
+export { assignmentRevision, delegationParent, dependencyReview, projectAssignmentRevision } from './assignment-reviews.js';
 import { followUpDispatches, graphOriginRef, graphRef, todoDispatchRef, todoRef, updateTodo } from '@rawdesk/assignments/todos';
 import { queuedDelivery, recordDelivery, roundDeliveryRef } from '@rawdesk/conversations/delivery';
 import { membershipRef, replyRoute, sendMessage, withinWorkspace, type ConversationMembership } from '@rawdesk/conversations/mailbox';
@@ -792,7 +792,10 @@ export function workViews(snapshot: Snapshot, recordId: (source: Assignment | De
   return {
     'organization.listWorkers'(request: WorkRequest<'organization.listWorkers'>, connectionGeneration: number): WorkerList {
       if (request.params.cursor !== undefined) throw invalid('params.cursor');
-      const workers = values<Worker>('organization.worker').map((worker): WorkerView => {
+      const include = new Set(request.params.includeRoleIds);
+      const selected = values<Worker>('organization.worker')
+        .filter(worker => !request.params.activeOnly || !worker.archived || include.has(worker.role.roleId));
+      const workers = selected.map((worker): WorkerView => {
         const { role } = worker;
         const seat = reader.readRow({ domain: 'organization.role', id: role.roleId });
         const { current, attempt } = occupancyOf(reader, role);

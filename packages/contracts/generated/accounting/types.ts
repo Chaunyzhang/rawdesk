@@ -329,11 +329,17 @@ export type ParentInclusion = "included" | "independent" | "unknown";
 
 /**
  * Rounds whose startedAtMs falls in [fromMs, untilMs), in Unix milliseconds. An omitted
- * bound is open. Callers group by day or hour in their own time zone.
+ * bound is open. Without dayBoundariesMs every selected round is returned.
  */
 export type ReadUsageHistoryParams = {
-    fromMs?:  number;
-    untilMs?: number;
+    /**
+     * Strictly increasing local midnights supplied by the caller. Replace details in each
+     * half-open interval with daily totals per currency. Rounds outside these intervals retain
+     * their details.
+     */
+    dayBoundariesMs?: [number, number, ...number[]];
+    fromMs?:          number;
+    untilMs?:         number;
 }
 
 /**
@@ -341,7 +347,22 @@ export type ReadUsageHistoryParams = {
  */
 export type UsageHistory = {
     commitSequence: number;
+    days?:          UsageDay[];
     rounds:         UsageRound[];
+}
+
+/**
+ * Totals of reconciled rounds starting in one requested interval, in one currency. Empty
+ * intervals are omitted. Amounts are currency millionths.
+ */
+export type UsageDay = {
+    amount:       number;
+    cacheTokens:  number;
+    currency:     string;
+    inputTokens:  number;
+    outputTokens: number;
+    startedAtMs:  number;
+    workMs:       number;
 }
 
 /**

@@ -28,13 +28,10 @@ export function letterCompletion(db: DatabaseSync, world: WorldAddress) {
   const filed = db.prepare(`SELECT id FROM current_rows WHERE domain='devices.peerLetter' AND value_json ->> '$.messageId'=?`);
   const sent = db.prepare(`SELECT id FROM current_rows WHERE domain='devices.peerSentLetter' AND value_json ->> '$.messageId'=?`);
   const unpublished = db.prepare('SELECT 1 FROM memory_pending_sources WHERE message_id=? LIMIT 1');
+  const published = db.prepare('SELECT record_id FROM memory_message_map WHERE message_id=?');
 
   function released(tx: WriteTransaction, mail: Message) {
-    // Memory holds this letter's exact original; its relations and permissions commit with the mapping.
-    const origin = tx.readMessageOrigin!(mail.messageId);
-    if (!origin || origin.pending || unpublished.get(mail.messageId)) return;
-    const original = tx.readRow({ domain: 'memory.original', id: origin.recordId! })?.value as OriginalRecord | undefined;
-    if (original?.body !== mail.body) return;
+    if (unpublished.get(mail.messageId)) return;
     const transport = consumedTransport(tx, world, mail);
     if (!transport) return;
     // A received letter records its terminal state on the device once every attachment is handed over.
@@ -52,6 +49,15 @@ export function letterCompletion(db: DatabaseSync, world: WorldAddress) {
       if (state.status !== 'cancelled' && !peerSendReleased(state, letter)) return;
       outbox.push(id);
     }
+    // Only read the full original on a review that can actually release the envelope.
+    // The mapping gives the immutable record directly without re-parsing the live
+    // message for its workspace. Keep origin resolution for unmapped legacy letters.
+    const mapped = published.get(mail.messageId);
+    const origin = mapped ? undefined : tx.readMessageOrigin!(mail.messageId);
+    const recordId = mapped ? String(mapped.record_id) : origin?.recordId;
+    if (!recordId || origin?.pending) return;
+    const original = tx.readRow({ domain: 'memory.original', id: recordId })?.value as OriginalRecord | undefined;
+    if (!original || typeof mail.body !== 'string' || original.body !== mail.body) return;
     return { transport, received, outbox };
   }
 

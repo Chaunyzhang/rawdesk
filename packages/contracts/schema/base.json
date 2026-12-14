@@ -108,6 +108,18 @@
           "x-result": {"$ref": "#/definitions/ActivityUpdate"}
         },
         {
+          "description": "Observe committed changes to one authorized local world. The first frame and gaps require a fresh snapshot.",
+          "properties": {
+            "method": {"const": "runtime.subscribe"},
+            "target": {"$ref": "#/definitions/WorldAddress"},
+            "params": {"$ref": "#/definitions/SubscribeWorldParams"}
+          },
+          "x-kind": "subscription",
+          "x-owner": "engine",
+          "x-callers": ["owner"],
+          "x-result": {"$ref": "#/definitions/WorldChange"}
+        },
+        {
           "description": "Read the running build and the committed sequence for each world on the instance.",
           "properties": {
             "method": {"const": "runtime.status"},
@@ -363,7 +375,7 @@
       },
       "required": ["world", "roles", "version"]
     },
-    "ReadOrganizationParams": {"type": "object", "additionalProperties": false, "properties": {}},
+    "ReadOrganizationParams": {"type": "object", "additionalProperties": false, "properties": {"worldId": {"type": "string", "minLength": 1}}},
     "OrganizationSnapshot": {
       "type": "object",
       "additionalProperties": false,
@@ -544,6 +556,7 @@
       "additionalProperties": false,
       "properties": {
         "includeRoundActivity": {"type": "boolean", "description": "Follow changes to the role's rounds as well as mail. A draft is a replaceable snapshot independent of the commit watermark."},
+        "draftDeltas": {"type": "boolean", "description": "With includeRoundActivity, accept speechAppend after an identified full draft. Reconnect for a new full draft on any base mismatch. Omit for full snapshots only."},
         "includeTiming": {"type": "boolean", "description": "Include observed Unix millisecond timestamps for live latency measurements."},
         "conversationId": {"type": "string", "minLength": 1},
         "after": {"$ref": "#/definitions/ExclusivePosition"}
@@ -568,10 +581,25 @@
       "type": "object", "additionalProperties": false,
       "properties": {
         "roundId": {"type": "string", "minLength": 1},
+        "attemptId": {"type": "string", "minLength": 1},
+        "segmentId": {"type": "string", "minLength": 1},
         "text": {"type": "string"},
         "sequence": {"type": "integer", "minimum": 1}
       },
       "required": ["roundId", "text", "sequence"]
+    },
+    "SpeechAppend": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "roundId": {"type": "string", "minLength": 1},
+        "attemptId": {"type": "string", "minLength": 1},
+        "segmentId": {"type": "string", "minLength": 1},
+        "baseSequence": {"type": "integer", "minimum": 1},
+        "offsetUtf16": {"type": "integer", "minimum": 0, "description": "Length in UTF-16 code units of the previously delivered draft."},
+        "sequence": {"type": "integer", "minimum": 1},
+        "text": {"type": "string", "minLength": 1, "description": "Only text appended after baseSequence for this round, attempt and segment."}
+      },
+      "required": ["roundId", "attemptId", "segmentId", "baseSequence", "offsetUtf16", "sequence", "text"]
     },
     "RoundChange": {
       "type": "object", "additionalProperties": false,
@@ -841,6 +869,7 @@
         "collectionThrough": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
         "roundChanges": {"type": "array", "items": {"$ref": "#/definitions/RoundChange"}},
         "speechDraft": {"$ref": "#/definitions/SpeechDraft"},
+        "speechAppend": {"$ref": "#/definitions/SpeechAppend"},
         "draftCleared": {"type": "boolean", "description": "Remove the previously displayed draft, including when resuming a subscription."},
         "timing": {
           "type": "object", "additionalProperties": false,
@@ -977,7 +1006,21 @@
       },
       "required": ["events", "from", "through", "caughtUp"]
     },
-    "RuntimeStatusParams": {"type": "object", "additionalProperties": false, "properties": {}},
+    "SubscribeWorldParams": {"type": "object", "additionalProperties": false, "properties": {}},
+    "WorldChange": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "worldId": {"type": "string", "minLength": 1},
+        "engineLaunchId": {"type": "string", "minLength": 1},
+        "afterSequence": {"type": "integer", "minimum": 0},
+        "commitSequence": {"type": "integer", "minimum": 0},
+        "areas": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "roleIds": {"type": "array", "items": {"type": "string", "minLength": 1}, "maxItems": 256}
+      },
+      "required": ["worldId", "engineLaunchId", "afterSequence", "commitSequence", "areas"]
+    },
+    "RuntimeStatusParams": {"type": "object", "additionalProperties": false, "properties": {"worldId": {"type": "string", "minLength": 1}}},
     "WorldRuntimeStatus": {
       "type": "object",
       "additionalProperties": false,

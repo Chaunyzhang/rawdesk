@@ -7,12 +7,13 @@ import { prepareMailboxReader, type MailboxRead } from './conversation-page.js';
 import { deliveredAsset, readArtifactSnapshot, type ArtifactRead } from './work-source.js';
 import { serveWorldThread, startWorldThread, verifyWorld, watermark, type WorldDatabase } from './world-db.js';
 
-export type WorldRead = { artifact: ArtifactRead } | { deliveryVersion: ArtifactVersionRef } | { mailbox: MailboxRead } | {
+export type WorldRead = { head: true } | { artifact: ArtifactRead } | { deliveryVersion: ArtifactVersionRef } | { mailbox: MailboxRead } | {
   domains?: readonly string[];
   eventsAfter?: number;
 };
 
 export interface WorldSnapshot {
+  installed?: boolean;
   watermark: number;
   rows: { ref: RowRef; row: VersionedRow; commitSequence: number }[];
   events: ActivityEvent[];
@@ -26,7 +27,7 @@ export function startWorldReader(options: WorldDatabase) {
   return startWorldThread<WorldRead, WorldSnapshot>(new URL('./read-worker.js', import.meta.url), readerOptions);
 }
 
-function snapshotRow(row: Record<string, SQLOutputValue>): WorldSnapshot['rows'][number] {
+export function snapshotRow(row: Record<string, SQLOutputValue>): WorldSnapshot['rows'][number] {
   return {
     ref: { domain: String(row.domain), id: String(row.id) },
     row: { version: Number(row.version), value: JSON.parse(String(row.value_json)) },
@@ -46,8 +47,14 @@ export function snapshotReader(db: DatabaseSync) {
   const rows = db.prepare(`SELECT domain, id, version, value_json, commit_sequence FROM current_rows
     WHERE domain IN (SELECT value FROM json_each(?)) ORDER BY commit_sequence, domain, id`);
   const events = db.prepare('SELECT event_json FROM events WHERE commit_sequence > ? ORDER BY commit_sequence, rowid');
+  const head = db.prepare(`SELECT commit_sequence, EXISTS(SELECT 1 FROM current_rows
+    WHERE domain='organization.world' AND id=world_state.world_id) AS installed FROM world_state WHERE singleton=1`);
   const mailbox = prepareMailboxReader(db);
   return (query: WorldRead): WorldSnapshot => {
+    if ('head' in query) {
+      const state = head.get()!;
+      return { watermark: Number(state.commit_sequence), installed: !!state.installed, rows: [], events: [] };
+    }
     db.exec('BEGIN');
     try {
       const snapshot: WorldSnapshot = { watermark: watermark(db), rows: [], events: [] };

@@ -27,7 +27,7 @@ vi.mock('electron', async () => {
     loadFile = async () => undefined;
   }
   return {
-    app: fake.app, BrowserWindow,
+    app: fake.app, powerMonitor: new EventEmitter(), BrowserWindow,
     ipcMain: { handle: (channel: string, run: (event: unknown, ...args: unknown[]) => Promise<unknown>) => fake.handlers.set(channel, run) },
     dialog: { showOpenDialog: () => new Promise<Picked>(resolve => { fake.answer = resolve; }) },
   };
@@ -45,7 +45,7 @@ afterEach(() => {
   for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-async function startDesk(answer: (request: { method: string }) => Promise<unknown>) {
+async function startDesk(answer: (request: { method: string }) => Promise<unknown>, subscribe?: () => unknown) {
   const home = mkdtempSync(join(tmpdir(), 'rawdesk-task5-'));
   scratch.push(home);
   const root = join(home, 'Library/Application Support/RawDesk/instances', instance.instanceId);
@@ -53,7 +53,7 @@ async function startDesk(answer: (request: { method: string }) => Promise<unknow
   vi.stubEnv('HOME', home);
   const requests: unknown[] = [];
   const client = {
-    instance,
+    instance, subscribe,
     command: async (request: { method: string }) => { requests.push(request); return answer(request); },
     query: async (request: { method: string }) => { requests.push(request); return answer(request); },
   };
@@ -164,4 +164,24 @@ it('sends organization and Skill operations with the renderer command id and kee
   expect(desk.requests[4]).toEqual({
     protocolMajor: 1, commandId: 'cmd-6', method: 'organization.create', target: company, params: member, expectedVersion: 0,
   });
+});
+
+it('restricts world feeds to opened worlds and invalidates the iterator on OS resume', async () => {
+  const pending = Promise.withResolvers<IteratorResult<unknown>>();
+  const finish = vi.fn(() => { pending.resolve({ done: true, value: undefined }); });
+  const subscribe = vi.fn(() => ({ [Symbol.asyncIterator]: () => ({ next: () => pending.promise, return: finish }) }));
+  const desk = await startDesk(async () => ({ worlds: [{ world: company, roles: [] }] }), subscribe);
+  const send = vi.fn();
+  Object.assign(desk.window.webContents as object, { send, isDestroyed: () => false });
+  await desk.call('mail:current');
+  await desk.call('runtime:follow', 'wrong', 'other');
+  expect(subscribe).not.toHaveBeenCalled();
+  await desk.call('runtime:follow', 'live', company.worldId);
+  await vi.waitFor(() => expect(subscribe).toHaveBeenCalledTimes(1));
+  const { powerMonitor } = await import('electron');
+  powerMonitor.emit('resume');
+  expect(finish).toHaveBeenCalledOnce();
+  expect(send).toHaveBeenCalledWith('runtime:closed', 'live');
+  desk.window.emit('closed');
+  expect(finish).toHaveBeenCalledOnce();
 });

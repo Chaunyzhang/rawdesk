@@ -49,14 +49,14 @@
       "type": "object", "additionalProperties": false,
       "properties": {
         "cursor": {"type": "string", "minLength": 1},
-        "ifTag": {"type": "string", "minLength": 1, "maxLength": 128, "description": "Previously retained first-page tag. Opts into unchanged or entryOrder responses. Drafts are always read live."}
+        "ifTag": {"type": "string", "minLength": 1, "maxLength": 128, "description": "Previously retained tag for the same page cursor. Opts into unchanged or entryOrder responses. First-page drafts are always read live."}
       }
     },
     "TimelineSnapshot": {
       "type": "object", "additionalProperties": false,
       "properties": {
         "historyTag": {"type": "string"},
-        "entryOrder": {"type": "array", "items": {"type": "integer", "minimum": -1}, "description": "Only with ifTag. Rebuild the entire first page in this order. A nonnegative index references that exact prior page, -1 consumes the next returned entry. All other prior entries are discarded."},
+        "entryOrder": {"type": "array", "items": {"type": "integer", "minimum": -1}, "description": "Only with ifTag. Rebuild this page in this order. A nonnegative index references that exact prior page, -1 consumes the next returned entry. All other prior entries are discarded."},
         "unchanged": {"type": "boolean", "description": "Reuse prior history and pagination. Empty entries carry no replacement. Apply the speech draft independently."},
         "position": {"$ref": "base.json#/definitions/SnapshotPosition"},
         "entries": {"type": "array", "items": {"$ref": "#/definitions/TimelineEntry"}},

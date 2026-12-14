@@ -1,9 +1,11 @@
-import type { ReactNode } from 'react';
+import { memo, type ReactNode } from 'react';
 import { FileText, Info, PanelLeftOpen } from 'lucide-react';
 import { type DockPanel, type SidebarView, useActions } from '../features/desk/index.js';
 import { IconButton, Surface } from '../shared/ui/index.js';
 import { Sidebar } from './Sidebar.js';
 import styles from './Shell.module.css';
+
+const StableSidebar = memo(Sidebar);
 
 interface Props {
   sidebar: SidebarView;
@@ -43,7 +45,7 @@ export function Shell({ sidebar, current, title, actions, dock, panel, modal, ca
           <IconButton icon={PanelLeftOpen} label="展开侧栏" variant="option" onClick={() => act?.sidebar(true)} />
         </nav>
       ) : (
-        <Sidebar shape={sidebar} current={current} />
+        <StableSidebar shape={sidebar} current={current} />
       )}
       <main className={styles['main']}>
         {title !== undefined ? (

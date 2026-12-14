@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
+import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { ArrowDown, ArrowUp, Bot, ChevronDown, ChevronUp, CircleSlash, GitPullRequest, PackageCheck, Paperclip, Shield, Square, X } from 'lucide-react';
 import { Material } from '../shared/material/index.js';
 import { canPickFiles, carriesFiles, openAttachment, pickPending, releasePending, sizeText, takeFiles, useAgentModels, usePicture, type PendingFile } from '../shared/api/index.js';
@@ -209,7 +209,7 @@ function Reply({ md, live, tools = true }: { md: string; live: boolean; tools?: 
   );
 }
 
-function Round({ round, status }: { round: RoundView; status: string | undefined }) {
+const Round = memo(function Round({ round, status }: { round: RoundView; status: string | undefined }) {
   // 正在做、正在说的那一段：最后一段有做的事或说的话的；后面只剩等着插进去的话时，模型正说着的还在这一段，插话排在它后面
   const last = round.segments.length - 1;
   return (
@@ -253,7 +253,7 @@ function Round({ round, status }: { round: RoundView; status: string | undefined
       )}
     </section>
   );
-}
+});
 
 /** 侧栏不标的三种状态，落在输入框的工具行里（Spec §3）：只画状态图形、不写字（老板 2026-12-07），这句话是图形的读屏名 */
 const notices: Partial<Record<AgentStatus, string>> = {

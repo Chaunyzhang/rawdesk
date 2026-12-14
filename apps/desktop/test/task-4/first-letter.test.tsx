@@ -13,7 +13,7 @@ vi.mock('electron', () => ({
   ipcRenderer: { invoke: async () => undefined, on: () => undefined, removeListener: () => undefined },
 }));
 
-const { createMailApi, exposeMailApi, mailChannels, mailGlobal } = await import('../../src/preload/mail.js');
+const { createMailApi, exposeMailApi, mailChannels, mailGlobal, mailUpdate } = await import('../../src/preload/mail.js');
 const {
   followRequest, readOrganizationRequest, readRequest, selectInstance, sendRequest,
 } = await import('../../src/main/shell.js');
@@ -74,6 +74,8 @@ it('sends to the original role with the company workspace reference', () => {
   expect(followRequest(ceo, 'mailbox', 7).params).toEqual({ after: { commitSequence: 7, atCommitEnd: true } });
   expect(readRequest(ceo, 'owner', 'cursor-2').params).toEqual({ conversationId: 'owner/ceo', includeRoundActivity: true, cursor: 'cursor-2' });
   expect(followRequest(ceo, 'owner', 7).params).toEqual({ conversationId: 'owner/ceo', includeRoundActivity: true, after: { commitSequence: 7, atCommitEnd: true } });
+  expect(followRequest(ceo, 'owner', 7, true).params.draftDeltas).toBe(true);
+  expect(followRequest(ceo, 'mailbox', 7, true).params.draftDeltas).toBeUndefined();
 });
 
 it('restores the roster from organization.read on the handshake instance', () => {
@@ -175,8 +177,21 @@ it('exposes only the fixed mail channels with the declared types', async () => {
   expectTypeOf<MailApi['send']>().returns.resolves.toEqualTypeOf<Receipt<SentMessage>>();
   expectTypeOf<MailApi['read']>().returns.resolves.toEqualTypeOf<Outcome<MailSnapshot>>();
   expectTypeOf<MailApi['follow']>().parameters.toEqualTypeOf<[
-    RoleAddress, MailView, number, (update: MailUpdate) => void, (error?: CommandError) => void,
+    RoleAddress, MailView, number, (update: MailUpdate) => void, (error?: CommandError) => void, boolean?,
   ]>();
+});
+
+it('passes a negotiated append through the mail boundary without manufacturing a full draft', () => {
+  const position = { commitSequence: 10, atCommitEnd: true as const };
+  const speechAppend = { roundId: 'r', attemptId: 'a', segmentId: 's', baseSequence: 2, sequence: 3, offsetUtf16: 4, text: '话' };
+  const frame = mailUpdate({ entries: [], from: position, through: position, caughtUp: true, speechAppend });
+  expect(frame.speechAppend).toEqual(speechAppend);
+  expect(frame.speechDraft).toBeUndefined();
+  const invoke = vi.fn(async () => undefined);
+  const api = createMailApi({ invoke, on: vi.fn(), removeListener: vi.fn() });
+  const stop = api.follow(ceo, 'owner', 10, vi.fn(), vi.fn(), true);
+  expect(invoke).toHaveBeenCalledWith(mailChannels.follow, expect.any(String), ceo, 'owner', 10, true);
+  stop();
 });
 
 it('lets the renderer consume only public state', () => {

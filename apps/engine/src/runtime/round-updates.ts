@@ -2,7 +2,7 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import type { DatabaseSync } from 'node:sqlite';
 import type { AuthenticatedCaller, DomainChanges, TransactionReader } from '@rawdesk/command-runtime/ports';
 import { checkInboundHeader, type AuthenticatedRoundLink } from '@rawdesk/command-runtime/round-ports';
-import type { ExclusivePosition, RoleAddress, RoundChange, SpeechDraft } from '@rawdesk/contracts/base';
+import type { ExclusivePosition, RoleAddress, RoundChange, SpeechAppend, SpeechDraft } from '@rawdesk/contracts/base';
 import type { TreeRef, VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { RoundRef, SpeechDraftReport } from '@rawdesk/contracts/round';
 import { isSpeechDraft, prepareSpeechDrafts } from '@rawdesk/contracts/harness';
@@ -45,16 +45,36 @@ export function collectRoundNotice(changed: Map<string, RoundNotice>, { ref, nex
   });
 }
 
+export type DraftCursor = Pick<SpeechAppend, 'attemptId' | 'roundId' | 'segmentId' | 'sequence' | 'offsetUtf16'>;
+type DraftFrame = { speechDraft?: SpeechDraft; speechAppend?: SpeechAppend; draftUnchanged?: true };
 type LiveDraft = {
   round: RoundRef; segmentId: string; text: string; sequence: number; firstDeltaAtMs: number;
+  startSequence: number;
   baseWatermark: number; speechWatermark: number; superseded: string[];
   causeId: string; holder: AuthenticatedRoundLink['peer'];
-  publishedSegmentId?: string; published?: { value: SpeechDraft; firstDeltaAtMs: number; baseWatermark: number }; timer?: NodeJS.Timeout;
+  published?: ReturnType<typeof snapshot>; timer?: NodeJS.Timeout;
 };
 
 function snapshot(draft: LiveDraft) {
   return { value: { roundId: draft.round.roundId, text: draft.text, sequence: draft.sequence },
+    attemptId: draft.round.attemptId, segmentId: draft.segmentId, startSequence: draft.startSequence,
     firstDeltaAtMs: draft.firstDeltaAtMs, baseWatermark: draft.baseWatermark };
+}
+
+// The cursor is private to one transport subscription. Within a segment the
+// authenticated driver only appends. Even a reused segment id starts afresh.
+function draftFrame(visible: LiveDraft['published'], deltas?: { base?: DraftCursor }): DraftFrame {
+  if (!visible || !deltas) return visible ? { speechDraft: visible.value } : {};
+  const { attemptId, segmentId, startSequence, value: { roundId, sequence, text } } = visible;
+  const base = deltas.base;
+  if (base?.attemptId === attemptId && base.roundId === roundId && base.segmentId === segmentId &&
+      base.sequence >= startSequence && base.offsetUtf16 >= 0) {
+    if (base.sequence === sequence && base.offsetUtf16 === text.length) return { draftUnchanged: true };
+    if (base.sequence < sequence && base.offsetUtf16 < text.length)
+      return { speechAppend: { attemptId, segmentId, roundId, sequence, baseSequence: base.sequence,
+        offsetUtf16: base.offsetUtf16, text: text.slice(base.offsetUtf16) } };
+  }
+  return { speechDraft: { ...visible.value, attemptId, segmentId } };
 }
 
 // Use the same read transaction as the mailbox, even if the writer's wake-up
@@ -97,8 +117,26 @@ export class RoundUpdates {
   private readonly lastDelta = new Map<string, { attemptId: string; sequence: number; publishedAt?: number }>();
   private readonly lastCommit = new Map<string, Pick<RoundCommit, 'commitSequence' | 'committedAtMs'>>();
   private preparedDrafts = false;
+  private unchangedSince = -1;
+  private through = -1;
 
   constructor(private readonly notify: (signal: Signal) => void) {}
+
+  // Only a contiguous run of explicitly unrelated commits can reuse an
+  // authorized timeline tag. No records or persistent invalidation log.
+  observeCommit({ sequence, areas }: { sequence?: number; areas: readonly string[] }) {
+    if (sequence === undefined || !Number.isSafeInteger(sequence) || sequence < 1) {
+      this.through = this.unchangedSince = -1;
+      return;
+    }
+    if (!areas.length || !areas.every(area => ['notifications', 'usage', 'manage'].includes(area))) this.unchangedSince = sequence;
+    else if (sequence !== this.through + 1) this.unchangedSince = sequence - 1;
+    this.through = sequence;
+  }
+
+  historyVersion(watermark: number) {
+    return watermark === this.through ? this.unchangedSince : watermark;
+  }
 
   private ensureDraftsPrepared(): void {
     if (this.preparedDrafts) return;
@@ -119,7 +157,6 @@ export class RoundUpdates {
     clearTimeout(draft.timer);
     delete draft.timer;
     this.lastDelta.get(roleId)!.publishedAt = Date.now();
-    draft.publishedSegmentId = draft.segmentId;
     draft.published = snapshot(draft);
     if (emit) this.notify({ kind: 'speechDraft', roleId });
     return draft.published;
@@ -162,12 +199,9 @@ export class RoundUpdates {
       const prior = draft?.round.attemptId === attemptId ? draft : undefined;
       const superseded = prior ? [...prior.superseded, prior.text] : [];
       const speechWatermark = prior ? prior.speechWatermark : tx.commitSequence;
-      draft = { round, segmentId: report.segmentId, text: '', sequence: report.sequence, firstDeltaAtMs: report.observedAtMs,
+      draft = { round, segmentId: report.segmentId, text: '', sequence: report.sequence, startSequence: report.sequence, firstDeltaAtMs: report.observedAtMs,
         baseWatermark: tx.commitSequence, speechWatermark, superseded, causeId: intent.causeId, holder: tx.world,
-        ...(prior?.published && {
-          published: prior.published,
-          ...(prior.publishedSegmentId && { publishedSegmentId: prior.publishedSegmentId }),
-        }) };
+        ...(prior?.published && { published: prior.published }) };
       this.drafts.set(roleId, draft);
     }
     draft.text += report.delta;
@@ -210,7 +244,7 @@ export class RoundUpdates {
             continue;
           }
           draft.speechWatermark = commitSequence;
-          if (draft.publishedSegmentId && draft.publishedSegmentId !== draft.segmentId) {
+          if (draft.published && draft.published.startSequence !== draft.startSequence) {
             this.publish(draft, false);
           }
         } else {
@@ -221,7 +255,7 @@ export class RoundUpdates {
     }
   }
 
-  read(db: DatabaseSync, role: RoleAddress, viewer: ConversationViewer, subscription: boolean, timing: boolean) {
+  read(db: DatabaseSync, role: RoleAddress, viewer: ConversationViewer, subscription: boolean, timing: boolean, deltas?: { base?: DraftCursor }) {
     const draft = this.drafts.get(role.roleId);
     let visible: LiveDraft['published'];
     if (draft && equal(draft.round.role, role)) {
@@ -231,11 +265,11 @@ export class RoundUpdates {
         visible = subscription ? draft.published : snapshot(draft);
         // A new segment can be waiting for the throttle while its predecessor
         // becomes durable. Replace the old displayed text in this same snapshot.
-        if (visible && draft.publishedSegmentId !== draft.segmentId && closure === 'superseded')
+        if (visible && visible.startSequence !== draft.startSequence && closure === 'superseded')
           visible = this.publish(draft);
       }
     }
-    return { speechDraft: visible?.value, ...(timing && { firstDeltaAtMs: visible?.firstDeltaAtMs, commit: this.lastCommit.get(role.roleId) }) };
+    return { ...draftFrame(visible, deltas), ...(timing && { firstDeltaAtMs: visible?.firstDeltaAtMs, commit: this.lastCommit.get(role.roleId) }) };
   }
 
   close() {

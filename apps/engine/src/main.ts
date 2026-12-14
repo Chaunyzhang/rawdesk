@@ -1,3 +1,4 @@
+import { inventoryChanged } from './runtime/world-changes.js';
 import { configureAccounts } from './execution/account-settings.js';
 import { worldBinding, firstWorldThreads } from './runtime/world-threads.js';
 import { watchExecutionConfig } from './execution/account-config.js';
@@ -65,6 +66,7 @@ import { type Start, privateMethod, privateWriterGroup, runtimeKey } from './run
 import { PLUGIN_RELOAD_METHOD } from './runtime/world-runtime.js';
 import { worldPluginRuntime } from './runtime/plugins.js';
 import { defaultPreinstalledPluginsDir, startEngine, type EngineAssembly } from './server.js';
+import { metricSampleWriter } from '@rawdesk/diagnostics/metrics';
 import { diagnosticsFor, fault } from '@rawdesk/diagnostics/log';
 
 const entry = new URL(import.meta.url);
@@ -72,13 +74,13 @@ const binding = workerData?.worldBinding ? await worldBinding(workerData.worldBi
 const firstWorld = firstWorldThreads(entry);
 const finalReaders = createFinalReaders(entry, binding?.readerPort, firstWorld.take);
 
-function assemble(options: Start): EngineAssembly {
+function assemble(options: Start, samples: ReturnType<typeof metricSampleWriter>): EngineAssembly {
   const enrollment = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT + maxControlIdBytes + 65);
   const control = controls(options, enrollment);
   control.load();
 
   return {
-    baseGroup: false, firstWorld, writerEntry: entry, writerData: { options, enrollment },
+    baseGroup: false, firstWorld, writerEntry: entry, writerData: { options, enrollment }, samplePort: samples.workerPort,
     groups: engineOperationGroups(privateWriterGroup, { operations: cliMethods, validate: cliWire }),
     worldReader: id => finalReaders.worldReader(options, id),
     readers: worldReaders(options, control, finalReaders),
@@ -216,7 +218,7 @@ async function worldWriter(options: Start, world: WorldAddress) {
     options.instance, command.params.command as WireCommandEnvelope, sessionWorkspaceAuthority(commit)));
 
   serveWriterCommands(commands, control.forCaller, { state, sockets, close: () => { profiles.close(); peerMail.close(); mailWork.close(); stopKeepAwake(); },
-    pending: work.pending, collection, committed, db, instanceRoot: root, walMaintenance });
+    pending: work.pending, collection, committed, db, instanceRoot: root, walMaintenance, samplePort: binding.samplePort });
   if (recoverOnOpen) setImmediate(recover);
 }
 
@@ -238,9 +240,16 @@ else {
   if (options.prepare) await prepareForSupervisor(options, options.prepare);
   const publications = new BroadcastChannel(options.launch + '/published');
   publications.onmessage = event => { if (process.connected) process.send!(event.data); };
+  process.on('message', inventoryChanged);
   const profiles = watchExecutionConfig(options.endpoint.instanceRoot, new BroadcastChannel('execution-config/' + options.launch), 5007);
-  const engine = await startEngine(options, assemble(options));
-  const stop = () => { profiles.close(); publications.close(); void engine.close().then(finalReaders.closeFinalReaders).finally(() => process.exit()); };
+  const samples = metricSampleWriter(options.endpoint.instanceRoot, 'engine');
+  const engine = await startEngine(options, assemble(options, samples));
+  const stop = () => {
+    process.off('message', inventoryChanged);
+    profiles.close();
+    publications.close();
+    void engine.close().then(finalReaders.closeFinalReaders).finally(samples.close).finally(() => process.exit());
+  };
   process.off('disconnect', abandoned);
   process.once('disconnect', stop);
   process.once('SIGTERM', stop);

@@ -133,6 +133,17 @@ it('reads a discovered Agent, registers and binds it, and prepares a real round 
       expect.objectContaining({ role: ceo, source: 'explicit', bindingVersion: 1, selection: { ...selection, driverId: 'codex' } }),
       expect.objectContaining({ source: 'missing', bindingVersion: 0 }),
     ]));
+    const desktop = await view('agents.bindings', { view: 'desktop' });
+    validate('AgentBindings', desktop);
+    const selected = desktop.roles.find(r => r.role.roleId === ceo.roleId);
+    expect(selected).toMatchObject({ role: ceo, scope: global, bindingVersion: 1, source: 'explicit',
+      loginRef: account.accountRef, agent: { driverId: 'codex', execution: host } });
+    expect(selected).not.toHaveProperty('selection');
+    expect((await view('agents.bindings', { view: 'agents' })).roles.every(r => !('loginRef' in r))).toBe(true);
+    const role = { ...ctx, caller: { ...owner, principal: 'role' as const, subjectId: ceo.roleId,
+      session: { role: ceo, occupancyGeneration: owner.sourceGeneration, execution: host } } };
+    const unauthorized = query['agents.bindings']!(request('agents.bindings', { view: 'desktop' }), role);
+    await expect(unauthorized[Symbol.asyncIterator]().next()).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
     // The binding survives a missing local profile. Rescan repairs it for the pending mail.
     writeFileSync(file, JSON.stringify({ accounts: {} }));
     const lostProfile = once(scheduler, 'wake').then(prepare);

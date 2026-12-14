@@ -49,6 +49,7 @@ export interface EngineAssembly {
   writerEntry?: URL;
   firstWorld?: ReturnType<typeof firstWorldThreads>;
   writerData?: Record<string, unknown>;
+  samplePort?(): MessagePort;
 }
 
 if (!isMainThread && workerData?.rawdeskMailWriter) serveWorldWriter(mailHandlers(workerData.world, dirname(workerData.path)));

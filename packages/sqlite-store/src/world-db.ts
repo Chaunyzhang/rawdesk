@@ -9,6 +9,7 @@ export interface WorldDatabase {
   path: string;
   world: WorldAddress;
   readerPort?: MessagePort;
+  samplePort?: MessagePort;
   // Logic tests still use SQLite transactions and synchronous=FULL unless testSkipSync is enabled.
   testSkipFullfsync?: true;
   testSkipSync?: true;
@@ -157,10 +158,15 @@ export function checkpointWorld(path: string, mode: 'PASSIVE' | 'TRUNCATE' = 'PA
   }
 }
 
+// Prewarmed threads and fresh workers receive the same dedicated ports.
+export function worldPorts(options: WorldDatabase) {
+  return [options.readerPort, options.samplePort].filter((port): port is MessagePort => port !== undefined);
+}
+
 // Worker entries install their trusted handlers locally. Only data crosses a thread boundary.
 export function startWorldThread<Input, Output, Options extends WorldDatabase = WorldDatabase>(entry: URL, options: Options,
   takePreloaded?: (data: Options) => Worker | undefined) {
-  const worker = takePreloaded?.(options) ?? new Worker(entry, { workerData: options, transferList: options.readerPort ? [options.readerPort] : [] });
+  const worker = takePreloaded?.(options) ?? new Worker(entry, { workerData: options, transferList: worldPorts(options) });
   return worldThreadClient<Input, Output>(worker);
 }
 

@@ -1,3 +1,4 @@
+import type { TimelineSnapshot } from '@rawdesk/contracts/original';
 import { expect, it, vi } from 'vitest';
 import { readRoundActivity } from '../../src/execution/round-activity.js';
 import type { ConversationSnapshot, ConversationUpdate } from '@rawdesk/contracts/base';
@@ -5,9 +6,93 @@ import type { ActivityDetail } from '@rawdesk/contracts/round';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
 import { put } from '../../src/execution/wake.js';
 import { conversationViewer, readWorldView } from '../../src/runtime/world-views.js';
-import { changedRounds, RoundUpdates, type DraftInput } from '../../src/runtime/round-updates.js';
+import { changedRounds, RoundUpdates, type DraftCursor, type DraftInput } from '../../src/runtime/round-updates.js';
 import { ceo, world, editor, owner } from '../support/world.js';
 import { header, link, running } from '../support/role-commands.js';
+
+it('keeps a timeline tag across contiguous preference changes only, and always checks access', () => {
+  const f = running();
+  const live = new RoundUpdates(() => {});
+  const timeline = (ifTag?: string, trustedOwner = true, cursor?: string) => f.write(tx => readWorldView(f.db, tx,
+    { request: { method: 'conversation.timeline', target: editor, protocolMajor: 1, commandId: 'timeline',
+      params: { ...(cursor && { cursor }), ...(ifTag && { ifTag }) } }, caller: owner, trustedOwner }, live)) as TimelineSnapshot;
+  const start = timeline();
+  const check = () => timeline(start.historyTag);
+  const preference = (version: number) => f.write(tx => put(tx, { domain: 'notifications.settings', id: 'test' }, { version }));
+  try {
+    preference(1);
+    const sequence = start.position.watermark + 1;
+    live.observeCommit({ sequence, areas: ['notifications'] });
+    expect(check()).toMatchObject({ unchanged: true, position: { watermark: sequence } });
+    expect(() => timeline(start.historyTag, false)).toThrow();
+    preference(2);
+    live.observeCommit({ sequence: sequence + 1, areas: ['notifications'] });
+    expect(check()).toMatchObject({ unchanged: true });
+    preference(3);
+    expect(check().unchanged).toBeUndefined();
+    preference(4);
+    live.observeCommit({ sequence: sequence + 3, areas: ['notifications'] });
+    expect(check().unchanged).toBeUndefined();
+    const recent = check();
+    preference(5);
+    live.observeCommit({ sequence: sequence + 4, areas: ['all'] });
+    expect(timeline(recent.historyTag).unchanged).toBeUndefined();
+    const cursor = f.round.attemptId;
+    const previous = timeline(undefined, true, cursor);
+    expect(previous.historyTag).toBeTruthy();
+    expect(timeline(previous.historyTag, true, cursor)).toMatchObject({ unchanged: true, entries: [] });
+    expect(timeline(previous.historyTag).unchanged).toBeUndefined();
+    expect(() => timeline(previous.historyTag, false, cursor)).toThrow();
+  } finally { live.close(); }
+});
+
+it('sends only appended UTF-16 spans and starts afresh after reconnect, clear or a segment change', () => {
+  const f = running();
+  f.write(tx => put(tx, { domain: 'execution.hostCommands', id: f.frame.tree.launchId }, { link, tree: f.frame.tree }));
+  const live = new RoundUpdates(() => {});
+  const { roundId, attemptId } = f.round;
+  const segmentId = 'first';
+  const delta = '答'.repeat(30) + '😀';
+  const viewer = conversationViewer(world, owner, true);
+  vi.useFakeTimers();
+  try {
+    f.write(tx => {
+      const publish = (sequence: number, segment: string, text: string) => {
+        live.receive(tx, { attemptId, tree: f.frame.tree, link, report: { kind: 'driver.speechDraft',
+          target: f.target, header: header('raw'), sequence, segmentId: segment, delta: text, observedAtMs: Date.now() } });
+        vi.advanceTimersByTime(35);
+      };
+      let base: DraftCursor | undefined;
+      let bytes = 0, fullBytes = 0, text = '';
+      for (let sequence = 1; sequence <= 200; sequence++) {
+        publish(sequence, segmentId, delta);
+        const frame = live.read(f.db, editor, viewer, true, false, base ? { base } : {});
+        const legacy = live.read(f.db, editor, viewer, true, false);
+        if (!base) expect(frame).toEqual({ speechDraft: { roundId, attemptId, segmentId, sequence, text: delta } });
+        else expect(frame).toEqual({ speechAppend: { roundId, attemptId, segmentId, sequence, text: delta,
+          baseSequence: sequence - 1, offsetUtf16: text.length } });
+        text += delta;
+        expect(legacy).toEqual({ speechDraft: { roundId, sequence, text } });
+        bytes += Buffer.byteLength(JSON.stringify(frame));
+        fullBytes += Buffer.byteLength(JSON.stringify(legacy));
+        base = { roundId, attemptId, segmentId, sequence, offsetUtf16: text.length };
+      }
+      expect(bytes).toBeLessThan(fullBytes / 20);
+      expect(live.read(f.db, editor, viewer, true, false, { base: base! })).toEqual({ draftUnchanged: true });
+      expect(live.read(f.db, editor, viewer, true, false, {})).toMatchObject({ speechDraft: { text } });
+      publish(201, 'second', '替换');
+      expect(live.read(f.db, editor, viewer, true, false, { base: base! })).toMatchObject({
+        speechDraft: { text: '替换', segmentId: 'second' },
+      });
+      live.committed({ changes: [{ round: f.round, clear: true }], commitSequence: tx.commitSequence + 1, committedAtMs: Date.now() });
+      expect(live.read(f.db, editor, viewer, true, false, { base: base! })).toEqual({});
+      publish(202, segmentId, '重新开始');
+      expect(live.read(f.db, editor, viewer, true, false, { base: base! })).toMatchObject({
+        speechDraft: { text: '重新开始', sequence: 202 },
+      });
+    });
+  } finally { live.close(); vi.useRealTimers(); }
+});
 
 it('coalesces bursts, lets reads see the latest text and discards a replay after the complete speech', () => {
   const f = running();

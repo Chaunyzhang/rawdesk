@@ -208,7 +208,7 @@ export const operations = {
       "role"
     ],
     "target": "base.json#/definitions/RoleAddress",
-    "params": "#/definitions/RoleControlParams",
+    "params": "#/definitions/AssignmentListParams",
     "result": "#/definitions/AssignmentList",
     "error": "base.json#/definitions/CommandError",
     "cli": [
@@ -395,7 +395,7 @@ export interface OperationTypes {
   };
   "assignments.list": {
     target: import("../base/types.js").RoleAddress;
-    params: Record<string, never>;
+    params: import("./types.js").AssignmentListParams;
     result: import("./types.js").AssignmentList;
   };
   "assignments.revisions": {

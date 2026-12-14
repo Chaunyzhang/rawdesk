@@ -45,6 +45,7 @@ export interface MailSnapshot extends MailEntries {
 }
 
 export interface MailUpdate extends MailEntries {
+  speechAppend?: ConversationUpdate['speechAppend'];
   // Highest commit this update covers. Following resumes after it.
   commitSequence: number;
   // The previously shown draft is gone (the round ended or the subscription resumed).
@@ -90,6 +91,7 @@ export const mailSnapshot = (snapshot: ConversationSnapshot): MailSnapshot =>
 export const mailUpdate = (update: ConversationUpdate): MailUpdate => ({
   ...splitEntries(update.entries, update.speechDraft),
   commitSequence: update.through.commitSequence,
+  ...(update.speechAppend && { speechAppend: update.speechAppend }),
   ...(update.draftCleared ? { draftCleared: true } : {}),
   ...(update.roundChanges?.length ? { roundsChanged: true } : {}),
 });
@@ -131,6 +133,7 @@ export interface MailApi {
     afterSequence: number,
     onUpdate: (update: MailUpdate) => void,
     onEnd: (error?: CommandError) => void,
+    draftDeltas?: boolean,
   ): () => void;
 }
 
@@ -148,7 +151,7 @@ export function createMailApi(ipc: Ipc): MailApi {
     chooseWorkspace: () => ipc.invoke(mailChannels.chooseWorkspace),
     send: draft => ipc.invoke(mailChannels.send, draft),
     read: (role, view, cursor) => ipc.invoke(mailChannels.read, role, view, cursor),
-    follow(role, view, afterSequence, onUpdate, onEnd) {
+    follow(role, view, afterSequence, onUpdate, onEnd, draftDeltas) {
       const id = crypto.randomUUID();
       let ended = false;
       const update = (_: IpcRendererEvent, from: string, value: MailUpdate) => {
@@ -167,7 +170,7 @@ export function createMailApi(ipc: Ipc): MailApi {
       ipc.on(mailChannels.update, update);
       ipc.on(mailChannels.end, end);
       // A rejected call ends the stream like a closed one.
-      ipc.invoke(mailChannels.follow, id, role, view, afterSequence).catch(() => {
+      ipc.invoke(mailChannels.follow, id, role, view, afterSequence, ...(draftDeltas ? [true] : [])).catch(() => {
         if (ended) return;
         ended = true;
         detach();

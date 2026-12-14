@@ -489,6 +489,13 @@ function roleInput(method: string, branch: Schema, get: Get, file: string): { sc
           option.properties!.kind.enum.some((kind: string) => kind === 'answer' || kind === 'opinion'));
       }
     : undefined);
+  // The desktop projections are owner-only and are not session tool variants.
+  if (method === 'agents.bindings') schema.properties!.params.properties.view.enum = ['agents'];
+  if (method === 'assignments.list') delete schema.properties!.params.properties.latestOnly;
+  if (method === 'organization.listWorkers') {
+    delete schema.properties!.params.properties.activeOnly;
+    delete schema.properties!.params.properties.includeRoleIds;
+  }
   // The short delegate description covers the same fields in the RAW upfront
   // list. Remove duplicate prose only, leaving validation constraints intact.
   if (method === 'assignments.delegate') {

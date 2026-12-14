@@ -857,9 +857,16 @@ pub enum SummaryHandoffFailure {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WorkerListParams {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_only: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_role_ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1091,8 +1098,20 @@ pub struct RoleControlParams {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssignmentListParams {
+    /// Local owner only. Return just the latest matching id and an empty assignments array.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest_only: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AssignmentList {
     pub assignments: Vec<Assignment>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest_assignment_id: Option<String>,
 
     pub position: SnapshotPosition,
 }
@@ -1149,6 +1168,12 @@ pub struct AssignmentRevision {
 
     pub assignment_id: String,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress_version: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue_version: Option<i64>,
+
     pub state_version: i64,
 
     pub version: i64,
@@ -1184,6 +1209,12 @@ pub struct AssignmentView {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_assignment_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress_version: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue_version: Option<i64>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,

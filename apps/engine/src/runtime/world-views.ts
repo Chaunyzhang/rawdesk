@@ -27,7 +27,7 @@ import { sameWorld } from '@rawdesk/conversations/members';
 import { canReadBlindReply, canReadGroup, isTrustedOwner } from '@rawdesk/conversations/visibility';
 import { conversationGroups } from '@rawdesk/search-views/conversation-groups';
 import { inboxPage, type PreparedInboxRow } from '@rawdesk/search-views/inbox-page';
-import { iterateChangedRounds, followsRounds, readRoundStates, type RoundUpdates } from './round-updates.js';
+import { iterateChangedRounds, followsRounds, readRoundStates, type DraftCursor, type RoundUpdates } from './round-updates.js';
 import { readTimeline } from './conversation-timeline.js';
 import type { WorkRequest } from '@rawdesk/command-runtime/work-ports';
 
@@ -39,6 +39,7 @@ export { canReadEvidence };
 
 export interface PublicRead {
   request: WireCommandEnvelope; caller: AuthenticatedCaller; trustedOwner: boolean; after?: number;
+  draftBase?: DraftCursor;
 }
 
 function readConversationGroups(db: DatabaseSync, world: WorldAddress, query: PublicRead) {
@@ -163,7 +164,7 @@ export function readWorldView(db: DatabaseSync, tx: Pick<TransactionReader, 'wor
   }
   if (method === 'conversation.subscribe') {
     const { target } = request as CommandEnvelope<'conversation.subscribe'>;
-    const { after: rawAfter, conversationId, includeRoundActivity, includeTiming } = params as unknown as SubscribeConversationParams;
+    const { after: rawAfter, conversationId, includeRoundActivity, includeTiming, draftDeltas } = params as unknown as SubscribeConversationParams;
     const after = validateChatExclusivePosition(rawAfter);
     const followRounds = includeRoundActivity === true && followsRounds(db, caller, target, conversationId);
     const update = subscribeGroupMailbox(db, viewer, {
@@ -178,7 +179,8 @@ export function readWorldView(db: DatabaseSync, tx: Pick<TransactionReader, 'wor
       }),
     });
     if (followRounds && update.caughtUp) {
-      const drafts = live?.read(db, target, viewer, true, includeTiming === true);
+      const drafts = live?.read(db, target, viewer, true, includeTiming === true,
+        draftDeltas === true ? { ...(query.draftBase && { base: query.draftBase }) } : undefined);
       const roundChanges = update.roundChanges ?? [];
       const commit = drafts?.commit;
       const timing = includeTiming === true && {
@@ -188,6 +190,8 @@ export function readWorldView(db: DatabaseSync, tx: Pick<TransactionReader, 'wor
       return {
         ...update,
         ...(drafts?.speechDraft && { speechDraft: drafts.speechDraft }),
+        ...(drafts?.speechAppend && { speechAppend: drafts.speechAppend }),
+        ...(drafts?.draftUnchanged && { draftUnchanged: true }),
         ...(timing && Object.keys(timing).length > 0 && { timing }),
       };
     }

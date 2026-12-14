@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import type { TransactionPort } from '@rawdesk/command-runtime/ports';
 import { readGroupMailbox } from '../../src/group-read.js';
 import { worldTransactions } from '../../src/writer.js';
 import { business, census, changed, completion, echo, editor, ceo, fixture, global, group, office, owner, reconcile, sender, studio, tables, world } from './fixture.js';
@@ -95,4 +96,42 @@ it('partial consumption: a letter to two roles stays until the second role has c
   expect(complete()).toMatchObject([{ messageId: 'both', deletedRows: 7 }, { messageId: 'team-post', deletedRows: 7 }]);
   expect(census(f.db, 'both')).toEqual(gone);
   expect(census(f.db, 'team-post')).toEqual(gone);
+});
+
+it('defers reading large originals until the last recipient and only releases an exact body', () => {
+  const f = fixture();
+  const writer: TransactionPort = f.writer;
+  let originalReads = 0;
+  let originReads = 0;
+  let mismatch = true;
+  const complete = completion(f.db, {
+    commit: (command, caller, run) => writer.commit(command, caller, tx => run({
+      ...tx,
+      readMessageOrigin(id) { originReads++; return tx.readMessageOrigin!(id); },
+      readRow(ref) {
+        const row = tx.readRow(ref);
+        if (!row || ref.domain !== 'memory.original') return row;
+        originalReads++;
+        return mismatch ? { ...row, value: { ...row.value, body: String(row.value.body).slice(0, -1) + 'x' } } : row;
+      },
+    })),
+  });
+  const body = '保留原文\n' + 'ab'.repeat(4096) + 'z';
+  const receipt = sender(writer)('large', [editor, ceo], body);
+  expect(receipt.status).toBe('received');
+  f.accept(f.open(editor, business('a'), studio).frame);
+  expect(complete()).toEqual([]);
+  expect(originalReads).toBe(0);
+  f.accept(f.open(ceo, global, office).frame);
+  expect(complete()).toEqual([]);
+  expect(originalReads).toBe(1);
+  expect(census(f.db, 'large', body)).toMatchObject({ message: 1, completions: 0,
+    bodies: ['current_rows/conversations.message', 'current_rows/memory.original'] });
+  mismatch = false;
+  f.db.prepare('INSERT INTO mail_completion_reviews(message_id) VALUES (?)').run('large');
+  expect(complete()).toMatchObject([{ messageId: 'large', deletedRows: 7 }]);
+  expect(originalReads).toBe(2);
+  expect(originReads).toBe(0);
+  expect(sender(writer)('large', [editor, ceo], body)).toEqual(receipt);
+  expect(census(f.db, 'large', body)).toEqual({ ...gone, bodies: ['current_rows/memory.original'] });
 });

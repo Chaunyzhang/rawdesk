@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { changeChannel } from './world-changes.js';
 import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -80,7 +81,8 @@ function worldRuntime(world: WorldAddress, path: string, assembly: EngineAssembl
     get firstWrite() { return firstWrite; },
     async write(command: WireCommandEnvelope, caller: AuthenticatedCaller) {
       writer ??= startWorldWriter({ ...db, initializeEmpty: command.method === 'organization.create' &&
-        isCreateWorldRequest(command as CommandEnvelope<'organization.create'>), ...(shared && { readerPort: shared.writerPort() }) },
+        isCreateWorldRequest(command as CommandEnvelope<'organization.create'>), ...(shared && { readerPort: shared.writerPort() }),
+        ...(assembly.samplePort && { samplePort: assembly.samplePort() }) },
         assembly.writerEntry ?? defaultWriter, assembly.firstWorld?.take);
       markCommand(command, 'queuedMs');
       const pending = writer.request({ command, caller });
@@ -88,8 +90,11 @@ function worldRuntime(world: WorldAddress, path: string, assembly: EngineAssembl
       try {
         const receipt = await pending;
         ready = true;
-        changed.abort();
-        changed = new AbortController();
+        // Notification preferences have no mailbox or conversation projection.
+        if (command.method !== 'notifications.configure') {
+          changed.abort();
+          changed = new AbortController();
+        }
         return receipt;
       } finally { if (firstWrite === pending) firstWrite = undefined; }
     },
@@ -224,12 +229,14 @@ export function openWorlds(options: EngineStart, assembly: EngineAssembly, defau
     const status = request.method === 'runtime.status';
     const organizations: CreatedOrganization[] = [];
     const watermarks = [];
-    for (const id of [...worlds.keys()].sort()) {
+    const requested = request.params.worldId;
+    const ids = typeof requested === 'string' ? (worlds.has(requested) ? [requested] : []) : [...worlds.keys()].sort();
+    for (const id of ids) {
       const world = { ...instance, worldId: id };
       const runtime = worlds.get(id)!;
       if (status) {
-        const snapshot = await runtime.read({ domains: ['organization.world'] });
-        if (snapshot.rows.some(({ ref }) => ref.id === id)) watermarks.push({ world, commitSequence: snapshot.watermark });
+        const snapshot = await runtime.read({ head: true });
+        if (snapshot.installed) watermarks.push({ world, commitSequence: snapshot.watermark });
       } else {
         const current = await readRoster(world, runtime);
         if (current) organizations.push(current);
@@ -292,6 +299,11 @@ export function openWorlds(options: EngineStart, assembly: EngineAssembly, defau
           result = { plugin: await pluginHost.restore(String(request.params.id)) };
         }
         await Promise.all([...worlds.values()].map(runtime => runtime.reloadPlugins()));
+        for (const id of worlds.keys()) {
+          const signal = changeChannel(launch, id);
+          signal.postMessage({ areas: ['plugins'] });
+          signal.close();
+        }
         return { commandId: id, status: 'applied', commitSequence: 0, result };
       } catch (reason) {
         return pluginErrorReceipt(id, reason);

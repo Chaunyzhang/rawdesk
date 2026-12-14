@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { CommandError, Receipt, RegisteredWorkspaceRoot, WorkspaceRef } from '@rawdesk/contracts/base';
+import type { IpcRendererEvent } from 'electron';
+import type { CommandError, WorldChange, Receipt, RegisteredWorkspaceRoot, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { UpdateLookup, UpdateStatus } from '@rawdesk/contracts/update';
 import type { Outcome } from './mail.js';
 
@@ -30,6 +31,7 @@ export interface OrganizationApi extends ViewApi {
 }
 
 export interface RuntimeApi {
+  followWorld?(worldId: string, change: (value: WorldChange) => void, closed: (error?: CommandError) => void): () => void;
   watermark(worldId: string): Promise<Outcome<{ engineLaunchId: string; commitSequence: number }>>;
   status(): Promise<{ desktopBuild?: string; status: Outcome<UpdateStatus> }>;
   rollback(commandId: string, params: UpdateLookup): Promise<Receipt<UpdateStatus> | { error: CommandError }>;
@@ -49,6 +51,31 @@ const organizationApi: OrganizationApi = {
 };
 
 const runtimeApi: RuntimeApi = {
+  followWorld(worldId, change, closed) {
+    const token = crypto.randomUUID();
+    let active = true;
+    const update = (_: IpcRendererEvent, key: string, value: WorldChange) => {
+      if (active && key === token && value.worldId === worldId) change(value);
+    };
+    const end = (_: IpcRendererEvent, key: string, error?: CommandError) => {
+      if (key === token && active) { detach(); closed(error); }
+    };
+    function detach() {
+      active = false;
+      ipcRenderer.removeListener('runtime:change', update);
+      ipcRenderer.removeListener('runtime:closed', end);
+    }
+    ipcRenderer.on('runtime:change', update);
+    ipcRenderer.on('runtime:closed', end);
+    void ipcRenderer.invoke('runtime:follow', token, worldId).catch(() => {
+      if (active) { detach(); closed(); }
+    });
+    return () => {
+      if (!active) return;
+      detach();
+      void ipcRenderer.invoke('runtime:unfollow', token).catch(() => {});
+    };
+  },
   watermark: worldId => ipcRenderer.invoke('runtime:watermark', worldId),
   status: () => ipcRenderer.invoke('runtime:status'),
   rollback: (commandId, params) => ipcRenderer.invoke('runtime:rollback', commandId, params),

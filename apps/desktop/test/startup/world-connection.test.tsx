@@ -20,7 +20,8 @@ const fixture = vi.hoisted(() => ({
 }));
 vi.mock('electron', () => ({
   app: { on() {}, setPath() {}, requestSingleInstanceLock: () => true, whenReady: async () => {} },
-  BrowserWindow: class { webContents = fixture.sender; on() {} async loadFile() {} },
+  powerMonitor: { on() {}, removeListener() {} },
+  BrowserWindow: class { webContents = fixture.sender; on() {} once() {} async loadFile() {} },
   ipcMain: { handle: (channel: string, run: (...args: unknown[]) => Promise<unknown>) => fixture.handlers.set(channel, run) },
 }));
 vi.mock('node:os', async original => ({

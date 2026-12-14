@@ -27,7 +27,8 @@ export const privateWriterGroup = {
     (request as WireCommandEnvelope).method === privateMethod,
 };
 
-export function bindWorldWriter(options: Start, world: WorldAddress, binding: WorldDatabase & { initializeEmpty?: boolean }) {
+export function bindWorldWriter(options: Start, world: WorldAddress, binding: WorldDatabase & { initializeEmpty?: boolean },
+  onOpen?: (db: import('node:sqlite').DatabaseSync) => void) {
   const db = existsSync(binding.path) ? openRuntimeDatabase(binding, { initializeEmpty: binding.initializeEmpty ?? false }) : openWorldDatabase(binding);
   const previous = options.previous.find(w => isDeepStrictEqual(w.world, world));
   const candidate = options.candidate && isDeepStrictEqual(options.candidate.world, world) ? options.candidate : undefined;
@@ -36,6 +37,7 @@ export function bindWorldWriter(options: Start, world: WorldAddress, binding: Wo
   const cut: Cut = { proxyWatermarks: [] };
   const bound = bindRuntimeWriter(db, identity, sources(options, cut));
   const state = { relinquished: false, active: !candidate, closing: false };
+  onOpen?.(db);
   if (state.active) bound.start(previous);
   return { db, identity, cut, bound, state, previous, candidate };
 }

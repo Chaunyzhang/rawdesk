@@ -6,12 +6,14 @@ import { readPeerArtifact, type peerArtifactAccess } from '../execution/peer-art
 import type { ReadPeerArtifactParams } from '@rawdesk/contracts/work';
 import { workspaceAuthority } from '../mcp/peer-rpc.js';
 import { once } from 'node:events';
+import { worldChanges } from './world-changes.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { BroadcastChannel } from 'node:worker_threads';
+import type { DraftCursor } from './round-updates.js';
 import { accountingReadDomains } from '@rawdesk/command-runtime/pricing-commands';
 import { readBudget } from '@rawdesk/budget/limits';
-import { readUsageHistory, usageHistoryReadDomains } from '@rawdesk/budget/history';
+import type { ReadUsageHistoryParams } from '@rawdesk/contracts/accounting';
 import { workReadDomains, workViews } from '@rawdesk/command-runtime/assignment-commands';
 import { approvalReadDomains, readApprovalRules } from '@rawdesk/command-runtime/managed-action';
 import { readOwnerCredentials, readOwnerGrants } from '@rawdesk/command-runtime/owner-authorize';
@@ -151,6 +153,8 @@ function workReaders(options: Start, control: ReturnType<typeof controls>, final
       return;
     }
     if (method === 'organization.listWorkers') {
+      if (('activeOnly' in wire.params || 'includeRoleIds' in wire.params) && !control.localOwner(ctx.caller))
+        throw localFailure('ACCESS_DENIED', wire.commandId);
       ctx.world(world.worldId);
       yield await finalReader(options, world.worldId).request({ kind: 'workers', request: wire as WorkRequest<typeof method> });
       return;
@@ -179,6 +183,7 @@ function workReaders(options: Start, control: ReturnType<typeof controls>, final
     },
     async *'assignments.list'(wire, ctx) {
       const request = wire as WorkRequest<'assignments.list'>;
+      if (request.params.latestOnly && !control.localOwner(ctx.caller)) throw localFailure('ACCESS_DENIED', wire.commandId);
       ctx.world(request.target.worldId);
       yield await finalReader(options, request.target.worldId).request({ kind: 'assignments', request });
     },
@@ -254,10 +259,10 @@ export function cliWire(wire: unknown): boolean {
 }
 
 export function worldReaders(options: Start, control: ReturnType<typeof controls>, { finalReader }: FinalReaders): Record<string, Reader> {
-  const projection = (request: WireCommandEnvelope, ctx: ReadContext, after?: number) => {
+  const projection = (request: WireCommandEnvelope, ctx: ReadContext, after?: number, draftBase?: DraftCursor) => {
     ctx.world(request.target.worldId!);
     return finalReader(options, request.target.worldId!).request({ kind: 'public', request, ...(after !== undefined && { after }),
-      caller: ctx.caller, trustedOwner: control.localOwner(ctx.caller) });
+      ...(draftBase && { draftBase }), caller: ctx.caller, trustedOwner: control.localOwner(ctx.caller) });
   };
   const view: Reader = async function* (wire, ctx) { yield await projection(wire, ctx); };
   const subscribe: Reader = async function* (wire, context) {
@@ -292,7 +297,9 @@ export function worldReaders(options: Start, control: ReturnType<typeof controls
     const channel = new BroadcastChannel(options.launch + '/' + target.worldId);
     let committed = new AbortController();
     const rounds = params.includeRoundActivity === true;
-    let lastDraft: string | undefined;
+    let draftBase: DraftCursor | undefined;
+    let legacy: ConversationUpdate['speechDraft'];
+    let cleared = false;
     let initialConfirmed = false;
     channel.onmessage = ({ data }) => {
       if (data?.kind === 'speechDraft' && (!rounds || data.roleId !== target.roleId)) return;
@@ -302,27 +309,33 @@ export function worldReaders(options: Start, control: ReturnType<typeof controls
     try {
       while (!context.signal.aborted) {
         const wake = AbortSignal.any([context.signal, world.changed, committed.signal]);
-        const batch = await projection({ ...wire, params: { ...params, after } }, context) as ConversationUpdate;
+        const batch = await projection({ ...wire, params: { ...params, after } }, context, undefined, draftBase) as
+          ConversationUpdate & { draftUnchanged?: true };
         after = batch.through;
-        const { speechDraft, timing, ...rest } = batch;
+        const { speechDraft, speechAppend, draftUnchanged, timing, ...rest } = batch;
         let draftChanged = false;
         const nextTiming = timing ? { ...timing } : undefined;
-        if (rest.caughtUp) {
-          const revision = speechDraft ? JSON.stringify([speechDraft.roundId, speechDraft.sequence, speechDraft.text]) : '';
-          draftChanged = rounds && lastDraft !== revision;
-          if (nextTiming && !(draftChanged && speechDraft)) {
-            delete nextTiming.firstDeltaAtMs;
+        if (rounds && rest.caughtUp && !draftUnchanged) {
+          const frame = speechAppend ?? speechDraft;
+          if (params.draftDeltas && frame?.attemptId && frame.segmentId) {
+            const { roundId, attemptId, segmentId, sequence } = frame;
+            draftBase = { roundId, attemptId, segmentId, sequence, offsetUtf16: (speechAppend?.offsetUtf16 ?? 0) + frame.text.length };
+            draftChanged = true;
+          } else {
+            draftBase = undefined;
+            draftChanged = speechDraft ? legacy?.sequence !== speechDraft.sequence ||
+              legacy.roundId !== speechDraft.roundId || legacy.text !== speechDraft.text : !cleared;
+            legacy = speechDraft;
           }
-          lastDraft = revision;
-        } else if (nextTiming) {
-          delete nextTiming.firstDeltaAtMs;
+          cleared = !frame;
         }
+        if (nextTiming && !(draftChanged && (speechDraft || speechAppend))) delete nextTiming.firstDeltaAtMs;
         const hasPayload = rest.entries.length > 0 || (rest.roundChanges?.length ?? 0) > 0 || draftChanged || !rest.caughtUp;
         if (!initialConfirmed || hasPayload) {
           initialConfirmed = true;
           yield {
             ...rest,
-            ...(draftChanged && (speechDraft ? { speechDraft } : { draftCleared: true })),
+            ...(draftChanged && (speechAppend ? { speechAppend } : speechDraft ? { speechDraft } : { draftCleared: true })),
             ...(nextTiming && Object.keys(nextTiming).length > 0 && { timing: nextTiming }),
           };
         }
@@ -388,6 +401,12 @@ export function worldReaders(options: Start, control: ReturnType<typeof controls
       yield wakeStatus(page, { ...options.instance, worldId: target.worldId }, target, params);
     },
     'conversation.subscribe': conversationSubscribe,
+    async *'runtime.subscribe'(wire, ctx) {
+      if (!control.localOwner(ctx.caller) || !sameInstance(wire.target, options.instance))
+        throw localFailure('ACCESS_DENIED', wire.commandId);
+      const id = wire.target.worldId!;
+      yield* worldChanges(ctx.world(id), options.launch, id, options.endpoint.instanceRoot, ctx.signal);
+    },
     async *'occupancy.recoveryStatus'(wire, context) {
       const request = wire as HarnessRequest<'occupancy.recoveryStatus'>;
       context.world(request.target.worldId);
@@ -415,9 +434,12 @@ export function worldReaders(options: Start, control: ReturnType<typeof controls
       // Owner only: the whole world's spending by role, for the statistics page.
       if (context.caller.principal !== 'owner') throw localFailure('ACCESS_DENIED', wire.commandId);
       const world = wire.target as WorldAddress;
-      const params = wire.params as Parameters<typeof readUsageHistory>[1];
-      const snapshot = await context.world(world.worldId).read({ domains: usageHistoryReadDomains });
-      yield readUsageHistory(world, params, snapshot);
+      const params = wire.params as ReadUsageHistoryParams;
+      if (params.dayBoundariesMs?.some((edge, i, edges) => i > 0 && edge <= edges[i - 1]!))
+        throw localFailure('INVALID_ARGUMENT', wire.commandId);
+      if (!sameInstance(world, options.instance)) throw localFailure('INSTANCE_MISMATCH', wire.commandId);
+      context.world(world.worldId);
+      yield await finalReader(options, world.worldId).request({ kind: 'usageHistory', params });
     },
     async *'privacy.listGrants'(wire, context) {
       const request = wire as OwnerCommand<'privacy.listGrants'>;

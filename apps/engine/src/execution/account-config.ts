@@ -1,4 +1,4 @@
-import { readFileSync, unwatchFile, watchFile } from 'node:fs';
+import { readFileSync, unwatchFile, watch, watchFile } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import type { BroadcastChannel } from 'node:worker_threads';
 import { isDeepStrictEqual } from 'node:util';
@@ -92,11 +92,37 @@ export function watchExecutionConfig(root: string, channel: BroadcastChannel, po
   };
   const publish = () => { refresh(); channel.postMessage('changed'); };
   channel.onmessage = refresh;
-  if (pollInterval !== undefined) watchFile(path, { persistent: false, interval: pollInterval }, publish);
+  let watcher: ReturnType<typeof watch> | undefined;
+  let fallback = false;
+  let closed = false;
+  let queued: ReturnType<typeof setImmediate> | undefined;
+  function schedule() {
+    if (!closed && !queued) queued = setImmediate(() => { queued = undefined; publish(); });
+  }
+  const recover = () => {
+    if (closed || fallback || pollInterval === undefined) return;
+    watcher?.close();
+    fallback = true;
+    watchFile(path, { persistent: false, interval: pollInterval }, schedule);
+    schedule();
+  };
+  if (pollInterval !== undefined) {
+    try {
+      // The supervisor replaces the file atomically. Watching its inode can miss later changes.
+      watcher = watch(root, { persistent: false }, (_, name) => {
+        if (!name || name === 'execution.json') schedule();
+      });
+      watcher.on('error', recover);
+      schedule(); // Close the gap between loading the cache and registering the watcher.
+    } catch { recover(); }
+  }
   const startup = updated && !previous.error ? setImmediate(updated, false) : undefined;
   return { publish, close() {
+    closed = true;
+    if (queued) clearImmediate(queued);
     if (startup) clearImmediate(startup);
-    if (pollInterval !== undefined) unwatchFile(path, publish);
+    watcher?.close();
+    if (fallback) unwatchFile(path, schedule);
     channel.close();
   } };
 }

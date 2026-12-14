@@ -5,10 +5,11 @@ import type { RoundActivityItem, RoundActivityView, SpeechDraft } from '@rawdesk
 import type { InboxItem, SystemMessage } from '@rawdesk/contracts/owner';
 import type { AssignmentView } from '@rawdesk/contracts/work';
 import type { MailUpdate } from '../../src/preload/mail.js';
-import { staleDraft } from '../../src/ui/features/desk/draft-gate.js';
+import { appendDraft, staleDraft } from '../../src/ui/features/desk/draft-gate.js';
+import { withDraft } from '../../src/ui/features/desk/timeline.js';
 import { item, message, occupancy, position, reportTimeline, roundRef, sampleTimeline } from '../../src/ui/features/desk/fixtures.js';
 import { RealDesk } from '../../src/ui/features/desk/real.js';
-import { chatView, globalReminders, inboxItems, roundStatus } from '../../src/ui/features/desk/view.js';
+import { chatHistory, chatView, globalReminders, inboxItems, roundStatus } from '../../src/ui/features/desk/view.js';
 
 const worldAddr = { deviceId: 'dev-1', instanceId: 'inst-1', worldId: 'world-1' };
 const rawRole: RoleAddress = { ...worldAddr, roleId: 'raw' };
@@ -328,6 +329,39 @@ it('clears a snapshot draft when draftCleared was missed, handles trimmed/relay 
   h.push({ draftCleared: true });
   await flush();
   expect(h.desk.worldFor('raw').chat.timeline.speechDraft).toBeUndefined();
+});
+
+it('streams to the active chat without invalidating the desk, prior rounds or unrelated IPC', async () => {
+  const first = roundRef('raw', 1), ref = roundRef('raw', 2);
+  const h = await mountRealDesk({ rounds: [
+    { round: first, state: 'idle', items: [item(first, 1, 'speech', '上轮回答')], unavailable: [] },
+    { round: ref, state: 'inRound', items: [], unavailable: [] },
+  ] });
+  const shared = vi.fn(), local = vi.fn();
+  const stop = h.desk.subscribeDraft(local);
+  h.desk.subscribe(shared);
+  const history = chatHistory(h.desk.worldFor('raw'));
+  const priorReads = h.counts.timelineRead;
+  const ids = { roundId: ref.roundId, attemptId: ref.attemptId, segmentId: 's' };
+  const base = { ...ids, sequence: 1, text: '我😀' };
+  const append = { ...ids, sequence: 4, baseSequence: 1, offsetUtf16: 3, text: '说' };
+  h.push({ speechDraft: base });
+  h.push({ speechAppend: append });
+  const draft = h.desk.worldFor('raw').chat.timeline.speechDraft;
+  expect(draft).toMatchObject({ ...ids, text: '我😀说', sequence: 4 });
+  const chat = withDraft(history, draft);
+  expect(chat.rounds[0]).toBe(history.rounds[0]);
+  expect(chat.rounds.at(-1)?.draft).toBe('我😀说');
+  expect(history.rounds.at(-1)?.draft).toBeUndefined();
+  expect(local).toHaveBeenCalledTimes(2);
+  expect(shared).not.toHaveBeenCalled();
+  expect(h.counts.timelineRead).toBe(priorReads);
+  stop();
+  h.push({ speechDraft: { ...base, segmentId: 'other', sequence: 5, text: '新段' } });
+  expect(h.desk.worldFor('raw').chat.timeline.speechDraft?.text).toBe('新段');
+  expect(local).toHaveBeenCalledTimes(2);
+  for (const mismatch of [{ attemptId: 'other' }, { roundId: 'another' }, { segmentId: 'other' }, { offsetUtf16: 2 },
+    { baseSequence: 2 }, { sequence: 1 }]) expect(appendDraft(base, { ...append, ...mismatch })).toBeUndefined();
 });
 
 it('does not trigger pull or full refresh when a draft-only update is stale or unchanged', async () => {

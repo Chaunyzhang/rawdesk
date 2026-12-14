@@ -774,7 +774,7 @@
     },
     "AgentBindingsParams": {
       "type": "object", "additionalProperties": false,
-      "properties": {"scope": {"$ref": "base.json#/definitions/ExecutionScope"}, "view": {"type": "string", "enum": ["agents"]}}
+      "properties": {"scope": {"$ref": "base.json#/definitions/ExecutionScope"}, "view": {"type": "string", "enum": ["agents", "desktop"]}}
     },
     "RoleAgentBinding": {
       "type": "object", "additionalProperties": false,
@@ -782,6 +782,7 @@
         "role": {"$ref": "base.json#/definitions/RoleAddress"}, "displayName": {"type": "string"},
         "scope": {"$ref": "base.json#/definitions/ExecutionScope"},
         "selection": {"$ref": "#/definitions/HarnessSelection"},
+        "loginRef": {"type": "string", "minLength": 1, "description": "Only in the local owner's desktop view, together with the displayed Agent and model."},
         "source": {"type": "string", "enum": ["missing", "legacy", "explicit", "unavailable", "suspectedIdentityChange"]},
         "agent": {"$ref": "#/definitions/AgentRef"}, "model": {"type": ["string", "null"]},
         "reasoningEffort": {"description": "Reasoning effort for the selected model; null selects the vendor default.", "type": ["string", "null"], "minLength": 1},

@@ -1,6 +1,6 @@
 import { once } from 'node:events';
 import { MessageChannel, Worker, type MessagePort } from 'node:worker_threads';
-import type { WorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { worldPorts, type WorldDatabase } from '@rawdesk/sqlite-store/world-db';
 
 // On an empty instance, load the first writer and reader while the owner selects a
 // directory. No world, SQLite handle or writer authority exists until a normal open.
@@ -25,7 +25,7 @@ export function firstWorldThreads(entry: URL) {
     waiting.delete(worker);
     worker.off('error', discard);
     worker.off('exit', discard);
-    port.postMessage(options, options.readerPort ? [options.readerPort] : []);
+    port.postMessage(options, worldPorts(options));
     port.close();
     return worker;
   }

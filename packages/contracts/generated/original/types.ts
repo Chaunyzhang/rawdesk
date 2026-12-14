@@ -3,8 +3,8 @@
 export type TimelineParams = {
     cursor?: string;
     /**
-     * Previously retained first-page tag. Opts into unchanged or entryOrder responses. Drafts
-     * are always read live.
+     * Previously retained tag for the same page cursor. Opts into unchanged or entryOrder
+     * responses. First-page drafts are always read live.
      */
     ifTag?: string;
 }
@@ -12,9 +12,9 @@ export type TimelineParams = {
 export type TimelineSnapshot = {
     entries: TimelineEntry[];
     /**
-     * Only with ifTag. Rebuild the entire first page in this order. A nonnegative index
-     * references that exact prior page, -1 consumes the next returned entry. All other prior
-     * entries are discarded.
+     * Only with ifTag. Rebuild this page in this order. A nonnegative index references that
+     * exact prior page, -1 consumes the next returned entry. All other prior entries are
+     * discarded.
      */
     entryOrder?:  number[];
     historyTag?:  string;
@@ -348,9 +348,11 @@ export type TargetAddress = {
 }
 
 export type SpeechDraft = {
-    roundId:  string;
-    sequence: number;
-    text:     string;
+    attemptId?: string;
+    roundId:    string;
+    segmentId?: string;
+    sequence:   number;
+    text:       string;
 }
 
 export type TimelineRound = {

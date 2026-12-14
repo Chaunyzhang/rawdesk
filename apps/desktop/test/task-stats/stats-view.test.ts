@@ -1,7 +1,8 @@
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import type { UsageRound } from '@rawdesk/contracts/accounting';
 import { layeredOrgPreviewWorld, type World } from '../../src/ui/features/desk/fixtures.js';
-import { statsView, statsYearDays } from '../../src/ui/features/desk/view.js';
+import { statsUsageParams, statsView, statsYearDays } from '../../src/ui/features/desk/view.js';
+import { RealDesk } from '../../src/ui/features/desk/real.js';
 
 // 本机时区的某天某点
 const at = (daysAgo: number, hour: number, now: number) => {
@@ -102,4 +103,47 @@ it('says why there are no numbers instead of showing zero', () => {
   expect(none.totals.totalTokens).toBe(0);
   expect(none.totals.cacheShare).toBeNull();
   expect(none.prev).toEqual({ totalTokens: 0, cost: 0, workMs: 0, cacheShare: null });
+});
+
+it('merges per-currency day totals with recent detail without changing any stats or counting a day twice', () => {
+  const now = new Date(2026, 11, 13, 18).getTime();
+  const recent = [round('ecom-leader', at(0, 9, now)), round('ecom-leader', at(13, 0, now))];
+  const early = at(100, 23, now);
+  const full = withUsage([...recent, round('older', early), round('older', early + 1, { currency: 'EUR' })]);
+  const compact = withUsage(recent);
+  const params = statsUsageParams('7d', now);
+  expect(params.fromMs).toBe(at(statsYearDays - 1, 0, now));
+  expect(params.dayBoundariesMs?.at(-1)).toBe(at(13, 0, now));
+  expect(statsUsageParams('30d', now).dayBoundariesMs?.at(-1)).toBe(at(59, 0, now));
+  expect(statsUsageParams('all', now)).toEqual({});
+  compact.manage!.usage = { rounds: recent, fromMs: params.fromMs!, detailFromMs: params.dayBoundariesMs!.at(-1)!,
+    days: ['USD', 'EUR'].map(currency => ({ startedAtMs: at(100, 0, now), currency,
+      inputTokens: 1_000, outputTokens: 500, cacheTokens: 4_000, workMs: 60_000, amount: 250_000 })) };
+  for (const range of ['today', '7d'] as const) expect(statsView(compact, range, now)).toEqual(statsView(full, range, now));
+  expect(statsView(compact, '30d', now).missing).toBeDefined();
+  expect(statsView(compact, 'all', now).missing).toBeDefined();
+});
+
+it('uses the annual aggregate by default, retries only unsupported engines and leaves full history unbounded', async () => {
+  type Hooks = { start(): Promise<void>; readUsage(company: object, range: string): Promise<void> };
+  onTestFinished(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+  vi.spyOn(RealDesk.prototype as unknown as Hooks, 'start').mockResolvedValue(undefined);
+  const usageHistory = vi.fn().mockResolvedValue({ ok: true, value: { rounds: [], days: [] } });
+  vi.stubGlobal('window', { rawdeskOwner: { usageHistory } });
+  const desk = new RealDesk();
+  const hooks = desk as unknown as Hooks;
+  const company = { world: { deviceId: 'd', instanceId: 'i', worldId: 'w' } };
+  await hooks.readUsage(company, '7d');
+  expect(usageHistory.mock.calls[0]![1].dayBoundariesMs).toHaveLength(statsYearDays - 14 + 1);
+  expect(desk.worldFor('').manage!.usage?.days).toEqual([]);
+  usageHistory.mockClear().mockResolvedValueOnce({ ok: false, error: { code: 'INVALID_ARGUMENT' } })
+    .mockResolvedValueOnce({ ok: true, value: { rounds: [] } });
+  await hooks.readUsage(company, '30d');
+  expect(usageHistory.mock.calls[1]![1]).toEqual({ fromMs: usageHistory.mock.calls[0]![1].fromMs });
+  expect(desk.worldFor('').manage!.usage?.days).toBeUndefined();
+  usageHistory.mockClear().mockResolvedValueOnce({ ok: false, error: { code: 'HOST_OFFLINE' } });
+  await hooks.readUsage(company, '7d');
+  expect(usageHistory).toHaveBeenCalledTimes(1);
+  await hooks.readUsage(company, 'all');
+  expect(usageHistory).toHaveBeenLastCalledWith(company.world, {});
 });

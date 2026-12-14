@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { checkHarnessCaller, type HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
 import type { AuthenticatedCaller, TransactionPort, TransactionReader } from '@rawdesk/command-runtime/ports';
-import { checkSessionWrite } from '@rawdesk/command-runtime/session-caller';
+import { checkSessionWrite, isLocalOwner } from '@rawdesk/command-runtime/session-caller';
 import { readExecutionScope, type WorldAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { localAgentNames, officialLogin, type AccountBinding, type AgentBindings, type AgentLoginFlow, type AgentRef, type AgentScanTime, type AgentStatus,
   type LocalAgentList, type RegisteredAccount } from '@rawdesk/contracts/harness';
@@ -126,7 +126,7 @@ function displayedAgent({ agent, model, reasoningEffort, permissionMode }: Retur
 }
 
 export function roleAgentBindings(_root: string, world: WorldAddress, page: WorldSnapshot,
-  requestedScope?: HarnessRequest<'agents.bindings'>['params']['scope'], agentView = false, modelBindings = false): AgentBindings {
+  requestedScope?: HarnessRequest<'agents.bindings'>['params']['scope'], agentView: boolean | 'desktop' = false, modelBindings = false): AgentBindings {
   const tx = snapshotTx(world, page);
   const roles: AgentBindings['roles'] = [];
   const scope = requestedScope && readExecutionScope(world.worldId, requestedScope);
@@ -143,6 +143,7 @@ export function roleAgentBindings(_root: string, world: WorldAddress, page: Worl
     const effective = home && !isDeepStrictEqual(home, configured.selectionScope) && roleAgent(tx, role, home);
     roles.push({ ...(agentView && displayedAgent(configured)), role, scope: configured.selectionScope,
       displayName: info.values.displayName ?? '未命名岗位', source: configured.source,
+      ...(agentView === 'desktop' && configured.selection && { loginRef: configured.selection.accountRef }),
       ...(!agentView && configured.selection && { selection: configured.selection }), bindingVersion: configured.version,
       ...(modelBindings && configured.provenance && { provenance: configured.provenance }),
       ...(effective && { effective: { scope: effective.selectionScope, source: effective.source, bindingVersion: effective.version,
@@ -255,9 +256,11 @@ export function agentReaders(options: Start): NonNullable<EngineAssembly['reader
       const request = wire as HarnessRequest<'agents.bindings'>;
       const error = checkHarnessCaller(request, ctx.caller);
       if (error) throw localFailure(error, wire.commandId);
+      const desktop = request.params.view === 'desktop';
+      if (desktop && !isLocalOwner(ctx.caller, options.instance)) throw localFailure('ACCESS_DENIED', wire.commandId);
       if (request.params.scope && request.params.scope.worldId !== request.target.worldId) throw localFailure('INVALID_ARGUMENT', wire.commandId);
       const page = await ctx.world(request.target.worldId).read({ domains: bindingDomains });
-      yield roleAgentBindings(options.endpoint.instanceRoot, request.target, page, request.params.scope, !!request.params.view, ctx.modelBindings);
+      yield roleAgentBindings(options.endpoint.instanceRoot, request.target, page, request.params.scope, desktop ? 'desktop' : !!request.params.view, ctx.modelBindings);
     },
   };
 }

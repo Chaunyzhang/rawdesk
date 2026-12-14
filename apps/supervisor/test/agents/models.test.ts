@@ -29,9 +29,9 @@ const tables = () => Object.fromEntries(Object.entries(JSON.parse(readFileSync(a
   .map(([ref, entry]) => [ref, (entry as { table: AgentModelTable }).table]));
 
 // Each inventory instance stands for one supervisor start. The scan list and probe answers are set per step.
-function inventory(scan: () => Scan[] | Promise<Scan[]>, probe: ProbeModels, signal = stop.signal) {
+function inventory(scan: () => Scan[] | Promise<Scan[]>, probe: ProbeModels, signal = stop.signal, changed?: (area: 'accounts' | 'catalog') => void) {
   return startAgentInventory(root, root, execution, signal, async () => (await scan()).map(({ agent, subject, details }) =>
-    ({ agent: structuredClone(agent), subject, balance: undefined, windowIds: undefined, ...(details && { details }) })), probe, { testSkipSync: true });
+    ({ agent: structuredClone(agent), subject, balance: undefined, windowIds: undefined, ...(details && { details }) })), probe, { testSkipSync: true, ...(changed && { changed }) });
 }
 const permissionModes = [{ mode: 'default', asks: true }];
 const answer = (sourceRef: string) => ({ models: [sonnet], permissionModes, observedAtMs: 1, sourceRef });
@@ -566,4 +566,18 @@ it('passes a session\'s reported list to its vendor allocation and answers the d
   models.mockImplementationOnce(async () => { child.connected = false; throw Error('disk full'); });
   await resource({ current } as never, { id: 'm3', method: 'resource', params: { models: observed } } as never);
   expect(sent).toEqual([{ id: 'm1', result: true }]);
+});
+
+it('publishes in-memory account changes once, without emitting credentials or the scan clock', async () => {
+  let email = 'one@example.invalid';
+  const changed = vi.fn();
+  const live = inventory(() => [{ agent: agent('claude'), details: { email } }], async () => answer('stable'), stop.signal, changed);
+  await live.list();
+  expect(changed.mock.calls).toEqual([['catalog']]);
+  await live.rescan();
+  expect(changed).toHaveBeenCalledTimes(1);
+  email = 'two@example.invalid';
+  await live.rescan();
+  expect(changed.mock.calls[1]).toEqual(['accounts']);
+  expect((await live.list()).details['ref-claude']?.email).toBe(email);
 });
