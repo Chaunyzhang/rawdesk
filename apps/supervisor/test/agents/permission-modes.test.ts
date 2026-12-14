@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AgentModel, AgentPermissionMode, LocalAgent } from '@rawdesk/contracts/harness';
 import { getValidator } from '@rawdesk/contracts/harness/validate';
-import { agentModelsPath, recordObservedModels, startAgentInventory, type ProbeModels } from '../../src/agent-inventory.js';
+import { agentModelsPath, modelLoginRevision, recordObservedModels, startAgentInventory, type ProbeModels } from '../../src/agent-inventory.js';
 
 const execution = { deviceId: 'device', instanceId: 'main' };
 const validTable = getValidator('#/definitions/AgentModelTable');
@@ -64,8 +64,9 @@ it('writes permissionModes into agent-models.json from probes and from observed 
   expect(listed['ref-codex']!.permissionModes).toEqual(codexModes);
 
   const installation = { configRef: 'ref-agy', driverId: 'agy', executable: '/bin/agy', configDir: '/config/agy', driverVersion: 'd1' };
+  const loginRevision = await modelLoginRevision(root, installation.configRef);
   await recordObservedModels(root, installation, { models: [gemini], permissionModes: agyModes,
-    sourceRef: 'acp/new', observedAtMs: 200, executableVersion: '1.5.27' }, { testSkipSync: true });
+    sourceRef: 'acp/new', observedAtMs: 200, executableVersion: '1.5.27' }, { testSkipSync: true, loginRevision });
   expect(validTable(tables()['ref-agy'])).toBe(true);
   expect(tables()['ref-agy']!.permissionModes).toEqual(agyModes);
 });

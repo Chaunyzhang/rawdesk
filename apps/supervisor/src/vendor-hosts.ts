@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import * as processIdentity from '@rawdesk/process-platform/process-identity';
 import type { RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { InstanceAddress, TreeChallenge, TreeIdentityReport } from '@rawdesk/contracts/tree';
-import { recordObservedModels } from './agent-inventory.js';
+import { modelLoginRevision, recordObservedModels } from './agent-inventory.js';
 import type { ColdMilestone } from './cold-start.js';
 import { holderCapacity } from './host-capacity.js';
 import { HostPool, type ReservationBlock, type Resources } from './host-pool.js';
@@ -193,6 +193,8 @@ export function vendorHosts(instanceRoot: string, local: InstanceAddress, record
     const peer = new SharedTreePeer(shared.bind(open.tree.launchId));
     peer.once('exit', () => transfers.delete(open.tree.launchId));
     try { await shared.registered; } catch (error) { await release(); throw error; }
+    const loginRevision = driverId === 'agy'
+      ? await modelLoginRevision(instanceRoot, account.registration.configRef).catch(() => null) : undefined;
     let identity: TreeIdentityReport | undefined, idle: Resources | undefined;
     const proof = { binding: { request: challenge, expectedRound: open.permit.binding.round, proxyHeader: challenge.header } };
     let moving: Promise<void> | undefined;
@@ -260,9 +262,10 @@ export function vendorHosts(instanceRoot: string, local: InstanceAddress, record
           await pool.cold.advance(open.tree.launchId, { phase: 'created' }, proof);
         return identity;
       },
-      models: (observed: Parameters<typeof recordObservedModels>[2]) => recordObservedModels(instanceRoot, {
-        configRef: account.registration.configRef, driverId, executable: config.executable, configDir: config.configDir,
-        driverVersion: config.driverVersion }, observed),
+      models: (observed: Parameters<typeof recordObservedModels>[2]) => loginRevision === null ? Promise.resolve() :
+        recordObservedModels(instanceRoot, {
+          configRef: account.registration.configRef, driverId, executable: config.executable, configDir: config.configDir,
+          driverVersion: config.driverVersion }, observed, { loginRevision }),
       async milestone(step: ColdMilestone) { if (capabilities.coldStartSerialization) await pool.cold.advance(open.tree.launchId, step, proof); },
       async sample(phase: 'idle' | 'hot' | 'finished', version?: string) {
         if (phase === 'finished') {

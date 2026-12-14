@@ -95,6 +95,27 @@ it('registers only a folder the owner picked, under the handshake device id', as
   expect(desk.requests).toEqual([]);
 });
 
+it('only returns a watermark for an opened world on the connected instance', async () => {
+  const current = { world: company, commitSequence: 8 };
+  const status = { engineLaunchId: 'launch-2', instance, worlds: [
+    { world: { ...company, worldId: 'other' }, commitSequence: 34 }, current,
+  ] };
+  const desk = await startDesk(async request =>
+    request.method === 'runtime.status' ? status : { worlds: [{ world: company, roles: [] }] });
+  expect(await desk.call('runtime:watermark', company.worldId)).toMatchObject({ ok: false });
+  expect(desk.requests).toHaveLength(0);
+  await desk.call('mail:current');
+  expect(await desk.call('runtime:watermark', 'other')).toMatchObject({ ok: false });
+  expect(await desk.call('runtime:watermark', company.worldId)).toEqual({
+    ok: true, value: { engineLaunchId: 'launch-2', commitSequence: 8 },
+  });
+  expect(desk.requests[1]).toMatchObject({ method: 'runtime.status', target: instance, params: {} });
+  current.world = { ...company, deviceId: 'other' };
+  expect(await desk.call('runtime:watermark', company.worldId)).toMatchObject({
+    ok: false, error: { code: 'INSTANCE_MISMATCH' },
+  });
+});
+
 it('sends organization and Skill operations with the renderer command id and keeps it on failure', async () => {
   const answers: (() => Promise<unknown>)[] = [
     async () => ({ commandId: 'cmd-1', status: 'applied', commitSequence: 3, result: { version: 5 } }),

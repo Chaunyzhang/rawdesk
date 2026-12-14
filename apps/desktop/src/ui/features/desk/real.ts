@@ -3,6 +3,7 @@ import type { CommandError, CreatedOrganization, ExecutionScope, RoleAddress, Wo
 import type { InboxItem, SystemMessage } from '@rawdesk/contracts/owner';
 import type { BudgetSnapshot, OccupancyStatus } from '@rawdesk/contracts/round';
 import { adoptPreviews, agentLogin, desk, pickDirectory, reportFault, reportTiming, uploadPending, type PendingFile } from '../../shared/api/index.js';
+import { publishAgentModels } from '../../shared/api/agents.js';
 import type { PickedFolder } from './actions.js';
 import { impactUnavailable, workerClosePreview } from './worker-impact.js';
 import { InboxPages } from './inbox-pages.js';
@@ -18,7 +19,7 @@ import { acceptedDeliveryId, dispatchedIn, reconcileDispatch } from './dispatch.
 import { staleDraft, type SeenDraft } from './draft-gate.js';
 import { latestItems, roundIndex, type Timeline } from './timeline.js';
 import type { NotificationStatus, WakeStatus } from '@rawdesk/contracts/collaboration';
-import type { AgentPermissionMode, CapacityStatus, RecoveryStatus } from '@rawdesk/contracts/harness';
+import type { AgentModelTable, CapacityStatus, RecoveryStatus } from '@rawdesk/contracts/harness';
 import type { AssignmentRevision, AssignmentView } from '@rawdesk/contracts/work';
 import type { OrganizationRelation, PluginInfo, PluginListResult, PluginToolList, RevisionSummary } from '@rawdesk/contracts/organization';
 import type { Route } from './route.js';
@@ -33,9 +34,8 @@ import { engineSubject, ledgerKind, nodeOf, nodeScope, scopeOf, worldScope } fro
  *   找老板的事 owner.inboxList + owner.systemMessages（引擎自己的提醒）+ approval.approval；对话 conversation.timeline；
  *   说话 mail.send；打断 occupancy.interrupt；批准 / 驳回 owner.prepare + owner.confirm（主进程做本人确认）；
  *   快捷回复当成对那个动作的纠正发给它（不算批准，和旧界面一样）。
- * 当前对话的岗位订着对话推送（mail.follow，主进程那边是 conversation.subscribe）：有新消息、送达回执变了，马上补读这个岗位的对话和状态，
- * 不等轮询（老板 2026-12-06：“界面不是实时反馈的吗”）。组织、收件箱、状态这些没有推送的，照旧每 1.5 秒整遍读一次，也给推送兜底。
- * 窗口藏起来时每 1.5 秒只读弹通知要用的几样，露出来马上整遍读（见 refresh）。
+ * 当前对话订着 mail.follow（conversation.subscribe），推送只补眼前的对话和岗位，另有事项才补收件箱。
+ * 每 1.5 秒核对世界水位，覆盖其他岗位和漏掉的推送。窗口隐藏时只跟进提醒，露出来马上补读。
  */
 
 export type Phase = { kind: 'loading' } | { kind: 'setup' } | { kind: 'ready' } | { kind: 'error'; message: string; canStart: boolean };
@@ -61,6 +61,10 @@ const validStatus = (status: OccupancyStatus) => status?.role && typeof status.r
   Number.isSafeInteger(status.commitSequence) && status.commitSequence >= 0 && typeof status.paused === 'boolean';
 
 const pollMs = 1500;
+const settingsMs = 30_000;
+const catalogMs = 60_000;
+type WorldMark = { engineLaunchId: string; commitSequence: number };
+type Refresh = 'all' | 'poll' | 'inbox';
 const windowHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
 
 /** 驳回不问理由（老板 2026-12-04 定），接口要求理由不能为空，先写明是老板没写理由（Spec §3 接口缺） */
@@ -100,9 +104,17 @@ export class RealDesk {
   private listeners = new Set<() => void>();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private reading = false;
-  /** 整遍读的时候又要读（发了话、换了页、推送来了）：读完马上再读一遍，不丢、也不等下一个 1.5 秒 */
-  private again = false;
-  /** 正订着推送的岗位；切岗位、离开对话页时退订，断了下一遍整读时重订 */
+  private again: Refresh | undefined;
+  private mark: WorldMark | undefined;
+  private nextSettingsRead = 0;
+  private nextPluginRead = 0;
+  private inboxRetry = false;
+  private bindingRetry = false;
+  private statusRetry = false;
+  private rosterRetry = false;
+  private catchUp = false;
+  private dispatchRetry = new Set<string>();
+  /** 正订着推送的岗位；切岗位、离开对话页时退订，断了下次核对时重订 */
   private following: { roleId: string; stop: () => void } | undefined;
   /** 推送来的补读正在路上；路上又来推送就读完再补一遍 */
   private statusReads = new Set<string>();
@@ -117,14 +129,17 @@ export class RealDesk {
   private legacyDispatchOffset = new Map<string, number>();
   /** 同一样东西两遍读撞上（推送补读和整遍轮询）：先发出去的晚回来，不能盖掉后发出去的。key → 已用上的最新一遍的号 */
   private ticket = 0;
+  private readerGeneration = 0;
   private landed = new Map<string, number>();
   private responding = new Set<string>();
   private readonly handoffs = new PendingHandoffs();
   private pageCount = new Map<string, number>();
   /** 空闲时正在先读一个岗位的对话（见 prefetch） */
   private prefetching = false;
-  /** 上次拉取模板列表与组织图时的插件/组织指纹，避免每次 1.5s 轮询重复发 tools.call */
+  private prefetched = false;
+  /** 上次拉取模板列表与组织图时的插件/组织指纹 */
   private pluginFingerprint = '';
+  private hasOrgChart = false;
   private orgChartFingerprint = '';
   /** 进入架构页后是否已经做过一次补读（停留期间不再按 1.5s 无条件重读） */
   private orgPageSynced = false;
@@ -154,6 +169,7 @@ export class RealDesk {
           // Refresh on return, not every 30 seconds while the window sits open.
           if (!this.world.permissionModes?.size || Date.now() - this.catalogStartedAt >= 30_000)
             this.catalogRefreshAt = 0;
+          this.nextSettingsRead = this.nextPluginRead = 0;
           void this.refresh();
         }
       });
@@ -202,6 +218,11 @@ export class RealDesk {
     }
     this.changed();
     this.watch();
+    if (before.page === next.page && before.roleId === next.roleId && before.node === next.node &&
+        before.settings === next.settings && before.roleSettings === next.roleSettings && before.company === next.company &&
+        before.business === next.business && before.dock === next.dock && before.statsRange === next.statsRange) return;
+    this.nextSettingsRead = 0;
+    if (next.settings === 'templates') this.nextPluginRead = 0;
     void this.refresh();
   }
 
@@ -264,6 +285,8 @@ export class RealDesk {
 
   private take(company: CreatedOrganization | undefined) {
     if (!company || !this.company || !sameWorld(this.company.world, company.world)) {
+      this.mark = undefined;
+      this.nextSettingsRead = this.nextPluginRead = 0;
       this.following?.stop();
       this.following = undefined;
       this.chats.clear();
@@ -275,12 +298,9 @@ export class RealDesk {
       ++this.bindingRead;
       delete this.world.bindingFailed;
       delete this.world.waitingLaunch;
-      this.catalogPending = undefined;
-      this.catalogRefreshAt = 0;
-      this.catalogBackoff = 30_000;
+      this.invalidateCatalog();
       delete this.world.seats;
       delete this.world.agents;
-      delete this.world.permissionModes;
     }
     this.company = company;
     if (!company) {
@@ -301,55 +321,164 @@ export class RealDesk {
     this.changed();
   }
 
-  // ---------- 读：每 1.5 秒一遍（有推送时随到随读，见下面的 watch） ----------
+  // ---------- 世界水位对账，独立于对话推送 ----------
 
-  private async refresh() {
+  private async refresh(request: Refresh | 'chat' = 'all'): Promise<void> {
     const company = this.company;
     if (!company) return;
+    // 推送不能重置跨岗位的定时器，也不用等正在读的设置、收件箱。
+    if (request === 'chat') return this.pull();
     if (this.reading) {
-      this.again = true;
+      if (!this.again || request === 'all' || this.again === 'inbox') this.again = request;
+      if (request === 'inbox') this.inboxRetry = true;
       return;
     }
     this.reading = true;
-    this.again = false;
-    clearTimeout(this.timer);
     try {
-      // 窗口藏起来（最小化、被别的窗口整个挡住、在别的桌面）时谁也看不见界面，只读弹系统通知要用的：收件箱、通知开关，
-      // 和通知里写的岗位名、业务名（组织、临时 Worker）。新来的事照样 1.5 秒内提醒；对话、状态、设置这些不读，引擎和主进程不空转
-      if (windowHidden()) {
-        await Promise.all([this.readOrganization(company), this.readWorkers(company), this.readInbox(company), this.readNotifications(company)]);
+      if (request === 'inbox') {
+        await this.readAlerts(company);
         this.world.now = Date.now();
         this.changed();
-        return;
+      } else {
+        await this.reconcile(company, request === 'all');
+        this.watch();
       }
-      const t = <T,>(name: string, read: Promise<T>) => this.timedRead(name, read);
-      // Send the foreground IPC before roster, model discovery and badge reads.
-      const [, , watermark] = await Promise.all([t('chat', this.readChat(this.route.roleId)),
-        t('organization', this.readOrganization(company)), t('workers', this.readWorkers(company)), t('agents', this.readAgents(company)),
-        t('inbox', this.readInbox(company)), t('assignment', this.readAssignment(company, this.route.roleId)),
-        t('manage', this.readManage(company)), t('notifications', this.readNotifications(company))]);
+    } catch (error) {
+      this.catchUp = true;
+      reportFault(error, 'refresh');
+    } finally {
+      this.reading = false;
+      const next = this.again;
+      this.again = undefined;
+      if (next) void this.refresh(next);
+      else if (this.timer === undefined) {
+        this.timer = setTimeout(() => {
+          this.timer = undefined;
+          void this.refresh('poll');
+        }, pollMs);
+      }
+    }
+  }
+
+  private async reconcile(company: CreatedOrganization, force: boolean) {
+    const t = <T,>(name: string, read: Promise<T>) => this.timedRead(name, read);
+    const roleId = this.route.roleId;
+    // 首屏、重新显示和操作回执优先发当前对话，不能等后台对账。
+    const foreground = force && !windowHidden() ? t('chat', this.readChat(roleId)) : undefined;
+    const runtime = desk.runtime();
+    const result = await runtime?.watermark?.(company.world.worldId);
+    if (!this.company || !sameWorld(company.world, this.company.world)) return;
+    if (result && !result.ok && result.error.code !== 'PROTOCOL_UNSUPPORTED') {
+      // 断线时只重试探针，恢复后即使水位相同也要重新授权和补读。
+      if (!this.catchUp && !windowHidden() && this.route.page === 'chat')
+        this.chatReadFailed(this.chatOf(roleId), result.error);
+      this.catchUp = true;
+      await foreground;
+      return;
+    }
+    // 旧 preload / 引擎没有该入口时沿用 Worker 快照水位，避免重复读取 Worker。
+    const legacy = !result?.ok;
+    const previous = this.mark;
+    const watermark = legacy ? await t('workers', this.readWorkers(company)) : result.value.commitSequence;
+    const launch = legacy ? 'legacy:' + this.world.workers.position?.connectionGeneration : result.value.engineLaunchId;
+    const mark = watermark !== undefined && Number.isSafeInteger(watermark) && watermark >= 0 && launch
+      ? { engineLaunchId: launch, commitSequence: watermark } : undefined;
+    const restarted = mark && previous &&
+      (previous.engineLaunchId !== launch || previous.commitSequence > mark.commitSequence);
+    if (restarted) this.resetReader();
+    if (this.catchUp || restarted) {
+      this.nextSettingsRead = this.nextPluginRead = 0;
+      force = true;
+    }
+    this.catchUp = false;
+    const updated = force || !mark || previous?.commitSequence !== mark.commitSequence;
+    const visible = !windowHidden();
+    const now = Date.now();
+    const settings = visible && now >= this.nextSettingsRead;
+    const plugins = visible && now >= this.nextPluginRead;
+    // agy 在设备上共用一份登录。后台自动换号时，岗位的绑定编号可能完全不变。
+    if (visible && this.world.seats?.get(roleId)?.driverId === 'agy' &&
+        this.catalogRefreshAt === Number.POSITIVE_INFINITY && !this.catalogPending && now - this.catalogStartedAt >= catalogMs)
+      this.catalogRefreshAt = 0;
+    const chat = this.chats.get(roleId);
+    const needChat = visible && this.route.page === 'chat' && (force || !this.following || !chat || chat.error ||
+      chat.loading || chat.timeline.speechDraft || chat.sending?.some(s => !s.failed) || !mark ||
+      chat.timeline.position.watermark < mark.commitSequence);
+    const alerts = updated || this.inboxRetry;
+    const roster = updated || this.rosterRetry;
+    const bindings = visible && (updated || this.bindingRetry);
+    const statuses = visible && (roster || this.statusRetry);
+    if (visible && !bindings) this.ensureCatalog(company);
+    if (visible && !statuses) void this.readStartQueue();
+    // 先占本次读的时间。读到一半又开了别的设置页或收到了操作回执，不能吃掉新的刷新请求。
+    if (settings) this.nextSettingsRead = now + settingsMs;
+    if (plugins) this.nextPluginRead = now + catalogMs;
+    const [organization, workers] = await Promise.all([
+      roster ? t('organization', this.readOrganization(company)) : undefined,
+      roster && !legacy ? t('workers', this.readWorkers(company)) : watermark,
+      foreground,
+      needChat && (!foreground || restarted) ? t('chat', this.readChat(roleId)) : undefined,
+      visible && this.route.page === 'chat' && !needChat && chat && this.dispatchRetry.has(roleId) ? this.readDispatches(chat) : undefined,
+      alerts ? t('inbox', this.readAlerts(company)) : undefined,
+      bindings ? t('agents', this.readAgents(company)) : undefined,
+      visible && (updated || settings) ? t('assignment', this.readAssignment(company, roleId)) : undefined,
+      visible && (updated || settings) ? t('manage', this.readManage(company, settings)) : undefined,
+    ] as const);
+    // 只认可在其他读取之前取得的水位。后到的 Worker / 岗位回执可能已领先。
+    if (roster) this.rosterRetry = !organization || workers === undefined;
+    if (mark) this.mark = mark;
+    if (visible && !windowHidden()) {
       const latest = this.company ?? company;
-      if (!windowHidden()) await Promise.all([t('occupancy', this.readOccupancy(latest, watermark)), t('pluginsAndTemplates', this.readPluginsAndTemplates(latest))]);
-      this.world.now = Date.now();
-      this.changed();
+      await Promise.all([
+        statuses ? t('occupancy', this.readOccupancy(latest, workers)) : undefined,
+        plugins ? t('pluginsAndTemplates', this.readPluginsAndTemplates(latest)) :
+          roster || (legacy && this.route.page === 'org') ? this.refreshOrgCharts(latest) : undefined,
+      ]);
       if (this.firstRound) {
         reportTiming(this.firstRound.segment, performance.now() - this.firstRound.clicked);
         this.firstRound = undefined;
       }
-      if (!windowHidden() && !this.again && !this.timelineReads.size) void this.prefetch();
-    } catch (error) {
-      reportFault(error, 'refresh');
-    } finally {
-      this.reading = false;
-      this.timer = setTimeout(() => void this.refresh(), this.again ? 0 : pollMs);
-      this.watch();
+      if (roster) this.prefetched = false;
+      if (!this.prefetched && !this.again && !this.timelineReads.size) void this.prefetch();
     }
+    // 空闲核对没有新数据时，不让整个 React 树每 1.5 秒重画一次。
+    if (roster || alerts || bindings || statuses || plugins || settings || needChat) {
+      this.world.now = now;
+      this.changed();
+    }
+  }
+
+  /** 引擎重启或恢复较旧的数据库时，提交号可能重用。旧请求和旧页都不能跨代复用。 */
+  private resetReader() {
+    this.readerGeneration = ++this.ticket;
+    this.landed.clear();
+    this.timelineReads.clear();
+    this.following?.stop();
+    this.following = undefined;
+    this.world.occupancy.clear();
+    this.world.approvals.clear();
+    this.world.dispatches = new Map();
+    this.world.dispatchesWorked?.clear();
+    this.world.dispatchBaselines?.clear();
+    this.invalidateCatalog();
+    this.draftSeq.clear();
+    this.agentPages = new InboxPages();
+    this.systemPages = new InboxPages();
+    for (const chat of this.chats.values()) delete chat.timeline.historyTag;
+  }
+
+  private async readAlerts(company: CreatedOrganization) {
+    const [inbox, notifications] = await Promise.all([
+      this.readInbox(company), this.timedRead('notifications', this.readNotifications(company)),
+    ]);
+    this.inboxRetry = !inbox || !notifications;
   }
 
   // ---------- 推送：当前对话的岗位 ----------
 
   /** 订上当前对话的岗位（不在对话页就不订）；已经订着它就不动 */
   private watch() {
+    if (windowHidden() && !this.following) return;
     const roleId = this.route.page === 'chat' ? this.route.roleId : '';
     if (this.following?.roleId === roleId) return;
     this.following?.stop();
@@ -366,27 +495,25 @@ export class RealDesk {
       after,
       (update) => {
         if (this.following !== watching) return;
+        if (windowHidden()) {
+          if (update.itemIds?.length) void this.refresh('inbox');
+          return;
+        }
         // 正在说的话（流式输出）：推送里直接带着这一轮说到哪儿的整段文字，更新预览，不用再读一遍
         const drafted = this.draft(roleId, update, true);
         if (drafted) this.changed();
-        // 纯 speechDraft 推送（不含 draftCleared / 轮变化 / 新消息 / 投递 / 事项）：无论是否被去重丢弃都不触发补读与全量刷新
-        const draftOnly =
-          update.speechDraft !== undefined &&
-          !update.draftCleared &&
-          !update.roundsChanged &&
-          update.messages.length === 0 &&
-          update.deliveries.length === 0 &&
-          !update.roundReplies?.length &&
-          !update.itemIds?.length &&
-          !update.blindReplies?.length;
-        if (draftOnly) return;
-        // 先只补读对话和状态，马上显示；再整遍读一次，带上跟着来的卡、侧栏状态、收件箱
-        void this.pull();
-        void this.refresh();
+        // 订阅首帧会确认当前没有草稿。只有之前确实显示了草稿时才需要核对。
+        const changed = update.roundsChanged || update.messages.length || update.deliveries.length ||
+          update.roundReplies?.length || update.itemIds?.length || update.blindReplies?.length;
+        if (changed || (update.draftCleared && this.chats.get(roleId)?.timeline.speechDraft)) void this.refresh('chat');
+        if (update.itemIds?.length) void this.refresh('inbox');
       },
       () => {
-        // 推送断了（引擎重启、连接掉了）：先空着，下一遍整读结束时重订（轮询还在，不会漏）
-        if (this.following === watching) this.following = undefined;
+        // 即使世界水位没变，断线期间也可能漏掉草稿。
+        if (this.following === watching) {
+          this.following = undefined;
+          this.catchUp = true;
+        }
       },
     );
   }
@@ -429,25 +556,23 @@ export class RealDesk {
 
   /** 这一遍读回来的东西还能不能用：同一个 key 已经用上了更晚发出去的那遍，就扔掉 */
   private fresh(key: string, seq: number) {
-    if (seq < (this.landed.get(key) ?? 0)) return false;
+    if (seq < (this.landed.get(key) ?? this.readerGeneration)) return false;
     this.landed.set(key, seq);
     return true;
   }
 
-  /**
-   * 整个组织（业务、岗位、上下级、岗位设置）每遍都读：建公司那一下拿到的回执不带组织结构（侧栏会把业务里的岗位全排到公司级），
-   * CEO 加减岗位、改设置后侧栏也要跟着变。
-   */
+  /** 创建回执没有完整结构，首屏和世界发生变化时补上业务、岗位、上下级和岗位设置。 */
   private async readOrganization(company: CreatedOrganization) {
     const { deviceId, instanceId } = company.world;
     const read = await desk.organization().query({ method: 'organization.read', target: { deviceId, instanceId }, params: {} });
     if (!read.ok) return;
     const snapshot = read.value as World['organization'];
-    const mine = snapshot.worlds.find((c) => c.world.worldId === company.world.worldId);
+    const mine = snapshot.worlds.find((c) => sameWorld(c.world, company.world));
     if (!mine) return;
     this.company = mine;
     this.checkPlacements(mine);
     this.world.organization = { ...snapshot, worlds: [mine] };
+    return true;
   }
 
   async previewWorkerClose(roleId: string, signal: AbortSignal) {
@@ -470,13 +595,14 @@ export class RealDesk {
     if (read.ok) this.assignments.set(roleId, read.value as unknown as World['assignment']);
   }
 
-  /** 通知开关每遍都读：新来的事要不要弹提醒看它（Spec §3 通知卡） */
+  /** 通知开关和新来的事项一起更新。 */
   private async readNotifications(company: CreatedOrganization) {
     const x = await desk.collaboration().query({ method: 'notifications.status', target: company.world, params: {} });
     if (x.ok) {
       this.manage.notifications = x.value as NotificationStatus;
       delete this.manage.errors.notifications;
     } else this.manage.errors.notifications = `无法读取通知设置：${errorText(x.error)}`;
+    return x.ok;
   }
 
   /**
@@ -490,26 +616,41 @@ export class RealDesk {
   private catalogRefreshAt = 0;
   private bindingRead = 0;
 
-  private async readAgents(company: CreatedOrganization) {
-    type Row = { role: RoleAddress; source: AgentSource; bindingVersion: number; occupancyGeneration: number; scope: ExecutionScope };
-    type Chosen = { agent?: { driverId: string }; model?: string | null; reasoningEffort?: string | null; permissionMode?: string | null };
-    // Discovery can start vendor processes and record new account observations.
-    // Keep normal seat reads live without re-probing a complete catalog.
+  private invalidateCatalog() {
+    this.catalogPending = undefined;
+    this.catalogRefreshAt = 0;
+    this.catalogBackoff = 30_000;
+    delete this.world.permissionModes;
+    publishAgentModels([]);
+  }
+
+  private ensureCatalog(company: CreatedOrganization) {
+    // 登录和权限表独立于岗位绑定，正常读岗位不重复拉完整目录。
     if (!this.catalogPending && Date.now() >= this.catalogRefreshAt) {
       const request = {};
       this.catalogPending = request;
       this.catalogStartedAt = Date.now();
       this.catalogRefreshAt = Number.POSITIVE_INFINITY;
       void this.readPermissionCatalog(company, request)
-        .catch(error => { console.error('读取权限模式失败', error); return false; })
+        .catch(error => { console.error('读取权限模式失败', error); return undefined; })
         .then(complete => {
           if (this.catalogPending !== request) return;
           this.catalogPending = undefined;
-          if (!complete && this.catalogRefreshAt !== 0)
-            this.catalogRefreshAt = Date.now() + this.catalogBackoff;
+          // 首次读取断线时下一次核对就重试，目录缺项或持续失败时退避。
+          if (!complete && this.catalogRefreshAt !== 0) {
+            const delay = complete === undefined && this.catalogBackoff === 30_000 ? pollMs : this.catalogBackoff;
+            this.catalogRefreshAt = Date.now() + delay;
+          }
           this.catalogBackoff = complete ? 30_000 : Math.min(600_000, this.catalogBackoff * 4);
         });
     }
+  }
+
+  private async readAgents(company: CreatedOrganization) {
+    type Row = { role: RoleAddress; source: AgentSource; bindingVersion: number; occupancyGeneration: number; scope: ExecutionScope };
+    type Chosen = { agent?: { driverId: string }; model?: string | null; reasoningEffort?: string | null; permissionMode?: string | null };
+    this.ensureCatalog(company);
+    this.bindingRetry = true;
     const read = ++this.bindingRead;
     const [plain, chosen] = await Promise.all([
       desk.harness().query({ method: 'agents.bindings', target: company.world, params: {} }),
@@ -531,6 +672,12 @@ export class RealDesk {
         this.catalogRefreshAt = Date.now() + this.catalogBackoff;
         this.catalogBackoff = Math.min(600_000, this.catalogBackoff * 4);
       }
+      const switched = roles.some(r => {
+        const previous = this.world.seats?.get(r.role.roleId);
+        return previous && (previous.loginRef !== r.selection?.accountRef ||
+          previous.driverId !== agents.get(r.role.roleId)?.agent?.driverId);
+      });
+      this.bindingRetry = false;
       delete this.world.bindingFailed;
       this.world.agents = new Map(roles.map((r) => [r.role.roleId, r.source]));
       this.world.seats = new Map(
@@ -549,6 +696,10 @@ export class RealDesk {
           return [r.role.roleId, seat];
         }),
       );
+      if (switched) {
+        this.invalidateCatalog();
+        if (!windowHidden()) this.ensureCatalog(company);
+      }
       this.changed();
     } else if (!this.world.seats) {
       this.world.bindingFailed = true;
@@ -558,21 +709,21 @@ export class RealDesk {
 
   private async readPermissionCatalog(company: CreatedOrganization, request: object) {
     const listed = await desk.harness().query({ method: 'agents.list', target: company.world, params: { view: 'agents' } });
-    if (this.catalogPending === request && listed.ok && company.world.worldId === this.company?.world.worldId) {
-      const { catalog = [] } = listed.value as { catalog?: { agent: { driverId: string }; models?: { permissionModes?: AgentPermissionMode[] } }[] };
+    if (this.catalogPending === request && listed.ok && this.company && sameWorld(company.world, this.company.world)) {
+      const { catalog = [] } = listed.value as { catalog?: { agent: { driverId: string }; models?: AgentModelTable }[] };
+      publishAgentModels(catalog);
       const available = new Map(
         catalog.flatMap((c) => {
-          const modes = (c.models?.permissionModes ?? []).map((mode) => permissionMode(c.agent.driverId, mode));
+          if (c.models?.state !== 'listed' || c.models.stale) return [];
+          const modes = (c.models.permissionModes ?? []).map((mode) => permissionMode(c.agent.driverId, mode));
           return modes.length ? [[c.agent.driverId, modes] as const] : [];
         }),
       );
-      if (available.size) {
-        this.world.permissionModes = new Map([...(this.world.permissionModes ?? []), ...available]);
-        this.changed();
-        return [...(this.world.seats?.values() ?? [])].every(seat => !seat.driverId || available.has(seat.driverId));
-      }
+      this.world.permissionModes = available;
+      this.changed();
+      return !!available.size && [...(this.world.seats?.values() ?? [])].every(seat => !seat.driverId || available.has(seat.driverId));
     }
-    return false;
+    return undefined;
   }
 
   private async readWorkers(company: CreatedOrganization) {
@@ -596,6 +747,7 @@ export class RealDesk {
       const known = this.world.occupancy.get(role.roleId);
       return watermark === undefined || known?.commitSequence !== watermark || !sameRole(known.role, role);
     });
+    this.statusRetry = false;
     if (!stale.length) return;
     // A pending handoff needs the receipt for its exact id. The ordinary status
     // snapshot only describes the current handoff, which may already differ.
@@ -606,6 +758,10 @@ export class RealDesk {
     const reads = tracked.length ? [this.readStatus(tracked)] : [];
     for (let i = 0; i < batch.length; i += 256) reads.push(this.readStatusBatch(world, batch.slice(i, i + 256)));
     await Promise.all(reads);
+    this.statusRetry = stale.some(role => {
+      const known = this.world.occupancy.get(role.roleId);
+      return !known || !sameRole(known.role, role) || known.commitSequence < (watermark ?? 0);
+    });
   }
 
   private async readStatusBatch(world: WorldAddress, roles: RoleAddress[]) {
@@ -758,8 +914,8 @@ export class RealDesk {
     }
   }
 
-  private readonly agentPages = new InboxPages<InboxItem>();
-  private readonly systemPages = new InboxPages<SystemMessage>();
+  private agentPages = new InboxPages<InboxItem>();
+  private systemPages = new InboxPages<SystemMessage>();
 
   private async readInbox(company: CreatedOrganization) {
     const { world } = company;
@@ -783,6 +939,7 @@ export class RealDesk {
     for (const id of approvals.keys()) if (!ids.has(id)) approvals.delete(id);
     this.world.inbox = { ...this.world.inbox, items: agent };
     // A resolved item can still have the previous pending card. Re-read it until the decision is known.
+    let complete = system !== undefined;
     await Promise.all(agent.filter(item => {
       if (!ids.has(item.itemId)) return false;
       const cached = approvals.get(item.itemId);
@@ -792,7 +949,9 @@ export class RealDesk {
       if (!this.company || !sameWorld(this.company.world, world)) return;
       if (card.ok) approvals.set(item.itemId, card.value as unknown as ApprovalCard);
       else if (card.error?.code === 'ACCESS_DENIED') approvals.delete(item.itemId);
+      else complete = false;
     }));
+    return complete;
   }
 
   /** 翻页只前插，不覆盖正在接收的最新页。刷新先校验首屏，水位变了才沿游标重读。 */
@@ -1008,7 +1167,10 @@ export class RealDesk {
     if (this.prefetching || !this.company) return;
     const ids = [...this.company.roles.map((r) => r.address.roleId), ...this.world.workers.workers.filter((w) => !w.worker.archived).map((w) => w.worker.role.roleId)];
     const next = ids.find((id) => id !== this.route.roleId && !this.pageCount.has(id));
-    if (!next) return;
+    if (!next) {
+      this.prefetched = true;
+      return;
+    }
     this.prefetching = true;
     try {
       await this.readChat(next, true);
@@ -1031,6 +1193,7 @@ export class RealDesk {
     if (!company || windowHidden()) return;
     const known = this.world.dispatches ??= new Map<string, AssignmentView>();
     const seq = ++this.ticket;
+    this.dispatchRetry.delete(chat.roleId);
     const ids = new Set([
       ...[...roundIndex(chat.timeline.entries).values()].flatMap(r => [...dispatchedIn(r).values()]),
       ...chat.timeline.entries.flatMap(e => e.kind === 'action' && e.action === 'dispatch' && e.value.causeId ? [e.value.causeId] : []),
@@ -1049,7 +1212,10 @@ export class RealDesk {
       const assignmentIds = check.slice(i, i + 256) as [string, ...string[]];
       const result = await desk.work().query({ method: 'assignments.revisions', target: company.world, params: { assignmentIds } }).catch(() => undefined);
       if (windowHidden()) return;
-      if (result && !result.ok && !unsupportedBatch(result.error)) continue;
+      if (result && !result.ok && !unsupportedBatch(result.error)) {
+        this.dispatchRetry.add(chat.roleId);
+        continue;
+      }
       const revisions = result?.ok && Array.isArray(result.value?.revisions) ? result.value.revisions : [];
       const versions = new Map<string, AssignmentRevision>();
       for (const revision of revisions) {
@@ -1074,8 +1240,11 @@ export class RealDesk {
     }
     await Promise.all([...load].map(async ([assignmentId, revision]) => {
       const read = await desk.work().query({ method: 'assignments.read', target: company.world, params: { assignmentId } }).catch(() => undefined);
-      if (!read?.ok || !read.value?.assignment || !Array.isArray(read.value.deliveries) || known !== this.world.dispatches ||
-          !this.company || !sameWorld(company.world, this.company.world)) return;
+      if (!read?.ok || !read.value?.assignment || !Array.isArray(read.value.deliveries)) {
+        this.dispatchRetry.add(chat.roleId);
+        return;
+      }
+      if (known !== this.world.dispatches || !this.company || !sameWorld(company.world, this.company.world)) return;
       const next = read.value;
       const prior = known.get(assignmentId);
       const state = next.state?.version ?? 0;
@@ -1090,6 +1259,7 @@ export class RealDesk {
       this.rereadDispatches.delete(assignmentId);
     }));
     this.trackDispatchWork();
+    if (load.size && this.route.page === 'chat' && this.route.roleId === chat.roleId) this.changed();
   }
 
   /**
@@ -1339,22 +1509,33 @@ export class RealDesk {
 
   // ---------- 管理类：读（老板 2026-12-05：引擎支持的能力都要有界面可以操作） ----------
 
-  /** 只读当前看得见的那一块：概况栏或岗位设置开着读这个岗位的派活、定时、历史；设置、业务设置开着读它们要的；用量页读预算 */
   /** 自动换账号开关和各家账号（agents.accountSettings，老板 2026-12-12「1开关2跟orca」） */
   private async readAccountSettings(company: CreatedOrganization) {
+    const seq = ++this.ticket;
     const x = await desk.harness().query({ method: 'agents.accountSettings', target: company.world, params: {} } as never);
+    if (!this.company || !sameWorld(company.world, this.company.world) || !this.fresh('accounts', seq)) return;
     if (x.ok) {
-      this.manage.accountSettings = x.value as AccountSettings;
+      const previous = this.manage.accountSettings;
+      const current = (settings: AccountSettings) => settings.accounts.find(a => a.driverId === 'agy' && a.current)?.id;
+      const settings = this.manage.accountSettings = x.value as AccountSettings;
+      if (previous && current(previous) !== current(settings)) {
+        this.invalidateCatalog();
+        if (!windowHidden()) this.ensureCatalog(company);
+      }
       delete this.manage.errors.accounts;
     } else this.manage.errors.accounts = `无法读取账号：${errorText(x.error)}`;
   }
 
-  private async readManage(company: CreatedOrganization) {
+  /** 世界外的版本、目录和登录按页面打开、用户操作或低频核对刷新。 */
+  private async readManage(company: CreatedOrganization, settings: boolean) {
     const r = this.route;
     const role = this.address(r.roleId);
     const m = this.manage;
     const jobs: Promise<unknown>[] = [];
-    if (((r.page === 'chat' && r.dock === 'role') || r.roleSettings) && role) {
+    const rolePanel = (r.page === 'chat' && r.dock === 'role') || r.roleSettings;
+    if (settings && (rolePanel || r.settings === 'files' || r.company || r.business || r.page === 'business'))
+      jobs.push(desk.organization().folders().then((x) => (m.folders = x)));
+    if (rolePanel && role) {
       jobs.push(
         desk.work().query({ method: 'occupancy.dispatchStatus', target: role, params: {} } as never).then((x) => {
           if (x.ok) m.dispatch.set(role.roleId, x.value as { paused: boolean; version: number });
@@ -1366,7 +1547,6 @@ export class RealDesk {
           } else m.errors.wakes = `无法读取定时：${errorText(x.error)}`;
         }),
       );
-      jobs.push(desk.organization().folders().then((x) => (m.folders = x)));
       // 概况栏开着：读这一轮还活着的子 Agent（停子 Agent 要编号和父轮）
       if (r.page === 'chat' && r.dock === 'role') {
         jobs.push(
@@ -1377,7 +1557,8 @@ export class RealDesk {
       }
       if (this.object('role', role.roleId)) jobs.push(this.readRevisions(company, { kind: 'role', id: role.roleId }));
     }
-    if (r.settings) {
+    if (settings && r.settings === 'agents') jobs.push(this.readAccountSettings(company));
+    if (settings && r.settings === 'versions') {
       jobs.push(
         desk.runtime().status().then((x) => {
           if (x.status.ok) {
@@ -1392,15 +1573,10 @@ export class RealDesk {
             delete m.errors.runtime;
           } else m.errors.runtime = `无法读取版本：${errorText(x.status.error)}`;
         }),
-        desk.organization().folders().then((x) => {
-          m.folders = x;
-        }),
       );
-      if (r.settings === 'agents') jobs.push(this.readAccountSettings(company));
     }
     // 公司设置（老板 2026-12-06 按主体分层）：基本要本机目录（挑默认目录），用量读预算，审批规则、修改记录打开时才读
     if (r.company) {
-      jobs.push(desk.organization().folders().then((x) => (m.folders = x)));
       if (r.company === 'rules') {
         jobs.push(
           desk.approval().rules(company.world).then((x) => {
@@ -1417,10 +1593,9 @@ export class RealDesk {
     // 统计页：读每一轮的用量，按本机时区在 statsView 里汇总
     if (r.page === 'stats') jobs.push(this.readUsage(company, r.statsRange ?? '7d'));
     // 业务页（老板 2026-12-08）：基本信息里有本业务的预算和工作目录
-    if (r.page === 'business' && r.node) jobs.push(this.readBudget(company), desk.organization().folders().then((x) => (m.folders = x)));
+    if (r.page === 'business' && r.node) jobs.push(this.readBudget(company));
     if (r.business) {
       const businessId = r.business.id;
-      jobs.push(desk.organization().folders().then((x) => (m.folders = x)));
       if (r.business.section === 'grants') {
         jobs.push(
           desk.owner().grants(company.world, nodeScope(company.world.worldId, businessId)).then((x) => {
@@ -1545,7 +1720,7 @@ export class RealDesk {
     const rawTools = toolsRes.ok ? (toolsRes.value as Partial<PluginToolList> | undefined)?.tools : undefined;
     const toolNames = new Set(Array.isArray(rawTools) ? rawTools.map((t) => t.name) : []);
     const hasTemplatesList = toolNames.has('templates.list');
-    const hasOrgChart = toolNames.has('templates.orgChart');
+    this.hasOrgChart = toolNames.has('templates.orgChart');
 
     const fingerprint = JSON.stringify({
       plugins: activePlugins.map((p) => [p.id, p.version, p.available]),
@@ -1561,6 +1736,11 @@ export class RealDesk {
       }
     }
 
+    await this.refreshOrgCharts(company);
+  }
+
+  private async refreshOrgCharts(company: CreatedOrganization) {
+    const fingerprint = this.pluginFingerprint;
     const activeOrgs = (company.structure?.orgs ?? []).filter((o) => !o.archived);
     const activeOrgIds = new Set(activeOrgs.map((o) => o.id));
     for (const id of [...this.manage.orgCharts.keys()]) {
@@ -1570,7 +1750,7 @@ export class RealDesk {
       this.orgChartFingerprint = '';
       return;
     }
-    if (!hasOrgChart) {
+    if (!this.hasOrgChart) {
       this.manage.orgCharts.clear();
       this.orgChartFingerprint = `${fingerprint}|no-orgchart`;
       return;
@@ -1754,7 +1934,7 @@ export class RealDesk {
 
   private async execute(op: EngineOp) {
     if (op.kind === 'agents.retry') {
-      this.catalogRefreshAt = 0;
+      this.invalidateCatalog();
       delete this.world.bindingFailed;
       this.changed();
       void this.refresh();
@@ -1858,6 +2038,9 @@ export class RealDesk {
           const chat = this.chatOf(op.roleId);
           chat.scans = (chat.scans ?? 0) + 1;
           this.changed();
+          this.invalidateCatalog();
+          this.nextSettingsRead = 0;
+          void this.refresh();
         }
         return;
       }
@@ -2012,7 +2195,11 @@ export class RealDesk {
       }
       case 'accounts.configure': {
         const x = await this.command('harness', 'agents.configureAccounts', company.world, op.params);
-        if (x.ok && x.value) this.manage.accountSettings = x.value as AccountSettings;
+        if (x.ok && x.value) {
+          this.fresh('accounts', ++this.ticket);
+          this.manage.accountSettings = x.value as AccountSettings;
+          delete this.manage.errors.accounts;
+        }
         const p = op.params;
         done = p.action === 'automatic' ? (p.enabled ? '已开启自动换账号' : '已关闭自动换账号')
           : p.action === 'saveAgy' ? '已保存账号' : p.action === 'selectAgy' ? '已切换账号' : '已删除账号';
@@ -2252,6 +2439,12 @@ export class RealDesk {
         break;
       }
     }
+    if (op.kind.startsWith('plugin.')) this.nextPluginRead = 0;
+    if (op.kind === 'accounts.configure' || op.kind === 'account.register' || op.kind === 'agent.login' ||
+        op.kind === 'folder.add' || op.kind === 'runtime.rollback') this.nextSettingsRead = 0;
+    if (outcome.ok && (op.kind === 'agent.login' || op.kind === 'account.register' ||
+        (op.kind === 'accounts.configure' && (op.params.action === 'selectAgy' || op.params.action === 'saveAgy'))))
+      this.invalidateCatalog();
     let watched: WatchedHandoff | undefined;
     if (outcome.ok && role && (op.kind === 'role.agent' || op.kind === 'role.connect' || op.kind === 'role.replace')) {
       const summary = (op.kind === 'role.replace' ? op.mode : op.handoff) === 'summary';

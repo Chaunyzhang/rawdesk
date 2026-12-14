@@ -32,7 +32,9 @@ it.each(['darwin', 'linux'] as const)('uses POSIX paths for %s', platform => {
   expect(configDir).toBe('/custom/config');
 });
 
-it('retries an unsuccessful initial scan on the next list and logs its original cause', async () => {
+it('logs a failed start once and waits for the scheduled retry despite repeated reads', async () => {
+  vi.useFakeTimers();
+  const stop = new AbortController();
   const error = Error('test discovery failure');
   const discover = vi.fn().mockRejectedValueOnce(error).mockResolvedValueOnce([]);
   // With no log installed, a fault comes out as one allowlisted JSON line on stderr.
@@ -41,11 +43,18 @@ it('retries an unsuccessful initial scan on the next list and logs its original 
   const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
   const faults = () => stderr.mock.calls.flatMap(([chunk]) => { try { return [JSON.parse(String(chunk))]; } catch { return []; } });
   try {
-    const inventory = startAgentInventory('', '', { deviceId: 'd', instanceId: 'i' }, new AbortController().signal, discover);
+    const inventory = startAgentInventory('', '', { deviceId: 'd', instanceId: 'i' }, stop.signal, discover);
     await expect(inventory.list()).rejects.toBe(error);
+    await expect(inventory.list()).rejects.toBe(error);
+    const end = vi.fn();
+    for (const request of ['status', 'list', 'status']) await inventory.dispatch(request, { end } as never, 'engine');
+    expect(end).toHaveBeenCalledTimes(3);
+    expect(discover).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(30_000);
     await expect(inventory.list()).resolves.toMatchObject({ agents: [] });
+    expect(discover).toHaveBeenCalledTimes(2);
     expect(faults()).toEqual([expect.objectContaining({ segment: 'agent-inventory', category: 'vendor' })]);
-  } finally { stderr.mockRestore(); }
+  } finally { stop.abort(); vi.useRealTimers(); stderr.mockRestore(); }
 });
 
 it('discovers host directories independently of old agy registrations and refreshes extra subscription directories and balances separately', async () => {

@@ -969,6 +969,7 @@ function switching(driver: 'codex' | 'claude' | 'agy') {
     async read() { return raw; }, async write(value) { raw = value; },
   });
   const store = accountStorage(engineOptions, native, root);
+  const refresh = store.refresh = vi.fn(async () => undefined);
   store.probe = async () => ({ authenticated: true, state: { state: 'available', accountRef: 'agy', sourceRef: randomUUID(), observedAtMs: Date.now() } });
   const change = configureAccounts(engineOptions, writer, commit, () => {}, store);
   const configure = async (params: AccountSettingsChange) => {
@@ -999,7 +1000,7 @@ function switching(driver: 'codex' | 'claude' | 'agy') {
     request: { protocolMajor: 1, commandId: 'sys', target: world, method: 'system.messages', params: {} },
     caller: owner, trustedOwner: true,
   }) as SystemMessagePage).messages.filter(m => m.kind === 'execution.accountSwitched'));
-  return { ...h, configure, start, messages, native, save: (name: string) => {
+  return { ...h, configure, start, messages, native, refresh, save: (name: string) => {
     raw = JSON.stringify({ access_token: name });
     return configure({ action: 'saveAgy' });
   }, drain: () => switchAfterQuota(engineOptions, db, commit, () => true, Date.now(), store) };
@@ -1062,6 +1063,7 @@ it('waits for every agy turn before moving the shared login and retrying', async
   const { accounts } = await h.configure({ action: 'automatic', enabled: true });
   const { round, status } = await h.start();
   const a = loginLock('round', h.root)!, b = loginLock('round', h.root)!;
+  h.refresh.mockClear();
   round.failTerminal('ACCOUNT_QUOTA_EXHAUSTED');
   try { expect(await h.drain()).toBe(true); } finally { a(); }
   try {
@@ -1069,7 +1071,9 @@ it('waits for every agy turn before moving the shared login and retrying', async
     expect((await h.native.snapshot()).contents).toContain('"A"');
     expect(await status()).toMatchObject({ reasonCode: 'quotaExhausted' });
   } finally { b(); }
+  expect(h.refresh).not.toHaveBeenCalled();
   expect(await h.drain()).toBe(false);
+  expect(h.refresh).toHaveBeenCalledTimes(1);
   expect((await h.native.snapshot()).contents).toContain('"B"');
   expect(h.messages()).toMatchObject([{ details: { from: accounts[1]!.id, to: accounts[0]!.id } }]);
   expect(h.prepare(editor)?.intent.messageIds).toEqual(['retry']);

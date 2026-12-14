@@ -4,7 +4,7 @@ import type { Outcome } from './mail.js';
 
 // Read-only channels: the icons of the agent apps installed on this machine (Claude, Codex, Antigravity), the
 // agent logins the engine instance can run (no secrets: which agent, its config directory, how it signs in), and the
-// models an agent offers for that login (asked from the agent itself). One action: signing an agent in with its own
+// models the supervisor last obtained for that login. One action: signing an agent in with its own
 // login command, which the engine names (agents.login).
 export const agentChannels = {
   icons: 'agents:icons',

@@ -1,4 +1,4 @@
-import { accountSettings } from './account-settings.js';
+import { accountSettings, localInventory, type LocalInventory } from './account-settings.js';
 import { BroadcastChannel } from 'node:worker_threads';
 import type { DatabaseSync } from 'node:sqlite';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
@@ -10,8 +10,8 @@ import { checkHarnessCaller, type HarnessRequest } from '@rawdesk/command-runtim
 import type { AuthenticatedCaller, TransactionPort, TransactionReader } from '@rawdesk/command-runtime/ports';
 import { checkSessionWrite } from '@rawdesk/command-runtime/session-caller';
 import { readExecutionScope, type WorldAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
-import { localAgentNames, officialLogin, type AccountBinding, type AgentBindings, type AgentLoginFlow, type AgentLoginStatus, type AgentRef, type AgentScanTime, type AgentStatus,
-  type LocalAgent, type LocalAgentList, type RegisteredAccount } from '@rawdesk/contracts/harness';
+import { localAgentNames, officialLogin, type AccountBinding, type AgentBindings, type AgentLoginFlow, type AgentRef, type AgentScanTime, type AgentStatus,
+  type LocalAgentList, type RegisteredAccount } from '@rawdesk/contracts/harness';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { readRegisteredAccount, registerAccount, sameAgent, seatExecutionScope } from '@rawdesk/occupancy/accounts';
@@ -22,7 +22,7 @@ import type { EngineAssembly } from '../server.js';
 import type { ReadContext } from '../runtime/world-runtime.js';
 import type { Start } from '../runtime/writer-config.js';
 import type { Commit } from '../runtime/writer-commands.js';
-import { installedAgent, refreshExecutionConfig, defaultLogin, verifyLocalLogin, watchRoundProfiles } from './account-config.js';
+import { refreshExecutionConfig, defaultLogin, verifyLocalLogin, watchRoundProfiles } from './account-config.js';
 import { roleAgent } from './role-agent.js';
 import { agentModelTables } from './agent-models.js';
 import { nextMailSelection } from './wake.js';
@@ -152,12 +152,12 @@ export function roleAgentBindings(_root: string, world: WorldAddress, page: Worl
   return { roles };
 }
 
-type LoginDetails = Record<string, Pick<AgentLoginStatus, 'email' | 'resetsAt' | 'resetCredits'>>;
-
-function catalog(root: string, tx: TransactionReader, agents: LocalAgent[], registered: RegisteredAccount[], bindings: AccountBinding[],
-  alternateAgents: LocalAgent[] = [], details?: LoginDetails): AgentStatus[] {
+function catalog(root: string, tx: TransactionReader, inventory: LocalInventory, registered: RegisteredAccount[],
+  bindings: AccountBinding[], owner: boolean): AgentStatus[] {
   const { deviceId, instanceId } = tx.world;
-  const modelTable = agentModelTables(root);
+  const { agents, alternateAgents = [], modelRevisions } = inventory;
+  const details = owner ? inventory.details : undefined;
+  const modelTable = agentModelTables(root, modelRevisions);
   return Object.entries(localAgentNames).map(([driverId, name]) => {
     const agent: AgentRef = { driverId, execution: { deviceId, instanceId } };
     const installed = agents.find(a => sameAgent(a.registration, agent));
@@ -173,18 +173,13 @@ function catalog(root: string, tx: TransactionReader, agents: LocalAgent[], regi
       const status = scanned ? discoveryObservation(loginRef, scanned) : readAccountStatus(tx, loginRef);
       const authenticated = scanned ? scanned.authenticated : tx.readRow({ domain: 'occupancy.accountStatus', id: loginRef })?.value.authenticated;
       const placements = bindings.filter(b => b.selection.accountRef === loginRef).map(({ role, scope }) => ({ role, scope }));
-      return { loginRef, authMode, state: status, ...(scanned && details?.[account.registration.configRef]), ...(placements.length && { placements }), ...(typeof authenticated === 'boolean' && { authenticated }) };
+      return { loginRef, authMode, state: status, ...(scanned && details?.[scanned.registration.configRef]), ...(placements.length && { placements }), ...(typeof authenticated === 'boolean' && { authenticated }) };
     });
     const login = primary && logins.find(l => l.loginRef === primary.accountRef);
     return { agent, name, installed: !!installed, state, logins, models: modelTable(installed), ...(primary && { defaultLoginRef: primary.accountRef }), ...(installed?.version && { version: installed.version }),
       ...(login?.authenticated !== undefined && { authenticated: login.authenticated }),
       ...(!installed ? { reason: '这台设备上没找到这个 Agent。' } : installed.state === state && installed.reason ? { reason: installed.reason } : {}) };
   });
-}
-
-async function localInventory(options: Start, signal: AbortSignal, detailed: boolean) {
-  type Inventory = Omit<LocalAgentList, 'registered'> & { alternateAgents?: LocalAgent[]; details?: LoginDetails };
-  return broker<Inventory>(options, { localAgents: detailed ? 'status' : 'list' }, signal);
 }
 
 export function agentReaders(options: Start): NonNullable<EngineAssembly['readers']> {
@@ -194,15 +189,7 @@ export function agentReaders(options: Start): NonNullable<EngineAssembly['reader
       const denied = checkHarnessCaller(request, ctx.caller);
       if (denied) throw localFailure(denied, wire.commandId);
       const page = await ctx.world(request.target.worldId).read({ domains: ['occupancy.account', 'occupancy.accountConfig'] });
-      const settings = await accountSettings(options, snapshotTx(request.target, page));
-      if (settings.accounts.some(account => account.configRef)) {
-        const inventory = await localInventory(options, ctx.signal, true).catch(() => undefined);
-        for (const account of settings.accounts) {
-          const email = account.configRef && inventory?.details?.[account.configRef]?.email;
-          if (email) account.email = email;
-        }
-      }
-      yield settings;
+      yield await accountSettings(options, snapshotTx(request.target, page), undefined, ctx.signal);
     },
     async *'agents.list'(wire, ctx) {
       const request = wire as HarnessRequest<'agents.list'>;
@@ -213,9 +200,6 @@ export function agentReaders(options: Start): NonNullable<EngineAssembly['reader
         localInventory(options, ctx.signal, !!request.params.view),
         world.read({ domains: request.params.view ? ['organization.role', 'organization.worker', 'occupancy.current', 'occupancy.account', 'occupancy.accountConfig', 'occupancy.accountStatus', 'occupancy.accountBinding', 'occupancy.agentBinding', 'occupancy.agentLoginRoute'] : ['occupancy.account'] }),
       ]);
-      if (request.params.view && inventory.agents.some(a => a.observation &&
-          installedAgent(options.endpoint.instanceRoot, a.registration)?.observation?.sourceRef !== a.observation.sourceRef))
-        refreshExecutionConfig(options.endpoint.instanceRoot);
       const registered = page.rows.filter(r => r.ref.domain === 'occupancy.account').map(({ row }) => row.value as RegisteredAccount);
       const agents = inventory.agents.map(({ observation, ...prior }) => prior);
       let catalogView: AgentStatus[] | undefined;
@@ -231,8 +215,7 @@ export function agentReaders(options: Start): NonNullable<EngineAssembly['reader
           const appointment = roleAgent(tx, role, seatScope);
           return (appointment.source === 'explicit' || appointment.source === 'suspectedIdentityChange') && appointment.binding ? [appointment.binding] : [];
         });
-        catalogView = catalog(options.endpoint.instanceRoot, tx, inventory.agents, registered, bindings, inventory.alternateAgents,
-          ctx.caller.principal === 'owner' ? inventory.details : undefined);
+        catalogView = catalog(options.endpoint.instanceRoot, tx, inventory, registered, bindings, ctx.caller.principal === 'owner');
       }
       yield { scannedAtMs: inventory.scannedAtMs, agents, registered, ...(catalogView && { catalog: catalogView }) } satisfies LocalAgentList;
     },

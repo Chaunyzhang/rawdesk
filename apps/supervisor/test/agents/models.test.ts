@@ -2,9 +2,12 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { AgentModel, LocalAgent } from '@rawdesk/contracts/harness';
+import type { AgentModel, AgentModelTable, LocalAgent } from '@rawdesk/contracts/harness';
 import { getValidator } from '@rawdesk/contracts/harness/validate';
-import { agentModelsPath, recordObservedModels, startAgentInventory, type ProbeModels } from '../../src/agent-inventory.js';
+import { agentModelsPath, modelLoginRevision, recordObservedModels, startAgentInventory, type ProbeModels } from '../../src/agent-inventory.js';
+import * as accountProbe from '../../src/account-probe.js';
+import * as probeProcess from '../../src/probe-process.js';
+import * as records from '../../src/inventory.js';
 import { holderLaunchMessages } from '../../src/host-messages.js';
 
 const execution = { deviceId: 'device', instanceId: 'main' };
@@ -15,7 +18,7 @@ const gemini: AgentModel = { model: 'gemini-x-high', displayName: 'Gemini X (Hig
 let root: string;
 let stop: AbortController;
 
-type Scan = { agent: LocalAgent; subject?: { subjectId: string; sourceRef: string } };
+type Scan = { agent: LocalAgent; details?: { email: string }; subject?: { subjectId: string; sourceRef: string } };
 function agent(driverId: string, overrides: Partial<LocalAgent> = {}): LocalAgent {
   return { name: driverId, executable: '/bin/' + driverId, configDir: '/config/' + driverId, state: 'available',
     version: '1.0.0', driverVersion: 'd1', registration: { execution, driverId, authMode: 'subscription', configRef: 'ref-' + driverId },
@@ -23,14 +26,21 @@ function agent(driverId: string, overrides: Partial<LocalAgent> = {}): LocalAgen
 }
 
 const tables = () => Object.fromEntries(Object.entries(JSON.parse(readFileSync(agentModelsPath(root), 'utf8')).entries)
-  .map(([ref, entry]) => [ref, (entry as { table: unknown }).table]));
+  .map(([ref, entry]) => [ref, (entry as { table: AgentModelTable }).table]));
 
 // Each inventory instance stands for one supervisor start. The scan list and probe answers are set per step.
 function inventory(scan: () => Scan[] | Promise<Scan[]>, probe: ProbeModels, signal = stop.signal) {
-  return startAgentInventory(root, root, execution, signal, async () => (await scan()).map(({ agent, subject }) =>
-    ({ agent: structuredClone(agent), subject, balance: undefined, windowIds: undefined })), probe, { testSkipSync: true });
+  return startAgentInventory(root, root, execution, signal, async () => (await scan()).map(({ agent, subject, details }) =>
+    ({ agent: structuredClone(agent), subject, balance: undefined, windowIds: undefined, ...(details && { details }) })), probe, { testSkipSync: true });
 }
-const answer = (sourceRef: string) => ({ models: [sonnet], observedAtMs: 1, sourceRef });
+const permissionModes = [{ mode: 'default', asks: true }];
+const answer = (sourceRef: string) => ({ models: [sonnet], permissionModes, observedAtMs: 1, sourceRef });
+
+async function dispatch(live: ReturnType<typeof inventory>, request: string | object) {
+  const end = vi.fn();
+  await live.dispatch(request, { end } as never, 'engine');
+  return JSON.parse(end.mock.calls[0]![0]).value;
+}
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'rawdesk-i23-models-'));
@@ -40,6 +50,204 @@ beforeEach(() => {
     agy: 'official-default' }, currency: 'USD', estimatedMicros: 1, estimateSource: 'test', reservedBps: 1 }));
 });
 afterEach(() => { stop.abort(); rmSync(root, { recursive: true, force: true }); });
+
+it('shares startup, serves completed snapshots during a refresh, and verifies agy independently', async () => {
+  const account = agent('agy', { authenticated: true, observation: {
+    state: 'available', observedAtMs: 10, accountRef: 'ref-agy', sourceRef: 'one' } });
+  const found = [{ agent: account, details: { email: 'test@example.invalid' } }];
+  const held = Promise.withResolvers<Scan[]>();
+  const scan = vi.fn<() => Promise<Scan[]>>().mockResolvedValueOnce(found).mockReturnValueOnce(held.promise);
+  const probe = vi.fn(async () => answer('initial'));
+  const verify = vi.spyOn(accountProbe, 'installedAccountStatus').mockResolvedValue({ authenticated: true, email: 'new@example.invalid' });
+  const live = inventory(scan, probe);
+  try {
+    const [plain, status] = await Promise.all([dispatch(live, 'list'), dispatch(live, 'status')]);
+    expect(plain.agents[0]).not.toHaveProperty('observation');
+    expect(plain).not.toHaveProperty('details');
+    expect(plain).not.toHaveProperty('modelRevisions');
+    expect(status.modelRevisions).toEqual({ 'ref-agy': await modelLoginRevision(root, 'ref-agy') });
+    expect(status.agents[0].observation).toEqual(account.observation);
+    expect(status.details['ref-agy']).toEqual(found[0]!.details);
+    await Promise.all(Array.from({ length: 10 }, () => dispatch(live, 'status')));
+    expect(scan).toHaveBeenCalledTimes(1);
+    expect(verify).not.toHaveBeenCalled();
+    const pending = Promise.all([dispatch(live, 'rescan'), dispatch(live, 'rescan')]);
+    expect(await dispatch(live, 'status')).toEqual(status);
+    expect(await dispatch(live, 'list')).toEqual(plain);
+    expect(await dispatch(live, 'verifyAgy')).toEqual({ authenticated: true, email: 'new@example.invalid' });
+    expect(verify).toHaveBeenCalledTimes(1);
+    expect(scan).toHaveBeenCalledTimes(2);
+    held.resolve([{ ...found[0]!, agent: agent('agy', { state: 'exhausted' }) }]);
+    const [one, two] = await pending;
+    expect(one).toEqual(two);
+    expect((await dispatch(live, 'status')).agents[0].state).toBe('exhausted');
+    expect(scan).toHaveBeenCalledTimes(2);
+    expect(probe).toHaveBeenCalledTimes(1);
+  } finally { held.resolve(found); verify.mockRestore(); }
+});
+
+it('finishes interactive login with a fresh scan even when an older manual refresh is still running', async () => {
+  const account = agent('codex');
+  const found = [{ agent: account }];
+  const held = Promise.withResolvers<Scan[]>();
+  const scan = vi.fn<() => Promise<Scan[]>>().mockResolvedValueOnce(found).mockReturnValueOnce(held.promise).mockResolvedValue(found);
+  const probe = vi.fn<ProbeModels>().mockResolvedValueOnce(answer('initial')).mockResolvedValueOnce(answer('old'))
+    .mockRejectedValueOnce(Error('offline'));
+  const oauth = vi.spyOn(probeProcess, 'probeOutput').mockImplementation(async (_executable, _args, options) => {
+    options.firstLine!(JSON.stringify({ url: 'https://login.example.invalid' }));
+    return '';
+  });
+  try {
+    const live = inventory(scan, probe);
+    await live.list();
+    const previous = live.rescan(true);
+    const { flowId } = await dispatch(live, { login: account.registration });
+    expect((await dispatch(live, { login: account.registration, flowId })).status).toBe('completed');
+    const queued = live.rescan();
+    held.resolve(found);
+    await Promise.all([previous, queued]);
+    expect(oauth).toHaveBeenCalledTimes(1);
+    expect(scan).toHaveBeenCalledTimes(3);
+    expect(probe).toHaveBeenCalledTimes(3);
+    expect(tables()['ref-codex']).toEqual({ state: 'unavailable', reason: 'probeFailed', models: [] });
+    expect(JSON.parse(readFileSync(join(root, 'execution.json'), 'utf8')).loginCompletedAt['ref-codex']).toBeGreaterThan(0);
+  } finally { held.resolve(found); oauth.mockRestore(); }
+});
+
+it('uses only the agy email digest for catalog identity and rejects late reports from a switched login', async () => {
+  let email = '  OWNER@example.invalid ';
+  const scan = () => [{ agent: agent('agy'), ...(email && { details: { email } }) }];
+  const probe = vi.fn<ProbeModels>(async () => answer('first'));
+  const live = inventory(scan, probe);
+  await live.list();
+  const installation = { configRef: 'ref-agy', driverId: 'agy', executable: '/bin/agy', configDir: '/config/agy', driverVersion: 'd1' };
+  const loginRevision = await modelLoginRevision(root, installation.configRef);
+  expect(loginRevision).toBeTruthy();
+  for (const path of [agentModelsPath(root), join(root, 'execution.json')]) {
+    expect(readFileSync(path, 'utf8')).not.toContain('@example.invalid');
+  }
+  email = 'owner@example.invalid';
+  const writes = vi.spyOn(records, 'publishRecord');
+  try {
+    await live.rescan();
+    await live.rescan(true);
+    await inventory(scan, probe).list();
+    expect(writes.mock.calls.filter(([path]) => path === agentModelsPath(root))).toHaveLength(0);
+    expect(await modelLoginRevision(root, installation.configRef)).toBe(loginRevision);
+  } finally { writes.mockRestore(); }
+  email = '';
+  await live.rescan();
+  await live.rescan();
+  expect(tables()['ref-agy']).toMatchObject({ state: 'listed', stale: true, reason: 'probeFailed', sourceRef: 'first' });
+  email = 'owner@example.invalid';
+  await live.rescan();
+  expect(tables()['ref-agy']).not.toHaveProperty('stale');
+  expect(probe).toHaveBeenCalledTimes(1);
+  email = 'other@example.invalid';
+  probe.mockRejectedValueOnce(Error('offline'));
+  await live.rescan();
+  expect(tables()['ref-agy']).toEqual({ state: 'unavailable', models: [], reason: 'probeFailed' });
+  probe.mockResolvedValueOnce({ ...answer('new'), models: [gemini] });
+  await live.rescan();
+  await recordObservedModels(root, installation, { ...answer('late'), observedAtMs: 1000 }, { testSkipSync: true, loginRevision });
+  expect(tables()['ref-agy']).toMatchObject({ sourceRef: 'new', models: [gemini] });
+  expect(probe).toHaveBeenCalledTimes(3);
+});
+
+it('waits for agy login evidence before opening ACP on a timer but permits a manual attempt', async () => {
+  let authenticated = false;
+  const scan = () => [{ agent: agent('agy', { state: 'unknown', authenticated }) }];
+  const probe = vi.fn<ProbeModels>(async () => answer('manual'));
+  const live = inventory(scan, probe);
+  await live.list();
+  await live.rescan();
+  expect(tables()['ref-agy']).toEqual({ state: 'unavailable', reason: 'notObserved', models: [] });
+  expect(probe).not.toHaveBeenCalled();
+  authenticated = true;
+  await live.rescan();
+  expect(probe).toHaveBeenCalledTimes(1);
+  authenticated = false;
+  await live.rescan();
+  await live.rescan();
+  expect(probe).toHaveBeenCalledTimes(1);
+  expect(tables()['ref-agy']).toMatchObject({ state: 'listed', stale: true });
+  await live.rescan(true);
+  expect(probe).toHaveBeenCalledTimes(2);
+  expect(tables()['ref-agy']).not.toHaveProperty('stale');
+});
+
+it('queues one post-switch check even behind a forced scan and invalidates an unnamed agy login', async () => {
+  const found = [{ agent: agent('agy', { authenticated: true }) }];
+  const held = Promise.withResolvers<Scan[]>();
+  const scan = vi.fn<() => Promise<Scan[]>>().mockResolvedValueOnce(found).mockReturnValueOnce(held.promise).mockResolvedValue(found);
+  const probe = vi.fn<ProbeModels>().mockResolvedValueOnce(answer('before')).mockResolvedValueOnce(answer('after'));
+  const live = inventory(scan, probe);
+  await live.list();
+  const revision = await modelLoginRevision(root, 'ref-agy');
+  const previousScan = live.rescan(true);
+  const notified = Promise.all([dispatch(live, 'agyChanged'), dispatch(live, 'agyChanged')]);
+  held.resolve(found);
+  await previousScan;
+  const [one, two] = await notified;
+  expect(one).toEqual(two);
+  expect(scan).toHaveBeenCalledTimes(3);
+  expect(probe).toHaveBeenCalledTimes(2);
+  expect(tables()['ref-agy']).toMatchObject({ sourceRef: 'after' });
+  const current = await modelLoginRevision(root, 'ref-agy');
+  expect(current).not.toBe(revision);
+  expect((await dispatch(live, 'status')).modelRevisions).toEqual({ 'ref-agy': current });
+  await live.rescan(true);
+  expect(probe).toHaveBeenCalledTimes(2);
+});
+
+it.each(['agy', 'codex', 'claude'])('repairs a %s table missing modes without reprobing a partial reply on every poll', async driver => {
+  const scan = () => [{ agent: agent(driver) }];
+  const ref = 'ref-' + driver;
+  const path = agentModelsPath(root);
+  const legacy = { driverId: driver, executable: '/bin/' + driver, configDir: '/config/' + driver, driverVersion: 'd1', executableVersion: '1.0.0',
+    table: { state: 'listed', models: [gemini], sourceRef: 'legacy', observedAtMs: 1, permissionModes: [] } };
+  writeFileSync(path, JSON.stringify({ entries: { [ref]: legacy } }));
+  const probe = vi.fn<ProbeModels>().mockResolvedValueOnce({ models: [gemini], sourceRef: 'partial', observedAtMs: 2 })
+    .mockResolvedValueOnce({ ...answer('complete'), observedAtMs: 3 });
+  const live = inventory(scan, probe);
+  await live.list();
+  await live.rescan();
+  await live.rescan();
+  expect(probe).toHaveBeenCalledTimes(1);
+  await live.rescan(true);
+  expect(tables()[ref]).toMatchObject({ sourceRef: 'complete', observedAtMs: 3, permissionModes });
+  await live.rescan();
+  expect(probe).toHaveBeenCalledTimes(2);
+});
+
+it('automatically retries an initial agy reply without modes just once even if the repair fails', async () => {
+  const scan = () => [{ agent: agent('agy') }];
+  const probe = vi.fn<ProbeModels>().mockResolvedValueOnce({ models: [gemini], observedAtMs: 1, sourceRef: 'partial' })
+    .mockRejectedValueOnce(Error('repair failed')).mockResolvedValueOnce({ ...answer('recovered'), models: [gemini] });
+  const live = inventory(scan, probe);
+  await live.list();
+  await live.rescan();
+  expect(tables()['ref-agy']).toMatchObject({ sourceRef: 'partial', stale: true });
+  await live.rescan();
+  await inventory(scan, probe).list();
+  expect(probe).toHaveBeenCalledTimes(2);
+  await live.rescan(true);
+  expect(tables()['ref-agy']).toMatchObject({ sourceRef: 'recovered', permissionModes });
+  expect(tables()['ref-agy']).not.toHaveProperty('stale');
+  expect(probe).toHaveBeenCalledTimes(3);
+});
+
+it('keeps a complete table stale when the same login returns empty models or drops permission modes', async () => {
+  const probe = vi.fn<ProbeModels>().mockResolvedValueOnce(answer('first'))
+    .mockResolvedValueOnce({ ...answer('empty'), models: [] })
+    .mockResolvedValueOnce({ models: [gemini], sourceRef: 'partial', observedAtMs: 5 });
+  const live = inventory(() => [{ agent: agent('codex') }], probe);
+  await live.list();
+  for (let i = 0; i < 2; i++) {
+    await live.rescan(true);
+    expect(tables()['ref-codex']).toEqual({ ...answer('first'), state: 'listed', executableVersion: '1.0.0', stale: true, reason: 'probeFailed' });
+  }
+});
 
 it('retries logged-out Agents after 30 seconds, slows down after login and stops on shutdown', async () => {
   vi.useFakeTimers();
@@ -53,13 +261,14 @@ it('retries logged-out Agents after 30 seconds, slows down after login and stops
     await vi.advanceTimersByTimeAsync(29999);
     expect(scan).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1);
+    await local.rescan(); // join the timer's scan, while list() still serves the previous snapshot
     expect((await local.list()).agents[0]?.state).toBe('available');
     const afterLogin = tables();
     expect(afterLogin['ref-codex']).toMatchObject({ state: 'listed' });
     await vi.advanceTimersByTimeAsync(299999);
     expect(scan).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(1);
-    await local.list();
+    await local.rescan();
     expect(scan).toHaveBeenCalledTimes(3);
     // A scheduled account check must leave the original model observation intact.
     expect(tables()).toEqual(afterLogin);
@@ -75,7 +284,7 @@ it('asks all installed Agents once per login and version, reuses lists at the ne
   const found: Scan[] = [{ agent: agent('claude'), subject }, { agent: agent('codex'), subject }, { agent: agent('agy'), subject }];
   const probe = vi.fn<ProbeModels>(async a => ({
     models: a.registration.driverId === 'claude' ? [sonnet] : a.registration.driverId === 'codex' ? [gpt] : [gemini],
-    observedAtMs: 100, sourceRef: a.registration.driverId + '/probe',
+    permissionModes, observedAtMs: 100, sourceRef: a.registration.driverId + '/probe',
   }));
   const first = inventory(() => found, probe);
   await first.list();
@@ -83,26 +292,31 @@ it('asks all installed Agents once per login and version, reuses lists at the ne
   const listed = tables();
   for (const table of Object.values(listed)) expect(validTable(table), JSON.stringify(table)).toBe(true);
   expect(listed).toEqual({
-    'ref-claude': { state: 'listed', models: [sonnet], observedAtMs: 100, sourceRef: 'claude/probe', executableVersion: '1.0.0' },
-    'ref-codex': { state: 'listed', models: [gpt], observedAtMs: 100, sourceRef: 'codex/probe', executableVersion: '1.0.0' },
-    'ref-agy': { state: 'listed', models: [gemini], observedAtMs: 100, sourceRef: 'agy/probe', executableVersion: '1.0.0' },
+    'ref-claude': { state: 'listed', models: [sonnet], permissionModes, observedAtMs: 100, sourceRef: 'claude/probe', executableVersion: '1.0.0' },
+    'ref-codex': { state: 'listed', models: [gpt], permissionModes, observedAtMs: 100, sourceRef: 'codex/probe', executableVersion: '1.0.0' },
+    'ref-agy': { state: 'listed', models: [gemini], permissionModes, observedAtMs: 100, sourceRef: 'agy/probe', executableVersion: '1.0.0' },
   });
 
   probe.mockClear();
   // A restart with the same installations and login; the login can be momentarily unknown.
   await inventory(() => [{ agent: agent('claude'), subject }, { agent: agent('codex') }, { agent: agent('agy') }], probe).list();
   expect(probe).not.toHaveBeenCalled();
-  expect(tables()).toEqual(listed);
+  expect(tables()).toEqual({
+    'ref-claude': listed['ref-claude'],
+    'ref-codex': { ...listed['ref-codex'], stale: true, reason: 'probeFailed' },
+    'ref-agy': { ...listed['ref-agy'], stale: true, reason: 'probeFailed' },
+  });
 
   // The owner asks for a fresh look: Claude and Codex re-query, while agy keeps its current list without another empty session.
   await first.rescan(true);
   expect(probe.mock.calls.map(([a]) => a.registration.driverId).sort()).toEqual(['claude', 'codex']);
+  expect(tables()).toEqual(listed);
 });
 
 it('keeps the last list marked stale when the same login and version cannot be asked, and retries at the next start', async () => {
   const found: Scan[] = [{ agent: agent('claude'), subject: { subjectId: 'owner-a', sourceRef: 'auth' } }];
-  const probe = vi.fn<ProbeModels>().mockResolvedValueOnce({ models: [sonnet], observedAtMs: 100, sourceRef: 'first' })
-    .mockRejectedValueOnce(Error('offline')).mockResolvedValueOnce({ models: [sonnet], observedAtMs: 300, sourceRef: 'third' });
+  const probe = vi.fn<ProbeModels>().mockResolvedValueOnce({ models: [sonnet], permissionModes, observedAtMs: 100, sourceRef: 'first' })
+    .mockRejectedValueOnce(Error('offline')).mockResolvedValueOnce({ models: [sonnet], permissionModes, observedAtMs: 300, sourceRef: 'third' });
   const log = vi.spyOn(console, 'error').mockImplementation(() => {});
   try {
     const live = inventory(() => found, probe);
@@ -110,7 +324,7 @@ it('keeps the last list marked stale when the same login and version cannot be a
     await live.rescan(true);
     const stale = tables()['ref-claude'];
     expect(validTable(stale)).toBe(true);
-    expect(stale).toEqual({ state: 'listed', stale: true, reason: 'probeFailed', models: [sonnet], observedAtMs: 100,
+    expect(stale).toEqual({ state: 'listed', stale: true, reason: 'probeFailed', models: [sonnet], permissionModes, observedAtMs: 100,
       sourceRef: 'first', executableVersion: '1.0.0' });
     await inventory(() => found, probe).list();
     expect(probe).toHaveBeenCalledTimes(3);
@@ -152,37 +366,38 @@ it('records the list an agy session reported, skips rescan while current, and re
   const ownerB = { subjectId: 'owner-b', sourceRef: 'auth' };
   let found: Scan[] = [{ agent: agent('agy', { version: '1.5.27' }), subject: ownerA }];
   const probe = vi.fn<ProbeModels>()
-    .mockResolvedValueOnce({ models: [gemini], observedAtMs: 10, sourceRef: 'agy/session/new/init' })
-    .mockResolvedValueOnce({ models: [{ ...gemini, isDefault: true }], observedAtMs: 80, sourceRef: 'agy/session/new/upgraded' })
-    .mockResolvedValueOnce({ models: [gemini], observedAtMs: 90, sourceRef: 'agy/session/new/owner-b' });
+    .mockResolvedValueOnce({ models: [gemini], permissionModes, observedAtMs: 10, sourceRef: 'agy/session/new/init' })
+    .mockResolvedValueOnce({ models: [{ ...gemini, isDefault: true }], permissionModes, observedAtMs: 80, sourceRef: 'agy/session/new/upgraded' })
+    .mockResolvedValueOnce({ models: [gemini], permissionModes, observedAtMs: 90, sourceRef: 'agy/session/new/owner-b' });
   const live = inventory(() => found, probe);
   await live.list();
   expect(probe).toHaveBeenCalledTimes(1);
 
   const installation = { configRef: 'ref-agy', driverId: 'agy', executable: '/bin/agy', configDir: '/config/agy', driverVersion: 'd1' };
+  const loginRevision = await modelLoginRevision(root, installation.configRef);
   // A session scan and a reported list land in either order without losing the other's change.
   await Promise.all([
-    recordObservedModels(root, installation, { models: [gemini], sourceRef: 'acp/new', observedAtMs: 50, executableVersion: '1.5.27' }, { testSkipSync: true }),
+    recordObservedModels(root, installation, { models: [gemini], sourceRef: 'acp/new', observedAtMs: 50, executableVersion: '1.5.27' }, { testSkipSync: true, loginRevision }),
     live.rescan(true),
   ]);
   // A restored session without a list leaves the recorded one alone.
-  await recordObservedModels(root, installation, { models: [], sourceRef: 'acp/load', observedAtMs: 60, executableVersion: '1.5.27' }, { testSkipSync: true });
+  await recordObservedModels(root, installation, { models: [], sourceRef: 'acp/load', observedAtMs: 60, executableVersion: '1.5.27' }, { testSkipSync: true, loginRevision });
   await inventory(() => found, probe).list();
   const table = tables()['ref-agy'];
   expect(validTable(table)).toBe(true);
-  expect(table).toEqual({ state: 'listed', models: [gemini], observedAtMs: 50, sourceRef: 'acp/new', executableVersion: '1.5.27' });
+  expect(table).toEqual({ state: 'listed', models: [gemini], permissionModes, observedAtMs: 50, sourceRef: 'acp/new', executableVersion: '1.5.27' });
   expect(probe).toHaveBeenCalledTimes(1);
 
   found = [{ agent: agent('agy', { version: '1.5.28' }), subject: ownerA }];
   await live.rescan(true);
   expect(probe).toHaveBeenCalledTimes(2);
-  expect(tables()['ref-agy']).toEqual({ state: 'listed', models: [{ ...gemini, isDefault: true }], observedAtMs: 80,
+  expect(tables()['ref-agy']).toEqual({ state: 'listed', models: [{ ...gemini, isDefault: true }], permissionModes, observedAtMs: 80,
     sourceRef: 'agy/session/new/upgraded', executableVersion: '1.5.28' });
 
   found = [{ agent: agent('agy', { version: '1.5.28' }), subject: ownerB }];
   await live.rescan();
   expect(probe).toHaveBeenCalledTimes(3);
-  expect(tables()['ref-agy']).toEqual({ state: 'listed', models: [gemini], observedAtMs: 90,
+  expect(tables()['ref-agy']).toEqual({ state: 'listed', models: [gemini], permissionModes, observedAtMs: 90,
     sourceRef: 'agy/session/new/owner-b', executableVersion: '1.5.28' });
 });
 

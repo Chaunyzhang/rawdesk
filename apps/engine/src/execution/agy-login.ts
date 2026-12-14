@@ -7,6 +7,7 @@ import { mkdir, open, rename, stat, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { syncDirectory } from '@rawdesk/process-platform/files';
+import type { AccountState } from '@rawdesk/contracts/driver';
 import type { AccountProbeResult } from '@rawdesk/contracts/harness';
 
 export async function privateRead(path: string, limit = 65536) {
@@ -127,6 +128,13 @@ export function nativeLogin(home = homedir(), env = process.env, platform = proc
 export type NativeLogin = ReturnType<typeof nativeLogin>;
 export type Probe = () => Promise<AccountProbeResult | null>;
 
+export function agyUsage(state: AccountState, resetsAt: AccountProbeResult['resetsAt']) {
+  const resets = Object.values(resetsAt ?? {}).map(Date.parse).filter(ms => ms > Date.now());
+  const resetAt = resets.length ? Math.min(...resets) : undefined;
+  const usage = state.state === 'exhausted' && resetAt ? { ...state, retryAtMs: resetAt } : state;
+  return { usage, resetAt };
+}
+
 export async function verifiedLogin(native: NativeLogin, probe: Probe, expected: string, savedEmail?: string) {
   const reading = await probe();
   const current = await native.snapshot();
@@ -137,10 +145,7 @@ export async function verifiedLogin(native: NativeLogin, probe: Probe, expected:
       !sameLogin(expected, current.contents) || reported && wanted && reported !== wanted.toLowerCase())
     throw Error('Unconfirmed agy login');
   const email = reported ?? (identity && identity.email) ?? wanted;
-  const resets = Object.values(reading.resetsAt ?? {}).map(Date.parse).filter(ms => ms > Date.now());
-  const resetAt = resets.length ? Math.min(...resets) : undefined;
-  const usage = reading.state.state === 'exhausted' && resetAt ? { ...reading.state, retryAtMs: resetAt } : reading.state;
-  return { contents: current.contents, ...(email && { email }), usage, resetAt };
+  return { contents: current.contents, ...(email && { email }), ...agyUsage(reading.state, reading.resetsAt) };
 }
 
 // A failed verification may follow an in-place OAuth refresh. Roll back only

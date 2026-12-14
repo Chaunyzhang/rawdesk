@@ -109,7 +109,7 @@ function Connect({ chat }: { chat: ChatView }) {
   const replacing = chat.activeSeat && pick !== used?.harness;
   const mine = logins?.filter((l) => l.driverId === pick && l.state !== 'unavailable') ?? [];
   const signedOut = mine.length > 0 && mine.every((l) => l.state === 'loginRequired');
-  const models = useAgentModels(signedOut ? undefined : pick, chat.login);
+  const models = useAgentModels(signedOut ? undefined : pick);
   useRecheck(signedOut && chat.login !== 'pending' ? chat.roleId : undefined);
   const listed = models?.length ? models : undefined;
   const chosen = model ?? '';

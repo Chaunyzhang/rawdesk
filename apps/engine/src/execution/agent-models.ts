@@ -18,15 +18,21 @@ function readEntries(root: string): Record<string, unknown> | undefined {
   } catch { return; }
 }
 
-export function agentModelTables(root: string) {
+export function agentModelTables(root: string, modelRevisions?: Record<string, string>) {
   const entries = readEntries(root);
   return (installed: LocalAgent | undefined): AgentModelTable => {
     if (!installed) return { state: 'unavailable', reason: 'notInstalled', models: [] };
     const ref = installed.registration.configRef;
     const entry = entries && Object.hasOwn(entries, ref) ? entries[ref] : undefined;
-    const table = entry && typeof entry === 'object' ? (entry as { table?: unknown }).table : undefined;
-    // A missing, unreadable or malformed record means no list has been obtained for this installation.
-    return validTable(table) ? table as AgentModelTable : { state: 'unavailable', reason: 'probeFailed', models: [] };
+    const fields = entry && typeof entry === 'object' ? entry as { table?: unknown; loginRevision?: unknown } : undefined;
+    const table = validTable(fields?.table) ? fields?.table as AgentModelTable : undefined;
+    // A login change can replace the file after status was read. Older supervisors
+    // do not supply revisions, but a supplied map must confirm any listed agy table.
+    if (table?.state === 'listed' && installed.registration.driverId === 'agy' && modelRevisions) {
+      const expected = modelRevisions[ref];
+      if (!expected || fields?.loginRevision !== expected) return { state: 'unavailable', reason: 'probeFailed', models: [] };
+    }
+    return table ?? { state: 'unavailable', reason: 'probeFailed', models: [] };
   };
 }
 

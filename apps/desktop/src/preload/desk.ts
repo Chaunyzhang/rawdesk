@@ -30,6 +30,7 @@ export interface OrganizationApi extends ViewApi {
 }
 
 export interface RuntimeApi {
+  watermark(worldId: string): Promise<Outcome<{ engineLaunchId: string; commitSequence: number }>>;
   status(): Promise<{ desktopBuild?: string; status: Outcome<UpdateStatus> }>;
   rollback(commandId: string, params: UpdateLookup): Promise<Receipt<UpdateStatus> | { error: CommandError }>;
 }
@@ -48,6 +49,7 @@ const organizationApi: OrganizationApi = {
 };
 
 const runtimeApi: RuntimeApi = {
+  watermark: worldId => ipcRenderer.invoke('runtime:watermark', worldId),
   status: () => ipcRenderer.invoke('runtime:status'),
   rollback: (commandId, params) => ipcRenderer.invoke('runtime:rollback', commandId, params),
 };

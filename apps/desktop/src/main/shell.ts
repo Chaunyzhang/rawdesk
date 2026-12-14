@@ -437,6 +437,26 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
     );
   }
 
+  // Only expose the commit of a world this window has opened. The engine status
+  // request always targets the authenticated connection, never a renderer-supplied instance.
+  async function watermark(worldId: string): Promise<Outcome<{ engineLaunchId: string; commitSequence: number }>> {
+    const world = companies.get(worldId)?.world;
+    if (!world) return { ok: false, error: localError('INVALID_ARGUMENT', 'correctInput') };
+    const local = await client();
+    if ('code' in local) return { ok: false, error: local };
+    const matches = (instance: InstanceAddress) =>
+      instance.deviceId === world.deviceId && instance.instanceId === world.instanceId;
+    if (!matches(local.instance)) return { ok: false, error: localError('INSTANCE_MISMATCH', 'none') };
+    try {
+      const status = await local.query({ protocolMajor, commandId: randomUUID(), method: 'runtime.status', target: local.instance, params: {} });
+      const latest = status.worlds.find(row => row.world.worldId === worldId && matches(row.world));
+      if (!matches(status.instance) || !latest) return { ok: false, error: localError('INSTANCE_MISMATCH', 'none') };
+      return { ok: true, value: { engineLaunchId: status.engineLaunchId, commitSequence: latest.commitSequence } };
+    } catch (reason) {
+      return { ok: false, error: failure(local, reason) ?? localError('HOST_OFFLINE', 'sameCommand') };
+    }
+  }
+
   async function follow(sender: WebContents, id: string, role: RoleAddress, view: MailView, afterSequence: number) {
     const end = (error?: CommandError) => {
       if (!sender.isDestroyed()) sender.send(mailChannels.end, id, error);
@@ -512,6 +532,7 @@ export function startShell(connect: ConnectLocal, argv: readonly string[] = proc
     void follow(event.sender, id, role, view, afterSequence);
   });
   handle(mailChannels.unfollow, (_, id: string) => unfollow(id));
+  handle('runtime:watermark', (_, worldId: string) => watermark(worldId));
   handle(organizationChannels.query, (_, request: unknown) => organizationQuery(request));
   handle(organizationChannels.command, (_, request: unknown) => organizationCommand(request));
   handle(organizationChannels.chooseFolder, chooseFolder);

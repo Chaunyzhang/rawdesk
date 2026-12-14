@@ -1,9 +1,9 @@
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { isAbsolute, join, posix, resolve, win32 } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { app, nativeImage, shell as desktopShell } from 'electron';
@@ -123,127 +123,31 @@ export async function agentLogins(instanceRoot: string): Promise<AgentLogin[]> {
   return logins;
 }
 
-// The models an agent offers, as the engine asked the agent itself on its last find (agent-models.json: Codex
-// model/list, agy's model table, Claude's handshake). Like T3 Code, the list comes from the agent, not from us.
-// A login the engine has listed wins: one that is signed in first. Nothing listed yields no models.
+// Compatibility for older renderers. Only the supervisor may discover models. Resolve
+// the current configRef first, since the file can also contain old login directories.
 type TableModel = { model?: unknown; displayName?: unknown; aliases?: unknown; efforts?: unknown; isDefault?: unknown };
-type TableEntry = { driverId?: unknown; table?: { state?: unknown; models?: TableModel[] } };
+type TableEntry = { driverId?: unknown; table?: { state?: unknown; stale?: unknown; models?: TableModel[] } };
 
-async function engineModels(instanceRoot: string, driverId: string): Promise<AgentModel[]> {
-  const read = await readFile(join(instanceRoot, 'agent-models.json'), 'utf8').catch(() => '');
-  let entries: TableEntry[] = [];
-  try { entries = Object.values((JSON.parse(read || '{}') as { entries?: Record<string, TableEntry> }).entries ?? {}); }
-  catch { return []; }
-  const listed = entries.find(e => e.driverId === driverId && e.table?.state === 'listed' && e.table.models?.length);
+export async function agentModels(instanceRoot: string, driverId: string): Promise<AgentModel[]> {
+  const profile = await executionProfile(instanceRoot);
+  const installed = localAgents(profile ?? {}).find(a => a.driverId === driverId &&
+    a.state !== 'unavailable' && a.state !== 'loginRequired');
+  if (!installed) return [];
+  let listed: TableEntry | undefined;
+  try {
+    const entries = JSON.parse(await readFile(join(instanceRoot, 'agent-models.json'), 'utf8'))?.entries;
+    listed = entries?.[installed.configRef];
+  } catch { return []; }
+  if (listed?.driverId !== driverId || listed?.table?.state !== 'listed' || listed.table.stale ||
+      !Array.isArray(listed.table.models)) return [];
   const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
-  return (listed?.table?.models ?? []).flatMap(m => typeof m.model === 'string' && m.model ? [{
+  return listed.table.models.flatMap(m => typeof m?.model === 'string' && m.model ? [{
     id: m.model,
     name: typeof m.displayName === 'string' && m.displayName ? m.displayName : m.model,
     aliases: strings(m.aliases),
     efforts: strings(m.efforts),
     recommended: m.isDefault === true,
   }] : []);
-}
-
-// Claude Code's fallback when the engine has no list yet: it answers the stream-json initialize handshake with the
-// models its account can use; no message is sent, so nothing is billed. Answers are kept ten minutes per executable
-// and login directory.
-const modelTtl = 10 * 60_000;
-const modelCache = new Map<string, { at: number; models: Promise<AgentModel[]> }>();
-
-export async function agentModels(instanceRoot: string, driverId: string): Promise<AgentModel[]> {
-  const listed = await engineModels(instanceRoot, driverId);
-  if (listed.length || driverId !== 'claude') return listed;
-  const document = await executionProfile(instanceRoot);
-  // The engine's own find first (signed in before not signed in); the Stage-1 profile names one Claude Code login.
-  const found = localAgents(document ?? {}).filter(a => a.driverId === driverId && a.state !== 'unavailable')
-    .sort((a, b) => Number(b.state === 'available') - Number(a.state === 'available'))[0];
-  const { executable, configDir } = found ?? document ?? {};
-  if (typeof executable !== 'string' || typeof configDir !== 'string' || !isAbsolute(executable) || !isAbsolute(configDir)) return [];
-  const key = `${executable}\n${configDir}`;
-  const kept = modelCache.get(key);
-  if (kept && Date.now() - kept.at < modelTtl) return kept.models;
-  const models = claudeModels(executable, configDir);
-  modelCache.set(key, { at: Date.now(), models });
-  void models.then((list) => list.length || modelCache.delete(key));
-  return models;
-}
-
-function claudeModels(executable: string, configDir: string): Promise<AgentModel[]> {
-  return new Promise((done) => {
-    const env = { ...process.env };
-    if (resolve(configDir) === resolve(homedir(), '.claude')) delete env.CLAUDE_CONFIG_DIR;
-    else env.CLAUDE_CONFIG_DIR = configDir;
-    const child = spawn(executable, ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'], {
-      cwd: tmpdir(),
-      env,
-      stdio: ['pipe', 'pipe', 'ignore'],
-    });
-    let buffer = '';
-    let settled = false;
-    const finish = (models: AgentModel[]) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      child.kill();
-      done(models);
-    };
-    const timer = setTimeout(() => finish([]), 15_000);
-    child.on('error', () => finish([]));
-    child.on('exit', () => finish([]));
-    child.stdin.on('error', () => finish([]));
-    child.stdout.setEncoding('utf8');
-    child.stdout.on('data', (chunk: string) => {
-      buffer += chunk;
-      for (let end = buffer.indexOf('\n'); end >= 0; end = buffer.indexOf('\n')) {
-        const line = buffer.slice(0, end);
-        buffer = buffer.slice(end + 1);
-        let message: { type?: unknown; response?: { response?: { models?: unknown } } } | undefined;
-        try {
-          message = JSON.parse(line) as typeof message;
-        } catch {
-          continue;
-        }
-        if (message?.type !== 'control_response') continue;
-        const models = message.response?.response?.models;
-        finish(Array.isArray(models) ? modelList(models as ClaudeModel[]) : []);
-      }
-    });
-    child.stdin.write(`${JSON.stringify({ type: 'control_request', request_id: 'rawdesk-models', request: { subtype: 'initialize' } })}\n`);
-  });
-}
-
-type ClaudeModel = { value?: unknown; resolvedModel?: unknown; displayName?: unknown; description?: unknown; supportsEffort?: unknown; supportedEffortLevels?: unknown };
-
-// One row per exact model, in the agent's order. An alias (opus, sonnet) becomes the model it resolves to; a value that
-// already names its model (claude-fable-5-1[1m], the 1M-context variant) is kept as given. The "default" entry only
-// marks which model is recommended (it is listed on its own only when no other entry names that model). The name is the agent's own ("Opus 5.5", from "Opus 5.5 · Best for …").
-function modelList(raw: ClaudeModel[]): AgentModel[] {
-  const text = (v: unknown) => (typeof v === 'string' ? v : '');
-  const fallback = text(raw.find((m) => text(m.value) === 'default')?.resolvedModel);
-  const list: AgentModel[] = [];
-  const isDefault = (m: ClaudeModel) => text(m.value) === 'default';
-  for (const m of [...raw.filter((m) => !isDefault(m)), ...raw.filter(isDefault)]) {
-    const value = text(m.value);
-    const exact = text(m.resolvedModel) || value;
-    if (!value) continue;
-    const id = value.includes(exact) ? value : exact;
-    const aliases = [...new Set([...(value !== id ? [value] : []), ...(fallback && fallback === id ? ['default'] : [])])];
-    const same = list.find((x) => x.id === id);
-    if (same) {
-      same.aliases.push(...aliases.filter((a) => !same.aliases.includes(a)));
-      continue;
-    }
-    const levels = m.supportsEffort === true && Array.isArray(m.supportedEffortLevels) ? m.supportedEffortLevels : [];
-    list.push({
-      id,
-      name: text(m.description).split(' · ')[0]?.trim() || text(m.displayName) || id,
-      aliases,
-      efforts: levels.filter((l): l is string => typeof l === 'string'),
-      recommended: Boolean(fallback) && fallback === id,
-    });
-  }
-  return list;
 }
 
 // Signing an agent in runs the agent's own login (claude auth login, codex login) as the engine names it (agents.login).

@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import type { AgentModelTable } from '@rawdesk/contracts/harness';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { desk } from './desk.js';
 
 /** 哪家 Agent → 图标（类型来自 preload 挂在 window 上的声明） */
@@ -46,36 +47,38 @@ export function agentLogin(target: LoginTarget, driverId: string): Promise<Login
   return api.login(target, driverId);
 }
 
-/**
- * 某家 Agent 现在能选的模型：问 Agent 本身（Claude Code 握手时报的那张表），id 是精确型号（别名换成它指向的型号），
- * name 是 Agent 自己的叫法（“Opus 5.5”），efforts 是这个模型能选的思考强度。主进程缓存十分钟；问不到是空表（用的地方改成手填）
- */
+/** 模型菜单和权限菜单来自同一份 agents.list。组件挂载、切换岗位都不触发探测。 */
 export type AgentModel = Awaited<ReturnType<Window['rawdeskAgents']['models']>>[number];
 
-const knownModels = new Map<string, AgentModel[]>();
+const emptyModels: AgentModel[] = [];
+let currentModels: Map<string, AgentModel[]> | undefined;
+const subscribers = new Set<() => void>();
+const subscribeModels = (listener: () => void) => {
+  subscribers.add(listener);
+  return () => { subscribers.delete(listener); };
+};
 
-export function agentModels(driverId: string): Promise<AgentModel[]> {
-  return (desk.agents()?.models(driverId) ?? Promise.resolve([]))
-    .catch(() => [])
-    .then((models) => {
-      knownModels.set(driverId, models);
-      return models;
-    });
+export function publishAgentModels(catalog: readonly { agent: { driverId: string }; models?: AgentModelTable }[]) {
+  const next = new Map<string, AgentModel[]>();
+  for (const { agent, models } of catalog) {
+    if (models?.state !== 'listed' || models.stale || !models.models?.length) continue;
+    next.set(agent.driverId, models.models.map(m => ({
+      id: m.model, name: m.displayName || m.model, aliases: m.aliases ?? [],
+      efforts: m.efforts ?? [], recommended: m.isDefault === true,
+    })));
+  }
+  currentModels = next;
+  for (const listener of subscribers) listener();
 }
 
-/** 这家 Agent 能选的模型；还在读是 undefined。读过的直接给（卡片、输入框、岗位设置用同一份）；again 变了再问一次（刚登录完） */
-export function useAgentModels(driverId: string | undefined, again?: unknown): AgentModel[] | undefined {
-  const [read, setRead] = useState<{ driverId: string; models: AgentModel[] }>();
-  useEffect(() => {
-    if (!driverId) return;
-    let live = true;
-    void agentModels(driverId).then((models) => live && setRead({ driverId, models }));
-    return () => {
-      live = false;
-    };
-  }, [driverId, again]);
-  if (!driverId) return [];
-  return read?.driverId === driverId ? read.models : knownModels.get(driverId);
+export function agentModels(driverId: string): AgentModel[] | undefined {
+  return currentModels && (currentModels.get(driverId) ?? emptyModels);
+}
+
+/** 登录或重新查找后由工作台发布完整新目录，移除上个账号的型号。 */
+export function useAgentModels(driverId: string | undefined): AgentModel[] | undefined {
+  const read = () => driverId ? agentModels(driverId) : emptyModels;
+  return useSyncExternalStore(subscribeModels, read, read);
 }
 
 /** 各家 Agent 的图标（data URL）；没装 App 的那家没有，用的地方退回通用图标 */

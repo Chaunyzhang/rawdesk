@@ -19,7 +19,8 @@ const calls: string[] = [];
 let watermark: number | undefined;
 const follow = vi.fn<MailApi['follow']>(() => () => undefined);
 const offline = { ok: false, error: { code: 'HOST_OFFLINE', location: 'test', retry: 'sameCommand', correlationId: 'x' } };
-const api = (name: string) => new Proxy({}, {
+// 旧 preload 不提供 runtime.watermark，仍须兼容没有 Worker 快照水位的情况。
+const api = (name: string) => name === 'runtime' ? {} : new Proxy({}, {
   get: (_, method: string) => name === 'mail' && method === 'follow' ? follow : (request?: { method?: string }) => {
     calls.push(`${name}.${method}${request?.method ? ':' + request.method : ''}`);
     if (watermark !== undefined && request?.method === 'organization.listWorkers')
@@ -88,7 +89,10 @@ it('reads only what system notifications need while the window is hidden, and ev
   const onUpdate = follow.mock.calls[0]![3];
   onUpdate({ commitSequence: 1, messages: [], deliveries: [], roundsChanged: true });
   await vi.advanceTimersByTimeAsync(0);
-  expect([...new Set(calls)].sort()).toEqual([...hiddenReads].sort());
+  expect(calls).toEqual([]);
+  onUpdate({ commitSequence: 2, messages: [], deliveries: [], itemIds: ['pending'] });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(calls.sort()).toEqual(['owner.inboxList', 'owner.systemMessages', 'collaboration.query:notifications.status'].sort());
 
   // 刷新还没结束就再次隐藏，也不能继续查岗位状态或预读其他岗位。
   show('visible');

@@ -152,7 +152,8 @@ async function switchAgy(db: DatabaseSync, commit: Commit, request: Pending, set
         } catch (error) { await store.save(settings); throw error; }
         return true;
       }).catch(() => false);
-      if (switched || !active()) return;
+      if (switched) return 'switched';
+      if (!active()) return;
       const restored = await store.native.snapshot();
       if (restored.contents !== before.contents) return;
     }
@@ -166,12 +167,13 @@ export async function switchAfterQuota(options: Start, db: DatabaseSync, commit:
   now: number, store = accountStorage(options)) {
   const pending = db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.pendingAccountSwitch' ORDER BY commit_sequence").all();
   let waiting = false;
+  let refresh = false;
   for (const row of pending) {
     if (!active()) break;
     const request = JSON.parse(String(row.value_json)) as Pending;
     const done = () => { if (active()) commit('agents.finishSwitch', tx => discard(tx, request)); };
     const unlock = store.lock('settings');
-    if (!unlock) return true;
+    if (!unlock) { waiting = true; break; }
     try {
       const settings = await store.load();
       if (!active()) break;
@@ -182,7 +184,9 @@ export async function switchAfterQuota(options: Start, db: DatabaseSync, commit:
       if (!live) { done(); continue; }
       if (sessionResources(db, live.intent.round.sessionId).length) { waiting = true; continue; }
       if (request.driverId === 'agy') {
-        if (await switchAgy(db, commit, request, settings, store, now, active) === 'waiting') { waiting = true; continue; }
+        const outcome = await switchAgy(db, commit, request, settings, store, now, active);
+        if (outcome === 'waiting') { waiting = true; continue; }
+        if (outcome === 'switched') refresh = true;
       } else {
         commit('agents.switchAccount', tx => switchProfile(db, tx, options.endpoint.instanceRoot, request, settings, now));
       }
@@ -192,5 +196,6 @@ export async function switchAfterQuota(options: Start, db: DatabaseSync, commit:
       done();
     } finally { unlock(); }
   }
+  if (refresh) await store.refresh();
   return waiting;
 }
