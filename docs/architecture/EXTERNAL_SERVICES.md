@@ -158,7 +158,7 @@ Codex 的 `thread/resume` 响应在 `thread.turns` 返回历史轮。首个新�
 
 Claude 重置券单独读取（Atom-105）。macOS 跳过，不访问钥匙串。其他系统只在驱动内取所选 Claude 目录 `.credentials.json` 的 `claudeAiOauth.accessToken`，GET `https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1`，带 Bearer 授权、`anthropic-beta: oauth-2025-04-20` 和 `user-agent: claude-cli/<版本> (external, cli)`。10 秒超时，不跟随重定向。仅统计当前可用、未暂停且未过期的券。失败省略券数据，不影响 SDK 读数。
 
-守护按实例合并在途查找，健康时每 5 分钟刷新，未登录、异常或无法确认时 30 秒后再试。`agents.list` 的 Agent 视图和手动 `agents.rescan` 可立即刷新。价格表、缺价估算和入账见[预算的三本账](ARCHITECTURE.md#预算的三本账)。
+守护按实例合并在途查找，健康时每 5 分钟刷新登录与额度，未登录、异常或无法确认时 30 秒后再试。定时检查复用同一安装、版本和登录的有效模型表。安装、版本或已知登录变化，或表缺失、失效时重新获取。`agents.list` 的 Agent 视图和手动 `agents.rescan` 可立即刷新。价格表、缺价估算和入账见[预算的三本账](ARCHITECTURE.md#预算的三本账)。
 
 ## 交接预算标定
 

@@ -46,17 +46,24 @@ it('retries logged-out Agents after 30 seconds, slows down after login and stops
   try {
     const scan = vi.fn(() => [{ agent: agent('codex', { state: 'available' }) }]);
     scan.mockReturnValueOnce([{ agent: agent('codex', { state: 'loginRequired' }) }]);
-    const local = inventory(scan, async () => answer('models'));
+    const probe = vi.fn(async () => answer('models-' + Date.now()));
+    const local = inventory(scan, probe);
     await local.list();
+    expect(probe).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(29999);
     expect(scan).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1);
     expect((await local.list()).agents[0]?.state).toBe('available');
+    const afterLogin = tables();
+    expect(afterLogin['ref-codex']).toMatchObject({ state: 'listed' });
     await vi.advanceTimersByTimeAsync(299999);
     expect(scan).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(1);
     await local.list();
     expect(scan).toHaveBeenCalledTimes(3);
+    // A scheduled account check must leave the original model observation intact.
+    expect(tables()).toEqual(afterLogin);
+    expect(probe).toHaveBeenCalledTimes(1);
     stop.abort();
     await vi.advanceTimersByTimeAsync(300000);
     expect(scan).toHaveBeenCalledTimes(3);

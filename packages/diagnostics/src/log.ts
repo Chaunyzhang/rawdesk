@@ -1,4 +1,6 @@
 import { randomBytes } from 'node:crypto';
+import { lstat } from 'node:fs/promises';
+import { join } from 'node:path';
 import { threadId } from 'node:worker_threads';
 import {
   categoryOf, cleanFields, errorFields, type Component, type FaultCategory, type LogFields, type LooseFields,
@@ -7,7 +9,31 @@ import { DiagnosticSink, type Priority } from './sink.js';
 import { retention, type Retention } from './retention.js';
 
 export const SLOW_READ_MS = 200;
-const FAST_READ_SAMPLE = 16;
+const querySegments = new Set(['desktop.query', 'supervisor.query', 'engine.query']);
+const readSuccess = (result: string) => result === 'read' || result === 'ok' || result === 'OK';
+
+// A local, expiring opt-in shared by processes of this instance. Do not poll
+// while idle, touch the filesystem for every RPC, or wait on the request path.
+function queryTracing(root: string) {
+  let nextCheck = 0;
+  let until = 0;
+  let pending = false;
+  const marker = join(root, 'logs', 'trace-queries');
+  return () => {
+    const t = Date.now();
+    if (t >= nextCheck && !pending) {
+      nextCheck = t + 5000;
+      pending = true;
+      void lstat(marker).then(file => {
+        // File timestamps can have sub-millisecond precision, Date.now() cannot.
+        const modified = Math.floor(file.mtimeMs);
+        until = file.isFile() && file.size === 0 && modified <= Date.now()
+          ? modified + 600_000 : 0;
+      }, () => { until = 0; }).finally(() => { pending = false; });
+    }
+    return until > t && until <= t + 600_000;
+  };
+}
 
 export interface Identity { component: Component; build: string; launchId: string }
 
@@ -71,6 +97,7 @@ export interface DiagnosticsOptions extends Identity {
   retention?: Retention;
   append?: (file: string, data: string) => Promise<void>;
   console?: boolean;
+  traceQueries?: boolean;
 }
 
 export function createDiagnostics(options: DiagnosticsOptions): Diagnostics {
@@ -85,7 +112,8 @@ export function createDiagnostics(options: DiagnosticsOptions): Diagnostics {
   const trace = sinkOf('trace');
   const base = { build: safeBuild(build), component, launchId: cleanFields({ callId: launchId }).callId, pid: process.pid };
   const mirror = options.console ?? process.env.RAWDESK_LOG_CONSOLE === '1';
-  let reads = 0;
+  const tracing = queryTracing(root);
+  const detailed = () => options.traceQueries ?? tracing();
   let stats = new Map<string, MethodStats>();
 
   function line(sink: DiagnosticSink, fields: LooseFields, priority: Priority) {
@@ -109,16 +137,12 @@ export function createDiagnostics(options: DiagnosticsOptions): Diagnostics {
     op({ method, commandId, kind, result, durationMs, segment, correlationId, callId, attemptId, toolName, pluginId, roleId }) {
       const failed = /^[A-Z][A-Z_]+$/.test(result) && !['OK'].includes(result);
       observe(method, durationMs, failed);
-      let priority: Priority = 'high';
-      let sampled: number | undefined;
-      if (kind === 'query' && !failed && durationMs < SLOW_READ_MS) {
-        if (reads++ % FAST_READ_SAMPLE !== 0) return;
-        priority = 'low';
-        sampled = FAST_READ_SAMPLE;
-      }
+      // Do not persist routine successful reads. Count them in metrics above.
+      const routine = kind === 'query' && readSuccess(result) && durationMs >= 0 &&
+        durationMs < SLOW_READ_MS && !toolName && !attemptId && !callId && !roleId;
+      if (routine && !detailed()) return;
       line(ops, { kind: 'op', method, commandId, correlationId, callId, attemptId, toolName, pluginId, roleId,
-        result, durationMs, segment, type: kind,
-        ...(sampled && { readings: { sampled } }) }, priority);
+        result, durationMs, segment, type: kind }, routine ? 'low' : 'high');
     },
     fault(error, context = {}) {
       const fromError = errorFields(error);
@@ -130,7 +154,17 @@ export function createDiagnostics(options: DiagnosticsOptions): Diagnostics {
     note(fields, priority = 'high') { line(ops, fields, priority); },
     span(segment, ids, startedAt = now()) {
       const spanId = randomBytes(6).toString('hex');
-      line(trace, { kind: 'span', segment, ...ids, result: 'started', spanId, readings: { startAt: startedAt } }, 'high');
+      const defer = querySegments.has(segment) && !ids.attemptId && !ids.callId && !detailed();
+      let opened = false;
+      const open = () => {
+        if (opened) return;
+        opened = true;
+        line(trace, { kind: 'span', segment, ...ids, result: 'started', spanId, readings: { startAt: startedAt } }, 'high');
+      };
+      // Long or hung reads remain visible before completion. Commands, mail,
+      // subscriptions and execution spans always record their start immediately.
+      const timeout = defer ? setTimeout(open, SLOW_READ_MS).unref() : undefined;
+      if (!defer) open();
       let ended = false;
       return {
         spanId,
@@ -138,6 +172,10 @@ export function createDiagnostics(options: DiagnosticsOptions): Diagnostics {
           const endAt = extra.at ?? now();
           if (ended) return endAt - startedAt;
           ended = true;
+          if (timeout) clearTimeout(timeout);
+          if (!opened && !extra.code && readSuccess(result) &&
+              endAt >= startedAt && endAt - startedAt < SLOW_READ_MS) return endAt - startedAt;
+          open();
           line(trace, { kind: 'span', segment, ...ids, result, code: extra.code, spanId,
             durationMs: endAt - startedAt, readings: { startAt: startedAt, endAt } }, 'high');
           return endAt - startedAt;

@@ -151,8 +151,9 @@ export class RealDesk {
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') {
-          // Coming back from an offline window is an explicit retry.
-          if (!this.world.permissionModes?.size) this.catalogRefreshAt = 0;
+          // Refresh on return, not every 30 seconds while the window sits open.
+          if (!this.world.permissionModes?.size || Date.now() - this.catalogStartedAt >= 30_000)
+            this.catalogRefreshAt = 0;
           void this.refresh();
         }
       });
@@ -274,7 +275,9 @@ export class RealDesk {
       ++this.bindingRead;
       delete this.world.bindingFailed;
       delete this.world.waitingLaunch;
+      this.catalogPending = undefined;
       this.catalogRefreshAt = 0;
+      this.catalogBackoff = 30_000;
       delete this.world.seats;
       delete this.world.agents;
       delete this.world.permissionModes;
@@ -481,20 +484,31 @@ export class RealDesk {
    * 用哪家、模型、思考强度、权限模式按 Agent 看（view: agents）才有；用的哪个登录只在默认看法的 selection 里，两种一起读。
    * 各家能选的权限模式在 agents.list 里
    */
-  private catalogPending = false;
+  private catalogPending: object | undefined;
+  private catalogStartedAt = 0;
+  private catalogBackoff = 30_000;
   private catalogRefreshAt = 0;
   private bindingRead = 0;
 
   private async readAgents(company: CreatedOrganization) {
     type Row = { role: RoleAddress; source: AgentSource; bindingVersion: number; occupancyGeneration: number; scope: ExecutionScope };
     type Chosen = { agent?: { driverId: string }; model?: string | null; reasoningEffort?: string | null; permissionMode?: string | null };
-    // 目录探测可能等待厂商超时，不让它挡住已绑定的模型、权限或整页刷新。
+    // Discovery can start vendor processes and record new account observations.
+    // Keep normal seat reads live without re-probing a complete catalog.
     if (!this.catalogPending && Date.now() >= this.catalogRefreshAt) {
-      this.catalogPending = true;
-      // A failed or empty catalog must not re-launch probes on every push.
-      this.catalogRefreshAt = Date.now() + 30_000;
-      void this.readPermissionCatalog(company).catch(error => console.error('读取权限模式失败', error))
-        .finally(() => { this.catalogPending = false; });
+      const request = {};
+      this.catalogPending = request;
+      this.catalogStartedAt = Date.now();
+      this.catalogRefreshAt = Number.POSITIVE_INFINITY;
+      void this.readPermissionCatalog(company, request)
+        .catch(error => { console.error('读取权限模式失败', error); return false; })
+        .then(complete => {
+          if (this.catalogPending !== request) return;
+          this.catalogPending = undefined;
+          if (!complete && this.catalogRefreshAt !== 0)
+            this.catalogRefreshAt = Date.now() + this.catalogBackoff;
+          this.catalogBackoff = complete ? 30_000 : Math.min(600_000, this.catalogBackoff * 4);
+        });
     }
     const read = ++this.bindingRead;
     const [plain, chosen] = await Promise.all([
@@ -511,6 +525,12 @@ export class RealDesk {
         return !chosen || chosen.bindingVersion !== r.bindingVersion || chosen.occupancyGeneration !== r.occupancyGeneration ||
           chosen.role.worldId !== r.role.worldId || chosen.role.instanceId !== r.role.instanceId || chosen.role.deviceId !== r.role.deviceId;
       })) return;
+      // An uncovered driver must still get a chance to populate its menu.
+      if (!this.catalogPending && this.catalogRefreshAt === Number.POSITIVE_INFINITY &&
+          [...agents.values()].some(a => a.agent && !this.world.permissionModes?.has(a.agent.driverId))) {
+        this.catalogRefreshAt = Date.now() + this.catalogBackoff;
+        this.catalogBackoff = Math.min(600_000, this.catalogBackoff * 4);
+      }
       delete this.world.bindingFailed;
       this.world.agents = new Map(roles.map((r) => [r.role.roleId, r.source]));
       this.world.seats = new Map(
@@ -536,9 +556,9 @@ export class RealDesk {
     }
   }
 
-  private async readPermissionCatalog(company: CreatedOrganization) {
+  private async readPermissionCatalog(company: CreatedOrganization, request: object) {
     const listed = await desk.harness().query({ method: 'agents.list', target: company.world, params: { view: 'agents' } });
-    if (listed.ok && company.world.worldId === this.company?.world.worldId) {
+    if (this.catalogPending === request && listed.ok && company.world.worldId === this.company?.world.worldId) {
       const { catalog = [] } = listed.value as { catalog?: { agent: { driverId: string }; models?: { permissionModes?: AgentPermissionMode[] } }[] };
       const available = new Map(
         catalog.flatMap((c) => {
@@ -549,8 +569,10 @@ export class RealDesk {
       if (available.size) {
         this.world.permissionModes = new Map([...(this.world.permissionModes ?? []), ...available]);
         this.changed();
+        return [...(this.world.seats?.values() ?? [])].every(seat => !seat.driverId || available.has(seat.driverId));
       }
     }
+    return false;
   }
 
   private async readWorkers(company: CreatedOrganization) {

@@ -352,7 +352,9 @@ export function startAgentInventory(root: string, versionRoot: string, instance:
     }).finally(() => {
       pending = undefined;
       scan = undefined;
-      if (!signal.aborted) timer = setTimeout(() => void rescan(true).catch(() => {}), delay).unref();
+      // Check login and quota on schedule. Only rediscover models when the
+      // installation, login or table requires it, or the owner requests it.
+      if (!signal.aborted) timer = setTimeout(() => void rescan().catch(() => {}), delay).unref();
     });
     return pending;
   }

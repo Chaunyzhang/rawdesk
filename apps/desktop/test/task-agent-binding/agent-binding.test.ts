@@ -107,6 +107,7 @@ async function mount(inbox: InboxItem[] = [], listing = Promise.resolve(ok(catal
     return { commandId: 'c', status: 'applied', result: {} };
   };
   let subscribed = false;
+  let probes = 0;
   const win: Record<string, unknown> = {
     rawdeskMail: {
       current: async () => ok({ instanceId: 'inst-1', company: org }),
@@ -147,7 +148,7 @@ async function mount(inbox: InboxItem[] = [], listing = Promise.resolve(ok(catal
     rawdeskHarness: {
       query: async (req: { method: string; params: { view?: string } }) => {
         if (req.method === 'agents.bindings') return ok(req.params.view === 'agents' ? bindings.agents : bindings.plain);
-        if (req.method === 'agents.list') return listing;
+        if (req.method === 'agents.list') { probes++; return listing; }
         return ok({});
       },
       command: capture('harness'),
@@ -166,7 +167,7 @@ async function mount(inbox: InboxItem[] = [], listing = Promise.resolve(ok(catal
   await flush();
   if (!subscribed) throw new Error('RealDesk did not finish mounting');
   const selections = () => sent.filter((s) => s.method === 'occupancy.selectAgent');
-  return { desk, sent, selections };
+  return { desk, sent, selections, probes: () => probes };
 }
 
 it('reads the Agent, login, model, effort and permission mode from agents.bindings, and the modes from agents.list', async () => {
@@ -380,4 +381,21 @@ it('honors summary on manual replacement and leaves a native model change in the
   expect(selections()[0]?.params).toMatchObject({ carryContext: false, occupancyGeneration: 2 });
   expect(selections()[1]?.params).toMatchObject({ carryContext: false, occupancyGeneration: 2 });
   expect(selections()[2]?.params).not.toHaveProperty('carryContext');
+});
+
+it('does not probe the vendor on idle refresh after a usable catalog, and still supports explicit retry', async () => {
+  const { desk, probes } = await mount();
+  expect(probes()).toBe(1);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(probes()).toBe(1);
+  await desk.engine({ kind: 'agents.retry' });
+  await flush();
+  expect(probes()).toBe(2);
+});
+
+it('backs off incomplete catalogs without hiding the selected model', async () => {
+  const { desk, probes } = await mount([], Promise.resolve(ok({ catalog: [] })));
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(probes()).toBe(2);
+  expect(desk.worldFor('raw').seats?.get('raw')?.model).toBe('claude-opus-5-5');
 });

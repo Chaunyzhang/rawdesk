@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -51,7 +51,10 @@ it('drops low-priority lines first when the queue is full and says how many', as
 function shard(root: string, stream: string, component: string, name: string, bytes: number) {
   const dir = join(root, 'logs', stream, component);
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, name), Buffer.alloc(bytes, 'x'));
+  // Retention uses stat.size. Keep all size boundaries without writing filler.
+  const file = join(dir, name);
+  writeFileSync(file, '');
+  truncateSync(file, bytes);
 }
 const dayName = (offset: number) => new Date(now - offset * day).toISOString().slice(0, 10);
 const listed = (root: string, stream: string, component: string) => readdirSync(join(root, 'logs', stream, component)).sort();
